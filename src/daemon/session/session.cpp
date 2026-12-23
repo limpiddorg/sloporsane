@@ -920,7 +920,7 @@ std::shared_ptr<Agent> Session::liveSubsession(const std::string& turn, const st
     return subsessions->liveAgent(id);
 }
 
-std::vector<Message> Session::subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const {
+SessionJournal::SubsessionHistory Session::subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const {
     return journal->subsessionHistory(turn, id, offset);
 }
 

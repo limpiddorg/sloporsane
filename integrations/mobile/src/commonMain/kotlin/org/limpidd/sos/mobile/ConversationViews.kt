@@ -85,7 +85,7 @@ internal fun SideConversationScreen(state: MobileState, controller: MobileContro
 
 @Composable
 internal fun ParentScreen(state: MobileState, controller: MobileController, back: () -> Unit,
-                          reading: MutableState<Pair<String, String>?>, onSessions: () -> Unit) {
+                          reading: SubsessionNavigation, onSessions: () -> Unit) {
     val page = remember(state.discussionId) { LoadState<HistoryPage>() }
     val scope = rememberCoroutineScope()
     val list = rememberLazyListState()
@@ -99,8 +99,8 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
     val bounds = result?.page ?: emptyRecord
     val drawers = rememberTurnDrawers(rows, !bounds.flag("hasNewer"))
     val parent = rememberSaveableStateHolder()
-    reading.value?.let { selection ->
-        SubsessionReader(selection, drawers, state, controller, state.discussionId, onSessions) { reading.value = null }
+    if (reading.selection != null) {
+        SubsessionReader(reading, drawers, state, controller, state.discussionId, onSessions)
         return
     }
     fun load(direction: String, cursor: String = "") {
@@ -139,7 +139,7 @@ internal fun ParentScreen(state: MobileState, controller: MobileController, back
                     })
                 }
             }
-            drawers.After(row) { reading.value = it }
+            drawers.After(row) { reading.selection = it }
         }
         if (bounds.flag("hasNewer")) item(key = "preview-later") {
             FlowActions {

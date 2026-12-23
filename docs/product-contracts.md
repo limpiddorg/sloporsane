@@ -150,11 +150,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   blockers. The caller verifies the outcome and answers normally.
 - Ending or stopping a caller stops unfinished graphs and jobs throughout its
   branch, including paused work, without cancelling sibling branches.
-- In all three chats, show each graph in the Discussion turn, regardless of
-  caller, as a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
+- In all three clients, show a graph only in its direct caller's conversation:
+  Discussion for the principal, or the launching subsession's `Read` view at
+  any depth. Never add a row, gap or Activity boundary to an ancestor or sibling.
+  Opening a job and going back returns to the caller's open graph. Show it as
+  a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
   peer of Activity and Subsessions, with the usual live indicator, `Paused at Mobile`
-  when blocked, and explicit error or cancellation states. Follow the turn tail
+  when blocked, and explicit error or cancellation states. Follow the caller's tail
   while unfinished, then freeze the position and duration before verification.
+  Preserve this placement across close, reopen, follow-up and history reload.
   Never show a catalog entry, unread marker, badge, push or flow notification.
 - Use the native permanent graph on web and mobile without editing, settings or
   job selection. In Textual draw branches and joins, with Enter to expand, arrows

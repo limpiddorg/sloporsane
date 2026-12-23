@@ -665,7 +665,7 @@ class SosApp(App[None]):
         self.query_one(ImplementationWorkspace).toggle_diff_explanation()
 
     def action_tab_key(self, direction: int = 1) -> None:
-        if isinstance(self.screen, (DaemonScreen, WalkthroughScreen)) or self.implementation.discussion_preview:
+        if isinstance(self.screen, (DaemonScreen, WalkthroughScreen, SubsessionReader)) or self.implementation.discussion_preview:
             self.screen.focus_next() if direction > 0 else self.screen.focus_previous()
             return
         workspace = self.query_one(ImplementationWorkspace)
@@ -909,14 +909,14 @@ class SosApp(App[None]):
         self.active_info_bar().hide_confirmation("cancel")
 
     async def action_request_cancel(self) -> None:
+        if isinstance(self.screen, SubsessionReader):
+            self.screen.action_back()
+            return
         if isinstance(self.focused, FlowToggle):
             self.query_one(MessageInput).focus(scroll_visible=False)
             return
         if isinstance(self.screen, SubsessionSettings):
             self.screen.dismiss()
-            return
-        if isinstance(self.screen, SubsessionReader):
-            self.screen.action_back()
             return
         if isinstance(self.screen, DaemonScreen):
             self.screen.action_close()

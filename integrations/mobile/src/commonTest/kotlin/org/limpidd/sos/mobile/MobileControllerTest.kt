@@ -101,6 +101,53 @@ class MobileControllerTest {
     }
 
     @Test
+    fun nestedFlowUpdatesAndReopensWithoutChangingItsCallersRevision() = runTest {
+        val child = obj("id" to "sub_4", "name" to "Nested flow test", "revision" to 3)
+        val main = obj("id" to "once_5", "name" to "Main flow test", "after" to "m21/activity/0", "running" to true)
+        val records = listOf(textRecord("request", "user", "Review"), textRecord("progress", "assistant", "Working"),
+            textRecord("reply", "assistant", "Verified"))
+        val timeline = TimelineProjection(splitAfter = setOf(2))
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            fun current(): DiscussionFlow {
+                val rows = project(controller.state.value.records)
+                assertEquals("once_5", discussionFlows(rows).values.single().single().id)
+                val group = subsessionGroups(rows).values.single()
+                assertEquals(child, group.items("items").single())
+                return childFlows(records, "m21", "sub_4", group.flowsFor("sub_4")).single()
+            }
+            fun update(status: String, revision: Int): DiscussionFlow {
+                val job = obj("id" to "job_11", "parentId" to "sub_4", "revision" to revision)
+                val node = obj("id" to "review", "name" to "Review", "job" to job,
+                    "status" to if (status == "paused") "blocked" else status)
+                val flow = obj("id" to "once_9", "parentId" to "sub_4", "nodes" to listOf(node), "after" to "m21",
+                    "status" to status, "afterOffset" to 2, "running" to (status != "success"))
+                val summary = obj("turn" to "m21", "items" to listOf(child), "flows" to listOf(main, flow),
+                    "drawers" to listOf(obj("after" to "m21", "ids" to listOf("sub_4"))))
+                wire.emit("subsessions.updated", "sessionId" to "s1", "subsessions" to summary)
+                runCurrent()
+                return current()
+            }
+            timeline.update(records.take(2))
+            assertEquals("progress:0", timeline.flowTarget(update("running", 1)))
+            timeline.update(records)
+            val paused = update("paused", 2)
+            assertTrue(paused.metrics(0).endsWith("Paused at Review"))
+            assertEquals("reply:0", timeline.flowTarget(paused))
+            assertEquals(3, update("running", 3).nodes.getValue("review").job?.int("revision"))
+            val frozen = update("success", 4)
+            assertEquals("progress:0", timeline.flowTarget(frozen))
+            val history = controller.state.value.records
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("s1"), history)
+            runCurrent()
+            assertEquals(frozen, current())
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun onlyFinishedUnreadJobsSignalAResult() {
         for (status in listOf("running", "queued", "success", "failure", "error")) {
             val run = FlowRun(status = status)

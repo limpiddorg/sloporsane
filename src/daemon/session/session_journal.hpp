@@ -10,6 +10,7 @@
 #include <agent-runtime/core/cancellation.hpp>
 #include <atomic>
 #include <functional>
+#include <map>
 
 // SQLite is the authoritative session store.
 // The all-summary API is retained for context reconstruction and reference tests;
@@ -44,7 +45,11 @@ public:
     void copySubsessions(const SessionJournal& source);
     nlohmann::json subsessionSummary(const std::string& turn) const;
     std::string subsessionTurn(const std::string& message, std::size_t minimumSource) const;
-    std::vector<Message> subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
+    struct SubsessionHistory {
+        std::vector<Message> messages;
+        std::map<std::size_t, nlohmann::json> priorFlows;
+    };
+    SubsessionHistory subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
     std::vector<Message> readAll(core::CancellationCheck cancelled = {}) const;
     std::vector<Message> readFrom(std::size_t start) const;
     std::string lastUserMessage() const;

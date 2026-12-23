@@ -52,21 +52,12 @@ const std::string HISTORICAL_EXCHANGES =
     " FROM subsession_messages s JOIN messages m ON m.id=s.turn "
     "WHERE s.child=? AND m.position <= (SELECT position FROM messages WHERE id=?)";
 
-std::vector<Message> history(SessionDatabase& db, const std::string& id, const std::string& turn,
-    std::optional<std::size_t> displayOffset = {}) {
-    const auto query = displayOffset ?
-        HISTORICAL_EXCHANGES + " AND s.role<>'system' ORDER BY s.seq LIMIT -1 OFFSET ?" :
-        LIVE_EXCHANGES + " ORDER BY s.seq";
-    Statement rows(db, ("SELECT s.body" + query).c_str());
+std::vector<Message> history(SessionDatabase& db, const std::string& id, const std::string& turn) {
+    Statement rows(db, ("SELECT s.body" + LIVE_EXCHANGES + " ORDER BY s.seq").c_str());
     rows.bind(1, id); rows.bind(2, turn);
-    if (displayOffset) rows.bind(3, *displayOffset);
     std::vector<Message> messages;
     // Keep the original verdict envelope for provider replay, not for chat.
     while (rows.step()) messages.push_back(Json::parse(rows.text(0)).get<Message>());
-    if (displayOffset) for (auto& message : messages) {
-        if (message.metadata && message.metadata->flowSuccess)
-            if (auto verdict = FlowResult::parse(message)) message.content = {TextContent{verdict->output}};
-    }
     return messages;
 }
 
@@ -128,11 +119,47 @@ Json projectDrawers(const std::map<std::string, DrawerItem>& children) {
     return drawers;
 }
 
+// Graph IDs were reserved with the caller even before summaries recorded it.
+// In particular, interrupted graphs need not have dispatched a single job.
+void restoreFlowOwner(SessionDatabase& db, Json& flow) {
+    if (flow.contains("parentId")) return;
+    for (const auto& node : flow.at("nodes")) {
+        if (node.contains("job") && node.at("job").contains("parentId")) {
+            flow["parentId"] = node.at("job").at("parentId");
+            return;
+        }
+    }
+    const auto& id = flow.at("id").get_ref<const std::string&>();
+    if (!id.starts_with("once_")) return;
+    Statement lookup(db, "SELECT parent FROM subsession_parents WHERE number=?");
+    lookup.bind(1, std::string_view(id).substr(5));
+    if (lookup.step() && !lookup.text(0).empty()) flow["parentId"] = lookup.text(0);
+}
+
+// Old `after` values point into Discussion, never into the caller. Count only
+// display records through the hidden completion report, or through the end of
+// that turn for a stopped/interrupted graph with no report.
+void restoreFlowOffset(SessionDatabase& db, const std::string& turn, Json& flow) {
+    if (!flow.contains("parentId") || flow.contains("afterOffset")) return;
+    const auto& owner = flow.at("parentId").get_ref<const std::string&>();
+    const auto prefix = "subsession_reply_flow_end_" + turn + "_" + flow.at("id").get<std::string>() + "_";
+    Statement count(db, ("SELECT count(*)" + HISTORICAL_EXCHANGES +
+        " AND s.role<>'system' AND s.seq < coalesce((SELECT r.seq FROM subsession_messages r "
+        "WHERE r.child=?1 AND r.turn=?2 AND r.role='system' AND instr(json_extract(r.body,'$.id'),?)=1 "
+        "ORDER BY r.seq LIMIT 1),s.seq+1)").c_str());
+    count.bind(1, owner); count.bind(2, turn); count.bind(3, prefix);
+    count.step();
+    flow["afterOffset"] = count.integer(0);
+    flow.erase("after");
+}
+
 Json storedSummary(SessionDatabase& db, const std::string& turn, const std::string& serialized) {
     auto summary = Json::parse(serialized);
     // Persisted graphs are display-only. A missing live owner means interruption,
     // never an instruction to re-dispatch a job after a restart.
     if (summary.contains("flows")) for (auto& flow : summary["flows"]) {
+        restoreFlowOwner(db, flow);
+        restoreFlowOffset(db, turn, flow);
         if (!flow.at("running")) continue;
         flow["running"] = false;
         flow["status"] = "cancelled";
@@ -289,15 +316,40 @@ Json SessionJournal::subsessionSummary(const std::string& turn) const {
     return result;
 }
 
-std::vector<Message> SessionJournal::subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const {
+SessionJournal::SubsessionHistory SessionJournal::subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const {
     const auto summary = subsessionSummary(turn);
+    bool found = false;
     if (!summary.is_null()) {
-        for (const auto& item : summary.at("items")) if (item.at("id") == id) return history(db, id, turn, offset);
+        for (const auto& item : summary.at("items")) if (item.at("id") == id) found = true;
         if (summary.contains("flows")) for (const auto& flow : summary.at("flows"))
             for (const auto& node : flow.at("nodes"))
-                if (node.contains("job") && node.at("job").at("id") == id) return history(db, id, turn, offset);
+                if (node.contains("job") && node.at("job").at("id") == id) found = true;
     }
-    throw std::invalid_argument("No such subsession in this turn");
+    if (!found) throw std::invalid_argument("No such subsession in this turn");
+
+    SubsessionHistory result;
+    Statement rows(db, ("SELECT s.body,s.turn" + HISTORICAL_EXCHANGES +
+        " AND s.role<>'system' ORDER BY s.seq LIMIT -1 OFFSET ?").c_str());
+    rows.bind(1, id); rows.bind(2, turn); rows.bind(3, offset);
+    std::string previous;
+    while (rows.step()) {
+        // A follow-up includes the earlier transcript. Carry only its caller's
+        // frozen graphs, with the original turn for opening their jobs. The
+        // requested turn is already covered by the live/history summary.
+        const auto source = rows.text(1);
+        if (!offset && source != turn && source != previous) {
+            auto prior = subsessionSummary(source);
+            auto flows = Json::array();
+            if (prior.contains("flows")) for (auto& flow : prior["flows"])
+                if (flow.value("parentId", "") == id) flows.push_back(std::move(flow));
+            if (!flows.empty()) result.priorFlows[result.messages.size()] = {{"turn", source}, {"flows", std::move(flows)}};
+        }
+        previous = source;
+        auto& message = result.messages.emplace_back(Json::parse(rows.text(0)).get<Message>());
+        if (message.metadata && message.metadata->flowSuccess)
+            if (auto verdict = FlowResult::parse(message)) message.content = {TextContent{verdict->output}};
+    }
+    return result;
 }
 
 TurnSubsessions::TurnSubsessions(std::filesystem::path directory, SessionInfo info, std::string turn,
@@ -432,6 +484,7 @@ void TurnSubsessions::record(Child& child, AgentEvent event) {
             Statement insert(*db, "INSERT INTO subsession_messages(child,turn,name,body,role,prose) VALUES(?,?,?,?,?,?)");
             insert.bind(1, child.id); insert.bind(2, turn); insert.bind(3, child.name); insert.bind(4, stored.dump());
             insert.bind(5, stored.at("role").get<std::string>()); insert.bind(6, request); insert.step();
+            if (message.role != MessageRole::SYSTEM) ++child.displayRecords;
             if (!request.empty()) ++child.count;
             if (event.flowResult) {
                 auto display = message;
@@ -614,6 +667,8 @@ TurnSubsessions::Job TurnSubsessions::launch(Lock& lock, const std::string& id, 
     child.id = id; child.name = name; child.owner = owner; child.answer.clear();
     child.report = SubsessionReport{context.directory};
     child.count = published;
+    // Match session.subsession offsets, including earlier requests but not hidden reports.
+    child.displayRecords = std::ranges::count_if(previous, [](const auto& m) { return m.role != MessageRole::SYSTEM; });
     agent->setEventHandler([this, &child](AgentEvent event) {
         const bool terminal = event.isTerminal();
         try { record(child, std::move(event)); }

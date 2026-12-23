@@ -38,9 +38,43 @@ export function subsessionItem(summary: Payload | undefined, id: string) {
   }
 }
 
-export function subsessionDrawers(rows: Row[], live: boolean) {
+export function ownedFlows(summary?: Payload, caller?: string) {
+  return ((summary?.flows ?? []) as DiscussionFlow[]).filter(flow => {
+    const owner = flow.parentId ?? flow.nodes.find(node => node.job?.parentId)?.job?.parentId;
+    return owner === caller && flow.nodes.length > 0;
+  });
+}
+
+type TurnFlow = { turn: string; flow: DiscussionFlow };
+
+// Read spans follow-ups. Its offsets count raw records, before splitting replies or bundling tools.
+export function subsessionFlows(records: RecordMessage[], caller: string, current?: Payload) {
+  const flows = new Map<number, TurnFlow[]>();
+  function collect(summary: Payload) {
+    for (const flow of ownedFlows(summary, caller)) {
+      const offset = flow.running || !flow.afterOffset ? records.length : Math.min(flow.afterOffset, records.length);
+      const group = flows.get(offset) ?? [];
+      group.push({ turn: summary.turn, flow });
+      flows.set(offset, group);
+    }
+  }
+  for (const { subsessions } of records) {
+    if (subsessions && subsessions.turn !== current?.turn) collect(subsessions);
+  }
+  if (current) collect(current);
+  return flows;
+}
+
+export function subsessionDrawers(rows: Row[], live: boolean, nested?: Map<number, TurnFlow[]>) {
   const drawers = new Map<Row, Payload>();
-  const flows = new Map<Row, { turn: string; flow: DiscussionFlow }[]>();
+  const flows = new Map<Row, TurnFlow[]>();
+  if (nested) {
+    for (const row of rows) {
+      const offset = row.sources.at(-1)?.flowOffset;
+      if (offset) flows.set(row, nested.get(offset)!);
+    }
+    return { drawers, flows };
+  }
   let start = 0;
   for (let end = 1; end <= rows.length; ++end) {
     if (end < rows.length && (rows[end].record.role !== 'user' || rows[end].record.id.startsWith('steer_'))) continue;
@@ -53,9 +87,9 @@ export function subsessionDrawers(rows: Row[], live: boolean) {
       const last = turn.find(row => row.activity || row.message || row.record.compaction);
       const anchor = (after: string) => turn.find(row => matches(row, after)) ??
         (rows[start].record.id === summary.turn && after === `${summary.turn}/activity/0` ? first : undefined);
-      for (const flow of (summary.flows ?? []) as DiscussionFlow[]) {
-        const target = live && flow.running ? last : anchor(flow.after);
-        if (!target || !flow.nodes.length) continue;
+      for (const flow of ownedFlows(summary)) {
+        const target = live && flow.running ? last : flow.after && anchor(flow.after);
+        if (!target) continue;
         const group = flows.get(target) ?? [];
         group.push({ turn: summary.turn, flow });
         flows.set(target, group);

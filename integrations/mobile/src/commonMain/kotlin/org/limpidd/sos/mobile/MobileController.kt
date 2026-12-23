@@ -1245,7 +1245,7 @@ internal class MobileController(
     private fun messageFields(draft: Draft): MutableList<Pair<String, Any?>> {
         val text = draft.checkedMessageText()
         val skills = if (draft.commands) skillChain(draft.text, s.info.items("skills")) else emptyList()
-        require(!draft.commands || !draft.text.trimStart().startsWith('/') || skills.isNotEmpty()) { "Unknown command or skill. Choose an action or send it as literal text." }
+        require(!draft.commands || !draft.text.trimStart().startsWith('/') || skills.isNotEmpty()) { "Unknown command or skill. Type / to see suggestions." }
         val fields = mutableListOf<Pair<String, Any?>>("text" to text)
         if (skills.isNotEmpty()) fields += "skills" to skills
         val images = draft.images

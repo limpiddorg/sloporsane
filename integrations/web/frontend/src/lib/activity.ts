@@ -8,6 +8,7 @@ export interface ActivitySource {
   record: RecordMessage;
   inline?: Payload[];
   measured: boolean;
+  flowOffset?: number;
 }
 
 export function score(value: unknown) {
@@ -122,8 +123,8 @@ function splitReply(record: RecordMessage): RecordMessage[] {
   return parts;
 }
 
-export function activityRows(records: RecordMessage[], bundle = false) {
-  const rows: { record: RecordMessage; bundled: boolean; endsFlow?: boolean }[] = [];
+export function activityRows(records: RecordMessage[], bundle = false, flowOffsets?: ReadonlyMap<number, unknown>) {
+  const rows: { record: RecordMessage; bundled: boolean; endsFlow?: boolean; flowOffset?: number }[] = [];
   let run: RecordMessage[] = [];
   function flush() {
     if (!run.length) return;
@@ -133,7 +134,7 @@ export function activityRows(records: RecordMessage[], bundle = false) {
     } else rows.push(...run.map(record => ({ record, bundled: false })));
     run = [];
   }
-  for (const original of records.flatMap(splitReply)) {
+  function append(original: RecordMessage) {
     // Tool screenshots stay in Activity. Only an explicit desktop_image yields a chat preview.
     const record = original.role === 'tool' && original.images?.length && original.content.some(part =>
       part.metadata?.desktop_image || part.metadata?.mcp_server === 'desktop') ? { ...original, images: undefined } : original;
@@ -147,6 +148,13 @@ export function activityRows(records: RecordMessage[], bundle = false) {
     if (record.content.some(part => part.type === 'tool_result' && part.metadata?.flow_stopped === true)) {
       flush();
       rows.at(-1)!.endsFlow = true;
+    }
+  }
+  for (const [index, raw] of records.entries()) {
+    splitReply(raw).forEach(append);
+    if (flowOffsets?.has(index + 1)) {
+      flush();
+      rows.at(-1)!.flowOffset = index + 1;
     }
   }
   flush();
