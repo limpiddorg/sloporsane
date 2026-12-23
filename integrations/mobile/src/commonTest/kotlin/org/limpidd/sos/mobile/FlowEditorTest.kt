@@ -691,6 +691,17 @@ class FlowEditorTest {
     }
 
     @Test
+    fun switchCardsStaySquareAndGrowForPortsAndLargerText() {
+        for (count in 1..4) {
+            assertEquals(DpSize(192.dp, 192.dp), switchCardSize(count, false, 18.dp, 80.dp))
+            val side = listOf(192, 192, 216, 288)[count - 1].dp
+            assertEquals(DpSize(side, side), switchCardSize(count, true, 18.dp, 148.dp))
+        }
+        assertEquals(DpSize(256.dp, 256.dp), switchCardSize(4, false, 32.dp, 110.dp))
+        assertEquals(DpSize(206.dp, 206.dp), switchCardSize(1, true, 32.dp, 206.dp))
+    }
+
+    @Test
     fun layoutOrdersSwitchOutputsAndCentersTheJoinInBothDirections() {
         val conditions = listOf("Code", "Docs", "Tests", "Other").map { SwitchCondition(it, it, "Includes $it.") }
         val route = agent("Route").copy(switchNode = true, conditions = conditions)
@@ -699,9 +710,12 @@ class FlowEditorTest {
         val graph = FlowGraphLayout(listOf(route, join) + branches.reversed())
         for (vertical in listOf(false, true)) {
             val diagram = graph.place(320.dp, vertical, editing = true) { agent, _ ->
-                if (agent.switchNode) DpSize(288.dp, 192.dp) else DpSize(160.dp, 96.dp)
+                if (agent.switchNode) switchCardSize(agent.conditions.size, vertical, 18.dp, 148.dp) else DpSize(160.dp, 96.dp)
             }
             val source = diagram.cards.getValue(route.id)
+            val inlet = source.input(vertical) - source.position
+            assertEquals(if (vertical) 144.dp else 0.dp, inlet.x)
+            assertEquals(if (vertical) 0.dp else 96.dp, inlet.y)
             val end = diagram.cards.getValue(join.id).input(vertical)
             val ports = route.outputs.map { source.output(vertical, graph.offsets.getValue(it)) }
             val targets = branches.map { diagram.cards.getValue(it.id).input(vertical) }
@@ -709,10 +723,12 @@ class FlowEditorTest {
                 val port = ports[i]
                 if (vertical) {
                     assertEquals(source.position.x + 36.dp + 72.dp * i, port.x)
+                    assertEquals(source.position.y + 288.dp, port.y)
                     assertTrue(port.y < target.y && target.y < end.y)
                     assertEquals(end.x + 176.dp * (i - 1.5f), target.x)
                 } else {
                     assertEquals(source.position.y + 24.dp + 48.dp * i, port.y)
+                    assertEquals(source.position.x + 192.dp, port.x)
                     assertTrue(port.x < target.x && target.x < end.x)
                     assertEquals(end.y + 112.dp * (i - 1.5f), target.y)
                 }

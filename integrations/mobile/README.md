@@ -65,10 +65,11 @@ torn flag for a failure or error, even after its anchor clears.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it
 as for an agent. Under **Conditions**, add one to four outputs, each with a
-**Name** and **Satisfied when**. Tap a named port on the diamond node and a
-destination to connect or disconnect them. Every matching output fires, not
-just the first. In **Jobs**, open the evaluation to read the result and reason
-for every condition. No matches is a completed evaluation, not a failure.
+**Name** and **Satisfied when**. Tap a named port on the right or bottom edge of
+the square Switch, then a destination to connect or disconnect them. Every
+matching output fires, not just the first. In **Jobs**, open the evaluation to
+read the result and reason for every condition. No matches is a completed
+evaluation, not a failure.
 
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result

@@ -99,6 +99,13 @@ internal class FlowGraphLayout(agents: List<FlowAgent>) {
     }
 }
 
+internal fun switchCardSize(ports: Int, vertical: Boolean, labelHeight: Dp, minHeight: Dp): DpSize {
+    // Reserve room for two lines per condition without shrinking the 48 dp touch targets.
+    val slot = if (vertical) 72.dp else maxOf(48.dp, labelHeight * 2)
+    val side = maxOf(192.dp, slot * ports, minHeight)
+    return DpSize(side, side)
+}
+
 internal data class FlowCard(val position: DpOffset, val size: DpSize, val trailing: Dp) {
     fun input(vertical: Boolean) = position + if (vertical) DpOffset(size.width / 2, 0.dp) else DpOffset(0.dp, size.height / 2)
 
