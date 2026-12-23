@@ -26,7 +26,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.implementation = None
         self.diff_details = {}
         self.held_diffs = set()
-        self.refuse_history = False
+        self.history_error = ''
         self.version_details = {}
         self.history_records = []
         self.worktrees = []
@@ -117,8 +117,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'implementation.review':
                     await self.emit({'type': 'implementation.review.accepted', 'requestId': request_id, 'sessionId': self.session['id']}, writer)
                 elif kind in ('session.history', 'session.attach'):
-                    if self.refuse_history:
-                        await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': 'History refused before its header'}, writer)
+                    if self.history_error:
+                        await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': self.history_error}, writer)
                         continue
                     session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
                     info = {'discussion_id': session['id']} if kind == 'session.attach' else None
@@ -1322,11 +1322,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.subsessions')).to_have_count(0)
         await drawer.click()
         graph = page.get_by_role('group', name='Flow nodes')
-        await expect(graph.locator('button')).to_have_count(5)
+        await expect(graph.locator('button.node')).to_have_count(5)
         await expect(graph.locator('svg > g > path.success')).to_have_count(5)
         await expect(graph.get_by_role('button', name='Integration · Waiting · Depends on Web, Mobile')).to_be_disabled()
         await expect(graph.get_by_role('button', name='Read Mobile · Running')).to_be_enabled()
         self.assertFalse(any(r['type'] == 'session.subsession' for r in self.requests))
+        vertical = graph.get_by_role('button', name='Switch to vertical layout')
+        horizontal = graph.get_by_role('button', name='Switch to horizontal layout')
+        await vertical.press('Enter')
+        await expect(graph.locator('.diagram.vertical')).to_have_count(1)
 
         await self.emit(dict(type='provider.message_arrived', messages=[progress]))
         anchored = page.locator('[data-message-id="progress"] .discussion-flow')
@@ -1339,11 +1343,21 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         button = graph.get_by_role('button', name='Read Mobile · Blocked · Depends on Contract · Which delimiter?')
         for width in (390, 1280):
             await page.set_viewport_size(dict(width=width, height=1120 if width == 390 else 920))
-            await expect(graph.locator('.diagram.vertical')).to_have_count(int(width == 390))
+            await expect(horizontal).to_be_visible()
+            await expect(graph.locator('.diagram.vertical')).to_have_count(1)
             await button.scroll_into_view_if_needed()
             await expect(button).to_be_in_viewport()
             await page.screenshot(path=str(ROOT / f'build-ai/discussion-flow-{width}.png'), animations='disabled')
             self.assertTrue(await graph.evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await horizontal.click()
+        await expect(graph.locator('.diagram.vertical')).to_have_count(0)
+        await page.set_viewport_size(dict(width=390, height=920))
+        await expect(vertical).to_be_visible()
+        self.assertTrue(await graph.evaluate('el => el.clientHeight === el.querySelector(".diagram").offsetHeight'))
+        left = (await vertical.bounding_box())['x']
+        self.assertGreater(await graph.evaluate('el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft; }'), 0)
+        self.assertEqual((await vertical.bounding_box())['x'], left)
+        await page.screenshot(path=str(ROOT / 'build-ai/discussion-flow-scrolled.png'), animations='disabled')
 
         await page.locator('#live-draft').fill('Keep this draft')
         await page.set_viewport_size(dict(width=1000, height=920))
@@ -1393,6 +1407,100 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawer).to_have_attribute('aria-expanded', 'false')
         await drawer.click()
         await expect(graph.locator('.job-status')).to_have_text(['Success'] * 5)
+
+    async def test_nested_discussion_flow_follows_caller_then_freezes_and_reads_with_its_turn(self):
+        page = self.page
+        user = dict(id='u', role='user', content=[dict(type='text', text='Launch both')])
+        activity = dict(id='u/activity/0', role='activity', count=1, content=[])
+        await self.send_history('original', self.session, [user, activity])
+        metrics = dict(messages=1, duration_ms=2000, running=True)
+        child = dict(metrics, id='sub_4', name='Nested flow test', revision=1)
+        node = dict(id='test', name='Web', status='waiting', dependsOn=[], preview='')
+        main = dict(id='once_5', name='Main flow test', after=activity['id'], running=True,
+                    status='running', duration_ms=1000, completed=0, nodes=[dict(node)])
+        nested = dict(id='once_9', name='Nested graph', parentId=child['id'], afterOffset=3, running=True,
+                      status='running', duration_ms=1000, completed=0, nodes=[node])
+        drawer = dict(metrics, after=activity['id'], ids=[child['id']])
+        summary = dict(turn='u', items=[child], drawers=[drawer], flows=[main, nested])
+
+        async def update():
+            await self.emit(dict(type='subsessions.updated', sessionId=self.session['id'], subsessions=summary))
+
+        async def send_records(turn, child_id, records, offset=0):
+            request = await self.next_request('session.subsession')
+            self.assertEqual((request['anchor'], request['groupId'], request['offset']), (turn, child_id, offset))
+            await self.send_history(request['requestId'], self.session, records, purpose='subsession')
+
+        await update()
+        await expect(page.locator('.discussion-flow')).to_have_count(1)
+        await expect(page.locator('.discussion-flow')).to_contain_text('Main flow test')
+        await page.locator('#live-draft').fill('Keep this draft')
+        read = page.get_by_role('button', name='Read', exact=True)
+        await page.locator('.subsessions > button').click()
+        await read.click()
+        call = dict(type='tool_call', toolName='run_flow', callId='run', arguments={})
+        start = dict(id='start', role='assistant', content=[call])
+        result = dict(id='result', role='tool', content=[dict(type='tool_result', callId='run')])
+        records = [dict(user, id='request'), start, result]
+        await send_records('u', 'sub_4', records)
+        reader = page.get_by_role('region', name='Subsession history')
+        graph = reader.locator('.discussion-flow')
+        await expect(graph).to_have_count(1)
+        await expect(graph).to_contain_text('Nested graph')
+        await graph.locator('button').click()
+        await expect(graph.get_by_role('button', name='Web · Waiting')).to_be_disabled()
+        # Node changes are live even though the caller has written no further records.
+        job = dict(child, id='job_10', name='Web', parentId='sub_4', running=False)
+        node.update(status='blocked', job=job)
+        nested.update(status='paused')
+        await update()
+        await expect(graph).to_contain_text('Paused at Web')
+        await graph.get_by_role('button', name='Read Web · Blocked').click()
+        await send_records('u', 'job_10', [dict(user, id='work', content=[dict(type='text', text='Inspect job')])])
+        await expect(reader).to_contain_text('Inspect job')
+        await expect(reader.locator('.discussion-flow')).to_have_count(0)
+        job.update(revision=2, running=True)
+        node.update(status='running')
+        nested.update(status='running')
+        await update()
+        await send_records('u', 'job_10', [dict(user, id='resume', content=[dict(type='text', text='Resume job')])], 1)
+        await expect(reader).to_contain_text('Resume job')
+        await page.keyboard.press('Escape')
+        await expect(page.locator('.session-title')).to_have_text('Nested flow test')
+        await expect(graph.get_by_role('button', name='Read Web · Running')).to_have_attribute('aria-pressed', 'true')
+        job.update(revision=3, running=False)
+        node.update(status='success')
+        nested.update(running=False, status='success', completed=1, afterOffset=len(records))
+        child.update(revision=2)
+        await update()
+        check = dict(start, id='verify', content=[dict(call, toolName='read', callId='check')])
+        await send_records('u', 'sub_4', [check], len(records))
+        await expect(reader.locator('[data-message-id="start"] .discussion-flow')).to_contain_text('1/1 job')
+        await expect(reader.locator('[data-message-id="verify"] .live-activity')).to_be_visible()
+        await page.screenshot(path=str(ROOT / 'build-ai/nested-discussion-flow.png'), animations='disabled')
+        back = page.get_by_role('button', name='Back', exact=True)
+        await back.click()
+        await expect(read).to_be_visible()
+        await expect(page.locator('#live-draft')).to_have_value('Keep this draft')
+
+        # A later follow-up includes the earlier graph in its transcript, not the main page.
+        follow = dict(user, id='later', subsessions=dict(summary, turn='later', flows=[],
+                      items=[dict(child, running=False)], drawers=[dict(drawer, running=False, after='later')]))
+        self.history_records = [follow]
+        await page.reload()
+        await page.locator('.subsessions > button').click()
+        await read.click()
+        earlier = dict(records[0], subsessions=dict(turn='u', flows=[nested]))
+        await send_records('later', 'sub_4', [earlier, start, result, check, user])
+        await expect(graph).to_have_count(1)
+        await graph.locator('button').click()
+        await graph.get_by_role('button', name='Read Web · Success').click()
+        await send_records('u', 'job_10', [user])
+        await expect(page.locator('.session-title')).to_have_text('Web')
+        await back.click()
+        await expect(graph.locator('.flow-graph')).to_be_visible()
+        await back.click()
+        await expect(page.locator('.discussion-flow')).to_have_count(0)
 
     async def test_discussion_flow_separates_adjacent_activities_and_ordinary_subsessions(self):
         page = self.page
@@ -1656,6 +1764,158 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(files).to_have_text('3 / 4')
         await page.keyboard.press('Escape')
         self.assertEqual([r['id'] for r in self.requests if r['type'] == 'message.image'], ['user-pixels'])
+
+    async def annotation_line(self, fraction, *, touch=False):
+        canvas = self.page.get_by_role('dialog', name='Annotate').locator('canvas')
+        await expect(canvas).to_be_visible()
+        await canvas.hover()
+        box = await canvas.bounding_box()
+        y = box['y'] + fraction * box['height']
+        left, right = (box['x'] + x * box['width'] for x in (.2, .8))
+        if touch:
+            client = await self.page.context.new_cdp_session(self.page)
+            for kind, x in [('touchStart', left), ('touchMove', right), ('touchEnd', None)]:
+                await client.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=[dict(x=x, y=y)] if x else []))
+            await client.detach()
+        else:
+            await self.page.mouse.move(left, y)
+            await self.page.mouse.down()
+            await self.page.mouse.move(right, y, steps=6)
+            await self.page.mouse.up()
+
+    async def annotation_pixels(self, url):
+        return await self.page.evaluate('''async url => {
+            const image = new Image(); image.src = url; await image.decode();
+            const c = document.createElement('canvas'); c.width = image.width; c.height = image.height;
+            const ctx = c.getContext('2d'); ctx.drawImage(image, 0, 0);
+            return [c.width, c.height, ...[0, .25, .75].map(y => [...ctx.getImageData(c.width/2, c.height*y, 1, 1).data])];
+        }''', url)
+
+    async def test_annotation_chat_to_message(self):
+        page = self.page
+        data = await page.evaluate('''() => {
+            const c = document.createElement('canvas'); c.width = 1200; c.height = 600;
+            c.getContext('2d').fillRect(0, 0, c.width, c.height); return c.toDataURL().split(',')[1];
+        }''')
+        self.history_records = [dict(id='saved', role='activity', content=[], count=1, desktopImages=['shared'])]
+        await self.emit(dict(type='execution.completed'))
+        request = await self.next_request('desktop.image')
+        await self.emit(dict(request, image=dict(id='shared', mime='image/png', data=data, width=1200, height=600)))
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Move the circled button closer to the title.')
+        await page.get_by_label('Choose documents').set_input_files(dict(name='notes.txt', mimeType='text/plain', buffer=b'Keep'))
+        preview = page.get_by_role('button', name='Open shared desktop screenshot')
+        editor = page.get_by_role('dialog', name='Annotate')
+        for cancel in (True, False):
+            await preview.click()
+            await page.get_by_role('button', name='Annotate', exact=True).click()
+            await expect(editor.get_by_label('Yellow')).to_have_attribute('aria-pressed', 'true')
+            await self.annotation_line(.25)
+            if cancel:
+                await page.keyboard.press('Escape')
+                await expect(page.locator('.draft-attachments img')).to_have_count(0)
+        await editor.get_by_label('Red', exact=True).click()
+        await editor.get_by_label('Thick').click()
+        await self.annotation_line(.75)
+        await page.keyboard.press('Control+z')
+        await expect(editor.get_by_label('Redo')).to_be_enabled()
+        await page.keyboard.press('Control+Shift+z')
+        await expect(editor.get_by_label('Redo')).to_be_disabled()
+        await editor.get_by_text('Add to message').click()
+        await expect(draft).to_be_focused()
+        await expect(preview.locator('img')).to_have_attribute('src', f'data:image/png;base64,{data}')
+        thumbnail = page.get_by_label('View Desktop screenshot-annotated.png').locator('img')
+        first = await thumbnail.get_attribute('src')
+        black, yellow, red = [0, 0, 0, 255], [255, 221, 57, 255], [255, 86, 91, 255]
+        self.assertEqual(await self.annotation_pixels(first), [1200, 600, black, yellow, red])
+        for cancel in (True, False):
+            await page.get_by_role('button', name='Edit annotation').click()
+            await editor.get_by_label('Undo').click()
+            if cancel:
+                await editor.get_by_text('Cancel').click()
+                self.assertEqual(await thumbnail.get_attribute('src'), first)
+        await editor.get_by_text('Save changes').click()
+        await expect(draft).to_be_focused()
+        await expect(page.locator('.draft-attachments img')).to_have_count(1)
+        self.assertFalse(any(r['type'] in ('message.send', 'message.queue') for r in self.requests))
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        self.assertEqual(sent['text'], 'Move the circled button closer to the title.\n\nAttached document "notes.txt":\nKeep')
+        image, = sent['images']
+        self.assertEqual(set(image), {'name', 'mime', 'origin', 'data'})
+        self.assertEqual(await self.annotation_pixels(f"data:{image['mime']};base64,{image['data']}"),
+                         [1200, 600, black, yellow, black])
+
+    async def test_annotation_local_touch_rotation_and_session_switch(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=375, height=780))
+        data = await page.evaluate('''() => {
+            const c = document.createElement('canvas'); c.width = 400; c.height = 800; return c.toDataURL().split(',')[1];
+        }''')
+        await page.get_by_label('Choose images').set_input_files(dict(name='local.png', mimeType='image/png', buffer=base64.b64decode(data)))
+        await page.get_by_label('View local.png').click()
+        await page.get_by_role('dialog').get_by_text('Annotate').click()
+        await self.annotation_line(.25, touch=True)
+        await page.set_viewport_size(dict(width=780, height=375))
+        editor = page.get_by_role('dialog', name='Annotate')
+        await editor.get_by_label('Blue').click()
+        await self.annotation_line(.75, touch=True)
+        await editor.get_by_label('Undo').click()
+        await editor.get_by_label('Redo').click()
+        await editor.get_by_text('Add to message').click()
+        thumbnail = page.get_by_label('View local-annotated.png').locator('img')
+        self.assertEqual(await self.annotation_pixels(await thumbnail.get_attribute('src')),
+                         [400, 800, [0, 0, 0, 0], [255, 221, 57, 255], [76, 163, 255, 255]])
+        await expect(page.locator('.draft-attachments img')).to_have_count(1)
+        await page.get_by_text('Edit annotation').click()
+        await editor.get_by_label('Undo').click()
+        await self.send_history('switch', dict(self.session, id='b' * 32, title='Other'), [], info={})
+        await expect(editor).to_have_count(0)
+        await expect(page.locator('.draft-attachments img')).to_have_count(0)
+        await self.send_history('return', self.session, [], info={})
+        await page.get_by_label('Remove local-annotated.png').click()
+        await expect(page.locator('.draft-attachments img')).to_have_count(0)
+        self.assertFalse(any(r['type'] in ('message.send', 'message.queue') for r in self.requests))
+
+    async def test_annotation_paste_retries_failed_export_before_explicit_send(self):
+        page = self.page
+        await self.emit(dict(type='execution.completed'))
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.evaluate('''async node => {
+            const c = document.createElement('canvas'); c.width = 1200; c.height = 600;
+            const blob = await new Promise(resolve => c.toBlob(resolve, 'image/jpeg'));
+            const data = new DataTransfer();
+            data.items.add(new File([blob], 'destination.jpg', {type: blob.type}));
+            node.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));
+        }''')
+        await page.get_by_role('button', name='Annotate').click()
+        editor = page.get_by_role('dialog', name='Annotate')
+        await self.annotation_line(.25)
+        await editor.locator('canvas').evaluate('''canvas => {
+            canvas.toBlob = callback => { delete canvas.toBlob; callback(null); };
+        }''')
+        await editor.get_by_text('Add to message').click()
+        await expect(editor.get_by_role('alert')).to_contain_text('Could not export')
+        await expect(page.locator('.draft-attachments img')).to_have_attribute('src', re.compile('^data:image/jpeg;'))
+        await editor.get_by_text('Add to message').click()
+        await expect(draft).to_be_focused()
+        self.assertFalse(any(r['type'] in ('message.send', 'message.queue') for r in self.requests))
+        await draft.fill('Move this button.')
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        image, = sent['images']
+        self.assertEqual((image['origin'], image['name'], image['mime']), ('clipboard', 'destination-annotated.png', 'image/png'))
+        self.assertEqual((await self.annotation_pixels('data:image/png;base64,' + image['data']))[3], [255, 221, 57, 255])
+
+    async def test_annotation_decode_error_preserves_draft(self):
+        page = self.page
+        await page.get_by_label('Choose images').set_input_files(dict(name='broken.png', mimeType='image/png', buffer=b'not an image'))
+        await page.get_by_role('button', name='Annotate').click()
+        editor = page.get_by_role('dialog', name='Annotate')
+        await expect(editor.get_by_role('alert')).to_contain_text('Could not open')
+        await expect(editor.get_by_text('Add to message')).to_be_disabled()
+        await editor.get_by_text('Cancel').click()
+        await expect(page.get_by_label('Remove broken.png')).to_be_enabled()
 
     async def test_turn_files_in_dock_and_compact_viewer(self):
         page = self.page
@@ -3207,11 +3467,36 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('')
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_missing_auto_resume_clears_only_this_tabs_target_and_draft(self):
+        page = self.page
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Do not send this in New chat')
+        key = await page.evaluate("'sos.web.session.' + sessionStorage.getItem('sos.web.client')")
+        self.assertEqual(await page.evaluate('key => sessionStorage.getItem(key)', key), self.session['id'])
+        await page.evaluate("sessionStorage.setItem('sos.web.session.other', 'unrelated')")
+        await self.lose_background_attachment()
+        self.history_error = 'Session not found'
+        await page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
+        await expect(page).to_have_title('New session · SOS')
+        await expect(draft).to_be_enabled()
+        await expect(draft).to_have_value('')
+        await expect(page.locator('.connection-dialog[open], .recovery-pill')).to_have_count(0)
+        self.assertIsNone(await page.evaluate('key => sessionStorage.getItem(key)', key))
+        self.assertEqual(await page.evaluate("sessionStorage.getItem('sos.web.session.other')"), 'unrelated')
+        await page.reload()
+        await expect(draft).to_be_enabled()
+        self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
+        self.assertFalse(any(r['type'] == 'message.send' for r in self.requests))
+        await draft.fill('Fresh start')
+        await draft.press('Enter')
+        self.assertEqual((await self.next_request('message.send'))['text'], 'Fresh start')
+
     async def test_refused_auto_resume_keeps_draft_and_offers_manual_retry(self):
         page = self.page
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this after the server restarts')
-        self.refuse_history = True
+        self.history_error = 'History refused before its header'
         self.writers[0].close()
         await self.writers[0].wait_closed()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
@@ -3221,6 +3506,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_be_focused()
         await lost.click()
         await expect(notice.get_by_role('alert')).to_contain_text('History refused')
+        self.assertEqual(await page.evaluate("sessionStorage.getItem('sos.web.session.' + sessionStorage.getItem('sos.web.client'))"), self.session['id'])
         await self.check_buoy(notice, dialog=True, moving=False)
         await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         self.assertEqual(len(self.writers), 2)
@@ -3228,7 +3514,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await notice.get_by_role('button', name='Back to conversation').click()
         await expect(draft).to_be_enabled()
         await lost.click()
-        self.refuse_history = False
+        self.history_error = ''
         self.history_ready.clear()
         await notice.get_by_role('button', name='Retry', exact=True).click()
         reply = await self.next_request('session.attach')
@@ -3933,6 +4219,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         graph = page.get_by_role('group', name='Flow nodes')
         await page.get_by_role('button', name='Show Build jobs').click()
         await expect(graph.locator('.loading-buoy')).to_have_count(1)
+        await graph.get_by_role('button', name='Switch to vertical layout').click()
+        await expect(page.get_by_role('button', name='Show Build jobs')).to_have_attribute('aria-pressed', 'true')
         await expect(page.get_by_role('button', name='Resume flow')).to_have_count(0)
         await expect(page.get_by_role('group', name='Flow activity').get_by_role('status')).to_have_accessible_name('0 running')
         await page.get_by_role('button', name='Edit flow').click()
@@ -3942,6 +4230,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             return graph.get_by_role('button', name=name, exact=True)
 
         await page.emulate_media(reduced_motion='reduce')
+        await expect(button('Switch to vertical layout')).to_be_visible()
         await button('Output from Input').click()
         await button('Input of Fix').click()
         fix = button('Fix')
@@ -3952,6 +4241,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await button('Input of Fix').click()
         self.assertGreater((await fix.bounding_box())['x'], (await button('Review').bounding_box())['x'])
         await page.set_viewport_size(dict(width=390, height=800))
+        await button('Switch to vertical layout').click()
         for source, target in [('Success from Fix', 'Review'), ('Failure from Fix', 'Fix'),
                                ('Success from Fix', 'Fix'), ('Success from Fix', 'Fix')]:
             await button(source).click()
@@ -4018,20 +4308,32 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await graph.get_by_role('button', name='Output from Input').click()
         await graph.get_by_role('button', name='Input of Switch').click()
         await page.set_viewport_size(dict(width=320, height=800))
+        vertical = graph.get_by_role('button', name='Switch to vertical layout')
+        horizontal = graph.get_by_role('button', name='Switch to horizontal layout')
+        await expect(vertical).to_be_visible()
         for name in names + [names[-1]]:
             await graph.get_by_role('button', name=f'{name} from Switch').click()
+            if name == 'Documentation':
+                await vertical.click()
             await graph.get_by_role('button', name='Input of Implement').click()
         await expect(graph.locator('path.condition')).to_have_count(3)
         ports = graph.locator('.output.condition .dot')
-        for width, axis in ((320, 'top'), (1280, 'left')):
-            await page.set_viewport_size(dict(width=width, height=800))
-            await expect(graph.locator('.diagram.vertical')).to_have_count(1 if width == 320 else 0)
+
+        async def check_ports(axis):
+            await expect(graph.locator('.diagram.vertical')).to_have_count(int(axis == 'top'))
             positions = await ports.evaluate_all('''(dots, axis) => dots.map(dot => {
                 const rect = dot.getBoundingClientRect();
                 return rect[axis] + (axis === 'top' ? rect.height : rect.width) / 2;
             })''', axis)
             self.assertLess(max(positions) - min(positions), 1)
+
+        await check_ports('top')
+        await page.set_viewport_size(dict(width=1280, height=800))
+        await check_ports('top')
+        await horizontal.click()
+        await check_ports('left')
         await page.set_viewport_size(dict(width=320, height=800))
+        await check_ports('left')
         await graph.get_by_role('button', name='Implement', exact=True).click()
         await settings.get_by_role('button', name='Increase results from Switch / Tests').click()
         await done.click()
@@ -4181,6 +4483,36 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.row .run .anchor')).to_have_count(0)
         self.assertFalse(any(request['type'] == 'flow.decide' for request in self.requests))
 
+    async def test_flow_human_validation_single_output_without_source_job(self):
+        page = self.page
+        task = dict(id='9', flowId='f', request='Restore unsent drafts', status='waiting')
+        validation = dict(id='v', name='Human validation', humanValidation=True, rules=[])
+        output = dict(agentName='Implement', status='failure', output='Missing **drafts**\n\n' + 'Long explanation. ' * 300)
+        run = dict(id='check', flowId='f', taskId='9', agentId='v', agentName=validation['name'],
+                   sessionId='validation', anchor='', parents=[], status='waiting', sourceName='Implement',
+                   humanValidation=True, awaitingDecision=True, unread=False,
+                   validationContext=dict(task=task['request'], outputs=[output]))
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[validation]])], runs=[run], tasks=[task], queues=[])
+        self.histories['validation'] = (dict(self.session, id='validation'), [])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_human_validation=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Human validation jobs').click()
+        await page.locator('.row .run').click()
+        previous = page.get_by_role('button', name='Previous context')
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await expect(page.get_by_text(task['request'])).to_have_count(0)
+        await expect(previous).to_be_in_viewport()
+        await expect(page.get_by_text('Model Output', exact=True)).to_be_in_viewport()
+        await expect(page.get_by_text('Missing drafts', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Failure', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Send a message to begin')).to_have_count(0)
+        await previous.click()
+        await expect(page.get_by_text('Original task')).to_be_visible()
+        await expect(page.get_by_text(task['request'])).to_have_count(1)
+        await expect(page.get_by_text('Missing drafts', exact=True)).to_have_count(1)
+        await expect(page.get_by_role('button', name='Triggers')).to_be_disabled()
+        self.assertFalse(any(request['type'] in ('flow.chat', 'flow.decide') for request in self.requests))
+
     async def test_flow_human_validation_chat_signals_and_explicit_decisions(self):
         page = self.page
         source = dict(id='impl', name='Implement', rules=[])
@@ -4195,13 +4527,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                    sessionId='validation', anchor='work', parents=['p'], status='waiting', sourceName='Implement',
                    humanValidation=True, awaitingDecision=True, unread=True)
         other = dict(run, id='another', runNumber=41, taskId='8', sessionId='second', unread=False)
+        run.update(anchor='', validationContext=dict(task=task['request'], outputs=[
+            dict(agentName='Plan', status='success', output=plan['output']),
+            dict(agentName='Check', status='failure', humanValidation=True, output='Keep drafts on reconnect.'),
+            dict(agentName='Implement', status='success', output=parent['output'])]))
         state = dict(flows=[dict(id='f', name='Delivery', stages=[[source, validation]])], runs=[plan, parent, other, run],
                      tasks=[task, dict(task, id='8', request='Pin favorite workspaces')], queues=[])
         info = dict(agent_flows=True, flow_human_validation=True, flow_message_queue=True)
         records = [dict(id='work', role='user', content=[dict(type='text', text='Original user message')]),
                    dict(id='reply', role='assistant', metadata=dict(flow_success=True), content=[dict(type='text', text='Patch ready')])]
-        for job in (run, other):
-            self.histories[job['sessionId']] = (dict(self.session, id=job['sessionId']), records.copy())
+        self.histories['second'] = (dict(self.session, id='second'), records)
+        self.histories['validation'] = (dict(self.session, id='validation'), [])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         delivery = page.get_by_role('button', name='Delivery')
         await delivery.click()
@@ -4231,13 +4567,22 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         run['unread'] = False
         await self.emit(dict(type='flow.state', flowRevision=2, state=state, requestId=read['requestId'], info=info))
         await expect(page.get_by_role('heading', name='Human validation #42')).to_be_visible()
-        await expect(page.get_by_text('Chat from Implement')).to_be_visible()
-        await expect(page.get_by_text('Restore unsent drafts', exact=True)).to_be_visible()
-        await expect(page.get_by_text('Original user message')).to_be_visible()
-        await expect(page.get_by_text('Preserve the draft')).to_have_count(1)
+        previous = page.get_by_role('button', name='Previous context')
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await expect(page.get_by_text('Chat from Implement')).to_have_count(0)
+        await expect(page.get_by_text('Restore unsent drafts', exact=True)).to_have_count(0)
+        await expect(page.get_by_text('Preserve the draft')).to_have_count(0)
+        await expect(page.get_by_text('Patch ready')).to_be_visible()
+        await expect(page.get_by_role('button', name='Triggers')).to_be_enabled()
+        await previous.click()
+        history = page.get_by_role('region', name='Conversation history')
+        await expect(history).to_contain_text(re.compile(
+            r'Original task.*Restore unsent drafts.*Plan · Success.*Preserve the draft.*Check · Rejected.*'
+            r'Keep drafts on reconnect\..*Model Output · Implement · Success.*Patch ready', re.S))
         await expect(page.get_by_text('Patch ready')).to_have_count(1)
         await expect(page.locator('.run-heading .session-sprite')).to_have_count(1)
-        draft = page.get_by_placeholder('Message Implement…')
+        await previous.click()
+        draft = page.get_by_placeholder('Message validator…')
         approve = page.get_by_role('button', name='Approve', exact=True)
         reject = page.get_by_role('button', name='Reject', exact=True)
         await draft.fill('Why?')
@@ -4267,6 +4612,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='flow.state', flowRevision=4+index*2, state=state))
             await expect(page.locator(f'[data-message-id="answer{index}"]')).to_be_visible()
             await expect(approve).to_be_enabled()
+        await expect(history).to_contain_text(re.compile(r'Patch ready.*You.*Why\?.*Validator.*Explanation', re.S))
         await page.locator('.reading-pane').evaluate('el => el.scrollTop = 0')
         await expect(reject).to_be_in_viewport()
         await expect(approve).to_be_in_viewport()
@@ -4283,6 +4629,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             if index:
                 await jobs.last.click()
                 await expect(page.get_by_role('heading', name='Human validation #41')).to_be_visible()
+                # Legacy jobs keep their copied transcript and source attribution.
+                await expect(previous).to_have_count(0)
+                await expect(page.get_by_text('Chat from Implement')).to_be_visible()
+                await expect(page.get_by_text('Original user message')).to_be_visible()
+                await expect(page.get_by_text('Preserve the draft')).to_have_count(1)
+                await expect(page.get_by_text('Patch ready')).to_have_count(1)
                 await self.emit(dict(type='flow.state', flowRevision=8, state=state, info=info))
             await (reject if index else approve).click()
             decision = await self.next_request('flow.decide')
@@ -4291,7 +4643,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
             job.update(status='failure' if index else 'success', awaitingDecision=False)
             await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=7+index*2, state=state))
-            await expect(draft).to_have_count(0)
+            await expect(page.locator('.run-composer')).to_have_count(0)
             await expect(page.locator('.validation-bar')).to_contain_text('Rejected' if index else 'Approved')
             await page.get_by_role('button', name='Back to jobs').click()
             await expect(jobs).to_have_count(2)
@@ -4301,6 +4653,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(header.get_by_role('img', name='Unread results')).to_be_visible()
         await jobs.first.click()
         await expect(page.locator('.validation-bar')).to_contain_text('Approved')
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await expect(page.get_by_text('Patch ready')).to_have_count(1)
         await expect(page.get_by_text('Fix it.')).to_be_visible()
         await expect(approve).to_have_count(0)
 
@@ -5648,14 +6002,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_have_count(0)
         await draft.fill('Keep draft')
         self.session = {'id': 'w' * 32, 'title': 'First worktree', 'mode': 'slop'}
-        self.refuse_history = True
+        self.history_error = 'History refused before its header'
         await self.emit({'type': 'worktree.switched', 'requestId': create['requestId'], 'sessionId': self.session['id']})
         await expect(dialog).to_have_count(0)
         retry = page.get_by_role('dialog', name='Connection lost').get_by_role('button', name='Retry', exact=True)
         await expect(retry).to_be_visible()
         await expect(draft).to_have_value('Keep draft')
         await expect(draft).to_be_disabled()
-        self.refuse_history = False
+        self.history_error = ''
         await retry.click()
         await expect(draft).to_be_enabled()
         await expect(draft).to_have_value('Keep draft')

@@ -82,7 +82,9 @@ export interface DiscussionNode {
 export interface DiscussionFlow {
   id: string;
   name: string;
-  after: string;
+  after?: string;
+  parentId?: string;
+  afterOffset?: number;
   running: boolean;
   duration_ms: number;
   status: 'running' | 'paused' | 'success' | 'error' | 'cancelled';
@@ -106,6 +108,10 @@ export interface FlowRun {
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   sourceName?: string;
+  validationContext?: {
+    task: string;
+    outputs: { agentName: string; output: string; status: 'success' | 'failure'; humanValidation?: boolean }[];
+  };
   awaitingDecision?: boolean;
   sessionId: string;
   anchor: string;

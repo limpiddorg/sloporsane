@@ -25,24 +25,32 @@ test('CSV export uses the shared graph routes and joins both branches without ad
   assert.equal(agents[3].policy, 'all');
   assert.deepEqual(agents[3].rules.map(rule => rule.agentId), ['Web', 'Mobile']);
   for (const width of [348, 768]) {
-    const graph = layout(agents, width, true);
-    assert.equal(graph.vertical, width === 348);
-    assert.ok(graph.width <= width);
-    assert.deepEqual(graph.nodes.map(node => [node.agent.name, node.i]),
-      [['Contract', 0], ['Web', 1], ['Mobile', 1], ['Integration', 2], ['Review', 3]]);
-    assert.deepEqual(graph.lines.map(line => line.event), Array(5).fill('success'));
-    assert.equal(graph.nodes.at(-1).used.size, 0);
+    const horizontal = layout(agents, width, { discussion: true });
+    assert.equal(horizontal.vertical, false);
+    assert.equal(horizontal.width > width, width === 348);
+    const vertical = layout(agents, width, { discussion: true, vertical: true });
+    assert.equal(vertical.vertical, true);
+    assert.ok(vertical.width <= width);
+    for (const graph of [horizontal, vertical]) {
+      assert.deepEqual(graph.nodes.map(node => [node.agent.name, node.i]),
+        [['Contract', 0], ['Web', 1], ['Mobile', 1], ['Integration', 2], ['Review', 3]]);
+      assert.deepEqual(graph.lines.map(line => line.event), Array(5).fill('success'));
+      assert.equal(graph.nodes.at(-1).used.size, 0);
+      const [contract, web, mobile, join, review] = graph.nodes;
+      const axis = graph.vertical ? 'top' : 'left';
+      assert.ok(contract[axis] < web[axis] && web[axis] === mobile[axis] && mobile[axis] < join[axis] && join[axis] < review[axis]);
+    }
   }
 });
 
 test('long Discussion flows scroll instead of shrinking nodes, and editor sizing is unchanged', () => {
   const nodes = Array.from({ length: 5 }, (_, i) => ({ id: `${i}`, name: `Job ${i}`, dependsOn: i ? [`${i - 1}`] : [] }));
   const agents = discussionAgents(nodes);
-  const graph = layout(agents, 790, true);
+  const graph = layout(agents, 790, { discussion: true });
   assert.ok(graph.width > 790);
   assert.ok(graph.nodes.every(node => node.w >= 140));
   assert.ok(layout(agents, 790).nodes.every(node => node.w === 174));
-  assert.deepEqual(layout(agents, 390, true), layout(agents, 390));
+  assert.deepEqual(layout(agents, 390, { discussion: true, vertical: true }), layout(agents, 390, { vertical: true }));
 });
 
 test('one input output can start several agents, with no incoming or implicit links', () => {
@@ -55,8 +63,8 @@ test('one input output can start several agents, with no incoming or implicit li
   connect(input, left, 'input');
   connect(input, right, 'input');
   assert.equal(withInput(nodes), nodes);
-  for (const width of [400, 900]) {
-    const { lines } = layout(nodes, width);
+  for (const vertical of [false, true]) {
+    const { lines } = layout(nodes, 400, { vertical });
     assert.deepEqual(lines.map(line => line.event), ['input', 'input']);
     assert.equal(lines[0].d.split(' C')[0], lines[1].d.split(' C')[0]);
   }
@@ -116,8 +124,8 @@ test('approved and rejected outputs feed ordinary downstream triggers in both gr
   connect(validation, fix, 'failure');
   assert.deepEqual(ship.trigger.children, [{ agentId: validation.id, event: 'success', count: 1 }]);
   assert.deepEqual(fix.trigger.children, [{ agentId: validation.id, event: 'failure', count: 1 }]);
-  for (const width of [320, 900]) {
-    const graph = layout([implement, validation, fix, ship], width);
+  for (const vertical of [false, true]) {
+    const graph = layout([implement, validation, fix, ship], 320, { vertical });
     assert.deepEqual(graph.lines.map(line => line.event), ['success', 'success', 'failure']);
     assert.deepEqual([...graph.nodes.find(node => node.agent === validation).used], ['success', 'failure']);
   }
@@ -143,8 +151,8 @@ test('Switch conditions route independently by ID, including multiple links into
   toggleConnection(receiver, { source, event: 'condition', conditionId: 'stale' });
   assert.deepEqual(receiver.rules.map(rule => rule.conditionId), ids);
   assert.deepEqual(receiver.trigger.children, ids.map(conditionId => ({ agentId: source.id, event: 'condition', conditionId, count: 1 })));
-  for (const width of [320, 900]) {
-    const graph = layout([source, receiver, other], width);
+  for (const vertical of [false, true]) {
+    const graph = layout([source, receiver, other], 320, { vertical });
     const lines = graph.lines.filter(line => line.event === 'condition');
     assert.equal(lines.length, 5);
     assert.equal(new Set(lines.map(line => line.d.split(' ')[1])).size, 4);

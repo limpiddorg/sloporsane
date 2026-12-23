@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -22,6 +23,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.serialization.json.JsonObject
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -66,7 +69,7 @@ internal fun subsessionGroups(rows: List<TimelineRow>, latest: Boolean = true): 
             // A finished descendant stays with its running root as the turn advances.
             val follow = latest && drawer.flag("running") && roots.all { it.flag("running") }
             val target = turn.drawerTarget(after, follow) ?: continue
-            put(target, JsonObject(drawer + obj("turn" to summary.str("turn"), "items" to children)))
+            put(target, JsonObject(drawer + obj("turn" to summary.str("turn"), "items" to children, "flows" to summary["flows"])))
         }
     }
 }
@@ -177,35 +180,59 @@ private fun SubsessionRows(group: SubsessionGroup, items: List<Record>, depth: I
     }
 }
 
+internal class SubsessionNavigation {
+    var selection by mutableStateOf<Pair<String, String>?>(null)
+    var job by mutableStateOf<Pair<String, String>?>(null)
+    val active get() = job ?: selection
+
+    fun back() {
+        if (job != null) job = null else selection = null
+    }
+}
+
 @Composable
-internal fun SubsessionReader(selection: Pair<String, String>, drawers: TurnDrawers, state: MobileState,
+internal fun SubsessionReader(reading: SubsessionNavigation, drawers: TurnDrawers, state: MobileState,
                               controller: MobileController, session: String, onSessions: () -> Unit,
-                              workspaceFiles: Boolean = false, desktop: DesktopViewer? = null, back: () -> Unit) {
+                              workspaceFiles: Boolean = false, desktop: DesktopViewer? = null, jobPage: Boolean = false) {
+    val selection = (if (jobPage) reading.job else reading.selection) ?: return
     val (turn, id) = selection
     val source = drawers.reader(turn, id)
     if (source == null) {
-        LaunchedEffect(Unit) { back() }
+        LaunchedEffect(selection) {
+            reading.job = null
+            if (!jobPage) reading.selection = null
+        }
         return
     }
-    val (item, received) = source
+    val item = source.item
     val running = item.flag("running")
-    val started = received - (item.long("duration_ms") ?: 0L).milliseconds
+    val started = source.received - (item.long("duration_ms") ?: 0L).milliseconds
     val list = rememberLazyListState()
-    val load = remember(selection) { LoadState<List<TimelineRow>>() }
-    val revision by rememberUpdatedState(item.int("revision"))
+    val load = remember(selection) { LoadState<List<Record>>() }
+    val revision by rememberUpdatedState(if (reading.active == selection) item.int("revision") ?: 0 else null)
     LaunchedEffect(session, selection) {
-        val projection = TimelineProjection()
-        var records = emptyList<Record>()
-        // Coalesce updates while an earlier transfer is still in flight.
-        snapshotFlow { revision }.collect {
+        // While reading a job, retain the caller but defer its transcript updates until Back.
+        snapshotFlow { revision }.filterNotNull().distinctUntilChanged().collect {
             load.run {
-                records = records + controller.subsession(session, turn, id, records.size)
-                projection.update(records)
+                val records = load.value.orEmpty()
+                records + controller.subsession(session, turn, id, records.size)
             }
         }
     }
-    val rows = load.value.orEmpty()
+    val records = load.value.orEmpty()
+    // Graph updates need not change the caller's transcript revision.
+    val flows = remember(records, source.flows) { childFlows(records, turn, id, source.flows) }
+    val boundaries = remember(flows) { flows.mapNotNull { it.afterOffset }.toSet() }
+    val projection = remember(selection, boundaries) { TimelineProjection(splitAfter = boundaries) }
+    val rows = projection.update(records)
+    val nested = rememberDrawers(emptyMap(), flows.groupBy(projection::flowTarget))
     FollowLatest(list, true, rows.lastOrNull()?.key, rows.size + 2 + (desktop?.rowCount ?: 0))
+    val history = rememberSaveableStateHolder()
+    if (!jobPage && reading.job != null) {
+        SubsessionReader(reading, nested, state, controller, session, onSessions,
+            workspaceFiles = workspaceFiles && reading.job?.first == turn, jobPage = true)
+        return
+    }
     val background = MaterialTheme.colorScheme.background
     val fade = remember(background) { Brush.verticalGradient(0f to background, .7f to background, 1f to background.copy(alpha = 0f)) }
     val markdown = remember(selection) { MarkdownCache() }
@@ -214,7 +241,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, drawers: TurnDraw
     val headerHeight = 104.dp
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(background, WorkspaceBottom)))
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(Modifier.widthIn(max = 832.dp).fillMaxWidth(), state = list,
+        history.ParentTimeline(list, Modifier.widthIn(max = 832.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = headerHeight, bottom = 72.dp)) {
             item {
                 Failure(load.error)
@@ -229,11 +256,14 @@ internal fun SubsessionReader(selection: Pair<String, String>, drawers: TurnDraw
                     is ActivityRow -> ActivityCard(row, state, controller, mutable = false,
                         active = index == rows.lastIndex && running, turnStart = started)
                 }
+                nested.After(row) { reading.job = it }
             }
             item(key = "pending:activity") {
-                if (running && rows.lastOrNull() !is ActivityRow) ActivityCard(
-                    ActivityRow("pending:activity", mode = rows.lastOrNull()?.mode.orEmpty()), state, controller,
+                val tail = rows.lastOrNull()
+                if (running && tail !is ActivityRow && !nested.runningAfter(tail?.key.orEmpty())) ActivityCard(
+                    ActivityRow("pending:activity", mode = tail?.mode.orEmpty()), state, controller,
                     mutable = false, active = true, turnStart = started)
+                if (tail == null) nested.After(null) { reading.job = it }
             }
             if (desktop != null) desktopRows(desktop, rows.lastOrNull()?.mode.orEmpty())
             item(key = "history-end") { Spacer(Modifier.height(0.dp)) }
@@ -241,7 +271,7 @@ internal fun SubsessionReader(selection: Pair<String, String>, drawers: TurnDraw
         Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().height(headerHeight).background(fade).padding(top = 4.dp)) {
             Row(Modifier.padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 ConversationMenu(onSessions)
-                TextButton(onClick = back) {
+                TextButton(onClick = reading::back) {
                     ChatIcon.Back.Draw(LocalContentColor.current)
                     Spacer(Modifier.width(5.dp))
                     Text("Back")

@@ -150,11 +150,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   blockers. The caller verifies the outcome and answers normally.
 - Ending or stopping a caller stops unfinished graphs and jobs throughout its
   branch, including paused work, without cancelling sibling branches.
-- In all three chats, show each graph in the Discussion turn, regardless of
-  caller, as a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
+- In all three clients, show a graph only in its direct caller's conversation:
+  Discussion for the principal, or the launching subsession's `Read` view at
+  any depth. Never add a row, gap or Activity boundary to an ancestor or sibling.
+  Opening a job and going back returns to the caller's open graph. Show it as
+  a collapsed `Flow • CSV export • 2/5 jobs • 1m 24s`
   peer of Activity and Subsessions, with the usual live indicator, `Paused at Mobile`
-  when blocked, and explicit error or cancellation states. Follow the turn tail
+  when blocked, and explicit error or cancellation states. Follow the caller's tail
   while unfinished, then freeze the position and duration before verification.
+  Preserve this placement across close, reopen, follow-up and history reload.
   Never show a catalog entry, unread marker, badge, push or flow notification.
 - Use the native permanent graph on web and mobile without editing, settings or
   job selection. In Textual draw branches and joins, with Enter to expand, arrows
@@ -213,8 +217,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
-- A **Human validation** flow job continues the source agent's chat without
-  resuming or rerouting that agent. Keep **Awaiting your decision**, **Reject**
+- Each **Human validation** flow job has an independent validator with the
+  source model, workspace and permission limits, not the source role or chat.
+  Show **Previous context** collapsed above the latest **Model Output**. The
+  disclosure holds the original task and earlier branch results in chronological
+  order, including prior human contributions. The validator sees all of them
+  as data and may check the work, but only makes explicitly requested changes.
+  Opening the job never runs the model. Both decisions pass on the context,
+  human verdict, complete discussion and any observed validation changes.
+  Keep **Awaiting your decision**, **Reject**
   and **Approve** above the composer. Only an explicit human decision routes
   the job. The animated intervention hand lasts through every exchange; an
   optional arrival notification adds an independent unread anchor. Reading

@@ -28,6 +28,7 @@ differences rather than letting the two implementations drift.
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
+| Image annotation | `lib/AnnotationEditor.svelte`, `lib/attachments.ts` | `ImageAnnotationEditor.kt`, `DraftAnnotation.kt`, `DiscussionScreen.kt` |
 | Live, view-only desktop | `lib/DesktopViewer.svelte` | `DesktopView.kt`, `DiscussionScreen.kt`, `Subsessions.kt` |
 | Workspace video | `lib/videoPosters.ts`, `lib/VideoPlayer.svelte`, `lib/workspaceVideo.ts` | `ConversationVideo.kt`, `WorkspaceFile.kt`, `WorkspaceVideo.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
@@ -38,10 +39,11 @@ Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
 
-In Discussion, tap **Flow** to expand a one-off graph in the conversation.
-It follows the turn while work is running or paused, then stays where it finished.
-Tap a node that has started to read its job and Activities. **Back** returns to the
-open graph. These jobs do not appear in **Flows**, **Inbox** or **Subsessions**.
+Tap **Flow** to expand a one-off graph in the caller's conversation. For a graph
+started by a subsession, open that subsession with **Read**. The graph follows
+its caller while running or paused, then stays where it finished. Tap a started
+node to read its job and Activities. **Back** returns to the open graph. These jobs
+do not appear in **Flows**, **Inbox** or **Subsessions**.
 
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create
 or edit a flow and add tasks. Set each agent's mode in the editor:
@@ -74,8 +76,10 @@ creates a separate job. Connect **Approved** and **Rejected** to downstream agen
 **Notify me when a job arrives** is off by default. A waving hand marks pending
 decisions, independently of the unread anchor. Reading the job clears only the anchor.
 
-Select the validation node to see its jobs. Open one to read the upstream chat
-and ask follow-up questions. Only **Approve** or **Reject** routes a result.
+Select the validation node and open a job to read the latest **Model Output**.
+Expand **Previous context** for the **Original task**, earlier agent outputs and
+prior decisions. Ask follow-up questions in the validator’s own chat. The source
+chat stays separate. Only **Approve** or **Reject** routes a result.
 After the decision, use **Back to jobs** to return to the node. Reopening the job
 shows its history and decision.
 
@@ -333,8 +337,10 @@ upgrading the portal to enable automatic renewal for that profile.
 
 On launch, the app reconnects to the selected profile and reopens its last
 confirmed conversation. Each profile remembers its own session ID on this device.
-An incomplete switch does not replace it. **New chat** clears it. If the saved
-conversation is unavailable, retry, choose another conversation or start a new one.
+An incomplete switch does not replace it. **New chat** clears it. If the daemon
+confirms that the saved conversation no longer exists, the app forgets it for that
+profile and opens an empty **New chat**. Nothing is sent until you send a message.
+Other restoration errors keep the saved conversation available for retry.
 
 Tap either line of the model and reasoning control in the composer to open
 **Model & reasoning**. Release the **Thinking** slider to save a level without
@@ -366,8 +372,17 @@ Tap **+** and choose **Attach image** for the system photo library or **Attach f
 for the document picker. Tap an attachment to preview or remove it. Up to eight
 files can be sent together. PNG, JPEG and WebP images are limited to 5 MiB each
 and 10 MiB total. UTF-8 documents are limited to 80 kB total and included in the
-message text (100 kB including document labels). The separate **Draft actions**
-ellipsis keeps image paste, quoting, full editing, skills and literal text available.
+message text (100 kB including document labels).
+
+For drafts of at least 200 characters or three lines, tap **Preview draft**,
+then **Edit**. Tap **Keep draft** to return to the composer without sending.
+
+Open a shared screenshot, raster image or draft photo and choose **Annotate**.
+Draw on the fitted image and use **Undo** or **Redo** one stroke at a time.
+**Add to message** prepares a PNG without sending. On a draft image it replaces
+only that attachment. Use **Edit annotation** and **Save changes** to revise it
+before sending, or **Cancel** to keep the last saved version. Strokes remain
+local to the in-memory draft. The live desktop stays view-only.
 
 An unsent draft and its attachments stay in memory for their original session.
 For up to five seconds after sending in Discussion, tap **Undo** beside your

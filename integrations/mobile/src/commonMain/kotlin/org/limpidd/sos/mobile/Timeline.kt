@@ -92,7 +92,10 @@ internal fun TimelineGap(previous: TimelineRow?, row: TimelineRow) {
 internal fun project(records: List<Record>, offset: Int = 0) = TimelineProjection(offset).update(records)
 
 /** A discussion owns one projection. Only an unchanged prefix of immutable records can be reused. */
-internal class TimelineProjection(private val offset: Int = 0) {
+internal class TimelineProjection(private val offset: Int = 0, private val splitAfter: Set<Int> = emptySet()) {
+    private val anchors = mutableMapOf<Int, String>()
+    fun flowTarget(flow: DiscussionFlow) = anchors[flow.afterOffset] ?: snapshot.lastOrNull()?.key.orEmpty()
+
     private var source = emptyList<Record>()
     private var snapshot = emptyList<TimelineRow>()
     private var group = -1
@@ -109,6 +112,7 @@ internal class TimelineProjection(private val offset: Int = 0) {
             snapshot = emptyList()
             group = -1
             mode = ""
+            anchors.clear()
             calls.clear()
             textKeys.clear()
             lastTextRow.clear()
@@ -137,6 +141,11 @@ internal class TimelineProjection(private val offset: Int = 0) {
         }
 
         for (index in source.size until records.size) {
+            // Child offsets count raw records. Split before the next record, retaining late tool-result links.
+            if (index in splitAfter) {
+                rows.lastOrNull()?.let { anchors[index] = it.key }
+                group = -1
+            }
             val record = records[index]
             val rawId = record.str("id")
             val id = rawId.ifEmpty { "message-${offset + index}" }
@@ -312,8 +321,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
-            // A validation continues the upstream chat, including the original work message and verdict.
-            val work = flow?.takeIf { it.source.anchor.isNotBlank() && it.source.anchor == row.key }
+            val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }
             Column(Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     MessageAuthor(if (child) "Parent" else if (work != null) "SOS · New work" else "You", row.mode)
@@ -359,7 +367,11 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 ModeGlyph(row.mode)
                 FlowVerdict(result.status, if (flow.source.humanValidation) flow.source.sourceName else flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
-            else MessageAuthor(if (flow?.source?.humanValidation == true && flow.attached) flow.source.sourceName else "Assistant", row.mode)
+            else MessageAuthor(when {
+                flow?.attached != true || !flow.source.humanValidation -> "Assistant"
+                flow.source.legacyValidation -> flow.source.sourceName
+                else -> "Validator"
+            }, row.mode)
             CompositionLocalProvider(LocalConversationFiles provides files) {
                 Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
             }

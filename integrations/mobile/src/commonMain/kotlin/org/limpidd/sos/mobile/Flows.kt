@@ -16,6 +16,10 @@ internal data class SwitchCondition(val id: String, val name: String = "", val c
 
 internal data class SwitchResult(val id: String, val name: String, val satisfied: Boolean, val reason: String)
 internal data class ConditionSource(val runId: String, val conditionId: String, val name: String)
+internal data class ValidationOutput(val agentName: String, val output: String, val status: String, val humanValidation: Boolean = false) {
+    val statusLabel get() = if (humanValidation) verdictLabels(true)[status] ?: status else status
+}
+internal data class ValidationContext(val task: String, val previous: List<ValidationOutput>, val latest: ValidationOutput)
 
 internal fun Record.withCondition(id: String) = if (id.isEmpty()) this else Record(this + obj("conditionId" to id))
 
@@ -101,7 +105,9 @@ internal data class FlowRun(
     val humanValidation: Boolean = false, val sourceName: String = "", val awaitingDecision: Boolean = false,
     val switchNode: Boolean = false, val results: List<SwitchResult> = emptyList(),
     val conditionSources: List<ConditionSource> = emptyList(),
+    val validationContext: ValidationContext? = null,
 ) {
+    val legacyValidation get() = humanValidation && validationContext == null
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
@@ -155,6 +161,16 @@ private fun Record.flowAgent() = FlowAgent(
 private fun Record.flowVersion(key: String) =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
 
+private fun Record.validationContext(): ValidationContext? {
+    if (this["humanValidation"] != JsonPrimitive(true)) return null
+    val context = obj("validationContext")
+    val outputs = context.items("outputs").map {
+        ValidationOutput(it.str("agentName"), it.str("output"), it.str("status"), it.flag("humanValidation"))
+    }
+    val latest = outputs.lastOrNull() ?: return null
+    return ValidationContext(context.str("task"), outputs.dropLast(1), latest)
+}
+
 internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow()): FlowState {
     fun rows(key: String, label: String = key) = requireNotNull(get(key) as? JsonArray) { "Missing flow $label." }.map { it.jsonObject }
     return FlowState(
@@ -174,7 +190,7 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
                 SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
             }, it.items("conditionSources").map { source ->
                 ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
-            }) },
+            }, it.validationContext()) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),

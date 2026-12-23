@@ -1,8 +1,32 @@
+import type { Annotation } from './annotation';
+
+export type AnnotationSource = { source: string; filename: string };
+
 // Files stay in the page until the user sends. Text documents use protocol-7 text,
 // images use its native multimodal field; neither uploads to a separate file store.
 export type Attachment = { id: string; name: string; size: number } & (
-  { kind: 'text'; text: string; pasted?: boolean } | { kind: 'image'; mime: string; data: string; origin?: string }
+  { kind: 'text'; text: string; pasted?: boolean } |
+  { kind: 'image'; mime: string; data: string; origin?: string; annotation?: AnnotationSource & { strokes: Annotation } }
 );
+export type ImageAttachment = Extract<Attachment, { kind: 'image' }>;
+
+export function imageUrl(image: ImageAttachment) {
+  return `data:${image.mime};base64,${image.data}`;
+}
+
+// Validate the completed replacement, not a temporary draft containing both versions.
+export function annotatedDraft(draft: string, attachments: Attachment[], image: Attachment,
+    original: AnnotationSource, strokes: Annotation, target?: ImageAttachment) {
+  if (image.kind !== 'image' || !image.size) throw new Error('Could not export the image.');
+  const next = [...attachments];
+  const index = target ? next.indexOf(target) : next.length;
+  if (index < 0) throw new Error('The original attachment is no longer available.');
+  next[index] = { ...image, id: target?.id ?? image.id, origin: target?.origin ?? image.origin,
+    annotation: { source: original.source, filename: original.filename, strokes } };
+  messageWithAttachments(draft, next);
+  return next;
+}
+
 export const ACCEPT_DOCUMENTS = 'text/plain,text/markdown,text/csv,application/json,.md,.markdown,.txt,.csv,.json,.yaml,.yml,.log,.py,.js,.ts,.tsx,.jsx,.htm,.html,.css,.xml,.toml';
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const TEXT_NAME = /\.(txt|md|markdown|csv|json|ya?ml|log|py|[jt]sx?|html?|css|xml|toml)$/i;

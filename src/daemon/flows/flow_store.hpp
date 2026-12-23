@@ -22,7 +22,7 @@ struct FlowLaunch {
     ProviderSelection selection;
     std::size_t runNumber;
     FlowSelectionSource selectionSource;
-    // Bind a continuation journal instead of launching an agent for this job.
+    // Bind a fresh validation journal with this source's settings; do not start a turn.
     std::optional<std::string> validationSource;
     nlohmann::json switchConditions;
 };

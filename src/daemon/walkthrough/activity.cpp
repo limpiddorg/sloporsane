@@ -26,7 +26,7 @@ std::vector<std::string> changedPaths(const fs::path& sessions, const std::strin
     if (!fs::is_regular_file(path)) return {};
     SessionDatabase db(path, true);
     Statement paths(db, "WITH bounds AS (SELECT min(rowid) AS first, max(rowid) AS last FROM mutations "
-        "WHERE session=? AND message=? GROUP BY repo,path) "
+        "WHERE session=?1 AND (?2='' OR message=?2) GROUP BY repo,path) "
         "SELECT a.path FROM bounds JOIN mutations a ON a.rowid=bounds.first JOIN mutations b ON b.rowid=bounds.last "
         "WHERE a.prior<>b.result ORDER BY a.rowid LIMIT 100");
     paths.bind(1, session);

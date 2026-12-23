@@ -548,6 +548,8 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     const auto job = store.ready(ROOT).at(0);
     ASSERT_EQ(job.validationSource, "source");
     EXPECT_EQ(job.selection.model, "gpt-5");
+    EXPECT_EQ(json::parse(job.prompt).at("task"), "Restore unsent drafts");
+    EXPECT_EQ(json::parse(job.prompt).at("outputs").size(), 1u);
     EXPECT_FALSE(store.start(job.runId, "validation"));
     EXPECT_TRUE(store.ready(ROOT).empty());
     EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
@@ -568,7 +570,7 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
         EXPECT_FALSE(store.finish(job.runId, verdict, "Model verdict"));
         const auto pending = store.list(ROOT).at("runs").at(1);
         EXPECT_EQ(pending.at("status"), "waiting");
-        EXPECT_EQ(pending.at("anchor"), "initial-request");
+        EXPECT_EQ(pending.at("anchor"), "flow_validation_validation");
         EXPECT_EQ(pending.at("awaitingDecision"), true);
         EXPECT_EQ(pending.at("unread"), false);
         EXPECT_TRUE(store.ready(ROOT).empty());
@@ -581,7 +583,8 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     ASSERT_EQ(jobs.size(), 1);
     EXPECT_EQ(jobs.front().agentName, "Changed after submission");
     EXPECT_EQ(jobs.front().selection.model, "gpt-5.4");
-    EXPECT_TRUE(jobs.front().prompt.contains("First fix\n\nAgent: Kept the draft"));
+    EXPECT_TRUE(jobs.front().prompt.contains("First fix"));
+    EXPECT_TRUE(jobs.front().prompt.contains("Approved\n\nAgent: Kept the draft"));
     const auto runs = reopened.list(ROOT).at("runs");
     EXPECT_EQ(runs[0].at("output"), "First fix");
     EXPECT_EQ(runs[1].at("awaitingDecision"), false);
@@ -589,6 +592,89 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(runs[1].at("flowVersion"), 2);
     EXPECT_EQ(runs[2].at("flowVersion"), 3);
     EXPECT_EQ(runs[2].at("parents"), json::array({job.runId}));
+}
+
+TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutputOnce) {
+    FlowStore initial(directory);
+    initial.submit(ROOT, initial.save(ROOT, validationGraph(false)), "Task");
+    complete(initial, initial.ready(ROOT).at(0), true, "Legacy result");
+    const auto job = initial.ready(ROOT).at(0);
+    initial.start(job.runId, "legacy");
+    const auto path = directory / "flows.json";
+    auto saved = json::parse(std::ifstream(path));
+    saved["schema"] = 5;
+    auto& runs = saved["records"][0]["runs"];
+    runs[1]["output"] = runs[0]["output"];
+    runs[1]["anchor"] = "copied-request";
+    for (auto& run : runs) for (auto key : {"version", "legacyValidation", "completion", "archivedStatus"}) run.erase(key);
+    std::ofstream(path) << saved;
+
+    FlowStore restored(directory);
+    const auto legacy = restored.list(ROOT).at("runs").at(1);
+    EXPECT_FALSE(legacy.contains("validationContext"));
+    EXPECT_EQ(legacy.at("anchor"), "copied-request");
+    restored.decide(ROOT, job.runId, "legacy", true, "\n\nUser: Thank you");
+    const auto recipient = FlowStore(directory).ready(ROOT).at(0);
+    EXPECT_TRUE(recipient.prompt.contains("Legacy result"));
+    EXPECT_EQ(recipient.prompt.find("Legacy result"), recipient.prompt.rfind("Legacy result"));
+    EXPECT_TRUE(recipient.prompt.contains("Approved\n\nUser: Thank you"));
+}
+
+TEST_F(FlowStoreTest, ValidationUsesCompletionOrderAndConsumedAncestorsOnceAcrossCorrections) {
+    FlowStore store(directory);
+    auto definition = validationGraph(false);
+    auto& nodes = definition["stages"][0];
+    nodes[2]["rules"] = {rule("Review"), rule("Revise")};
+    nodes.push_back(agent("Left", {rule("Implement")}));
+    nodes.push_back(agent("Right", {rule("Implement")}));
+    nodes.push_back(agent("Unrelated", {rule("Implement")}));
+    nodes.push_back(withModel(agent("Review", {rule("Left"), rule("Right")})));
+    nodes[4] = withModel(nodes[4]);
+    store.submit(ROOT, store.save(ROOT, definition), "Original task");
+    const auto source = store.ready(ROOT).at(0);
+    complete(store, source, true, "Common result");
+    const auto branches = store.ready(ROOT);
+    ASSERT_EQ(branches.size(), 3u);
+    complete(store, branches.at(1), true, "Right first");
+    complete(store, branches.at(2), true, "Unrelated result");
+    complete(store, branches.at(0), true, "Left later");
+    const auto review = store.ready(ROOT).at(0);
+    ASSERT_EQ(review.agentName, "Review");
+    complete(store, review, true, "Reviewed both");
+    const auto job = store.ready(ROOT).at(0);
+    const auto outputs = json::parse(job.prompt).at("outputs");
+    ASSERT_EQ(outputs.size(), 4u);
+    EXPECT_EQ(outputs[0].at("output"), "Common result");
+    EXPECT_EQ(outputs[1].at("agentName"), "Right");
+    EXPECT_EQ(outputs[2].at("agentName"), "Left");
+    EXPECT_EQ(outputs[3].at("output"), "Reviewed both");
+    store.start(job.runId, "first");
+    store.deleteRun(ROOT, source.runId);
+    FlowStore restored(directory);
+    EXPECT_EQ(restored.list(ROOT).at("runs").back().at("validationContext"), json::parse(job.prompt));
+    restored.decide(ROOT, job.runId, "first", false, "\n\nUser: Add a check\n\nAssistant: Understood");
+    const auto fix = restored.ready(ROOT).at(0);
+    EXPECT_EQ(fix.agentName, "Revise");
+    EXPECT_TRUE(fix.prompt.contains("Rejected\n\nUser: Add a check"));
+    complete(restored, fix, true, "Check added");
+    const auto again = restored.ready(ROOT).at(0);
+    ASSERT_NE(job.runId, again.runId);
+    const auto updated = json::parse(again.prompt).at("outputs");
+    ASSERT_EQ(updated.size(), 6u);
+    for (std::size_t i = 0; i < outputs.size(); ++i) EXPECT_EQ(updated.at(i), outputs.at(i));
+    EXPECT_TRUE(updated[4].at("humanValidation"));
+    EXPECT_EQ(updated[4].at("output"), "Rejected\n\nUser: Add a check\n\nAssistant: Understood");
+    EXPECT_EQ(updated[5].at("output"), "Check added");
+    restored.start(again.runId, "second");
+    restored.decide(ROOT, again.runId, "second", true, "");
+    const auto delivery = FlowStore(directory).ready(ROOT).at(0);
+    EXPECT_EQ(delivery.agentName, "Ship");
+    EXPECT_FALSE(delivery.prompt.contains("Unrelated"));
+    for (auto part : {"Original task", "Common result", "Right first", "Left later", "Reviewed both", "Rejected",
+             "Add a check", "Understood", "Check added", "Approved"}) {
+        EXPECT_TRUE(delivery.prompt.contains(part)) << part;
+        EXPECT_EQ(delivery.prompt.find(part), delivery.prompt.rfind(part)) << part;
+    }
 }
 
 TEST_F(FlowStoreTest, ValidationKeepsEachSourceModelButDownstreamInheritanceRequiresAgreement) {
@@ -1715,7 +1801,7 @@ TEST_F(FlowStoreTest, RemovingALinkAndAReceiverPrunesOnlyTheirPendingResultsWith
     EXPECT_EQ(state["batches"][0]["runIds"], json::array({fresh[0].runId}));
 }
 
-TEST_F(FlowStoreTest, RestartMergesSchemaFiveQueuesAcrossTasksAndRevisionsWithoutReplayingHistory) {
+TEST_F(FlowStoreTest, RestartMergesSchemaSixQueuesAcrossTasksAndRevisionsWithoutReplayingHistory) {
     auto definition = graph({{agent("A"), agent("B"), agent("Legacy", {rule("A"), rule("B")}),
         receiver("Join", {rule("A"), rule("B")}, group("and", {condition("A"), condition("B")}))}});
     FlowStore initial(directory);
@@ -1731,10 +1817,10 @@ TEST_F(FlowStoreTest, RestartMergesSchemaFiveQueuesAcrossTasksAndRevisionsWithou
     ASSERT_EQ(jobs.size(), 8);
     for (const auto& job : jobs) complete(initial, job, false);
 
-    // Schema 5 separated A successes in v1 from B successes in v2. No task used v3.
+    // Schema 6 separated A successes in v1 from B successes in v2. No task used v3.
     const auto path = directory / "flows.json";
     auto saved = json::parse(std::ifstream(path));
-    saved["schema"] = 5;
+    saved["schema"] = 6;
     auto& record = saved["records"][0];
     for (auto& run : record["runs"]) run.erase("version");
     for (auto& node : record["revisions"][0]["stages"][0]) node["scope"] = "task";

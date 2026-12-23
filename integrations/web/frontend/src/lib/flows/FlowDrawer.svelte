@@ -6,8 +6,8 @@
   import FlowGraph from './FlowGraph.svelte';
   import { statusLabel, type DiscussionFlow } from './types';
 
-  let { flow, open, onchange, onread }: {
-    flow: DiscussionFlow; open: boolean; onchange: (open: boolean) => void; onread: (id: string) => void;
+  let { flow, open, vertical = $bindable(false), onchange, onread }: {
+    flow: DiscussionFlow; open: boolean; vertical?: boolean; onchange: (open: boolean) => void; onread: (id: string) => void;
   } = $props();
   const startedAt = $derived(Date.now() - flow.duration_ms);
   const blocked = $derived(flow.nodes.filter(node => node.status === 'blocked').map(node => node.name).join(', '));
@@ -29,7 +29,7 @@
       <span class="secondary status">• {flow.status === 'paused' && blocked ? `Paused at ${blocked}` : statusLabel(flow.status)}</span>
     {/if}
   {/snippet}
-  <FlowGraph {flow} {selected} onSelect={read} />
+  <FlowGraph {flow} {selected} bind:vertical onSelect={read} />
 </Disclosure>
 
 <style>

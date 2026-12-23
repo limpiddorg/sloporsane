@@ -271,8 +271,10 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
                 draft.Input("Flow name", draft.flow.name, !busy, modifier = Modifier.weight(1f), change = draft::rename)
                 AddNodeButton(!busy, flowHumanValidation, flowSwitch) { kind -> draft.insert(kind); settings = true }
             }
-            FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true },
-                onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy)
+            FlowGraphViewport(draft.flow.id) { vertical ->
+                FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true },
+                    onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy, vertical = vertical)
+            }
         }
     }
     if (settings) ModalBottomSheet(onDismissRequest = { settings = false },
