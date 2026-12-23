@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import type { DaemonConnection } from './daemon';
   import Icon from './ui/Icon.svelte';
+  import Button from './Button.svelte';
   import CodeBlock from './ui/CodeBlock.svelte';
   import SafeContent from './SafeContent.svelte';
   import PdfPreview from './PdfPreview.svelte';
@@ -12,11 +13,12 @@
   import { modal } from './ui/overlays';
 
   let { connection, path, sessionId, fileKey, imageSource, compact, width = $bindable(), onclose,
-    index = 0, count = 1, onNavigate }: {
+    index = 0, count = 1, onNavigate, onAnnotate }: {
     connection: DaemonConnection; path: string; sessionId: string;
     compact: boolean; width?: number; onclose: () => void;
     fileKey?: string; imageSource?: string | (() => Promise<string>);
     index?: number; count?: number; onNavigate?: (index: number) => void;
+    onAnnotate?: (source: string, name: string) => void;
   } = $props();
   const multiple = $derived(count > 1);
   const selection = $derived(`${index}:${path}`);
@@ -259,8 +261,15 @@
     {/key}
     {#if multiple && pageCount}
       {@render pagination('page', page, pageCount, changePage)}
-    {:else if multiple && naturalWidth}
-      <button type="button" class="control ghost fit" onclick={() => { scale(1 / zoom); viewport?.focus({ preventScroll: true }); }}>Fit</button>
+    {:else if image && naturalWidth && (multiple || onAnnotate)}
+      <div class="image-actions">
+        {#if multiple}
+          <button type="button" class="control ghost fit" onclick={() => { scale(1 / zoom); viewport?.focus({ preventScroll: true }); }}>Fit</button>
+        {/if}
+        {#if onAnnotate && source && !error}
+          <Button onclick={() => onAnnotate?.(source, name)}><Icon name="pencil" size="sm" />Annotate</Button>
+        {/if}
+      </div>
     {/if}
   </div>
 {/snippet}
@@ -312,7 +321,8 @@
     header.multiple { margin-inline: calc(-1 * var(--space-3)); }
     header.multiple, header.multiple .pagination, header.multiple .actions { gap: 0; }
   }
-  .viewer > .pagination, .fit { align-self: center; }
+  .viewer > .pagination, .image-actions { align-self: center; }
+  .image-actions { display: flex; gap: var(--space-2); padding-bottom: env(safe-area-inset-bottom); }
   .fit { color: var(--color-added); }
   .content { display: flex; flex-direction: column; min-height: 0; flex: 1; }
   .slide { animation: file-in calc(var(--motion-medium) * var(--effective-motion)) var(--ease-standard); }

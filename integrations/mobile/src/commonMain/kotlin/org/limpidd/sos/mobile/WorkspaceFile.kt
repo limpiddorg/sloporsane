@@ -169,7 +169,7 @@ private class ViewerItem(selection: ViewerSelection, select: (ViewerSelection) -
 }
 
 @Composable
-internal fun fileViewer(): (ViewerSelection) -> Unit {
+internal fun fileViewer(annotate: ((AnnotationRequest) -> Unit)? = null): (ViewerSelection) -> Unit {
     var selected by remember { mutableStateOf<ViewerSelection?>(null) }
     selected?.let { selection ->
         val item = remember(selection) {
@@ -185,7 +185,18 @@ internal fun fileViewer(): (ViewerSelection) -> Unit {
                 Column(Modifier.safeDrawingPadding().padding(8.dp)) {
                     val save = remember(item) { LoadState<Unit>() }
                     val download = key(item) { rememberFileDownload(item, save) }
+                    val bytes = item.file.value
                     FileToolbar(item.source.name, item.pages, download, save.busy, item.navigation) { selected = null }
+                    if (annotate != null && item.mime in imageTypes.values && item.mime != "image/svg+xml" &&
+                        bytes != null && bytes.isRasterImage()) {
+                        TextButton(onClick = {
+                            annotate(AnnotationRequest(AnnotationSource(item.source.name, bytes)) { selected = null })
+                        }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                            ChatIcon.Pencil.Draw(LocalContentColor.current)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Annotate")
+                        }
+                    }
                     Failure(save.error) { save.error = "" }
                     if (item.navigation == null || LocalReducedMotion.current) {
                         key(item) { FilePreview(item) }

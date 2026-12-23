@@ -1112,6 +1112,26 @@ internal class MobileController(
     fun removeAttachment(index: Int) = update {
         it.copy(draft = it.draft.copy(attachments = it.draft.attachments.filterIndexed { i, _ -> i != index }))
     }
+
+    fun saveAnnotation(target: WorkspaceTarget, source: AnnotationSource, png: ByteArray, replacing: IndexedValue<ImageAsset>?): String? {
+        if (target != s.annotationTarget) return "This conversation is no longer available for annotation."
+        val draft = s.draft
+        val attachments = draft.attachments.toMutableList()
+        if (replacing != null && attachments.getOrNull(replacing.index) !== replacing.value) {
+            return "The attachment changed. Open it again to annotate it."
+        }
+        return try {
+            val image = source.flattened(png)
+            if (replacing == null) attachments.add(image) else attachments[replacing.index] = image
+            val edited = draft.copy(attachments = attachments)
+            edited.checkedMessageText()
+            update { it.copy(draft = edited) }
+            null
+        } catch (e: IllegalArgumentException) {
+            e.message ?: "Could not add the annotated image."
+        }
+    }
+
     private fun acceptedUndo(requestId: String, event: Record): RetractableSend? {
         val draft = s.unconfirmed ?: return null
         val remaining = event.long("retractMs")?.coerceAtMost(5_000) ?: return null

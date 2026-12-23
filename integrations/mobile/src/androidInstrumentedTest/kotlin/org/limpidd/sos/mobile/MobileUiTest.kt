@@ -632,11 +632,15 @@ class MobileUiTest {
             file.delete()
         }
         compose.onNodeWithText(file.name).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Annotate").assertDoesNotExist()
         compose.onNodeWithText("Notes").assertIsDisplayed()
         compose.onNodeWithText("Remove").performClick()
         compose.onNodeWithText(file.name).assertDoesNotExist()
         compose.runOnIdle { assertEquals(image.name, controller.state.value.draft.images.single().name) }
         compose.onNodeWithText(image.name).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Annotate").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(image.name, controller.state.value.draft.images.single().name) }
         compose.onNodeWithText("Remove").performClick()
         compose.onNodeWithText(image.name).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertTextEquals("Keep this")
@@ -690,6 +694,25 @@ class MobileUiTest {
             compose.onNodeWithContentDescription("Next file").performClick()
             compose.onNodeWithText("3 / 3").assertIsDisplayed()
             compose.onNodeWithContentDescription("Close file viewer").performClick()
+            compose.runOnIdle { controller.editDraft("Look here") }
+            compose.onNodeWithText("Two").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Annotate").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Annotate").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Draw on two.png").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Draw on two.png").performTouchInput { click(center) }
+            compose.onNodeWithText("Add to message").performClick()
+            compose.waitUntil(5_000) { controller.state.value.draft.images.size == 1 }
+            compose.onNodeWithContentDescription("Close file viewer").assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Look here")
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Attached image thumbnail").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("two-annotated.png").performClick()
+            compose.onNodeWithText("Edit annotation").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Draw on two.png").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Undo").assertIsEnabled().performClick()
+            compose.onNodeWithText("Save changes").performClick()
+            compose.waitUntil(5_000) { controller.state.value.draft.images.single().annotation?.previous?.strokes?.isEmpty() == true }
+            compose.onNodeWithText("two-annotated.png").assertIsDisplayed()
+            compose.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Look here")
             compose.runOnIdle { assertEquals(1, paths.count { it == "two.png" }) }
         } finally {
             compose.runOnIdle { controller.close() }

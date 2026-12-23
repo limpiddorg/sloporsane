@@ -2353,6 +2353,90 @@ class MobileControllerTest {
         }
     }
 
+    private val pixelPng = kotlin.io.encoding.Base64.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=")
+
+    @Test
+    fun annotatingTheSecondOfTwoIdenticalImagesReplacesOnlyItsSlotAndSendsOnlyPixels() = runTest {
+        withController { controller, (wire) ->
+            val target = assertNotNull(controller.state.value.annotationTarget)
+            val photo = imageAsset("photo.jpg", byteArrayOf(-1, -40, -1, 0), 1, 1)
+            val notes = documentAsset("notes.txt", "text/plain", "Notes".encodeToByteArray())
+            controller.editDraft("/literal", commands = false)
+            controller.addAttachment(photo)
+            controller.addAttachment(notes)
+            controller.addAttachment(photo)
+            val source = photo.annotationSource().copy(previous = ImageAnnotation())
+            assertNull(controller.saveAnnotation(target, source, pixelPng, IndexedValue(2, photo)))
+            val first = controller.state.value.draft.images.last()
+            assertEquals("photo-annotated.png", first.name)
+            assertSame(source, first.annotationSource())
+            assertNull(controller.saveAnnotation(target, first.annotationSource(), pixelPng, IndexedValue(2, first)))
+            val draft = Draft("/literal", listOf(photo, notes, first), commands = false)
+            assertEquals(draft, controller.state.value.draft)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.submit()
+            runCurrent()
+            val sent = wire.take("message.send")
+            assertEquals(listOf(photo.payload(), imageAsset(first.name, pixelPng, 1, 1).payload()), sent.items("images"))
+            wire.reply(sent, "request.failed", "error" to "Rejected")
+            runCurrent()
+            assertEquals(draft, controller.state.value.draft)
+            controller.removeAttachment(2)
+            assertEquals(listOf(photo, notes), controller.state.value.draft.attachments)
+        }
+    }
+
+    @Test
+    fun viewerAddsAnEditableCopyWithoutSendingAndStaleOrOversizedSavesLeaveTheDraftUntouched() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val target = assertNotNull(controller.state.value.annotationTarget)
+            val source = AnnotationSource("Desktop screenshot.png", pixelPng, ImageAnnotation())
+            controller.editDraft("Look here")
+            assertNull(controller.saveAnnotation(target, source, pixelPng, null))
+            val copy = controller.state.value.draft.images.single()
+            assertEquals("Desktop screenshot-annotated.png", copy.name)
+            assertEquals("Look here", controller.state.value.draft.text)
+            assertSame(source, copy.annotation)
+            controller.removeAttachment(0)
+            val large = ImageAsset("large.png", "image/png", "AAAA", ImageLimit)
+            repeat(2) { controller.addAttachment(large) }
+            val before = controller.state.value.draft
+            fun rejected(message: String, bytes: ByteArray = pixelPng, slot: IndexedValue<ImageAsset>? = null,
+                         context: WorkspaceTarget = target) {
+                assertContains(assertNotNull(controller.saveAnnotation(context, source, bytes, slot)), message)
+                assertSame(before, controller.state.value.draft)
+            }
+            rejected("attachment changed", slot = IndexedValue(0, copy))
+            rejected("no longer available", context = target.copy(session = "s2"))
+            rejected("no longer available", context = target.copy(epoch = target.epoch + 1))
+            rejected("10 MiB")
+            rejected("5 MiB", pixelPng.copyOf(ImageLimit + 1))
+            rejected("dimensions", pixelPng.copyOf().apply { this[16] = 1 })
+            rejected("PNG", byteArrayOf())
+            repeat(6) { controller.addAttachment(DocumentAsset("a.txt", "", 0)) }
+            assertContains(assertNotNull(controller.saveAnnotation(target, source, pixelPng, null)), "8 files")
+            assertNull(controller.saveAnnotation(target, source, pixelPng, IndexedValue(0, large)))
+            assertEquals(8, controller.state.value.draft.attachments.size)
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun annotationRequiresAnEditableAndAvailableComposer() {
+        val state = MobileState(Endpoints(), connected = true, session = session("s1"))
+        assertNotNull(state.annotationTarget)
+        assertNull(state.copy(connected = false).annotationTarget)
+        assertNull(state.copy(historyBusy = true).annotationTarget)
+        assertNull(state.copy(restoring = true).annotationTarget)
+        assertNull(state.copy(info = obj("implementation_archive" to true)).annotationTarget)
+        assertNull(state.copy(session = obj("id" to "s1", "frozen" to true)).annotationTarget)
+        assertNull(state.copy(question = obj("type" to "bash_prompt.requested")).annotationTarget)
+    }
+
     @Test
     fun textDocumentsMatchWebEncodingAndFormatRules() {
         val notes = documentAsset("a\"b.MD", "", "\uFEFFHello\r\n".encodeToByteArray())

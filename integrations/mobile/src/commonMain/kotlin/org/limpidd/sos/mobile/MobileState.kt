@@ -106,7 +106,9 @@ internal sealed interface DraftAttachment {
     val size: Int
 }
 
-internal data class ImageAsset(override val name: String, val mime: String, val base64: String, override val size: Int) : DraftAttachment {
+internal data class ImageAsset(override val name: String, val mime: String, val base64: String, override val size: Int,
+                               val annotation: AnnotationSource? = null) : DraftAttachment {
+    fun annotationSource() = annotation ?: AnnotationSource(name, Base64.decode(base64))
     fun payload() = obj("name" to name, "origin" to name, "mime" to mime, "data" to base64)
 }
 

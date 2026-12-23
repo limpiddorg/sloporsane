@@ -14,8 +14,10 @@ internal val MobileState.canPreviewWorkspaceFiles get() = sessionReady && !resto
     info.str("active_implementation_id").isEmpty()
 
 internal data class WorkspaceTarget(val endpoint: String, val session: String, val workspace: String, val sessionWorkspace: String, val epoch: Int)
-internal val MobileState.workspaceTarget get() = if (canPreviewWorkspaceFiles)
-    WorkspaceTarget(endpoint, sessionId, info.str("workspace"), session.str("workspace"), detailsEpoch) else null
+private val MobileState.fileContext get() = WorkspaceTarget(endpoint, sessionId, info.str("workspace"), session.str("workspace"), detailsEpoch)
+internal val MobileState.workspaceTarget get() = if (canPreviewWorkspaceFiles) fileContext else null
+internal val MobileState.annotationTarget get() = if (canCompose && !restoring && !connecting && !session.flag("frozen") && bashPrompt == null)
+    fileContext else null
 
 @Composable
 internal fun rememberConversationFiles(state: MobileState, controller: MobileController): ConversationFiles? {
@@ -84,10 +86,13 @@ internal fun List<TimelineRow>.turnSelection(
 @Composable
 internal fun turnFileViewer(state: MobileState, controller: MobileController, rows: List<TimelineRow>,
                             markdown: MarkdownCache, flow: FlowRunDiscussion? = null, child: Boolean = false,
-                            unavailable: Set<String> = emptySet(), files: ConversationFiles?): (String, Int, ImageAsset?) -> Unit {
+                            unavailable: Set<String> = emptySet(), files: ConversationFiles?,
+                            annotate: ((AnnotationRequest) -> Unit)? = null): (String, Int, ImageAsset?) -> Unit {
     val endpoint = state.endpoint
     val session = state.sessionId
-    val open = key(endpoint, session, state.sessionReady, state.restoring, files, markdown) { fileViewer() }
+    val open = key(endpoint, session, state.sessionReady, state.restoring, files, markdown) {
+        fileViewer(annotate.takeIf { files != null && !child })
+    }
     val currentRows by rememberUpdatedState(rows)
     val currentFlow by rememberUpdatedState(flow)
     val failed by rememberUpdatedState(unavailable)

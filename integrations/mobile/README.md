@@ -28,6 +28,7 @@ differences rather than letting the two implementations drift.
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
+| Image annotation | `lib/AnnotationEditor.svelte`, `lib/attachments.ts` | `ImageAnnotationEditor.kt`, `DraftAnnotation.kt`, `DiscussionScreen.kt` |
 | Live, view-only desktop | `lib/DesktopViewer.svelte` | `DesktopView.kt`, `DiscussionScreen.kt`, `Subsessions.kt` |
 | Workspace video | `lib/videoPosters.ts`, `lib/VideoPlayer.svelte`, `lib/workspaceVideo.ts` | `ConversationVideo.kt`, `WorkspaceFile.kt`, `WorkspaceVideo.kt` |
 | Colors, typography and Markdown | `tokens.css`, `typography.css`, `components.css` | `MobileDesign.kt`, `Widgets.kt` |
@@ -372,6 +373,13 @@ message text (100 kB including document labels).
 
 For drafts of at least 200 characters or three lines, tap **Preview draft**,
 then **Edit**. Tap **Keep draft** to return to the composer without sending.
+
+Open a shared screenshot, raster image or draft photo and choose **Annotate**.
+Draw on the fitted image and use **Undo** or **Redo** one stroke at a time.
+**Add to message** prepares a PNG without sending. On a draft image it replaces
+only that attachment. Use **Edit annotation** and **Save changes** to revise it
+before sending, or **Cancel** to keep the last saved version. Strokes remain
+local to the in-memory draft. The live desktop stays view-only.
 
 An unsent draft and its attachments stay in memory for their original session.
 For up to five seconds after sending in Discussion, tap **Undo** beside your
