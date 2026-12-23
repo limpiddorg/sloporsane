@@ -99,7 +99,40 @@ void SessionRegistry::publishFlows() {
     for (const auto& [key, context] : executions) context->notifySessionsChanged(false);
 }
 
-nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
+asio::awaitable<void> Integration::decideFlow(const IntegrationRequest& request, const std::string& workspace) {
+    auto& store = registry.flows();
+    registry.requireWorkspaceAvailable(workspace);
+    store.requireWaitingValidation(workspace, request.flowRunId, request.sessionId);
+
+    // An Inbox decision borrows the target, never the viewer's permissions or mailbox.
+    // Use the live journal if another viewer owns it. A cold attachment lasts only
+    // through the commit and does not send history or switch the requesting peer.
+    std::shared_ptr<SessionRegistry::Attachment> lease;
+    auto target = session;
+    if (target && target->getInfo().id == request.sessionId) {
+        requireIdleSession();
+    } else if (!request.inboxDecision) {
+        throw std::logic_error("Open the validation session before deciding");
+    } else if (auto owner = registry.sessionExecution(request.sessionId, this)) {
+        if (owner->dispatching || owner->replacingView || !owner->workingSessionFamily().empty())
+            throw std::logic_error("Validation session is busy. Try again shortly.");
+        owner->requireIdleSession();
+        target = owner->session;
+    } else {
+        target = co_await registry.loadAsync(request.sessionId, std::nullopt, {}, workspace);
+        if (!peer || closing || peer->launchWorkspace != workspace)
+            throw std::logic_error("Validation workspace changed");
+        lease = registry.claimAttachment(request.sessionId, {}, peer->kind);
+    }
+    if (!target || target->getInfo().id != request.sessionId || target->isExecuting() ||
+            !target->getInfo().activeImplementationId.empty())
+        throw std::logic_error("Open the validation session before deciding");
+    registry.requireWorkspaceAvailable(workspace);
+    registry.requireWorkspaceAvailable(target->getInfo().executionDirectory());
+    store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved, target->validationDiscussion());
+}
+
+asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest& request) {
     // Attaching another session must never change where a flow can start work.
     if (!peer || peer->launchWorkspace.empty()) throw std::logic_error("Configure a workspace before using flows");
     const auto workspace = peer->launchWorkspace.string();
@@ -112,11 +145,7 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
     } else if (request.type == "flow.read") {
         store.read(workspace, request.flowRunId);
     } else if (request.type == "flow.decide") {
-        requireIdleSession();
-        if (!session || session->getInfo().id != request.sessionId || !session->getInfo().activeImplementationId.empty())
-            throw std::logic_error("Open the validation session before deciding");
-        registry.requireWorkspaceAvailable(workspace);
-        store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved, session->validationDiscussion());
+        co_await decideFlow(request, workspace);
         dispatchFlows(workspace);
     } else if (request.type == "flow.delete") {
         store.deleteRun(workspace, request.flowRunId);
@@ -138,7 +167,7 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
         throw std::invalid_argument("Unknown flow request");
     }
     if (request.type != "flow.list" && request.type != "flow.submit") registry.publishFlows();
-    return {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
+    co_return nlohmann::json{{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
 }
 

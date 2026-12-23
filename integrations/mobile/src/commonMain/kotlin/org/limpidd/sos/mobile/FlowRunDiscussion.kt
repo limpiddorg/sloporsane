@@ -183,18 +183,24 @@ internal val FlowRun.validationColor get() = when (status) {
 }
 
 @Composable
+internal fun ValidationButtons(enabled: Boolean, decide: (Boolean) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val button = Modifier.weight(1f).heightIn(min = 48.dp)
+        Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = button,
+            colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) { Text("Reject") }
+        Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = button,
+            colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) { Text("Approve") }
+    }
+}
+
+@Composable
 internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean) -> Unit, back: () -> Unit) {
     if (!run.awaitingDecision && run.status != "success" && run.status != "failure") return
     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (run.awaitingDecision) {
             Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium, color = run.validationColor)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) { Text("Reject") }
-                Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) { Text("Approve") }
-            }
+            ValidationButtons(enabled, decide)
         } else Row(verticalAlignment = Alignment.CenterVertically) {
             Text(run.statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = run.validationColor)
             TextButton(onClick = back) { Text("Back to jobs") }

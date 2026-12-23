@@ -1204,7 +1204,7 @@ struct FlowStore::State {
         }
         throw std::invalid_argument("Unknown flow job");
     }
-    std::pair<Record&, Run&> resumable(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+    std::pair<Record&, std::size_t> resumable(const std::string& workspace, const std::string& runId, const std::string& sessionId,
             FollowUp kind) {
         auto [record, index] = locate(runId);
         auto& run = record.runs.at(index);
@@ -1213,7 +1213,7 @@ struct FlowStore::State {
             if (!record.validation(run) || run.status != Status::WAITING || sessionId.empty())
                 throw std::logic_error("This job is not awaiting a human decision");
         } else if (!record.runActions().at(index).canResume) throw std::logic_error("This flow job cannot be resumed");
-        return {record, run};
+        return {record, index};
     }
     void enqueue(Record& record, std::size_t task, const Agent& agent, std::vector<std::size_t> parents = {}) {
         record.runs.push_back({id("run-"), task, record.revisions.size(), agent.id, agent.name, std::move(parents)});
@@ -1587,7 +1587,8 @@ bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
 
 FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace, const std::string& runId,
         const std::string& sessionId, FollowUp kind) const {
-    auto [record, run] = state->resumable(workspace, runId, sessionId, kind);
+    auto [record, index] = state->resumable(workspace, runId, sessionId, kind);
+    const auto& run = record.runs.at(index);
     const auto& source = kind == FollowUp::VALIDATION_CHAT ? record.runs.at(run.parents.at(0)) : run;
     const auto& flow = record.revision(source);
     return record.tasks.at(run.task).settings(flow, *flow.find(source.agentId));
@@ -1595,7 +1596,8 @@ FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace
 
 void FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {
     auto next = *state;
-    auto& run = next.resumable(workspace, runId, sessionId, kind).second;
+    auto [record, index] = next.resumable(workspace, runId, sessionId, kind);
+    auto& run = record.runs.at(index);
     run.status = Status::RUNNING;
     if (kind == FollowUp::RESUME) {
         run.output.clear();
@@ -1604,14 +1606,16 @@ void FlowStore::resume(const std::string& workspace, const std::string& runId, c
     commit(std::move(next));
 }
 
+void FlowStore::requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const {
+    state->resumable(workspace, runId, sessionId, FollowUp::VALIDATION_CHAT);
+}
+
 void FlowStore::decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         bool approved, const std::string& discussion) {
     auto next = *state;
-    auto [record, index] = next.locate(runId);
+    auto [record, index] = next.resumable(workspace, runId, sessionId, FollowUp::VALIDATION_CHAT);
     auto& run = record.runs.at(index);
-    if (record.workspace != workspace || run.sessionId != sessionId || sessionId.empty() ||
-            !record.validation(run) || run.status != Status::WAITING)
-        throw std::logic_error("This job is not awaiting a human decision");
+    run.unread = false;
     run.status = approved ? Status::SUCCESS : Status::FAILURE;
     if (run.legacyValidation) run.output += discussion;
     else run.output = std::string(approved ? "Approved" : "Rejected") + discussion;

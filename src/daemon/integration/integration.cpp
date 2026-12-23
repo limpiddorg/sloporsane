@@ -443,7 +443,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         throw std::logic_error("Archived Implement is read-only");
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
-    if (request.type.starts_with("flow.")) co_return handleFlow(request);
+    if (request.type.starts_with("flow.")) co_return co_await handleFlow(request);
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type == "desktop.view" || request.type == "desktop.image") co_return co_await desktopRequest(request);
     if (request.type == "walkthrough") co_return co_await handleWalkthrough(request);

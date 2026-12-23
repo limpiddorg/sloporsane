@@ -10,12 +10,14 @@
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
   import FlowSignals from './FlowSignals.svelte';
+  import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, initialAgentId, inbox, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, inbox, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
+    ready: boolean; canDecide: (run: FlowRun) => boolean; onDecide: (run: FlowRun, approved: boolean) => void;
     triggers: boolean; timers: boolean; switchSupport: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null, agentId?: string) => void; onMenu: () => void;
@@ -34,11 +36,11 @@
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
   const pendingDecision = $derived(runs.some(run => run.awaitingDecision));
-  const headerUnread = $derived(runs.some(run => run.humanValidation) && runs.some(isUnreadResult));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
   const activity = $derived(selected ? agentRuns : tasks);
+  const clearable = $derived(inbox?.flatMap(group => group.alerts.filter(canClear)) ?? []);
   const running = $derived(activity.filter(item => item.status === 'running').length);
   const batches = $derived(live.batches?.filter(batch => batch.flowId === flowId) ?? []);
   // Older daemons may still report batches for agents removed from the current graph.
@@ -115,18 +117,20 @@
     try { return await onRequest(type, fields); }
     finally { busy = false; }
   }
+  function canClear(run: FlowRun) { return !run.awaitingDecision && isUnreadResult(run); }
   async function clearNotifications(alerts: FlowRun[]) {
     // Iterate the inbox snapshot, not results arriving while we clear it.
     for (const run of alerts) {
       const current = byId.get(run.id);
-      if (!current || !isUnreadResult(current)) continue;
+      if (!current || !canClear(current) || current.flowId !== run.flowId || current.sessionId !== run.sessionId ||
+        current.status !== run.status || current.output !== run.output) continue;
       if (!await send('flow.read', { runId: run.id })) break;
     }
   }
-  function canOpenJob(run: FlowRun) { return !!run.sessionId || (!busy && isUnreadResult(run)); }
+  function canOpenJob(run: FlowRun) { return !!run.sessionId || (!busy && canClear(run)); }
   function openJob(run: FlowRun) {
     if (run.sessionId) onOpenRun(run);
-    else if (isUnreadResult(run)) void send('flow.read', { runId: run.id });
+    else if (canClear(run)) void clearNotifications([run]);
   }
   function cancelSelection() { selecting = deleting = false; marked = []; selectionError = ''; }
   function closeDelete() { deleting = false; }
@@ -170,7 +174,7 @@
   <div class="related" class:empty={!items.length}>
     <span class="secondary relation">Jobs</span>
     {#each items as item (item.id)}
-      <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`} aria-describedby={isUnreadResult(item) ? 'unread-result' : undefined}
+      <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`}
         disabled={!canOpenJob(item)} onclick={() => openJob(item)}>
         <FlowSignals run={item} />
         <span class="clip">{item.agentName}</span>
@@ -184,30 +188,24 @@
 {/snippet}
 
 {#key flowId}
-  <section class="flow-panel" aria-label="Flow">
+  <section class="flow-panel" class:inbox={!!inbox} aria-label="Flow">
     {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
     {#if inbox}
       {@const back = flowId === null ? 'Back to chat' : 'Back to flow'}
-      <header>
-        <button type="button" class="icon-control" aria-label={back} title={back} onclick={() => onSelect(flowId, initialAgentId)}><Icon name="chevronLeft" /></button>
+      <header class="inbox-header">
+        <button type="button" class="icon-control" aria-label={back} title={back} disabled={busy || !ready} onclick={() => onSelect(flowId, initialAgentId)}><Icon name="chevronLeft" /></button>
         <h1 class="type-section">Inbox</h1>
+        <Button disabled={busy || !ready || !clearable.length} onclick={() => clearNotifications(clearable)}>Clear all</Button>
       </header>
       <div class="activity">
         {#each inbox as { flow: source, alerts } (source.id)}
           <section aria-label={source.name}>
             <div class="activity-heading">
               <h2 class="type-subsection clip" title={source.name}>{source.name}</h2>
-              <Button disabled={busy} onclick={() => clearNotifications(alerts)}>Clear all notifications</Button>
             </div>
             {#each alerts as run (run.id)}
-              <Button class="result" title={runLabel(run)} aria-label={`Unread ${runLabel(run)}`} disabled={busy} onclick={() => openJob(run)}>
-                <FlowSignals {run} />
-                <span class="summary">
-                  <span class="name"><span class="clip">{run.agentName}</span><strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong></span>
-                  <span class="clip sub">{runSummary(run)}</span>
-                </span>
-                <Icon name="chevronRight" />
-              </Button>
+              <InboxResult {run} task={requests.get(run.taskId)} disabled={busy || !ready} canDecide={canDecide(run)}
+                onDecide={approved => onDecide(run, approved)} onClear={() => clearNotifications([run])} onOpen={() => onOpenRun(run)} />
             {/each}
           </section>
         {:else}<p class="empty-list" role="status">No notifications.</p>{/each}
@@ -220,13 +218,12 @@
       </div>
     {:else if !inbox && flow}
       {@const version = flowVersionLabel(flow.version)}
-      <span hidden id="unread-result">Unread result</span>
       <header>
         {@render menu()}
         <h1 class="type-section">
           <span class="clip" title={flow.name}>{flow.name}</span>
           {#if version}<span class="secondary">{version}</span>{/if}
-          <FlowSignals running={notifyRunning} pending={pendingDecision} unread={headerUnread} />
+          <FlowSignals running={notifyRunning} pending={pendingDecision} />
         </h1>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
@@ -316,7 +313,7 @@
                     {#each ids as id (id)}
                       {@const run = byId.get(id)}
                       {#if run}
-                        <Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)} aria-describedby={isUnreadResult(run) ? 'unread-result' : undefined}
+                        <Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)}
                           disabled={!run.sessionId} onclick={() => onOpenRun(run)}><FlowSignals {run} />{runNumberLabel(run)}</Button>
                       {/if}
                     {/each}
@@ -348,12 +345,12 @@
               {/snippet}
               {#if selecting}
                 <label class="control ghost run" title={runLabel(run)}>
-                  <input type="checkbox" aria-label={`Select ${runLabel(run)}`} aria-describedby={isUnreadResult(run) ? 'unread-result' : undefined}
+                  <input type="checkbox" aria-label={`Select ${runLabel(run)}`}
                     disabled={busy || !run.canDelete} value={run.id} bind:group={marked} />
                   {@render content()}
                 </label>
               {:else}
-                <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)} aria-describedby={isUnreadResult(run) ? 'unread-result' : undefined}
+                <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)}
                   disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
                   {@render content()}
                 </Button>
@@ -419,14 +416,15 @@
   h1 .secondary:not(.clip) { flex: none; }
   .menu { display: none; }
   .activity { max-width: 970px; margin: var(--space-4) auto var(--space-8); padding-inline: var(--space-7); }
+  .inbox { display: flex; flex-direction: column; }
+  .inbox .activity { width: 100%; margin-block: 0; padding-bottom: var(--space-8); overflow-y: auto; overscroll-behavior: contain; }
+  .inbox section + section { margin-top: var(--space-7); }
   .clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
   .sub, .empty-list { color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .empty-list { padding: var(--panel-padding); }
-  .activity :global(.result) { width: 100%; margin-top: var(--space-3); padding: var(--space-3) var(--space-4); text-align: left; }
-  .decision { font-size: var(--text-control); max-width: 35%; text-align: right; white-space: normal; }
-  .decision, .activity :global(.result strong) { color: var(--color-added); }
-  .decision.pending, .activity :global(.result strong.pending) { color: var(--color-tool); }
-  .failure, .activity :global(.result strong.failure) { color: var(--color-error); }
+  .decision { font-size: var(--text-control); max-width: 35%; text-align: right; white-space: normal; color: var(--color-added); }
+  .decision.pending { color: var(--color-tool); }
+  .failure { color: var(--color-error); }
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
   .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
@@ -469,11 +467,10 @@
   }
   @container workspace (max-width: 520px) {
     header { flex-wrap: wrap; justify-content: flex-end; }
-    h1 { flex-basis: calc(100% - var(--control-height) - var(--space-2)); }
+    header:not(.inbox-header) h1 { flex-basis: calc(100% - var(--control-height) - var(--space-2)); }
     .row :global(.run:has(.decision)) { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2); padding-inline: var(--space-1); }
     .row label.run:has(.decision) { grid-template-columns: auto auto minmax(0, 1fr); }
     .row .summary:has(+ .decision) { width: 100%; }
     .decision { grid-column: -2; text-align: left; max-width: none; }
-    .activity :global(.result) { gap: var(--space-2); padding-inline: var(--space-2); }
   }
 </style>

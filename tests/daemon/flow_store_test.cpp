@@ -701,7 +701,7 @@ TEST_F(FlowStoreTest, ValidationKeepsEachSourceModelButDownstreamInheritanceRequ
     }
 }
 
-TEST_F(FlowStoreTest, ValidationArrivalsAreIndependentFromReadingChatRecoveryAndRejection) {
+TEST_F(FlowStoreTest, ReadingDoesNotDecideAndDecidingAcknowledgesTheValidationArrival) {
     FlowStore store(directory);
     auto definition = validationGraph(false);
     const auto id = store.save(ROOT, definition);
@@ -733,9 +733,8 @@ TEST_F(FlowStoreTest, ValidationArrivalsAreIndependentFromReadingChatRecoveryAnd
     const auto mixed = restarted.list(ROOT).at("runs");
     EXPECT_EQ(mixed[2].at("awaitingDecision"), true);
     EXPECT_EQ(mixed[3].at("awaitingDecision"), false);
-    EXPECT_EQ(mixed[3].at("unread"), true);
+    EXPECT_EQ(mixed[3].at("unread"), false);
     EXPECT_EQ(mixed[3].at("canResume"), false);
-    restarted.read(ROOT, second);
     restarted.decide(ROOT, first, "a", false, "\n\nReviewer: Not yet");
     const auto rejected = restarted.ready(ROOT);
     ASSERT_EQ(rejected.size(), 2);

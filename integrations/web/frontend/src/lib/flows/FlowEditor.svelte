@@ -272,7 +272,7 @@
               <Choice label="Success" bind:checked={agent.notifySuccess} />
               <Choice label="Failure" bind:checked={agent.notifyFailure} />
             </div>
-            <p class="secondary">Success and Failure show an anchor and notify your phone if enabled. Running only shows activity.</p>
+            <p class="secondary">Success and Failure add results to Inbox and notify your phone if enabled. Running only shows activity.</p>
           </div>
           {#if draft.id}<p class="secondary">Saving updates notifications and rechecks pending results. New jobs use the saved settings.</p>{/if}
           {#if triggers}

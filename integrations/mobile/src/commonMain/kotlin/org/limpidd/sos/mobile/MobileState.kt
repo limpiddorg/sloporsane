@@ -321,6 +321,9 @@ internal data class MobileState(
             sessionReady && !restoring && !archive && !busy && !sendingChange &&
             question.isEmpty() && permission.isEmpty() && !answering
     }
+    fun canDecideFromInbox(run: FlowRun) = connected && !restoring && !historyBusy && flowHumanValidation &&
+        run.id.isNotBlank() && run.humanValidation && run.awaitingDecision && run.status == "waiting" && run.sessionId.isNotBlank() &&
+        (run.sessionId != sessionId || waitingValidation == run)
     val flowQueueActive get() = flowRun?.let { !it.humanValidation && !it.switchNode && it.status == "running" } == true && work == Work.RUNNING &&
         info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering
     val canQueue get() = when {
