@@ -64,6 +64,7 @@ export interface Flow {
   id: string;
   name: string;
   version?: number;
+  canDelete?: boolean;
   graph?: boolean;
   switchSupport?: boolean;
   stages: Agent[][];

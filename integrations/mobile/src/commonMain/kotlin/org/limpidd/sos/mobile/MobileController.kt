@@ -421,6 +421,11 @@ internal class MobileController(
         }
     }
 
+    fun removeFlow(flow: Flow) {
+        if (s.flowBusy || !flow.canDelete || flow !in s.flowState.flows) return
+        flowRequest("flow.remove", "flowId" to flow.id)
+    }
+
     fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
 
     fun deleteFlowRuns(runIds: Set<String>, onDeleted: () -> Unit = {}) {
@@ -493,7 +498,12 @@ internal class MobileController(
             } finally {
                 if (source === connection) {
                     update { it.copy(flowOperation = "") }
-                    if (watchedFlowRevision > flowRevision && s.flowError == null) listFlows()
+                    if (watchedFlowRevision > flowRevision) {
+                        val error = s.flowError
+                        if (error == null) listFlows()
+                        // Another client may have started a job before removal reached the daemon.
+                        else if (kind == "flow.remove") flowRequest("flow.list") { update { it.copy(flowError = error) } }
+                    }
                 }
             }
         }

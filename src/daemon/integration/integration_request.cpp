@@ -9,6 +9,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {
         json.at("runId").get_to(request.flowRunId);
+    } else if (request.type == "flow.remove") {
+        if (json.contains("flowId") && json.at("flowId").is_string()) json.at("flowId").get_to(request.flowId);
     } else if (request.type == "flow.decide") {
         json.at("runId").get_to(request.flowRunId);
         json.at("sessionId").get_to(request.sessionId);

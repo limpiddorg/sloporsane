@@ -5447,6 +5447,111 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(failed.locator('p strong')).to_have_text('context')
         await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
 
+    async def test_remove_flow_waits_for_confirmation_and_refreshes_jobs_and_inbox(self):
+        page = self.page
+        agent = dict(id='build', name='Builder', rules=[])
+        flow = dict(id='f', name='Delivery', stages=[[agent]], canDelete=True)
+        other = dict(flow, id='g', name='Other')
+        task = dict(id='1', flowId='f', request='Build changes', status='success')
+        job = dict(id='done', flowId='f', taskId='1', agentId='build', agentName='Builder',
+                   sessionId='s1', parents=[], status='success', unread=True)
+        state = dict(flows=[flow, other], tasks=[task], runs=[job], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        menu = page.get_by_role('navigation', name='Flows')
+        trash = page.get_by_title('Delete flow: Delivery')
+        await expect(trash).to_have_accessible_name('Delete flow')
+        await expect(trash).to_have_text('')
+        await menu.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Builder jobs').click()
+        await expect(page.locator('#flows-heading .anchor')).to_be_visible()
+        await trash.click()
+        dialog = page.get_by_role('dialog', name='Delete flow?')
+        await expect(dialog).to_contain_text('“Delivery” and all its jobs, tasks and pending triggers. Conversations are kept.')
+        await dialog.get_by_role('button', name='Cancel').click()
+        await expect(page.get_by_role('button', name='Builder · #1 Build changes')).to_be_visible()
+        self.assertFalse(any(r['type'] in ('flow.remove', 'flow.delete', 'flow.read') for r in self.requests))
+
+        await trash.click()
+        confirm = dialog.get_by_role('button', name='Delete flow', exact=True)
+        await confirm.evaluate('button => { button.click(); button.click(); }')
+        request = await self.next_request('flow.remove')
+        self.assertEqual(request, dict(type='flow.remove', requestId=request['requestId'], flowId='f'))
+        await expect(confirm).to_be_disabled()
+        await page.keyboard.press('Escape')
+        await expect(dialog).to_be_visible()
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Flow is in use'))
+        await expect(dialog).to_contain_text('Flow is in use')
+        await expect(trash).to_be_visible()
+        self.assertEqual(len([r for r in self.requests if r['type'] == 'flow.remove']), 1)
+        await confirm.click()
+        request = await self.next_request('flow.remove')
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowId='f', flowRevision=2,
+                             state=dict(flows=[other], tasks=[], runs=[], queues=[])))
+        await expect(dialog).to_have_count(0)
+        await expect(trash).to_have_count(0)
+        await expect(menu.get_by_role('button', name='Other')).to_have_attribute('aria-current', 'page')
+        await expect(page.get_by_role('button', name='Input', exact=True)).to_have_attribute('aria-pressed', 'true')
+        await expect(page.get_by_text('No tasks yet.')).to_be_visible()
+        await expect(page.get_by_role('button', name='Inbox')).to_have_count(0)
+        await expect(page.locator('#flows-heading .anchor')).to_have_count(0)
+
+    async def test_remove_flow_honors_daemon_lock_and_remote_removal_of_last_flow(self):
+        page = self.page
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]])
+        state = dict(flows=[flow], tasks=[], runs=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        menu = page.get_by_role('navigation', name='Flows')
+        trash = menu.get_by_role('button', name='Delete flow')
+        await expect(trash).to_be_disabled()
+        await expect(trash).to_have_accessible_description(re.compile('Update the daemon'))
+        flow['canDelete'] = True
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await menu.get_by_role('button', name='Delivery').click()
+        await page.set_viewport_size(dict(width=390, height=800))
+        await page.get_by_role('button', name='Saved sessions').click()
+        await trash.click()
+        dialog = page.get_by_role('dialog', name='Delete flow?')
+        flow['canDelete'] = False
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
+        await expect(dialog.get_by_role('button', name='Delete flow')).to_be_disabled()
+        await expect(dialog).to_contain_text('pending human validations')
+        await dialog.get_by_role('button', name='Cancel').click()
+        await expect(trash).to_be_disabled()
+        await expect(trash).to_have_accessible_description(re.compile('queued or running jobs'))
+        flow['canDelete'] = True
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        await trash.click()
+        await self.emit(dict(type='sessions.changed', flowRevision=5))
+        request = await self.next_request('flow.list')
+        state['flows'] = []
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=5, state=state))
+        await expect(dialog).to_have_count(0)
+        await expect(menu).to_have_count(0)
+        await expect(page.get_by_role('button', name='New flow')).to_be_enabled()
+        await page.get_by_role('button', name='Close sessions').click()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
+        self.assertFalse(any(r['type'] in ('flow.remove', 'flow.delete') for r in self.requests))
+
+    async def test_remove_flow_keeps_open_conversation_without_job_controls(self):
+        page = self.page
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]], canDelete=True)
+        job = dict(id='done', flowId='f', taskId='1', agentId='build', agentName='Builder', sessionId=self.session['id'],
+                   anchor='work', parents=[], status='success')
+        self.history_records = [dict(id='work', role='user', content=[dict(type='text', text='Build this')])]
+        await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=dict(flows=[flow], runs=[job], tasks=[], queues=[])))
+        back = page.get_by_role('button', name='Back to flow')
+        await expect(back).to_be_visible()
+        await page.get_by_title('Delete flow: Delivery').click()
+        await page.get_by_role('dialog').get_by_role('button', name='Delete flow').click()
+        request = await self.next_request('flow.remove')
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowId='f', flowRevision=2,
+                             state=dict(flows=[], tasks=[], runs=[], queues=[])))
+        await expect(back).to_have_count(0)
+        await expect(page.get_by_text('Build this', exact=True)).to_be_visible()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
+        self.assertFalse(any(r['type'] in ('session.delete', 'session.attach', 'flow.delete') for r in self.requests))
+
     async def test_delete_run_from_flow_requires_confirmation_and_waits_for_daemon(self):
         page = self.page
         agent = dict(id='build', name='Builder', icon='book', color='blue', rules=[])

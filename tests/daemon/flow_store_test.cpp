@@ -2321,6 +2321,88 @@ TEST_F(FlowStoreTest, PendingAndConsumedFailuresCannotBeRewritten) {
     EXPECT_THROW(store.resume(ROOT, a, "session-a"), std::logic_error);
 }
 
+TEST_F(FlowStoreTest, DeleteEmptyFlowChecksWorkspaceAndNeverReusesItsId) {
+    FlowStore store(directory);
+    auto definition = flow({{agent("A")}});
+    const auto id = store.save(ROOT, definition);
+    const auto before = store.list(ROOT);
+    EXPECT_TRUE(before.at("flows").at(0).at("canDelete"));
+    EXPECT_THROW(store.deleteFlow("/other", id), std::invalid_argument);
+    EXPECT_EQ(store.list(ROOT), before);
+    store.deleteFlow(ROOT, id);
+    EXPECT_TRUE(store.list(ROOT).at("flows").empty());
+    FlowStore reopened(directory);
+    EXPECT_TRUE(reopened.catalog(ROOT).at("flows").empty());
+    EXPECT_NE(reopened.save(ROOT, definition), id);
+    definition["id"] = id;
+    EXPECT_THROW(reopened.save(ROOT, definition), std::invalid_argument);
+    EXPECT_THROW(reopened.deleteFlow(ROOT, id), std::invalid_argument);
+    EXPECT_THROW(reopened.submit(ROOT, id, "Stale task"), std::invalid_argument);
+    EXPECT_EQ(reopened.list(ROOT).at("flows").size(), 1u);
+}
+
+TEST_F(FlowStoreTest, DeleteFlowRetiresJobsAndTheirTimersButPreservesOtherFlowsAndSessionOwnership) {
+    FlowStore store(directory, [&] { return now; });
+    const auto other = store.save(ROOT, flow({{agent("A")}}));
+    store.submit(ROOT, other, "Keep this task");
+    complete(store, store.ready(ROOT).at(0));
+    const auto remaining = store.list(ROOT);
+    const auto catalog = store.catalog(ROOT);
+
+    const auto id = store.save(ROOT, timedBatch());
+    store.submit(ROOT, id, "First");
+    store.submit(ROOT, id, "Second");
+    const auto jobs = store.ready(ROOT);
+    complete(store, jobs.at(0));
+    store.deleteRun(ROOT, jobs.at(0).runId);
+    complete(store, jobs.at(1));
+    ASSERT_TRUE(store.nextDeadline());
+    ASSERT_TRUE(store.list(ROOT).at("flows").back().at("canDelete"));
+    store.deleteFlow(ROOT, id);
+    EXPECT_EQ(store.list(ROOT), remaining);
+    EXPECT_EQ(store.catalog(ROOT), catalog);
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_THROW(store.trigger(ROOT, id, "Join", {jobs.at(1).runId}), std::invalid_argument);
+    now += 5'000;
+    FlowStore reopened(directory, [&] { return now; });
+    reopened.expireTimers();
+    EXPECT_EQ(reopened.list(ROOT), remaining);
+    EXPECT_TRUE(reopened.readyTriggeredJobs().empty());
+    for (const auto& job : jobs) EXPECT_TRUE(reopened.ownsSession("session-" + job.runId));
+    reopened.deleteFlow(ROOT, other);
+    FlowStore empty(directory);
+    EXPECT_TRUE(empty.list(ROOT).at("flows").empty());
+    for (const auto& job : jobs) EXPECT_TRUE(empty.ownsSession("session-" + job.runId));
+}
+
+TEST_F(FlowStoreTest, DeleteFlowRechecksTriggeredWorkAndDoesNotPublishFailedWrites) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    store.submit(ROOT, id, "Audit");
+    complete(store, store.ready(ROOT).at(0));
+    const auto before = store.list(ROOT);
+    ASSERT_TRUE(before.at("flows").at(0).at("canDelete"));
+    fs::rename(directory / "flows.json", directory / "saved");
+    fs::create_directory(directory / "flows.json");
+    EXPECT_THROW(store.deleteFlow(ROOT, id), fs::filesystem_error);
+    EXPECT_EQ(store.list(ROOT), before);
+    fs::remove(directory / "flows.json");
+    fs::rename(directory / "saved", directory / "flows.json");
+
+    now += 5'000;
+    store.expireTimers();
+    const auto queued = store.list(ROOT);
+    EXPECT_FALSE(queued.at("flows").at(0).at("canDelete"));
+    EXPECT_THROW(store.deleteFlow(ROOT, id), std::logic_error);
+    EXPECT_EQ(store.list(ROOT), queued);
+    const auto child = store.readyTriggeredJobs().at(0);
+    store.start(child.runId, "join");
+    EXPECT_THROW(store.deleteFlow(ROOT, id), std::logic_error);
+    store.finish(child.runId, false, "Failed checks");
+    store.deleteFlow(ROOT, id);
+    EXPECT_TRUE(FlowStore(directory).list(ROOT).at("flows").empty());
+}
+
 TEST_F(FlowStoreTest, DeleteProtectsActiveRunsAndInputsUntilDispatchThenKeepsTheChild) {
     FlowStore store(directory);
     const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {agent("Join", {rule("A"), rule("B")})}}));

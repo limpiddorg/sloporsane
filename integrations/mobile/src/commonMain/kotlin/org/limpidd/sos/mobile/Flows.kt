@@ -88,6 +88,7 @@ internal data class Flow(
     val graph: Boolean = false, val version: Long? = null,
     // Keep the capability on the draft even if the last Switch is removed.
     val switchSupport: Boolean = stages.any { stage -> stage.any { it.switchNode } },
+    val canDelete: Boolean = false,
 ) {
     fun payload() = obj("id" to id, "name" to name, "graph" to graph,
         "stages" to stages.map { stage -> stage.map { it.payload() } }).let {
@@ -176,7 +177,8 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
     return FlowState(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
-            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("graph"), flow.flowVersion("version"))
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("graph"), flow.flowVersion("version"),
+                canDelete = flow["canDelete"] == JsonPrimitive(true))
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
