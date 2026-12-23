@@ -1,7 +1,6 @@
 package org.limpidd.sos.mobile
 
 import android.app.Application
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -141,11 +140,6 @@ internal actual fun rememberAttachments(result: (Result<DraftAttachment>) -> Uni
     return AttachmentActions(
         pickImage = { open("photo gallery") { gallery.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) } },
         pickFile = { open("file picker") { files.launch(arrayOf("*/*")) } },
-        paste = {
-            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
-                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri?.let { capture(it, imageOnly = true) }
-                ?: current.value(Result.failure(IllegalArgumentException("No image is available on the clipboard.")))
-        },
     )
 }
 

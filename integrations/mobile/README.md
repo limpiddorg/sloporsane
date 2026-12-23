@@ -365,8 +365,10 @@ Tap **+** and choose **Attach image** for the system photo library or **Attach f
 for the document picker. Tap an attachment to preview or remove it. Up to eight
 files can be sent together. PNG, JPEG and WebP images are limited to 5 MiB each
 and 10 MiB total. UTF-8 documents are limited to 80 kB total and included in the
-message text (100 kB including document labels). The separate **Draft actions**
-ellipsis keeps image paste, quoting, full editing, skills and literal text available.
+message text (100 kB including document labels).
+
+For drafts of at least 200 characters or three lines, tap **Preview draft**,
+then **Edit**. Tap **Keep draft** to return to the composer without sending.
 
 An unsent draft and its attachments stay in memory for their original session.
 For up to five seconds after sending in Discussion, tap **Undo** beside your

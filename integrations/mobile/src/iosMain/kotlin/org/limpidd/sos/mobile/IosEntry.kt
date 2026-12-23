@@ -61,7 +61,6 @@ interface IosHost {
     fun writeToken(endpoint: String, token: String?): Boolean
     fun pickImage(result: IosAttachmentPickerResult)
     fun pickFile(result: IosAttachmentPickerResult)
-    fun pasteImage(): NSData?
     fun thumbnail(data: NSData, limit: Int): NSData?
     fun preview(data: NSData, mime: String, navigation: FileNavigation?): platform.UIKit.UIView
     fun pdfPreview(data: NSData, pages: PdfPages, navigation: FileNavigation?): platform.UIKit.UIView
@@ -86,7 +85,7 @@ internal actual fun rememberAttachments(result: (Result<DraftAttachment>) -> Uni
     val native = LocalIosHost.current
     val callback = rememberUpdatedState(result)
     val scope = rememberCoroutineScope()
-    fun accept(data: NSData, name: String, documentMime: String? = null) {
+    fun accept(data: NSData, name: String, documentMime: String?) {
         scope.launch {
             val attachment = withContext(Dispatchers.Default) {
                 runCatching {
@@ -104,11 +103,6 @@ internal actual fun rememberAttachments(result: (Result<DraftAttachment>) -> Uni
     return AttachmentActions(
         pickImage = { native.pickImage(pickerResult()) },
         pickFile = { native.pickFile(pickerResult()) },
-        paste = {
-            val image = native.pasteImage()
-            if (image != null) accept(image, "Pasted image")
-            else callback.value(Result.failure(IllegalArgumentException("No supported image is available on the clipboard.")))
-        },
     )
 }
 
