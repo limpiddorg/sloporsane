@@ -198,7 +198,8 @@
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
     const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
-    return { flow, running, alerts: runs.filter(isUnreadResult).reverse(), pending: runs.some(run => run.awaitingDecision) };
+    const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
+    return { flow, running, alerts, pending: alerts.some(run => run.awaitingDecision) };
   }));
   const inbox = $derived(flowMenu.filter(item => item.alerts.length));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
@@ -256,9 +257,14 @@
   function backToJobs() {
     if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
   }
-  function decide(approved: boolean) {
-    if (!ready || !canValidate || !run) return;
-    void flowRequest('flow.decide', { runId: run.id, sessionId: run.sessionId, approved });
+  function canDecide(item: FlowRun) {
+    return live.info.flow_human_validation === true && item.humanValidation === true && item.awaitingDecision === true &&
+      !!item.sessionId && item.status === 'waiting' &&
+      (item.sessionId !== live.session?.id || (!working && !live.question && !live.permission));
+  }
+  function decide(approved: boolean, item = run) {
+    if (!ready || !item || runsById.get(item.id) !== item || !canDecide(item)) return;
+    void flowRequest('flow.decide', { runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }) });
   }
   // This includes results arriving while their session is already on screen.
   const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
@@ -414,8 +420,7 @@
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   const canQueueRun = $derived(!run?.humanValidation && !run?.switchNode && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
-  const canValidate = $derived(live.info.flow_human_validation === true && run?.humanValidation && run.awaitingDecision &&
-    run.status === 'waiting' && !working && !live.question && !live.permission);
+  const canValidate = $derived(run && canDecide(run));
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
@@ -825,9 +830,19 @@
     if (message) sending = true;
     else busy = true;
     connection.clearError();
-    try { return await connection.request(type, fields); }
-    catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
-    finally {
+    try {
+      const reply = await connection.request(type, fields);
+      if (type === 'flow.decide' && fields.inbox) {
+        const job = runsById.get(fields.runId);
+        if (!job || job.sessionId !== fields.sessionId || job.awaitingDecision || job.status !== (fields.approved ? 'success' : 'failure'))
+          throw new Error('The daemon did not confirm the decision.');
+      }
+      return reply;
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+      // Another viewer may have decided. Refresh before allowing retry, without hiding the rejection.
+      if (type === 'flow.decide' && fields.inbox) await connection.request('flow.list').catch(() => {});
+    } finally {
       if (message) sending = false;
       else busy = false;
     }
@@ -1445,7 +1460,7 @@
       {#if live.info.agent_flows && inbox.length}
         <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
           disabled={!ready} onclick={() => { error = ''; inboxOpen = true; sidebarOpen = false; }}>
-          <FlowSignals unread />
+          <Icon name="inbox" />
           <span class="sidebar-label">Inbox</span>
         </Button>
       {/if}
@@ -1534,19 +1549,19 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={inbox.length > 0} pending={flowMenu.some(item => item.pending)} />
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} pending={flowMenu.some(item => item.pending)} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, alerts, pending } (flow.id)}
+            {#each flowMenu as { flow, running, pending } (flow.id)}
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
                 <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                   <Icon name="workflow" />
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                  <FlowSignals {running} unread={alerts.length > 0} {pending} />
+                  <FlowSignals {running} {pending} />
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
@@ -1607,6 +1622,7 @@
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if !inChat && live.info.agent_flows}
       <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxOpen ? inbox : undefined} {connection}
+        {ready} {canDecide} onDecide={(item, approved) => decide(approved, item)}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}

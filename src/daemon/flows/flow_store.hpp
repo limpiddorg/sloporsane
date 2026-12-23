@@ -58,6 +58,7 @@ public:
         FollowUp kind = FollowUp::RESUME) const;
     void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME);
+    void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         bool approved, const std::string& discussion);
     void setAnchor(const std::string& runId, const std::string& userId);

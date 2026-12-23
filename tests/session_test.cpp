@@ -2982,6 +2982,52 @@ TEST_P(FlowHumanValidationTest, CarriesOnlyFinalOutputsAndTheCompleteValidationT
 INSTANTIATE_TEST_SUITE_P(Decisions, FlowHumanValidationTest, testing::Combine(testing::Bool(),
     testing::Values(ValidationExchange::NONE, ValidationExchange::QUESTIONS, ValidationExchange::EDIT)));
 
+class FlowInboxDecisionTest : public SessionTest, public testing::WithParamInterface<bool> {};
+
+TEST_P(FlowInboxDecisionTest, DecidesOnlyTheNamedValidationAndKeepsTheViewerAttached) {
+    const bool approved = GetParam();
+    provider->responseText = R"({"success":true,"output":"Done"})";
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        const auto source = co_await startDraftValidation(client);
+        auto runs = co_await listFlowRuns(client);
+        while (runs.size() == 1) {
+            co_await discussionEvent(client, "sessions.changed");
+            runs = co_await listFlowRuns(client);
+        }
+        const auto job = runs.at(1);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", source.at("sessionId")}});
+        co_await discussionEvent(client, "session.attached");
+        json decision{{"type", "flow.decide"}, {"runId", job.at("id")}, {"inbox", true},
+                      {"sessionId", source.at("sessionId")}, {"approved", approved}};
+        co_await client.send(decision);
+        co_await discussionEvent(client, "request.failed");
+        decision["sessionId"] = job.at("sessionId");
+        decision["approved"] = "true";
+        co_await client.send(decision);
+        co_await discussionEvent(client, "request.failed");
+        EXPECT_EQ((co_await listFlowRuns(client)).at(1), job);
+
+        decision["approved"] = approved;
+        co_await client.send(decision);
+        decision["approved"] = !approved;
+        co_await client.send(decision);
+        const auto result = (co_await discussionEvent(client, "flow.state")).at("state").at("runs");
+        co_await discussionEvent(client, "request.failed");
+        EXPECT_EQ(result.at(1).at("status"), approved ? "success" : "failure");
+        EXPECT_FALSE(result.at(1).at("unread"));
+        EXPECT_FALSE(result.at(1).at("awaitingDecision"));
+        EXPECT_EQ(result.at(2).at("agentId"), approved ? "review" : "revise");
+        EXPECT_EQ((co_await listFlowRuns(client)).size(), 3u);
+        co_await client.send({{"type", "session.history"}, {"sessionId", source.at("sessionId")}, {"direction", "latest"}});
+        EXPECT_EQ((co_await discussionEvent(client, "session.attached")).at("sessionId"), source.at("sessionId"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000), {}, {}, {}, true);
+    EXPECT_EQ(provider->inputs.size(), 2u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Decisions, FlowInboxDecisionTest, testing::Bool());
+
 TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApprovalBranch) {
     const std::string delivery(64, 'a'), reference(64, 'b');
     provider->responseText = R"({"success":true,"output":"Restored drafts at startup"})";
@@ -3009,6 +3055,7 @@ TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApproval
         EXPECT_EQ(rejected.at(2).at("agentId"), "revise");
         EXPECT_EQ(rejected.at(1).at("status"), "failure");
         EXPECT_FALSE(rejected.at(1).at("awaitingDecision"));
+        EXPECT_FALSE(rejected.at(1).at("unread"));
         EXPECT_FALSE(rejected.at(1).at("canResume"));
         co_await client.send({{"type", "flow.chat"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"text", "Too late"}});
         co_await discussionEvent(client, "request.failed");
@@ -3130,6 +3177,11 @@ TEST_F(SessionTest, FlowHumanValidationStartsFreshWithoutGrantsAndRoutesUpdatedW
         EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "queued");
         co_await client.send(decide);
         co_await discussionEvent(client, "request.failed");
+        decide["inbox"] = true;
+        co_await client.send(decide);
+        co_await discussionEvent(client, "request.failed");
+        EXPECT_TRUE((co_await listFlowRuns(client)).at(1).at("unread"));
+        decide.erase("inbox");
         co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "yes"}});
         co_await discussionEvent(client, "execution.completed");
         const auto waiting = co_await listFlowRuns(client);
@@ -3207,14 +3259,15 @@ TEST_F(SessionTest, FlowHumanValidationSurvivesRestartAndOnlyOneViewerCanReject)
             EXPECT_TRUE(pending.at("awaitingDecision"));
             EXPECT_FALSE(pending.at("unread"));
             EXPECT_EQ(pending.at("validationContext"), job.at("validationContext"));
+            if (viewer == &second) continue; // Race the attached viewer from the Inbox.
             co_await viewer->send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
             const auto history = (co_await discussionEvent(*viewer, "session.attached")).at("messages").dump();
             EXPECT_TRUE(history.contains("Try again"));
             EXPECT_TRUE(history.contains("Check the draft"));
         }
-        for (auto* viewer : {&first, &second})
+        for (auto* viewer : {&second, &first})
             co_await viewer->send({{"type", "flow.decide"}, {"requestId", "reject"}, {"runId", job.at("id")},
-                {"sessionId", job.at("sessionId")}, {"approved", false}});
+                {"sessionId", job.at("sessionId")}, {"approved", false}, {"inbox", viewer == &second}});
         int accepted = 0;
         for (auto* viewer : {&first, &second}) {
             auto result = co_await receiveWebEvent(*viewer);

@@ -3,7 +3,7 @@
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
-  import { isUnreadResult, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
+  import { statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts, vertical = $bindable(false) }: {
     flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
@@ -21,16 +21,12 @@
   const selection = $derived(agents.some(node => node.id === selected) ? selected : agents.find(node => node.input)?.id);
 
   const activity = $derived.by(() => {
-    const counts = new Map<string, { running: number; success: number; failure: number; awaiting: number; unread: boolean }>();
+    const counts = new Map<string, { running: number; awaiting: number }>();
     for (const run of runs) {
-      const unread = isUnreadResult(run);
-      if (run.flowId !== flow.id || (!run.awaitingDecision && run.status !== 'running' && !unread)) continue;
-      const count = counts.get(run.agentId) ?? { running: 0, success: 0, failure: 0, awaiting: 0, unread: false };
-      count.unread ||= unread;
+      if (run.flowId !== flow.id || (!run.awaitingDecision && run.status !== 'running')) continue;
+      const count = counts.get(run.agentId) ?? { running: 0, awaiting: 0 };
       if (run.awaitingDecision) count.awaiting++;
-      else if (run.status === 'running') count.running++;
-      else if (run.status === 'success') count.success++;
-      else if (run.status === 'failure' || run.status === 'error') count.failure++;
+      else count.running++;
       counts.set(run.agentId, count);
     }
     return counts;
@@ -65,10 +61,8 @@
       {@const tally = agent.input ? undefined : activity.get(agent.id)}
       {@const running = tally?.running ?? 0}
       {@const awaiting = tally?.awaiting ?? 0}
-      {@const decisionLabel = awaiting ? `${awaiting} awaiting decision${tally?.unread ? ' · Unread arrival' : ''}` : undefined}
+      {@const decisionLabel = awaiting ? `${awaiting} awaiting decision` : undefined}
       {@const count = !agent.input && pendingCounts?.get(agent.id)}
-      {@const success = tally?.success}
-      {@const failure = tally?.failure}
       {@const name = agent.name.trim() || 'Unnamed'}
       {@const available = active && canConnect(agent, active)}
       {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active))}
@@ -76,17 +70,16 @@
       {@const title = node ? [node.job ? `Read ${name}` : name, statusLabel(node.status),
         dependencies && `Depends on ${dependencies}`, node.preview].filter(Boolean).join(' · ') :
         onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
-        [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`,
-          success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
+        [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`].filter(Boolean).join(' · ')}
       <div class="card" class:switch-node={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
           disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading">
             <span class="identity">{#if !agent.switchNode}<AgentIcon icon={agent.icon} color={agent.color} />{/if}<span class="name">{name}</span></span>
-            {#if node || running || awaiting || tally?.unread || count}
+            {#if node || running || awaiting || count}
               <span class="signals">
-                <FlowSignals {node} running={running > 0} pending={awaiting > 0} unread={tally?.unread} />
+                <FlowSignals {node} running={running > 0} pending={awaiting > 0} />
                 {#if count}<span class="secondary">{count} pending</span>{/if}
               </span>
             {/if}

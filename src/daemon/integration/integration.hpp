@@ -88,7 +88,7 @@ struct IntegrationRequest {
     walkthrough::Request walkthrough;
     std::string explanationTurn;
     std::string flowId, flowRunId, flowAgentId;
-    bool validationChat = false, flowApproved = false;
+    bool validationChat = false, flowApproved = false, inboxDecision = false;
     std::vector<std::string> flowRunIds;
     nlohmann::json flowDefinition;
     std::vector<Image> images;
@@ -304,7 +304,8 @@ private:
     asio::awaitable<nlohmann::json> compactSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
-    nlohmann::json handleFlow(const IntegrationRequest& request);
+    asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
+    asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
     Agent::FlowHandler flowHandler(const IntegrationRequest& request);
     std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);

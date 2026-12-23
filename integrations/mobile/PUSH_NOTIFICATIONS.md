@@ -14,9 +14,9 @@ To check, start a long message on the web, open it on Android, scroll, confirm, 
 
 ## Flow results
 
-Connect Android to a daemon with `flow_push` and allow notifications. Enable **Success** or **Failure** on a flow agent. Lock the phone and start a task from the web. A matching job result should alert the phone once. Tap **Flows** to open that profile's flow list, then follow the anchors to the job. Opening the list does not acknowledge the result. Check that the other outcome and **Running** alone produce no completion alert.
+Connect Android to a daemon with `flow_push` and allow notifications. Enable **Success** or **Failure** on a flow agent. Lock the phone and start a task from the web. A matching job result should alert the phone once. Tap **Flows** to open that profile's flow list, then open **Inbox** in the drawer to find the job. Opening the list does not acknowledge the result. Check that the other outcome and **Running** alone produce no completion alert.
 
-The phone supplies 32 single-use routes for the next requested results, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The in-app anchors remain available independently of Android delivery.
+The phone supplies 32 single-use routes for the next requested results, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The Inbox remains available independently of Android delivery.
 
 ## Grouped replies
 

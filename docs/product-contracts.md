@@ -234,10 +234,21 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   human verdict, complete discussion and any observed validation changes.
   Keep **Awaiting your decision**, **Reject**
   and **Approve** above the composer. Only an explicit human decision routes
-  the job. The animated intervention hand lasts through every exchange; an
-  optional arrival notification adds an independent unread anchor. Reading
-  clears only the anchor. Aggregate each signal separately, including across
-  jobs. Neither decision is a tool permission or an Implement validation.
+  the job. The animated intervention hand lasts through every exchange and
+  aggregates across jobs independently of notification preferences. Neither
+  decision is a tool permission or an Implement validation.
+- **Inbox** is the only list of flow notifications. Do not mark unread results
+  on the Flows menu, flows, graph, nodes or jobs. Keep execution statuses.
+  Show unread results and pending decisions with their source and outcome.
+  Open the row's own session when available. Reading never decides or hides a
+  pending request. **Reject** and **Approve** act in place on that validation,
+  without switching conversations. Wait for confirmation before removing the
+  request. On failure show the error and allow retry if still pending and idle.
+- For other results, **Clear** on the right or a completed horizontal swipe
+  acknowledges just that run without navigation. A cancelled gesture or vertical
+  scroll does nothing. One **Clear all** covers only clearable results present
+  across all flows at activation. Disable it when none qualify. Clearing never
+  decides, deletes history or changes notification preferences or push delivery.
 - Prefer `wait` for anticipated slow builds, tests, installations and external
   operations. Use `bash` for quick commands. Both use Bash permissions. Without
   a native monitor for an external operation, use bounded polling with explicit

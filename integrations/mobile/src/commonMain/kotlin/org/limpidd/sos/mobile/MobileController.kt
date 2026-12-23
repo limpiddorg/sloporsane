@@ -406,17 +406,13 @@ internal class MobileController(
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
-    fun clearFlowNotifications(flowId: String) {
-        if (s.flowBusy) return
-        // Each read returns a fresh snapshot. Don't include jobs that finish after the tap.
-        val ids = s.flowState.runs.asReversed().mapNotNull {
-            if (it.flowId == flowId && it.unreadResult) it.id else null
-        }
-        if (ids.isEmpty()) return
+    fun clearFlowNotifications(jobs: List<FlowRun>) {
+        if (s.flowBusy || jobs.isEmpty()) return
         flowOperation("flow.read") { source ->
-            for (id in ids) {
-                if (s.flowState.runs.none { it.flowId == flowId && it.id == id && it.unreadResult }) continue
-                if (requestFlowState(source, "flow.read", "runId" to id) == null) break
+            // Recheck each displayed result against the latest reply without adding newer arrivals.
+            for (job in jobs) {
+                if (job !in s.flowState.clearableNotifications) continue
+                if (requestFlowState(source, "flow.read", "runId" to job.id) == null) break
             }
         }
     }
@@ -449,12 +445,19 @@ internal class MobileController(
         changeQueue(s.queued?.followedBy(draft) ?: draft)
     }
 
-    fun decideFlow(run: FlowRun, approved: Boolean) {
-        if (s.flowBusy || s.waitingValidation != run) return
+    fun decideFlow(run: FlowRun, approved: Boolean, fromInbox: Boolean = false) {
+        fun eligible() = if (fromInbox) s.canDecideFromInbox(run) && run in s.flowState.runs else s.waitingValidation == run
+        if (s.flowBusy || !eligible()) return
         flowOperation("flow.decide") { source ->
-            if (s.waitingValidation != run) return@flowOperation
-            clearError()
-            requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId, "approved" to approved)
+            if (!eligible()) return@flowOperation
+            if (!fromInbox) clearError()
+            val scope = if (fromInbox) arrayOf("inbox" to true) else emptyArray()
+            val reply = requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId,
+                "approved" to approved, *scope)
+            val expected = if (approved) "success" else "failure"
+            check(reply != null && s.flowState.runs.any {
+                it.id == run.id && it.sessionId == run.sessionId && !it.awaitingDecision && it.status == expected
+            }) { "The daemon did not confirm the decision." }
         }
     }
 
@@ -494,7 +497,10 @@ internal class MobileController(
                 perform(source)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (source === connection) update { it.copy(flowError = e.message ?: "Could not load flows.") }
+                if (source !== connection) return@task
+                update { it.copy(flowError = e.message ?: "Could not load flows.") }
+                // Another viewer may have decided first. Refresh without replaying the human action or hiding its error.
+                if (kind == "flow.decide") requestFlowState(source, "flow.list")
             } finally {
                 if (source === connection) {
                     update { it.copy(flowOperation = "") }

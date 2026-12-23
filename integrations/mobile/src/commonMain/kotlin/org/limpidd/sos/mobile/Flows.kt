@@ -126,6 +126,7 @@ internal data class FlowRun(
     val label get() = "$agentName $numberLabel"
     val statusLabel get() = flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
     val unreadResult get() = unread && (humanValidation || status == "success" || status == "failure" || status == "error")
+    val clearable get() = unreadResult && !awaitingDecision
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
 
@@ -144,8 +145,11 @@ internal data class FlowState(
     val contextOutputs: Map<String, FlowContextOutput> = emptyMap(),
 ) {
     val inbox by lazy {
-        val unread = runs.asReversed().filter { it.unreadResult }.groupBy { it.flowId }
-        flows.mapNotNull { flow -> unread[flow.id]?.let { flow to it } }
+        val entries = runs.asReversed().filter { it.unreadResult || it.awaitingDecision }.groupBy { it.flowId }
+        flows.mapNotNull { flow -> entries[flow.id]?.let { flow to it } }
+    }
+    val clearableNotifications by lazy {
+        inbox.flatMap { (_, jobs) -> jobs.filter { it.clearable } }
     }
 }
 
