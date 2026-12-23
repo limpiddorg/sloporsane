@@ -10,7 +10,7 @@
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
   import FlowDrawer from './flows/FlowDrawer.svelte';
-  import { subsessionDrawers } from './subsessionDrawers';
+  import { ownedFlows, subsessionDrawers, subsessionFlows } from './subsessionDrawers';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
@@ -26,10 +26,10 @@
   import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
   import JobOutput from './flows/JobOutput.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork, onresume }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, onresume }: {
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
     onresume?: () => void;
-    child?: boolean;
+    child?: { id: string; summary?: Payload };
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
     onpreview?: (preview: TurnPreview) => void;
@@ -52,10 +52,12 @@
   const expandedActivities = new SvelteSet<string>();
   const expandedSubsessions = new SvelteSet<string>();
   const expandedFlows = new SvelteSet<string>();
+  const verticalFlows = new SvelteSet<string>();
   const expandedBranches = new SvelteSet<string>();
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
+  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || 'Assistant');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   const unavailable = new SvelteSet<string>();
@@ -125,23 +127,26 @@
     let afterStop = false;
     let reply: RecordMessage | undefined;
     const verdicts = new Map<RecordMessage, { success: boolean; output: string }>();
-    const rows = activityRows(records, bundleActivities).flatMap(row => {
+    const nested = child && subsessionFlows(records, child.id, child.summary);
+    const rows = activityRows(records, bundleActivities, nested).flatMap(row => {
       const { record } = row;
       // Do not merge a parent's subsequent verification into the Activity above a finished flow.
       if (record.flowBoundary) { adjacent = undefined; return []; }
-      for (const flow of record.subsessions?.flows ?? []) if (!flow.running) frozenFlows.add(flow.after);
+      if (!child && record.subsessions) {
+        for (const flow of ownedFlows(record.subsessions)) if (!flow.running && flow.after) frozenFlows.add(flow.after);
+      }
       const history = record.role === 'activity';
       const entries = history ? [] : activityEntries(record.content, results, permissions);
       const activity = history ? record.count !== 0 || !!record.activities?.length : entries.length > 0;
       const message = !history && !!(textContent(record) || (record.role !== 'tool' && record.images?.length));
       // Join adjacent drawers, not their data: each saved group owns its lazy detail indices.
-      const source = { record, inline: history ? undefined : entries, measured: history || row.bundled };
+      const source = { record, inline: history ? undefined : entries, measured: history || row.bundled, flowOffset: row.flowOffset };
       const boundary = message || record.role === 'user' || record.backgroundDone || record.compaction || record.recap ||
         record.id.startsWith('compaction-status-') || record.metadata?.model ||
         Object.values(threads).some(thread => thread.branch.anchor === record.id) ||
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
       if (boundary || afterStop || (adjacent && frozenFlows.has(adjacent.at(-1)!.record.id))) adjacent = undefined;
-      afterStop = !!row.endsFlow;
+      afterStop = !!row.endsFlow || !!row.flowOffset;
       if (activity && adjacent) { adjacent.push(source); return []; }
       if (activity && !record.compaction && record.role !== 'system') lastActivity = record;
       const sources = [source];
@@ -163,7 +168,7 @@
       // Steering splits the Activity, but does not start another execution turn.
       if (record.role === 'user' && !record.id.startsWith('steer_')) { previewTurn++; shared = new Set<string>(); }
       // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
-      if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
+      if (flowWork && !flowWork.run.validationContext && (runSession || turnId === flowWork.run.anchor)) {
         // Only the daemon's validated results belong in the Switch history.
         if (flowWork.run.switchNode && record.role !== 'user') return [];
         if (record.role === 'user') reply = undefined;
@@ -178,7 +183,7 @@
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
       return [{ ...row, turnId, previewTurn, shared, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     }).map(row => ({ ...row, images: sharedImages(row.sources, row.shared) }));
-    const { drawers, flows } = subsessionDrawers(rows, generating);
+    const { drawers, flows } = subsessionDrawers(rows, generating, nested);
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
     const tail = rows[rows.length - 1];
@@ -218,7 +223,7 @@
 <div class="conversation" bind:this={conversation} onclick={viewFile}>
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
-    {@const work = flowWork && record.id === flowWork.run.anchor}
+    {@const work = flowWork && !flowWork.run.validationContext && record.id === flowWork.run.anchor}
     {@const verdict = discussion.verdicts.get(record)}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
@@ -231,7 +236,7 @@
     <div class="conversation-record" data-preview-turn={row.previewTurn} class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
       class:flow-turn={runSession || row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
-      {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
+      {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{assistantName}</strong></div>{/if}
       {#if record.compaction}
         {@render compactionDrawer(record)}
       {:else if record.role === 'system' && record.backgroundDone}
@@ -244,7 +249,7 @@
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
               {:else if record.recap}Conversation Recap
-              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{flowWork?.run.sourceName || (verdict ? flowWork?.run.agentName : 'Assistant')}{/if}
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{verdict ? flowWork?.run.sourceName || flowWork?.run.agentName : assistantName}{/if}
             </strong>{/if}
             {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
@@ -333,9 +338,10 @@
           onread={id => onread?.(subsessions.turn, id)} />
       {/if}
       {#if onread}
-        {#each discussion.flows.get(row) ?? [] as { turn, flow } (flow.id)}
+        {#each discussion.flows.get(row) ?? [] as { turn, flow } (`${turn}/${flow.id}`)}
           {@const key = `${sessionId}/${turn}/${flow.id}`}
           <FlowDrawer {flow} open={expandedFlows.has(key)} onchange={open => open ? expandedFlows.add(key) : expandedFlows.delete(key)}
+            bind:vertical={() => verticalFlows.has(key), vertical => vertical ? verticalFlows.add(key) : verticalFlows.delete(key)}
             onread={id => onread?.(turn, id)} />
         {/each}
       {/if}
@@ -363,7 +369,7 @@
         </div>
       {/each}
     </div>
-  {:else}{#if !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {:else}{#if !runSession && !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
   {#if compaction}
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}

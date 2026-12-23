@@ -270,7 +270,7 @@ function ranks(agents: Agent[]) {
   const columns: Agent[][] = [];
   for (const agent of agents) (columns[rank.get(agent.id) ?? 0] ??= []).push(agent);
   // Keep siblings in the same order as their incoming ports, regardless of
-  // creation order (Success above Failure on desktop, to its left on phones).
+  // creation order (Success above Failure horizontally, to its left vertically).
   for (let i = 1; i < columns.length; ++i) {
     const previous = new Map(columns[i - 1].map((node, j) => [node.id, j]));
     function position(node: Agent) {
@@ -288,8 +288,7 @@ function ranks(agents: Agent[]) {
   return columns;
 }
 
-export function layout(agents: Agent[], width: number, discussion = false) {
-  const vertical = width <= 680;
+export function layout(agents: Agent[], width: number, { discussion = false, vertical = false } = {}) {
   const columns = ranks(agents);
   const rows = Math.max(...columns.map(column => column.length));
   // Read-only Discussion nodes have no outer ports or port labels. Keep four stages within chat.

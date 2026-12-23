@@ -108,7 +108,36 @@ class FlowRunDiscussionTest {
     }
 
     @Test
-    fun validationUsesItsOwnAttachmentAndKeepsTheOriginalVerdictDistinctFromTheDecision() {
+    fun validationUsesFrozenOutputsInOrderAndKeepsTriggerNavigationSeparate() {
+        val first = obj("agentName" to "Tests", "output" to "One failed.", "status" to "failure")
+        val decision = obj("agentName" to "Release gate", "output" to "Please fix it.", "status" to "failure", "humanValidation" to true)
+        val latest = obj("agentName" to "Tests", "output" to "Fixed.", "status" to "success")
+        fun attached(vararg outputs: Record): MobileState {
+            val job = obj("id" to "gate", "sessionId" to "s3", "humanValidation" to true, "parents" to listOf(review.id),
+                "status" to "waiting", "awaitingDecision" to true,
+                "validationContext" to obj("task" to "Restore drafts.", "outputs" to outputs.toList()))
+            val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+                "queues" to emptyList<Record>(), "runs" to listOf(job)).flowState()
+            return state.copy(flowState = snapshot.copy(runs = snapshot.runs + review.copy(parents = listOf(tests.id)) + tests))
+        }
+        val output = ValidationOutput("Tests", "Fixed.", "success")
+        val single = assertNotNull(attached(latest).runDiscussion(emptyList()))
+        assertEquals(ValidationContext("Restore drafts.", emptyList(), output), single.source.validationContext)
+        val history = project(listOf(textRecord("why", "user", "Why?"), textRecord("explain", "assistant", "A fix.")))
+        val discussion = assertNotNull(attached(first, decision, latest).runDiscussion(history))
+        val context = assertNotNull(discussion.source.validationContext)
+        assertEquals(listOf(ValidationOutput("Tests", "One failed.", "failure"),
+            ValidationOutput("Release gate", "Please fix it.", "failure", humanValidation = true)), context.previous)
+        assertEquals("Rejected", context.previous.last().statusLabel)
+        assertEquals(output, context.latest)
+        assertEquals(review.id, discussion.inputs.single().id)
+        assertTrue(discussion.workInputs.isEmpty())
+        assertTrue(discussion.results.isEmpty())
+        assertEquals(history, discussion.visibleRows(history))
+    }
+
+    @Test
+    fun legacyValidationUsesItsOwnAttachmentAndKeepsTheOriginalVerdictDistinctFromTheDecision() {
         val validation = handoff.copy(humanValidation = true, sourceName = "Implement", parents = listOf(review.id),
             awaitingDecision = true, status = "waiting", output = "", agentName = "Human validation")
         fun attached(run: FlowRun) = state.copy(flowHumanValidation = true,
@@ -127,6 +156,7 @@ class FlowRunDiscussionTest {
         assertNull(rejected.waitingValidation)
         val history = listOf(work, tagged("source", true, "Implemented."), textRecord("why", "user", "Why?"), reply)
         val discussion = assertNotNull(rejected.runDiscussion(project(history)))
+        assertNull(discussion.source.validationContext)
         assertEquals("Rejected", discussion.source.statusLabel)
         assertEquals("Implement", discussion.source.sourceName)
         assertEquals("Deliver the fixture.", discussion.request)

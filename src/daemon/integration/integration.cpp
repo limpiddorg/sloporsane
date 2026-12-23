@@ -1212,7 +1212,8 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     if (!source) source = session;
     auto& history = source->history();
     const bool child = request.type == "session.subsession";
-    auto messages = child ? source->subsessionHistory(request.anchor, request.groupId, request.subsessionOffset) : std::vector<Message>{};
+    auto transcript = child ? source->subsessionHistory(request.anchor, request.groupId, request.subsessionOffset) : SessionJournal::SubsessionHistory{};
+    const auto& messages = transcript.messages;
     const bool detail = request.type == "session.activity_detail";
     const bool activities = request.type == "session.activities" || detail;
     auto page = activities || child ? SessionHistoryService::Page{} : history.page(request.direction, request.anchor, request.clean,
@@ -1233,6 +1234,8 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
     for (std::size_t index = 0; index < count && peer; ++index) {
         auto record = child ? nlohmann::json(messages[index]) : draft && index == 0 ? nlohmann::json(*draft) : activities ? std::move(group) : page.record(index - (draft ? 1 : 0));
         if (child) {
+            if (auto prior = transcript.priorFlows.find(index); prior != transcript.priorFlows.end())
+                record["subsessions"] = std::move(prior->second);
             SessionHistoryView::projectEditMessage(record);
             record.erase("images");
             for (auto& part : record["content"]) part.erase("providerData");

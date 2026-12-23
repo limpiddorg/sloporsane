@@ -249,13 +249,18 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         }
         if (!adding && deleting.isEmpty()) FlowError(state, controller)
         val flow = index.flow
-        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-            itemVerticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
-            if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
+        FlowGraphViewport(flow.id) { vertical ->
+            Column {
+                // Leave the overlay aligned under Back without adding a row above the graph.
+                FlowRow(Modifier.fillMaxWidth().padding(start = 48.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    itemVerticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
+                    if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
+                }
+                FlowActivity(index, node, busy, vertical, jobs, selectJobs = { selectedJobs = it }, confirm = { confirming = it },
+                    delete = { deleteIds = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
+            }
         }
-        FlowActivity(index, node, busy, jobs, selectJobs = { selectedJobs = it }, confirm = { confirming = it },
-            delete = { deleteIds = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
         confirming?.let { batch ->
             // A refreshed clock sample does not change the confirmed set of results.
             val currentBatch = index.batches[batch.agentId]?.find { it.canTrigger && it.version == batch.version &&
@@ -362,7 +367,7 @@ internal fun FlowInbox(state: MobileState, controller: MobileController, open: (
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean,
+private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean, vertical: Boolean,
                          jobs: Set<String>?, selectJobs: (Set<String>?) -> Unit,
                          confirm: (FlowBatch) -> Unit, delete: (Set<String>) -> Unit, onSelect: (String) -> Unit,
                          open: (FlowRun) -> Unit) {
@@ -371,7 +376,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
         agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.awaitingDecision || it.status == "running" }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-        item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts) }
+        item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts, vertical = vertical) }
         item {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {

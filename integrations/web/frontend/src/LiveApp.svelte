@@ -24,6 +24,8 @@
   import BashPrompt from './lib/BashPrompt.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
+  import AnnotationEditor from './lib/AnnotationEditor.svelte';
+  import type { Annotation } from './lib/annotation';
   import FileViewer from './lib/FileViewer.svelte';
   import type { TurnPreview } from './lib/turnFiles';
   import RetryStatus from './lib/RetryStatus.svelte';
@@ -45,6 +47,7 @@
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
+  import ValidationContext from './lib/flows/ValidationContext.svelte';
   import { isUnreadResult, type Flow, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -76,8 +79,8 @@
   import { DaemonConnection, emptyState } from './lib/daemon';
   import type { LiveState, Payload, RecordMessage, WorktreeCleanup } from './lib/daemon';
   import { renderMarkdown, textContent } from './lib/markdown';
-  import { ACCEPT_DOCUMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
-  import type { Attachment } from './lib/attachments';
+  import { ACCEPT_DOCUMENTS, annotatedDraft, imageUrl, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
+  import type { AnnotationSource, Attachment, ImageAttachment } from './lib/attachments';
   import './live.css';
 
   let live = $state.raw(emptyState());
@@ -157,6 +160,8 @@
   let feature = $state(''), btwBranch = $state(''), btwDrafts = $state<Record<string, string>>({});
   let expandedThreads = $state<string[]>([]), pendingThread = '';
   let attachmentDetail = $state<Attachment | null>(null);
+  type AnnotationEdit = AnnotationSource & { draft: ComposerDraft; target?: ImageAttachment; previewKey?: string };
+  let editingImage = $state.raw<AnnotationEdit>();
   const recapIdle = new RecapIdle();
   let idleSession = '';
   // Review drafts belong to the page, not the conditionally mounted Implement tab.
@@ -208,9 +213,10 @@
     return job?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? [];
   }
   const inputs = $derived(parentsOf(historyRun));
-  // Triggers belong to the validation, but the work message belongs to its source.
-  const workInputs = $derived(historyRun?.humanValidation ? parentsOf(inputs[0]) : inputs);
-  const workSources = $derived((historyRun?.humanValidation ? inputs[0] : historyRun)?.conditionSources);
+  // Only legacy validations contain a copy of the source's work message.
+  const copiedWork = $derived(historyRun?.humanValidation && !historyRun.validationContext);
+  const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : inputs);
+  const workSources = $derived((copiedWork ? inputs[0] : historyRun)?.conditionSources);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null, agentId = '') {
@@ -373,14 +379,31 @@
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
   const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
   let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
-  const child = $derived(reading && reading.sessionId === discussionId && !inspecting ?
-    subsessionItem(displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions, reading.id) : undefined);
-  const title = $derived(child?.name ?? live.session?.title);
-  $effect(() => { if (reading && !child) reading = undefined; });
+  let nested = $state.raw<{ turn: string; job: Payload; trigger: Element | null }>();
+  const summary = $derived(reading && reading.sessionId === discussionId && !inspecting ?
+    displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions : undefined);
+  const child = $derived(reading && subsessionItem(summary, reading.id));
+  // Keep the caller mounted while reading its job. Earlier turns only exist in the caller's transcript.
+  const readers = $derived.by(() => {
+    if (!reading || !child) return [];
+    const stack = [{ turn: reading.turn, item: child }];
+    if (nested) {
+      const item = nested.turn === reading.turn ? subsessionItem(summary, nested.job.id) : nested.job;
+      if (item) stack.push({ turn: nested.turn, item });
+    }
+    return stack;
+  });
+  const activeReader = $derived(readers.at(-1));
+  const title = $derived(activeReader?.item.name ?? live.session?.title);
+  $effect(() => {
+    if (reading && !child) reading = undefined;
+    if (nested && readers.length < 2) nested = undefined;
+  });
   function backToParent() {
-    const trigger = reading?.trigger;
+    const trigger = (nested ?? reading)?.trigger;
     filePreview = undefined;
-    reading = undefined;
+    if (nested) nested = undefined;
+    else reading = undefined;
     if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
   }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
@@ -392,7 +415,7 @@
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
-  let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
   $effect(() => {
@@ -418,9 +441,9 @@
     ?? live.messages[0]?.subsessions?.turn);
   const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
     !switchingSession && inChat && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
-    (!reading || (child && reading.turn === latestTurn)) ? discussionId : '');
+    (!reading || activeReader?.turn === latestTurn) ? discussionId : '');
   const desktop = watchDesktop(connection, () => desktopSession ? {
-    sessionId: desktopSession, ...(reading && { anchor: reading.turn, groupId: reading.id }),
+    sessionId: desktopSession, ...(activeReader && { anchor: activeReader.turn, groupId: activeReader.item.id }),
   } : undefined);
   function closeDesktop() {
     desktop.close();
@@ -612,11 +635,18 @@
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
-    // A refused attachment can still be retried here, but must not trap a reload.
-    if (next.sessionLost) rememberSession('');
-    else if (next.connected && !next.restoring) rememberSession(id);
+    // Only a confirmed attachment or New chat replaces the tab's restore target.
+    if (next.connected && !next.restoring) rememberSession(id);
+    if (live.recovery && live.restoring && next.connected && !next.restoring && !id) {
+      composerDrafts.delete(composerSession);
+      composerSession = ''; composer = emptyDraft(); queuedReady = false;
+      retraction = undefined; error = '';
+      showConversation(next);
+    }
     // Keep the current input with the last confirmed view during partial restoration.
     if (id !== composerSession && next.connected && !next.restoring) {
+      editingImage = undefined;
+      attachmentDetail = null;
       retraction = undefined;
       if (composer.queued?.queueId) composer.queued = null;
       else restoreQueued();
@@ -723,7 +753,9 @@
       try {
         const resume = JSON.parse(saved);
         if (!live.session && resume.offerId === update.offerId && resume.version === update.current &&
-            Date.now() - resume.created < 86400000 && typeof resume.sessionId === 'string') void request('session.attach', { sessionId: resume.sessionId });
+            Date.now() - resume.created < 86400000 && typeof resume.sessionId === 'string') {
+          if (connection.resumeSession(resume.sessionId)) rememberSession(resume.sessionId);
+        }
       } catch { /* Invalid resume metadata never becomes a daemon request. */ }
     });
   });
@@ -796,6 +828,10 @@
       else busy = false;
     }
   }
+  function showConversation(state: LiveState) {
+    flowId = null; inboxOpen = false;
+    mode = state.session?.mode ?? 'sane'; tab = state.info.implementation_view ? 'implement' : 'discussion';
+  }
   async function navigate(id: string | null, temporary = false) {
     if (resumeSwitch) return false;
     if (composer.queued && !composer.queued.queueId) restoreQueued();
@@ -818,11 +854,9 @@
     switchingSession = false; destination = null; resumeSwitch = undefined;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
-      flowId = null;
-      inboxOpen = false;
+      showConversation(live);
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
-      mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
   }
@@ -978,6 +1012,30 @@
       direction, ...(direction !== 'latest' ? { anchor: direction === 'before' ? page.first : page.last } : {}) });
     if (result && frozenDiscussion) { preview = result.records; previewPage = result.header.page; }
     return !!result;
+  }
+  function annotatePreview(source: string, filename: string) {
+    if (!fileKey || filePreview?.fileKey !== fileKey || filePreview.sessionId !== composerSession) return;
+    editingImage = { source, filename, draft: composer, previewKey: fileKey };
+    filePreview = undefined;
+  }
+  function annotateAttachment(target: ImageAttachment) {
+    attachmentDetail = null;
+    const { source, filename } = target.annotation ?? { source: imageUrl(target), filename: target.name };
+    editingImage = { source, filename, draft: composer, target };
+  }
+  async function saveAnnotation(edit: AnnotationEdit, strokes: Annotation, file: File) {
+    try {
+      const [image] = await readAttachments([file], [], 'image');
+      if (edit !== editingImage || composer !== edit.draft || (edit.previewKey && edit.previewKey !== fileKey) ||
+          draftDisabled || !inChat || run || child || archived || frozenDiscussion || inspecting || switchingSession)
+        return 'The original conversation is unavailable. Reopen the image to try again.';
+      composer.attachments = annotatedDraft(composer.text, composer.attachments, image, edit, strokes, edit.target);
+      editingImage = undefined;
+      error = '';
+      await tick();
+      if (composer === edit.draft) document.getElementById('live-draft')?.focus();
+      return null;
+    } catch (failure) { return failure instanceof Error ? failure.message : String(failure); }
   }
   function chooseAttachments(input: HTMLInputElement, kind: 'image' | 'file') {
     if (input.files?.length) void attachFiles(input.files, kind);
@@ -1154,7 +1212,7 @@
     if (child) {
       if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
       else if (event.key === 'PageUp' || event.key === 'PageDown') {
-        event.preventDefault(); pageScroll(document.querySelector('.subsession-reader .reading-pane'), event.key === 'PageUp' ? -1 : 1);
+        event.preventDefault(); pageScroll(document.querySelector('.subsession-reader:not([inert]) .reading-pane'), event.key === 'PageUp' ? -1 : 1);
       }
       return;
     }
@@ -1294,7 +1352,13 @@
   {:else if feature === 'model' || feature === 'context'}<ModelsDialog {connection} info={live.info} editContext={feature === 'context'} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
-  {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
+  {#if editingImage}
+    {@const edit = editingImage}
+    <AnnotationEditor source={edit.source} filename={edit.filename} previous={edit.target?.annotation?.strokes}
+      onCancel={() => editingImage = undefined} onSave={(strokes, file) => saveAnnotation(edit, strokes, file)} />
+  {:else if attachmentDetail}
+    <AttachmentDialog attachment={attachmentDetail} onAnnotate={annotateAttachment} onclose={() => attachmentDetail = null} />
+  {/if}
   {#if worktreesOpen}
     <WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />
   {:else if worktreeCleanups.length}
@@ -1564,15 +1628,16 @@
       {#if implementing && tab === 'implement' && live.implementation}
         {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} {draftDisabled} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
-        {#if reading && child}
-          {#key reading}
-            <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info} {desktopRow}
-              fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reading.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
-          {/key}
-        {/if}
+        {#each readers as reader, index (`${discussionId}/${reader.turn}/${reader.item.id}`)}
+          <SubsessionReader {connection} sessionId={discussionId} turn={reader.turn} item={reader.item} info={live.info} {desktopRow}
+            hidden={reader !== activeReader} summary={index === 0 ? summary : undefined}
+            onjob={index === 0 ? (turn, job) => { filePreview = undefined; nested = { turn, job, trigger: document.activeElement }; } : undefined}
+            fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reader.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
+        {/each}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
-          {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
+          {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
+            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0)}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              {#if live.info.ephemeral && !page.hasOlder}
@@ -1580,6 +1645,9 @@
                  <strong class="temporary-label"><Icon name="temporaryChat" />Temporary chat</strong>
                  Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
                </div>
+             {/if}
+             {#if run?.validationContext && !page.hasOlder}
+               {#key run.id}<ValidationContext context={run.validationContext} />{/key}
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
@@ -1623,9 +1691,10 @@
               {#if canQueueRun || canResumeRun || run.awaitingDecision}
                 {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}
                 {@const disabled = !canSend || (run.awaitingDecision && !canValidate)}
+                {@const recipient = run.validationContext ? 'validator' : run.sourceName}
                 <form class="chat-composer run-composer" class:validation={run.awaitingDecision} onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${run.sourceName}` : canQueueRun ? 'Job message' : 'Resume message'}
-                    placeholder={run.awaitingDecision ? `Message ${run.sourceName}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
+                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${recipient}` : canQueueRun ? 'Job message' : 'Resume message'}
+                    placeholder={run.awaitingDecision ? `Message ${recipient}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
                   {@render jobModel()}
@@ -1677,9 +1746,24 @@
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />
                 {#if composer.attachments.length}<div class="draft-attachments" aria-label="Attachments">
                   {#each composer.attachments as attachment (attachment.id)}
-                    <button type="button" class="attachment-chip" aria-label={`View ${attachment.name}`} onclick={() => attachmentDetail = attachment}>{attachment.kind === 'image' ? 'Image' : attachment.pasted ? 'Pasted text' : 'Document'} · {attachment.name}</button>
-                    <button type="button" class="attachment-chip" title={attachment.name} aria-label={`Remove ${attachment.name}`} disabled={readingFiles || busy}
-                      onclick={() => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
+                    {@const remove = () => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}
+                    {#if attachment.kind === 'image'}
+                      {@const image = attachment}
+                      <div class="attachment-chip image-chip">
+                        <button type="button" class="image-thumb" aria-label={`View ${image.name}`} onclick={() => attachmentDetail = image}>
+                          <img alt="" src={imageUrl(image)} />
+                        </button>
+                        <div class="image-info">
+                          <span title={image.name}>{image.name}</span>
+                          <Button disabled={readingFiles || busy} onclick={() => annotateAttachment(image)}><Icon name="pencil" size="sm" />{image.annotation ? 'Edit annotation' : 'Annotate'}</Button>
+                        </div>
+                        <button type="button" class="icon-control" aria-label={`Remove ${image.name}`} disabled={readingFiles || busy} onclick={remove}><Icon name="close" size="sm" /></button>
+                      </div>
+                    {:else}
+                      <button type="button" class="attachment-chip" aria-label={`View ${attachment.name}`} onclick={() => attachmentDetail = attachment}>{attachment.pasted ? 'Pasted text' : 'Document'} · {attachment.name}</button>
+                      <button type="button" class="attachment-chip" title={attachment.name} aria-label={`Remove ${attachment.name}`} disabled={readingFiles || busy}
+                        onclick={remove}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
+                    {/if}
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
@@ -1744,6 +1828,7 @@
             <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
               compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
+              onAnnotate={!run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if implementing && tab === 'implement' && live.info.implementation_plan}

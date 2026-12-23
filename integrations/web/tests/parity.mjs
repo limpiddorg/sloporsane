@@ -17,26 +17,53 @@ const { statistics, aggregateModelCalls } = await load('statistics');
 const { activityRows, activityEntries, visibleActivity, activityKinds, toolStatus, permissionSegments,
   changeFiles, changePath, projectedEdit } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
-const { subsessionDrawers, subsessionItem } = await load('subsessionDrawers');
+const { subsessionDrawers, subsessionItem, subsessionFlows } = await load('subsessionDrawers');
 
-test('principal and subsession flows can reuse a node ID without sharing a job or adding a child row', () => {
-  const child = { id: 'sub_1', name: 'Documentation', running: true };
+test('only the direct caller sees each graph, even before a job starts or with legacy job ownership', () => {
+  const child = { id: 'sub_4', name: 'Nested flow test', running: true };
+  const sibling = { ...child, id: 'sub_6' };
+  const deeper = { ...child, id: 'sub_7', parentId: child.id };
   const primary = { id: 'job_1', name: 'Review', running: true };
   const nested = { ...primary, id: 'job_2', parentId: child.id };
   const flow = (id, job) => ({ id, after: 'a', running: true, nodes: [{ id: 'review', dependsOn: [], job }] });
-  const summary = { turn: 'u', items: [child], drawers: [{ after: 'a', ids: [child.id], running: true }],
-    flows: [flow('once_1', primary), flow('once_2', nested)] };
+  const summary = { turn: 'u', items: [child, sibling, deeper], drawers: [{ after: 'a', ids: [child.id, deeper.id, sibling.id], running: true }],
+    flows: [{ ...flow('once_5', primary), name: 'Main flow test' }, flow('once_9', nested),
+      { ...flow('once_10'), parentId: deeper.id }, { ...flow('once_11'), parentId: sibling.id }] };
   const activity = { record: { id: 'a', role: 'activity', subsessions: summary }, activity: true, sources: [] };
   const tail = { record: { id: 'b', role: 'assistant' }, message: true };
   for (const live of [true, false]) {
     const { drawers, flows } = subsessionDrawers([activity, tail], live);
     const anchor = live ? tail : activity;
-    assert.deepEqual(drawers.get(anchor).items, [{ ...child, children: [] }]);
+    assert.deepEqual(drawers.get(anchor).items, [{ ...child, children: [{ ...deeper, children: [] }] }, { ...sibling, children: [] }]);
     assert.deepEqual(flows.get(anchor).map(({ turn, flow }) => [turn, flow.id, flow.nodes[0].job.id]),
-      [['u', 'once_1', 'job_1'], ['u', 'once_2', 'job_2']]);
+      [['u', 'once_5', 'job_1']]);
   }
   assert.equal(subsessionItem(summary, 'job_2'), nested);
-  assert.equal(subsessionItem(summary, 'sub_1'), child);
+  assert.equal(subsessionItem(summary, child.id), child);
+  summary.flows.shift();
+  assert.equal(subsessionDrawers([activity, tail], true).flows.size, 0);
+  for (const [owner, expected] of [[child, 'once_9'], [deeper, 'once_10'], [sibling, 'once_11']]) {
+    const groups = subsessionFlows([activity.record, tail.record], owner.id, summary);
+    assert.deepEqual(groups.get(2).map(({ flow }) => flow.id), [expected]);
+  }
+});
+
+test('frozen graphs split child Activity by raw offsets, while paused and legacy graphs follow the tail', () => {
+  const flow = { id: 'once_9', parentId: 'sub_4', running: false, afterOffset: 3, nodes: [{ id: 'test' }] };
+  const records = [
+    { id: 'ask', role: 'user', content: [], subsessions: { turn: 'prior', flows: [flow] } },
+    activityRecord('run', [{ type: 'text', text: 'Starting.' }, { type: 'tool_call', toolName: 'run_flow', callId: 'run' }]),
+    { id: 'result', role: 'tool', content: [{ type: 'tool_result', callId: 'run' }] },
+    reasoningRecord('verify'), reasoningRecord('more'),
+  ];
+  const current = { turn: 'u', flows: [{ ...flow, running: true, status: 'paused' }, { ...flow, id: 'legacy', afterOffset: undefined }] };
+  const offsets = subsessionFlows(records, 'sub_4', current);
+  const rows = activityRows(records, true, offsets);
+  assert.deepEqual(rows.map(row => [row.record.id, row.flowOffset]), [
+    ['ask', undefined], ['run', undefined], ['run/activity/1', 3], ['verify', 5],
+  ]);
+  assert.deepEqual(offsets.get(3), [{ turn: 'prior', flow }]);
+  assert.deepEqual(offsets.get(5).map(({ turn, flow }) => [turn, flow.id]), [['u', 'once_9'], ['u', 'legacy']]);
 });
 
 test('recap requires five continuous idle minutes and never retries a consumed period', () => {

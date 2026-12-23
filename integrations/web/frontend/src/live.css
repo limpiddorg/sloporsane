@@ -187,9 +187,17 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .model-menu-error { color: var(--color-error); }
 .send-control { color: var(--color-background); background: var(--color-text-primary); }
 .send-control:disabled, .chat-composer [aria-disabled='true'][type='submit'] { background: var(--color-hover); color: var(--color-text-secondary); }
-.draft-attachments { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-2) var(--space-3); }
+.draft-attachments { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-2) var(--space-3); max-height: 28dvh; overflow-y: auto; }
 .attachment-chip { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; max-width: 100%; min-height: var(--control-height-compact); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); background: var(--color-background); color: var(--color-text-secondary); font-size: var(--text-description); }
 .attachment-chip > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.image-chip { padding: var(--space-2); }
+.image-thumb { padding: 0; border: 0; background: transparent; border-radius: var(--radius-sm); overflow: hidden; }
+.image-thumb img { display: block; width: min(6.5rem, 19vw); height: 4rem; object-fit: contain; }
+.image-info { display: grid; justify-items: start; gap: var(--space-1); min-width: 0; }
+.image-info span { max-width: min(14rem, 100%); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.image-info .control { font-size: var(--text-description); min-height: var(--control-height-compact); padding: var(--space-1) var(--space-3); }
+.image-chip .icon-control { align-self: flex-start; }
+@media (pointer: coarse) { .image-chip .control, .image-chip .icon-control { min-height: 44px; min-width: 44px; } }
 .attachment-loading { font-size: var(--text-description); color: var(--color-text-secondary); }
 .message-images { display: grid; gap: var(--space-2); list-style: none; padding: 0; margin-top: var(--space-3); }
 .message-images > li { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); font-size: var(--text-description); overflow-wrap: anywhere; }

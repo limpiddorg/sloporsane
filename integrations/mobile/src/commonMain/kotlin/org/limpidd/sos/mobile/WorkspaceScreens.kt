@@ -595,35 +595,3 @@ private fun TagEditor(initial: Set<String>, available: List<String>, legacy: Set
             }
         })
 }
-
-@Composable
-internal fun SkillsScreen(state: MobileState, insert: (String) -> Unit) {
-    var search by remember { mutableStateOf("") }
-    val catalog = state.info.items("skills").filter { "/${it.str("name")}" !in nativeCommands }.sortedBy { it.str("name") }
-    ScreenColumn {
-        Section("Available skills", "Commands load instructions in the daemon. A skill does not grant tool permissions.")
-        Field("Find a skill", search, { search = it }, search = true)
-        state.info.words("skill_errors").forEach { Failure(it) }
-        if (catalog.isEmpty()) Muted("No skills advertised for this workspace.")
-        catalog.filter { (it.str("name") + " " + it.str("description")).contains(search.trim(), ignoreCase = true) }.forEach { skill -> key(skill.str("name")) {
-            val name = "/${skill.str("name")}"
-            Panel {
-                Folding(listOf(name, skill.str("argument-hint")).filter(String::isNotBlank).joinToString(" "), skill.str("source"), color = Mint) {
-                    Markdown(skill.str("description"))
-                    val descriptions = skill.obj("argument-descriptions")
-                    (skill.words("arguments") + descriptions.keys).distinct().forEachIndexed { index, arg ->
-                        Text("${index + 1}. $arg${descriptions.str(arg).takeIf(String::isNotEmpty)?.let { ": $it" }.orEmpty()}")
-                    }
-                    for (category in listOf("scripts", "references", "assets")) {
-                        val entries = skill.words(category)
-                        if (entries.isNotEmpty()) Folding(category.replaceFirstChar(Char::uppercaseChar)) { entries.forEach { Muted(it) } }
-                        Failure(skill.str("${category}_error"))
-                    }
-                    for (field in listOf("license", "compatibility")) if (skill.str(field).isNotBlank()) Muted("$field: ${skill.str(field)}")
-                    if (skill.obj("metadata").isNotEmpty()) CodeBlock(pretty(skill.obj("metadata")), "Metadata")
-                    Button(onClick = { insert(name) }, enabled = state.canCompose) { Text("Insert command") }
-                }
-            }
-        } }
-    }
-}

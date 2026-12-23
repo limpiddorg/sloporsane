@@ -37,7 +37,7 @@
     </Button>
   </div>
 </header>
-{#if run.humanValidation}
+{#if run.humanValidation && !run.validationContext}
   <div class="validation-task">
     <strong title={task}>{task || `Task #${run.taskId}`}</strong>
     <span class="secondary">Chat from {run.sourceName}</span>

@@ -77,6 +77,22 @@ class MobileDaemonTest {
                     await("connect") { it.connected }
                     val provider = controller.ask("provider.create", "name" to "Fixture", "base_url" to providerUrl)
                     controller.ask("provider.select", "provider" to provider.str("created_provider"))
+                    turn("Delete this conversation while offline")
+                    val deleted = current().sessionId
+                    controller.editDraft("Only for the deleted conversation")
+                    val peer = openWire(http, url, token)
+                    try {
+                        assertEquals("daemon.ready", peer.receive().kind)
+                        controller.disconnect().join()
+                        peer.send(obj("type" to "session.delete", "sessionId" to deleted, "requestId" to "delete", "stopRunning" to true))
+                        assertEquals("session.deleted", withTimeout(5_000) { peer.receive().kind })
+                    } finally { peer.close(true) }
+                    controller.retry()
+                    val fresh = await("New chat after remote deletion") { it.connected && it.canCompose }
+                    assertTrue(fresh.sessionId.isEmpty() && fresh.records.isEmpty() && fresh.draft.blank)
+                    assertTrue(fresh.connectionError.isEmpty())
+                    assertEquals("", Endpoints.load(storage).saved.single().lastSession)
+
                     repeat(11) { turn("History fixture ${it + 1}") }
                     val live = current()
                     assertFalse(live.records.any { it.text() == "History fixture 1" })
@@ -492,10 +508,11 @@ class MobileDaemonTest {
         assertTrue(arrival.unread)
         controller.attach(arrival.sessionId)
         snapshot { it.runs.none { run -> run.unread } }
-        assertTrue(controller.state.value.records.any { it.text() == "Restore unsent drafts" })
-        assertTrue(controller.state.value.records.any { it.text() == "Restored drafts." })
+        assertEquals(ValidationContext("Restore unsent drafts", emptyList(), ValidationOutput("Implement", "Restored drafts.", "success")),
+            discussion().source.validationContext)
+        assertTrue(project(controller.state.value.records).isEmpty())
         for ((prompt, answer) in listOf("Why did sending fail?" to "Network timeout.",
-            "Keep the draft until success." to "Draft retained.")) {
+            "Keep the draft until success." to """{"success": false, "output": "Draft retained."}""")) {
             controller.editDraft(prompt, commands = false)
             withTimeout(12_000) {
                 controller.chatFlow(assertNotNull(controller.state.value.waitingValidation)).join()
@@ -520,6 +537,9 @@ class MobileDaemonTest {
         val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
         assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
         assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(arrival.validationContext, approved.runs.single { it.humanValidation }.validationContext)
+        assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
+            controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
         assertEquals(listOf(arrival.id), approved.runs.single { it.agentId == ship.id }.parents)
     }
 }

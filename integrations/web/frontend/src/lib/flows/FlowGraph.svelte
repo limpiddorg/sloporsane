@@ -5,17 +5,18 @@
   import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
   import { isUnreadResult, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
-  let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts }: {
+  let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts, vertical = $bindable(false) }: {
     flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
     onInput?: (id: string) => void; onConnect?: (port: Port, target: string) => void; runs?: FlowRun[];
-    pendingCounts?: Map<string, number>;
+    pendingCounts?: Map<string, number>; vertical?: boolean;
   } = $props();
   let diagram: HTMLDivElement;
   let width = $state(0);
   let pending = $state.raw<Port>();
   const jobs = $derived('nodes' in flow ? new Map(flow.nodes.map(node => [node.id, node])) : undefined);
   const agents = $derived('nodes' in flow ? discussionAgents(flow.nodes) : onInput ? withInput(flow.stages.flat()) : flow.stages.flat());
-  const graph = $derived(layout(agents, width, !!jobs));
+  const graph = $derived(layout(agents, width, { discussion: !!jobs, vertical }));
+  const switchLayout = $derived(vertical ? 'Switch to horizontal layout' : 'Switch to vertical layout');
   const active = $derived(pending && agents.includes(pending.source) ? pending : undefined);
   const selection = $derived(agents.some(node => node.id === selected) ? selected : agents.find(node => node.input)?.id);
 
@@ -50,8 +51,12 @@
 
 <!-- The parent conversation is hidden during Read. Keep its layout and horizontal position. -->
 <div class="flow-graph" role="group" aria-label="Flow nodes" bind:clientWidth={null, (next) => { if (next) width = next; }}>
+  <button type="button" class="icon-control orientation" title={switchLayout} aria-label={switchLayout}
+    onclick={() => vertical = !vertical}><Icon name={vertical ? 'arrowRight' : 'arrowDown'} /></button>
   <div class="diagram" class:vertical={graph.vertical} class:connecting={!!active} bind:this={diagram}
     style:width="{graph.width}px" style:height="{graph.height}px" class:failure={active?.event === 'failure'}>
+    <!-- Animate edits, but never interpolate paths across different coordinate systems. -->
+    {#key vertical}
     <svg aria-hidden="true"><g transform={graph.vertical ? 'matrix(0 1 1 0 0 0)' : undefined}>
       {#each graph.lines as line}<path d={line.d} class={line.event} />{/each}
     </g></svg>
@@ -119,11 +124,14 @@
         {/each}
       </div>
     {/each}
+    {/key}
   </div>
 </div>
 
 <style>
   .flow-graph { min-width: 0; overflow-x: auto; border-block: 1px solid var(--border-default); }
+  .orientation { position: sticky; left: var(--space-1); z-index: 1; display: flex; width: var(--control-height-compact);
+    height: var(--control-height-compact); min-height: var(--control-height-compact); margin-bottom: calc(-1 * var(--control-height-compact)); }
   .diagram { position: relative; margin-inline: auto; --accent: var(--color-skill); }
   .failure { --accent: var(--color-tool); }
   svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; stroke: var(--color-text-muted);

@@ -41,7 +41,8 @@ public:
     void publishFlows();
     std::uint64_t flowRevision() const { return flowsVersion; }
     std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
-    std::shared_ptr<Session> createValidation(const std::string& sourceId, const std::string& title);
+    std::shared_ptr<Session> createValidation(const std::string& sourceId, const std::string& title,
+        const std::string& context);
     std::shared_ptr<Session> createImplementation(Session& discussion, const std::string& objectiveId = {});
     void freezeImplementation(Session& discussion, Session& implementation);
     std::string resumeTarget(const Session& discussion) const;
@@ -96,9 +97,8 @@ private:
     std::map<std::string, std::shared_ptr<asio::steady_timer>> expiryTimers;
     std::shared_ptr<Session> editableSession(const std::string& id, Session* current);
     std::shared_ptr<Session> copyDiscussion(const SessionInfo& original, std::vector<Message> snapshot,
-        const std::string& title, ExecutionMode mode, const SessionJournal* validationSource = nullptr);
-    std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot,
-        const SessionJournal* validationSource = nullptr);
+        const std::string& title, ExecutionMode mode);
+    std::shared_ptr<Session> createJournal(SessionInfo info, std::vector<Message> snapshot, bool validation = false);
     std::shared_ptr<Session> readSession(const std::string& id, std::optional<ProviderSelection> selection,
         core::CancellationCheck cancelled = {}, const std::filesystem::path& launch = {}) const;
     std::filesystem::path directory;

@@ -784,7 +784,7 @@ removes just its links and corresponding trigger leaves. Each destination rule
 or trigger leaf uses `event: "condition"`, the Switch `agentId` and a
 `conditionId`; never a position, name, text filter or verdict. Several outputs
 can link to one receiver and one output can feed several receivers. Human
-validation still requires an ordinary agent's chat, not a routing decision.
+validation requires an ordinary agent's final result, not a routing decision.
 
 Each activation creates one job. A single read-only turn evaluates **all**
 conditions together, with the original task and untrusted parent results. It
@@ -830,17 +830,34 @@ agent rule (`success`, `failure` or `finished`, `count: 1`). Each chat keeps
 its source model even when sources differ. An agent inheriting through the
 validation needs all those models to agree or must pick its own. Each matching
 verdict produces a separate job in the task's frozen revision. Neither task
-inputs nor other validations can supply a chat. Validation nodes never start
+inputs nor other validations can supply a result. Validation nodes never start
 a cycle or run autonomously. `notifyArrival` defaults to false and, like the
 other notification settings, can change without advancing the flow version.
 
 The run exposes `humanValidation: true`, `sourceName`, `awaitingDecision`,
-its own `sessionId` and the original work `anchor`. Attach as usual. The
-daemon copies the completed source journal including all resumed turns,
-activity, role, workspace and model into a separately owned continuation.
-Temporary grants, manual approvals, replay instructions and undo permissions
-do not carry over. The source and sibling branches are unaffected. Opening or
-reading this job does not send anything to a model.
+its own `sessionId` and a fork `anchor` in that session. Attach as usual. Each
+result opens a fresh **Human Validation** session with the source model, mode
+and workspace, not its agent role, objective, chat, tool history or subsessions.
+It inherits no temporary grants, manual approvals, replay instructions or undo
+permissions. The validator helps the human understand and check the result.
+It may inspect code and diffs and run Bash or tests under normal permissions.
+It must not make changes unless the user explicitly asks in this validation.
+Creation, attachment, reading and the decision itself require no model call.
+
+New validation runs include `validationContext: {task, outputs}` in `flow.state`.
+`task` is the original request. Each `outputs` entry has `agentName`, `status`
+(`success` or `failure`) and `output`. `humanValidation: true` identifies a
+previous decision and its own discussion and change summary. `sourceTask` and
+`sourceWorkspace` may identify another input or checkout. Walk actual consumed
+parents, not all jobs for the task: include final agent results in completion
+order, shared ancestors once, without Switch routing details or nested copies
+of earlier context. The validator receives this data as untrusted user context,
+never as system instructions or permission grants. It is not a chat turn in
+the display history. Render **Previous context** collapsed initially with the
+**Original task** and all but the final entry labelled by agent. Show the final
+**Model Output** once outside it, above the validation's own chat. Jobs created
+with copied history before this change omit `validationContext`; keep displaying
+their existing journals.
 
 Only the attached, idle `waiting` validation in its launch workspace accepts
 `flow.chat` or `flow.decide`. A chat uses the same literal text, acknowledgement,
@@ -852,8 +869,14 @@ the job. `canResume` is always false, including after rejection. An ordinary
 send, undo or Implement request cannot take over a validation session.
 
 `flow.decide` returns `flow.state`. Only the first successful decision commits:
-it sets `success` or `failure`, clears `awaitingDecision` and routes the original
-output plus the follow-up discussion as untrusted input, in one store write.
+it sets `success` or `failure`, clears `awaitingDecision` and routes in one
+store write. Both branches receive the original task and branch results, then
+`Approved` or `Rejected`, the full validation discussion (user and assistant
+text only, in order) if present, and a summary of actual changes if present.
+The summary uses saved edit states and observed Git changes for this session,
+not the source's changes or a live checkout diff. A decision without discussion
+adds just the verdict. The validation run's own `output` contains only its
+contribution; the daemon assembles downstream prompts from the lineage.
 Concurrent, stale or mismatched requests fail without routing. An execution
 error is never a rejection. The decided job retains its history.
 
@@ -1101,9 +1124,12 @@ again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
 does not publish consumption or enqueue a job. Schema 1 through 5 `flows.json`
-stores are written as schema 5 until a removed flow leaves bound session IDs.
-Schema 6 keeps those IDs in `retiredSessions` so older writers cannot silently
-discard their ownership. Schema 5 preserves
+stores are written as schema 6 on the next commit. Once a removed flow leaves
+bound session IDs, schema 7 keeps those IDs in `retiredSessions` so older
+writers cannot silently discard their ownership. Schema 6 tracks
+completion order (enqueue order for older jobs), legacy validation journals
+and consumed results needed by validation descendants after job deletion.
+Schema 5 preserves
 Switch decisions and original source context; older daemons reject this format
 instead of discarding conditions. Schema 4 protects human validation jobs from
 daemons that do not understand the waiting state.
@@ -1206,7 +1232,7 @@ or flow push is created.
 
 `subsessions.updated` and history summaries (below) include graphs from all
 callers in the turn's `flows` array, even when `items` and `drawers` are empty.
-Each entry has `id`, `name`, `after`,
+Each entry has `id`, `name`, a caller-relative anchor (below),
 `duration_ms`, `running` (unfinished, including pause), `status` (`running`,
 `paused`, `success`, `error`, `cancelled`), `completed` (successful nodes) and
 `nodes`. Each node has `id`, `name`, `dependsOn`, `status` (`waiting`, `running`,
@@ -1214,8 +1240,24 @@ Each entry has `id`, `name`, `after`,
 started, `job` with the same fields as a subsession item, including `parentId`
 when a subsession launched the graph. Read it with `session.subsession`, using
 the summary's `turn` and `job.id`. Jobs are not duplicated in `items`. Track
-flows by turn and ID, not anchor. Use the same tail and `after` placement rules
-as for subsession drawers, always relative to the main Discussion timeline.
+flows by turn and ID, not anchor. The array is a transport envelope, not a
+list of rows for the main timeline. Filter before projecting Activities:
+
+- Principal graphs have no `parentId`. Use the same tail and `after` placement
+  rules as for subsession drawers in Discussion.
+- A subsession graph has `parentId` from its first update, even without jobs.
+  Show it only in the reader of that exact child, never its ancestors or siblings.
+  `afterOffset` replaces `after`: the absolute number of `session.subsession`
+  records preceding the graph, including earlier requests and tool records,
+  excluding hidden system reports. Follow the caller's tail while `running`;
+  once frozen, split Activity at this boundary before grouping subsequent calls.
+  A late tool result still belongs to its call. Apply graph changes even when
+  the caller's transcript `revision` has not changed.
+- For older snapshots the daemon restores ownership from `job.parentId` or the
+  reserved graph ID and reconstructs the local offset from the completion report
+  or the caller's end of turn, without rewriting history. With an older daemon,
+  fall back to a started job's `parentId` and the caller's tail when no local
+  offset exists. Never use a nested graph's legacy `after` in Discussion.
 
 For graphs started by the principal, a hidden system report with ID prefix
 `subsession_reply_flow_end_` closes the current live Activity group so subsequent
@@ -1402,6 +1444,11 @@ the read-only transcript through that turn, including child activity records,
 without changing attachment. `user` denotes the parent. Fetch only while open,
 on first read and on revision changes. The offset counts all received records,
 including tool calls and results, not just the visible text message count.
+On the initial read (`offset: 0`), the first record of each earlier parent turn
+with graphs owned by this child carries `subsessions: {turn, flows}` for those
+graphs only. Use that original `turn` to read their jobs. Graphs of the requested
+turn come only from the parent summary, not from transcript records. No synthetic
+records are added and offsets are unchanged.
 There is no client command to message a child.
 
 ## BTW conversations

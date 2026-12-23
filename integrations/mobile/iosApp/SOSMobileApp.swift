@@ -246,16 +246,6 @@ final class MobileHost: NSObject, IosHost, PHPickerViewControllerDelegate, UIDoc
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish() }
 
-    func pasteImage() -> Data? {
-        let clipboard = UIPasteboard.general
-        for type in imageTypes {
-            if let data = clipboard.data(forPasteboardType: type.identifier) { return data }
-        }
-        guard let image = clipboard.image,
-              image.size.width * image.size.height * image.scale * image.scale <= 40_000_000 else { return nil }
-        return image.pngData()
-    }
-
     func thumbnail(data: Data, limit: Int32) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

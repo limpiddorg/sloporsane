@@ -146,6 +146,7 @@ state. Never enter real credentials in a fixture.
 - The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the agent's job number and `v1` is the flow version when the task was submitted. Editing the flow does not change it for existing jobs.
 - Opening or switching flows selects the first **Input**. **Jobs** shows the flow's tasks with their associated jobs. Select any input to return to the tasks and use **Add task**. Saving a flow or adding a task returns to the first input.
 - Select an agent to see only its jobs and waiting results. The **Jobs** total counts tasks on an input and jobs on an agent. Open a job and choose **Triggers** to see which jobs triggered it and which jobs it triggered.
+- Open a **Human validation** job to read the latest **Model Output**. Expand **Previous context** for the original task, earlier outputs and previous decisions. Ask questions or explicitly request changes in the validator's separate chat. Only **Approve** or **Reject** continues the flow. Both branches receive the full discussion and any validation changes.
 - Choose **Select** beside the **Jobs** total to mark eligible jobs without opening their conversations. **Cancel** clears the selection. Use the trash icon to review and confirm removal of the jobs and their waiting results. Tasks and conversation history are kept.
 - In the **Flows** list, use the trash icon beside a flow to confirm deletion of the entire flow, its jobs, tasks and pending triggers. Conversations are kept. Deletion is unavailable while jobs are queued, running or awaiting human validation.
 - On daemons advertising `flow_message_queue`, enter literal text in a running agent's view to add it to the shared **Pending message**. Choose **Restore pending draft** to recall it before the agent takes it. If the job finishes first, the text stays a draft and never starts another turn.
@@ -156,6 +157,7 @@ state. Never enter real credentials in a fixture.
 - Resume real sessions from single-line Recents, Resume session or `/resume`, with workspace grouping, last-activity dates, search and a read-only last-request preview. The collapsed sidebar keeps only icons; the active session title appears in a padded pill above the workspace. History windows load at scroll boundaries, preserving the visible message across overlapping pages. Create a session on the first accepted message and select Sane/Slop.
 - Start from a quiet mode-specific home line and bottom composer over a restrained animated ASCII sea. Enter sends; Shift+Enter inserts a newline. During execution, the send control becomes Cancel. The colored text-only Sane/Slop button is the toggle, with Click/Enter/Space support; it waits for daemon acknowledgement before updating. Mode changes stay disabled during execution and Implement.
 - Use `+` → **Attach image** for PNG/JPEG/WebP images or **Attach file** for UTF-8 text documents. The browser and device decide whether to offer the camera or photo library. File drop and clipboard image paste also work. Large pasted text folds into an inspectable attachment without interpreting its leading slash as a command. Attachment details show local text or image bytes before sending. In the attached Discussion, user images load from the saved message, not a local filename or remote URL. Rejected drafts and files remain editable; acknowledgement never clears subsequent typing.
+- Choose **Annotate** in an image viewer or on a draft image. Draw with a mouse, pen or finger. **Undo** and **Redo** apply to strokes (Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z). **Add to message** places a PNG in the draft without sending, replacing only the selected attachment if present. **Edit annotation** reopens the original with its strokes while the draft is in memory. **Cancel** or Escape discards only unsaved changes. Live desktop frames remain view-only.
 - After sending an idle Discussion message, the sender can select **Undo** beside it for up to five seconds, even after a quick reply. Confirmation restores the original text and attachments ahead of pending input and any newer draft. This is separate from navigating saved turns.
 - During generation, Enter queues one follow-up with the daemon. Further submissions merge text and attachments within the usual limits. Switching chats or reconnecting leaves it with the original session. The follow-up appears in chat when integrated into the running turn. While pending it can be recalled with **Restore pending draft**, and failure or cancellation restores it. Unsubmitted drafts remain local. Older daemons and manual summaries use a local queue.
 - Live waits show the requested status immediately. After ten seconds a running Bash command shows the same animation with its short command name. If a follow-up moves a command into the background, its status continues until completion.
@@ -291,10 +293,13 @@ Returning to a tab checks the connection and retries immediately if a reconnect
 is pending. If the bridge retained the session, it restores the conversation and
 live state itself, using `session.attach` for pending follow-ups. Otherwise, even
 after a full reload, the visible tab automatically requests `session.attach` for
-the same conversation. Initial connections and offline conversation switches use
-the centered dialog. In an already loaded conversation, a small `Reconnecting…` buoy
-appears above the composer after 500 ms. You can keep reading, editing and copying
-the draft, but sending waits for a complete snapshot and requires a fresh submit.
+the same conversation. If the daemon confirms that the conversation no longer
+exists, only that tab forgets it and opens **New chat**. A failed connection or
+history read keeps the target for retry. Initial connections and offline
+conversation switches use the centered dialog. In an already loaded conversation,
+a small `Reconnecting…` buoy appears above the composer after 500 ms. You can keep
+reading, editing and copying the draft, but sending waits for a complete snapshot
+and requires a fresh submit.
 If recovery fails, click `Connection lost` for retry options or return to the draft.
 With reduced motion or on failure, the buoy stays on its first frame.
 The standalone app also offers `Select or add a daemon`. In the portal, `Retry`

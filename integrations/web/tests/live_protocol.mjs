@@ -891,6 +891,102 @@ test('foreground skips the retry delay and reattaches once without replaying mut
   assert.deepEqual(socket.sent.map(item => item.type), ['session.list', 'session.attach', 'btw.list']);
 });
 
+for (const ephemeral of [true, false]) test(`${ephemeral ? 'expired temporary' : 'deleted saved'} chat restores to an empty, writable chat only once`, async t => {
+  const id = 'a'.repeat(32);
+  const { connection, sockets } = reconnectingConnection(t, id);
+  if (ephemeral) {
+    restoreSnapshot(sockets[0], { ephemeral: true }, { executing: true, permission: { permissionId: 'old' } })();
+    sockets[0].end(); connection.foreground();
+  }
+  const socket = sockets.at(-1);
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7, info: { workspace: '/launch' } });
+  const [list, attach] = socket.sent;
+  assert.equal(attach.sessionId, ephemeral ? header.sessionId : id);
+  socket.emit({ type: 'session.listed', requestId: list.requestId, sessions: [{ id: 'other' }] });
+  assert.equal(connection.state.restoring, true);
+  socket.emit({ type: 'request.failed', requestId: attach.requestId, error: 'Session not found' });
+  await new Promise(resolve => setImmediate(resolve));
+  const state = connection.state;
+  assert.equal(state.connected, true);
+  assert.equal(state.restoring || state.sessionLost || state.running, false);
+  assert.equal(state.recovery, null);
+  assert.equal(state.error, '');
+  assert.equal(state.session, null);
+  assert.equal(state.permission, null);
+  assert.deepEqual(state.messages, []);
+  assert.deepEqual(state.sessions, [{ id: 'other' }]);
+  assert.deepEqual(state.info, { workspace: '/launch' });
+  assert.deepEqual(socket.sent.map(item => item.type), ['session.list', 'session.attach']);
+  const send = connection.request('message.send', { text: 'Fresh start' });
+  socket.emit({ type: 'message.accepted', requestId: socket.sent.at(-1).requestId });
+  await send;
+  socket.end(); connection.foreground();
+  sockets.at(-1).emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.deepEqual(sockets.at(-1).sent.map(item => item.type), ['session.list']);
+});
+
+test('a transient refusal keeps the target, and a late failure cannot reset the retried temporary session', async t => {
+  const id = 'b'.repeat(32);
+  const { connection, sockets: [socket] } = reconnectingConnection(t, id);
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7 });
+  const first = socket.sent.at(-1);
+  socket.emit({ type: 'request.failed', requestId: first.requestId, error: 'Session metadata not found' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(connection.state.sessionLost, true);
+  connection.resumeSession();
+  const retry = socket.sent.at(-1);
+  assert.equal(retry.sessionId, id);
+  assert.notEqual(retry.requestId, first.requestId);
+  const start = { ...header, requestId: retry.requestId, sessionId: id, session: { id }, info: { ephemeral: true } };
+  socket.emit({ ...start, type: 'session.attach_started' });
+  socket.emit({ ...chunk, requestId: retry.requestId, sessionId: id });
+  socket.emit({ ...start, type: 'session.attached' });
+  socket.emit({ type: 'request.failed', requestId: first.requestId, error: 'Session not found' });
+  assert.equal(connection.state.session.id, id);
+  assert.equal(connection.state.info.ephemeral, true);
+  assert.deepEqual(connection.state.messages, [record]);
+  assert.equal(connection.state.recovery, null);
+  assert.equal(connection.state.error, '');
+  const manual = connection.request('session.attach', { sessionId: 'other' });
+  socket.emit({ type: 'request.failed', requestId: socket.sent.at(-1).requestId, error: 'Session not found' });
+  await assert.rejects(manual, /Session not found/);
+  assert.equal(connection.state.session.id, id);
+});
+
+test('a failed partial history never proves disappearance, even when resuming after an update', t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  const id = 'c'.repeat(32);
+  sockets[0].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  connection.resumeSession(id);
+  const { requestId } = sockets[0].sent.at(-1);
+  sockets[0].emit({ ...header, type: 'session.attach_started', requestId, sessionId: id, session: { id } });
+  sockets[0].emit({ type: 'request.failed', requestId, error: 'Session not found' });
+  assert.equal(connection.state.connected, false);
+  connection.connect('same-tab');
+  sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal(sockets[1].sent.at(-1).sessionId, id);
+});
+
+test('a missing retained bridge session must reset the bridge before allowing a fresh send', async t => {
+  const { connection, sockets: [socket] } = reconnectingConnection(t);
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7, session: header.session, info: { ephemeral: true } });
+  socket.emit({ type: 'request.failed', requestId: 'bridge:restore:1', error: 'Session not found' });
+  const reset = socket.sent.at(-1);
+  assert.equal(reset.type, 'session.new');
+  await assert.rejects(connection.request('message.send', { text: 'too early' }), /session to be restored/);
+  socket.emit({ type: 'session.reset', requestId: reset.requestId, info: {} });
+  t.mock.timers.tick(30001);
+  assert.equal(connection.state.connected, true);
+  assert.equal(connection.state.recovery, null);
+  assert.equal(connection.state.session, null);
+  assert.equal(connection.state.info.ephemeral, undefined);
+  socket.emit({ type: 'session.created', session: { id: 'new' } });
+  socket.emit({ type: 'request.failed', requestId: 'bridge:restore:1', error: 'Session not found' });
+  assert.equal(connection.state.session.id, 'new');
+  assert.equal(connection.state.connected, true);
+  assert.equal(socket.sent.filter(item => item.type === 'session.new').length, 1);
+});
+
 test('a retained server attachment overrides the saved session and reset forgets it', t => {
   const { connection, sockets } = reconnectingConnection(t, 'a'.repeat(32));
   assert.equal(connection.state.recovery, 'restoring');

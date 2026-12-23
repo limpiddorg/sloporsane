@@ -193,7 +193,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
         try {
             const auto title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             if (launch.validationSource) {
-                const auto validation = registry.createValidation(*launch.validationSource, title);
+                const auto validation = registry.createValidation(*launch.validationSource, title, launch.prompt);
                 if (store.start(launch.runId, validation->getInfo().id))
                     for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
                 continue;

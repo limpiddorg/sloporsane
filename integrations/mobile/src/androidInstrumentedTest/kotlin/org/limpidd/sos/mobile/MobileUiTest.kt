@@ -521,8 +521,8 @@ class MobileUiTest {
                 MaterialTheme(colorScheme = SosColors) {
                     CompositionLocalProvider(LocalMicrophone provides microphone, LocalActivityResultRegistryOwner provides registryOwner) {
                         Box(modifier) {
-                            DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {}, onPickSkills = {},
-                                onConnect = {}, onSessions = {}, incomingSkill = "", consumeSkill = {}, locate = null, consumeLocate = {},
+                            DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {},
+                                onConnect = {}, onSessions = {}, locate = null, consumeLocate = {},
                                 currentDraft = { live.value.draft }, onFolders = onFolders)
                         }
                     }
@@ -546,15 +546,9 @@ class MobileUiTest {
             }
         }
         val controller = showDiscussion(MobileState(Endpoints(), connected = true), registryOwner = registry)
-        val file = documentAsset("notes.txt", "text/plain", "Notes".encodeToByteArray())
-        val draft = Draft("Keep this", listOf(file))
-        compose.runOnIdle {
-            controller.editDraft(draft.text)
-            controller.addAttachment(file)
-        }
         val tools = compose.onNodeWithContentDescription("Composer tools")
         val actions = compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction())
-        fun pick(index: Int): Intent {
+        fun pick(index: Int, draft: Draft): Intent {
             tools.assertIsEnabled().performClick()
             actions.assertCountEquals(2)
             actions[0].assertTextEquals("Attach image")
@@ -570,15 +564,43 @@ class MobileUiTest {
         val photoAction = if (PickVisualMedia.isPhotoPickerAvailable(activity)) {
             PickVisualMedia().createIntent(activity, PickVisualMediaRequest(PickVisualMedia.ImageOnly)).action
         } else Intent.ACTION_PICK
-        repeat(2) {
-            val image = pick(0)
+        fun checkPickers(draft: Draft) {
+            compose.onNodeWithContentDescription("Draft actions", useUnmergedTree = true).assertDoesNotExist()
+            val image = pick(0, draft)
             assertEquals(photoAction, image.action)
             assertEquals("image/*", image.type)
-            val document = pick(1)
+            val document = pick(1, draft)
             assertEquals(Intent.ACTION_OPEN_DOCUMENT, document.action)
             assertEquals("*/*", document.type)
             assertEquals(listOf("*/*"), document.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
         }
+        compose.onNodeWithText("Message SOS").assertIsDisplayed()
+        val send = compose.onNodeWithContentDescription("Send message")
+        send.assertIsNotEnabled()
+        checkPickers(Draft())
+        val file = documentAsset("notes.txt", "text/plain", "Notes".encodeToByteArray())
+        val draft = Draft("Keep this", listOf(file))
+        val field = compose.onNode(hasSetTextAction())
+        field.performClick().performTextInput(draft.text)
+        field.assertTextEquals(draft.text)
+        send.assertIsEnabled()
+        compose.runOnIdle { controller.addAttachment(file) }
+        checkPickers(draft)
+    }
+
+    @Test
+    fun editingALongDraftFromItsPreviewUpdatesTheComposer() {
+        showDiscussion(MobileState(Endpoints(), connected = true))
+        val text = "Long draft. ".repeat(20)
+        val field = compose.onNode(hasSetTextAction())
+        field.performClick().performTextInput(text)
+        compose.onNodeWithText("Preview draft · ${text.length} characters").performClick()
+        compose.onNodeWithText("Draft preview").assertIsDisplayed()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNode(hasAnyAncestor(isDialog()) and hasSetTextAction())
+            .assert(hasText(text)).performTextReplacement("Updated draft")
+        compose.onNodeWithText("Keep draft").performClick()
+        field.assertTextEquals("Updated draft")
     }
 
     @Test
@@ -610,11 +632,15 @@ class MobileUiTest {
             file.delete()
         }
         compose.onNodeWithText(file.name).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Annotate").assertDoesNotExist()
         compose.onNodeWithText("Notes").assertIsDisplayed()
         compose.onNodeWithText("Remove").performClick()
         compose.onNodeWithText(file.name).assertDoesNotExist()
         compose.runOnIdle { assertEquals(image.name, controller.state.value.draft.images.single().name) }
         compose.onNodeWithText(image.name).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Annotate").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(image.name, controller.state.value.draft.images.single().name) }
         compose.onNodeWithText("Remove").performClick()
         compose.onNodeWithText(image.name).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertTextEquals("Keep this")
@@ -668,6 +694,25 @@ class MobileUiTest {
             compose.onNodeWithContentDescription("Next file").performClick()
             compose.onNodeWithText("3 / 3").assertIsDisplayed()
             compose.onNodeWithContentDescription("Close file viewer").performClick()
+            compose.runOnIdle { controller.editDraft("Look here") }
+            compose.onNodeWithText("Two").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Annotate").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Annotate").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Draw on two.png").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Draw on two.png").performTouchInput { click(center) }
+            compose.onNodeWithText("Add to message").performClick()
+            compose.waitUntil(5_000) { controller.state.value.draft.images.size == 1 }
+            compose.onNodeWithContentDescription("Close file viewer").assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Look here")
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Attached image thumbnail").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("two-annotated.png").performClick()
+            compose.onNodeWithText("Edit annotation").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Draw on two.png").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Undo").assertIsEnabled().performClick()
+            compose.onNodeWithText("Save changes").performClick()
+            compose.waitUntil(5_000) { controller.state.value.draft.images.single().annotation?.previous?.strokes?.isEmpty() == true }
+            compose.onNodeWithText("two-annotated.png").assertIsDisplayed()
+            compose.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Look here")
             compose.runOnIdle { assertEquals(1, paths.count { it == "two.png" }) }
         } finally {
             compose.runOnIdle { controller.close() }
@@ -893,6 +938,8 @@ class MobileUiTest {
 
     private fun flowNode(name: String) = compose.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
 
+    private fun switchLayout(direction: String) = compose.onNodeWithContentDescription("Switch to $direction layout")
+
     private fun withStatus(label: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label)
 
     @Test
@@ -923,13 +970,52 @@ class MobileUiTest {
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
         compose.onNodeWithText("Back").performClick()
         assertEquals(top, mobile.assertIsSelected().assertIsDisplayed().getUnclippedBoundsInRoot().top)
-        flowNode("Web").performClick()
+        flowNode("Web").performScrollTo().performClick()
         compose.onNodeWithText("Web export").assertIsDisplayed()
         compose.onNodeWithContentDescription("Subsession running").assertIsDisplayed()
         compose.onNodeWithText("Back").performClick()
-        // The graph scrolls horizontally; the parent timeline reveals the last row vertically.
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performTouchInput { swipeUp() }
-        flowNode("Review").assertIsDisplayed().assertIsNotEnabled()
+        val toggle = switchLayout("vertical").assertIsDisplayed().getUnclippedBoundsInRoot()
+        flowNode("Review").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        assertEquals(toggle.left, switchLayout("vertical").getUnclippedBoundsInRoot().left)
+        switchLayout("vertical").performClick()
+        assertTrue(flowNode("Contract").getUnclippedBoundsInRoot().bottom < flowNode("Web").assertIsSelected().getUnclippedBoundsInRoot().top)
+        switchLayout("horizontal").performScrollTo().performClick()
+        assertTrue(flowNode("Contract").getUnclippedBoundsInRoot().right < mobile.getUnclippedBoundsInRoot().left)
+    }
+
+    @Test
+    fun nestedJobReturnsToTheOpenCallerGraphThenTheDiscussion() {
+        val child = obj("id" to "sub_4", "name" to "Nested flow test", "revision" to 1)
+        val main = obj("id" to "once_5", "name" to "Main flow test", "after" to "a", "nodes" to listOf(
+            obj("id" to "main", "name" to "Main job", "status" to "success")))
+        val job = obj("id" to "job_11", "name" to "Review result", "parentId" to "sub_4", "revision" to 2)
+        val nested = obj("id" to "once_9", "name" to "Child graph", "after" to "a", "parentId" to "sub_4",
+            "nodes" to listOf(obj("id" to "review", "name" to "Review", "status" to "success", "job" to job)))
+        val summary = obj("turn" to "u", "items" to listOf(child), "flows" to listOf(main, nested),
+            "drawers" to listOf(obj("after" to "a", "ids" to listOf("sub_4"))))
+        val records = listOf(obj("role" to "user", "id" to "u", "subsessions" to summary),
+            obj("role" to "activity", "id" to "a", "count" to 1))
+        showDiscussion(MobileState(Endpoints(), connected = true, records = records))
+        val parent = compose.onNodeWithText("Main flow test", substring = true)
+        val graph = compose.onNodeWithText("Child graph", substring = true)
+        parent.assertIsDisplayed()
+        graph.assertDoesNotExist()
+        compose.onNodeWithText("Subsessions").performClick()
+        compose.onNodeWithText("Read").performClick()
+        parent.assertDoesNotExist()
+        graph.assertIsDisplayed().performClick()
+        val review = flowNode("Review").performScrollTo()
+        val top = review.getUnclippedBoundsInRoot().top
+        review.performClick()
+        compose.onNodeWithText("Review result").assertIsDisplayed()
+        graph.assertDoesNotExist()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Nested flow test").assertIsDisplayed()
+        assertEquals(top, review.assertIsSelected().assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Read").assertIsDisplayed()
+        graph.assertDoesNotExist()
+        parent.assertIsDisplayed()
     }
 
     private fun checkJobs(total: Int, running: Int) {
@@ -957,10 +1043,25 @@ class MobileUiTest {
         compose.onNodeWithText("Input").assertDoesNotExist()
         val input = flowNode("Requests")
         val add = compose.onNodeWithText("Add task")
-        val inputBounds = input.assertIsSelected().getUnclippedBoundsInRoot()
-        for (agent in listOf(build, review)) {
-            assertTrue(inputBounds.bottom < flowNode(agent.name).getUnclippedBoundsInRoot().top)
+        val back = compose.onNodeWithContentDescription("Back").getUnclippedBoundsInRoot()
+        val toggle = switchLayout("vertical").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(back.left, toggle.left)
+        assertTrue(back.bottom <= toggle.top && toggle.top <= back.bottom + 8.dp)
+        fun checkDirection(vertical: Boolean) {
+            val bounds = input.assertIsSelected().getUnclippedBoundsInRoot()
+            val first = flowNode("Build").getUnclippedBoundsInRoot()
+            val second = flowNode("Review").getUnclippedBoundsInRoot()
+            if (vertical) {
+                assertTrue(bounds.bottom < first.top && first.right < second.left)
+            } else {
+                assertTrue(bounds.right < first.left && first.bottom < second.top)
+            }
         }
+        checkDirection(false)
+        switchLayout("vertical").performTouchInput { click() }
+        checkDirection(true)
+        switchLayout("horizontal").performTouchInput { click() }
+        checkDirection(false)
         add.assertIsEnabled()
         compose.onNodeWithText("All Jobs", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Delivery").assertHasNoClickAction()
@@ -978,7 +1079,7 @@ class MobileUiTest {
         compose.onNodeWithText("Review #2").assertIsDisplayed().assert(withStatus("Running"))
         compose.onNodeWithText("Review #1").assert(withStatus("Queued"))
 
-        flowNode("Build").performClick().assertIsSelected()
+        flowNode("Build").performScrollTo().performClick().assertIsSelected()
         input.assertIsNotSelected()
         add.assertDoesNotExist()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
@@ -996,14 +1097,14 @@ class MobileUiTest {
         compose.onNode(withStatus("Running")).assertIsDisplayed()
         compose.onNodeWithText("Queued").assertIsDisplayed().assert(withStatus("Queued"))
         success.assertDoesNotExist()
-        input.performClick().assertIsSelected()
+        input.performScrollTo().performClick().assertIsSelected()
         add.assertIsEnabled()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
         checkJobs(1, 1)
         compose.onNodeWithText("Build #1").assertExists()
 
-        flowNode("Review").performClick()
-        compose.onNodeWithContentDescription("Back").performClick()
+        flowNode("Review").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Back").performTouchInput { click() }
         compose.onNodeWithText("Empty").performClick()
         input.assertIsSelected()
         add.assertIsEnabled()
@@ -1054,12 +1155,14 @@ class MobileUiTest {
                 }
             }
         }
+        switchLayout("vertical").performClick()
         flowNode("Build").performClick().assertIsSelected()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
         compose.onNodeWithText("Running").assertDoesNotExist()
         compose.onNode(withStatus("Running")).assertIsDisplayed()
         for (result in listOf("Success", "Failure", "Error")) {
             compose.runOnIdle { status.value = result.lowercase() }
+            switchLayout("horizontal").assertIsDisplayed()
             compose.onNodeWithText(result).assertDoesNotExist()
             val description = withStatus(result)
             compose.onNode(hasText("Build") and description).assertIsEnabled()
@@ -1117,7 +1220,7 @@ class MobileUiTest {
                 }
             }
             reply("flow.list")
-            flowNode("Build").performClick().assertIsSelected()
+            flowNode("Build").performScrollTo().performClick().assertIsSelected()
             compose.onNodeWithText("Edit flow").performClick()
             compose.onNodeWithText("Save flow").performClick()
             reply("flow.save")
@@ -1160,7 +1263,7 @@ class MobileUiTest {
         compose.onNodeWithText("Input").assertExists()
         compose.onNodeWithText("Save flow").assertIsEnabled()
         compose.onNodeWithText("Node settings").assertDoesNotExist()
-        compose.onNodeWithText("Build").performClick()
+        compose.onNodeWithText("Build").performScrollTo().performClick()
         compose.onNodeWithText("Start rules").assertDoesNotExist()
         compose.onNodeWithText("Input node").assertDoesNotExist()
         compose.onNodeWithText("Slop").performScrollTo().assertIsSelected()
@@ -1213,14 +1316,14 @@ class MobileUiTest {
         compose.onNodeWithText("Build #1 · Flow v1").assertIsDisplayed().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals("s1", opened); opened = "" }
         list.performScrollToIndex(0)
-        compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Review").performScrollTo().performClick()
         list.performScrollToIndex(1)
         compose.onNodeWithText("Jobs 0").assertIsDisplayed()
         compose.onNodeWithText("Results waiting for Review").assertIsDisplayed()
         list.performScrollToIndex(0)
-        flowNode("Input").performClick()
+        flowNode("Input").performScrollTo().performClick()
         compose.onNodeWithText("Results waiting for Review").assertDoesNotExist()
-        flowNode("Review").performClick()
+        flowNode("Review").performScrollTo().performClick()
         list.performScrollToIndex(1)
         compose.onNodeWithText("Results waiting for Review").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("#1 · Flow v1").performScrollTo().performClick()
@@ -1324,7 +1427,7 @@ class MobileUiTest {
             }
         }
         fun settings(name: String, input: Boolean) {
-            compose.onNodeWithText(name).performClick()
+            compose.onNodeWithText(name).performScrollTo().performClick()
             compose.onNodeWithText("Node settings").assertIsDisplayed()
             compose.onNodeWithText("Input node").assertDoesNotExist()
             compose.onNodeWithText("Disconnect this node to change its type.").assertDoesNotExist()
@@ -1334,8 +1437,8 @@ class MobileUiTest {
             compose.onNodeWithText("Done").performClick()
         }
         fun toggleLink() {
-            compose.onNodeWithContentDescription("Output from Input").performClick()
-            compose.onNodeWithContentDescription("Input to New agent").performClick()
+            compose.onNodeWithContentDescription("Output from Input").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("Input to New agent").performScrollTo().performClick()
         }
         fun checkSettings() {
             settings("Input", input = true)
@@ -1389,21 +1492,21 @@ class MobileUiTest {
                 SosTheme { FlowEditor(flow, runs.value, false, true, null, { saved = it }, {}, flowTriggers = true) }
             }
         }
-        compose.onNodeWithContentDescription("1 running").assertIsDisplayed()
+        compose.onNodeWithContentDescription("1 running").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Success from Input").assertDoesNotExist()
         compose.onNodeWithContentDescription("Failure from Input").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Output from Input").performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Output from Input").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithContentDescription("Input to Input").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Input to Review").performClick()
-        compose.onNodeWithContentDescription("Failure from Review").performClick().assertIsSelected()
-        compose.onNodeWithContentDescription("Input to Build").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Input to Review").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Failure from Review").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Input to Build").performScrollTo().assertIsDisplayed()
         compose.runOnIdle { runs.value = listOf(run, run.copy(id = "second")) }
-        compose.onNodeWithContentDescription("2 running").assertIsDisplayed()
+        compose.onNodeWithContentDescription("2 running").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("2").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Input to Review").performClick()
+        compose.onNodeWithContentDescription("Input to Review").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Input to Build").assertDoesNotExist()
         compose.onNodeWithText("Node settings").assertDoesNotExist()
-        compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText("Review").performScrollTo().performClick()
         assertNoTriggerScope()
         compose.onNodeWithContentDescription("Add timer").assertDoesNotExist()
         compose.onNodeWithContentDescription("Verdict for Review: Failure").performScrollTo().assertIsNotEnabled()
@@ -1430,7 +1533,7 @@ class MobileUiTest {
                 SosTheme { FlowEditor(flow, emptyList(), false, true, null, { saved = it }, {}, flowTriggers = true, flowTimers = true) }
             }
         }
-        compose.onNodeWithText("Ship").performClick()
+        compose.onNodeWithText("Ship").performScrollTo().performClick()
         assertNoTriggerScope()
         compose.onNodeWithContentDescription("Add timer").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Timer duration: 1 min").performScrollTo().performClick()
@@ -1581,12 +1684,13 @@ class MobileUiTest {
             rules = listOf(FlowRule(input.id, "input")), selection = ModelSelection("openai", "router"),
             criterion = "", onSuccess = "", onFailure = "")
         val flow = Flow("f", "Delivery", listOf(listOf(input, node, agent)), graph = true)
+        val width = mutableStateOf(320.dp)
         var saved: Flow? = null
         compose.runOnIdle {
             val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
             compose.activity.setContent {
                 SosTheme {
-                    Box(Modifier.requiredWidth(320.dp)) {
+                    Box(Modifier.requiredWidth(width.value)) {
                         FlowEditor(flow, emptyList(), false, true, null, { saved = it }, {}, flowTriggers = true,
                             flowTimers = true, modelController = controller, flowSwitch = true)
                     }
@@ -1595,6 +1699,13 @@ class MobileUiTest {
         }
         compose.onNodeWithContentDescription("Success from Route").assertDoesNotExist()
         compose.onNodeWithContentDescription("Failure from Route").assertDoesNotExist()
+        fun checkPorts(vertical: Boolean) {
+            val bounds = rows.map { compose.onNodeWithContentDescription("${it.name} from Route").getUnclippedBoundsInRoot() }
+            for ((a, b) in bounds.zipWithNext()) {
+                if (vertical) assertTrue(a.left < b.left && a.bottom == b.bottom)
+                else assertTrue(a.top < b.top && a.right == b.right)
+            }
+        }
         fun toggle(name: String) {
             val port = compose.onNodeWithContentDescription("$name from Route").performScrollTo().assertIsDisplayed()
             val bounds = port.getUnclippedBoundsInRoot()
@@ -1602,8 +1713,18 @@ class MobileUiTest {
             port.performClick().assertIsSelected()
             compose.onNodeWithContentDescription("Input to Build").performScrollTo().performClick()
         }
+        checkPorts(false)
         rows.forEach { toggle(it.name) }
         toggle("Docs")
+        compose.onNodeWithContentDescription("Docs from Route").performScrollTo().performClick()
+        switchLayout("vertical").performScrollTo().performClick()
+        compose.runOnIdle { width.value = 300.dp }
+        checkPorts(true)
+        compose.onNodeWithContentDescription("Docs from Route").assertIsSelected()
+        compose.onNodeWithContentDescription("Input to Build").performScrollTo().performClick()
+        toggle("Docs")
+        switchLayout("horizontal").performScrollTo().performClick()
+        checkPorts(false)
         flowNode("Route").performScrollTo().performClick()
         for (setting in listOf("Mode", "Model & reasoning", "Instructions", "What counts as success?", "Notify me", "When to trigger")) {
             compose.onNodeWithText(setting).assertDoesNotExist()
@@ -1759,15 +1880,17 @@ class MobileUiTest {
                 val flow = Flow("f", "Delivery", listOf(listOf(agent, FlowAgent(id = "b"))))
                 SosTheme {
                     Box(Modifier.requiredWidth(320.dp)) {
-                        FlowGraph(flow, runs, null, {}, onConnect = if (edit.value) ({ _, _ -> }) else null,
-                            pendingCounts = if (edit.value) emptyMap() else mapOf("a" to 2))
+                        FlowGraphViewport(flow.id) { vertical ->
+                            FlowGraph(flow, runs, null, {}, onConnect = if (edit.value) ({ _, _ -> }) else null,
+                                pendingCounts = if (edit.value) emptyMap() else mapOf("a" to 2), vertical = vertical)
+                        }
                     }
                 }
             }
         }
         val buoy = compose.onNodeWithContentDescription("1 running", useUnmergedTree = true)
         val anchor = compose.onNodeWithContentDescription("Unread results", useUnmergedTree = true)
-        fun checkLayout(wrapped: Boolean) {
+        fun checkLayout(wrapped: Boolean, sidePorts: Boolean = false) {
             val label = compose.onNodeWithText(name.value, useUnmergedTree = true).getUnclippedBoundsInRoot()
             val first = buoy.assertIsDisplayed().getUnclippedBoundsInRoot()
             val second = anchor.assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -1776,16 +1899,20 @@ class MobileUiTest {
             assertTrue(label.top >= card.top + 16.dp)
             if (wrapped) {
                 assertTrue(label.bottom <= first.top)
-                assertEquals((first.left - card.left).value, (card.right - second.right).value, 1f)
+                if (!sidePorts) assertEquals((first.left - card.left).value, (card.right - second.right).value, 1f)
             } else assertTrue(label.right <= first.left && label.bottom > first.top)
-            val below = if (edit.value) compose.onNodeWithContentDescription("Success from ${name.value}")
+            val next = if (edit.value) compose.onNodeWithContentDescription("Success from ${name.value}")
                 else compose.onNodeWithText("2 pending", useUnmergedTree = true)
-            assertTrue(second.bottom <= below.getUnclippedBoundsInRoot().top)
+            val bounds = next.getUnclippedBoundsInRoot()
+            if (sidePorts) assertTrue(second.right <= bounds.left && label.right <= bounds.left)
+            else assertTrue(second.bottom <= bounds.top)
         }
         checkLayout(wrapped = false)
         compose.runOnIdle { name.value = "A very long agent name that cannot fit on one line" }
         checkLayout(wrapped = true)
         compose.runOnIdle { edit.value = true }
+        checkLayout(wrapped = true, sidePorts = true)
+        switchLayout("vertical").performClick()
         checkLayout(wrapped = true)
     }
 
@@ -1844,7 +1971,7 @@ class MobileUiTest {
         compose.onNode(hasText("Build #3", substring = true) and unread and withStatus("Success")).assertExists()
         compose.onAllNodes(unread).assertCountEquals(4)
         clear.assertDoesNotExist()
-        flowNode("Review").assert(!unread).performClick()
+        flowNode("Review").assert(!unread).performScrollTo().performClick()
         clear.assertDoesNotExist()
         compose.onNode(hasText("Review") and withStatus("Success")).assert(!unread)
         node.performClick()
@@ -2036,7 +2163,7 @@ class MobileUiTest {
             activity.setContent { SosTheme { Box(Modifier.requiredWidth(320.dp)) { FlowsScreen(state.value, controller, "f", {}) { opened = it } } } }
         }
         flowNode("Input").assertIsSelected()
-        flowNode("Build").performClick().assertIsSelected()
+        flowNode("Build").performScrollTo().performClick().assertIsSelected()
         val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
         list.performScrollToIndex(1)
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
@@ -2048,7 +2175,7 @@ class MobileUiTest {
         list.performScrollToIndex(0)
         flowNode("Build").performClick().performClick().assertIsSelected()
         checkJobs(1, 0)
-        flowNode("Review").performClick().assertIsSelected()
+        flowNode("Review").performScrollTo().performClick().assertIsSelected()
         checkJobs(1, 1)
         compose.onNodeWithText("Build #1 · success").assertDoesNotExist()
         compose.onNodeWithText("Inbox").assertDoesNotExist()
@@ -2344,6 +2471,66 @@ class MobileUiTest {
     }
 
     @Test
+    fun validationStartsWithTheModelOutputAndKeepsPreviousContextOutOfTheChat() {
+        val task = FlowTask(id = "1", request = "Restore drafts.")
+        val source = FlowRun(id = "source", agentName = "Implement", sessionId = "s1", runNumber = 1,
+            status = "success", output = "Drafts restored.")
+        val context = ValidationContext(task.request, emptyList(), ValidationOutput(source.agentName, source.output, source.status))
+        val job = FlowRun(id = "gate", taskId = task.id, agentName = "Release gate", sessionId = "s2", runNumber = 2,
+            humanValidation = true, sourceName = source.agentName, parents = listOf(source.id), status = "waiting",
+            awaitingDecision = true, validationContext = context)
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true, flowHumanValidation = true,
+            flowState = FlowState(tasks = listOf(task), runs = listOf(source, job)))
+        showDiscussion(state)
+        compose.onNodeWithText("Release gate #2").assertIsDisplayed()
+        compose.onNodeWithText("Chat from Implement").assertDoesNotExist()
+        compose.onNodeWithText("Message validator…").assertIsDisplayed()
+        compose.onNodeWithText("You").assertDoesNotExist()
+        compose.onNodeWithText("SOS · New work").assertDoesNotExist()
+        compose.onNodeWithText("Original task").assertDoesNotExist()
+        compose.onNodeWithText(task.request).assertDoesNotExist()
+        val fold = compose.onNodeWithText("Previous context")
+        val heading = compose.onNodeWithText("Model Output").assertIsDisplayed()
+        assertTrue(fold.assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= heading.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText(source.output).assertIsDisplayed()
+        fold.performClick()
+        compose.onNodeWithText("Original task").assertIsDisplayed()
+        compose.onNodeWithText(task.request).assertIsDisplayed()
+        compose.onAllNodesWithText(source.output).assertCountEquals(1)
+        compose.onNodeWithText("Approve").assertIsEnabled()
+        compose.onNodeWithText("Reject").assertIsEnabled()
+        fold.performClick()
+        compose.onNodeWithContentDescription("Triggers").performClick()
+        compose.onNodeWithText("Implement #1").assertIsEnabled().performClick()
+
+        val previous = listOf(ValidationOutput("Tests", "Missing retry.", "failure"),
+            ValidationOutput("Review", "Fix retry.", "failure", humanValidation = true))
+        val decided = job.copy(status = "success", awaitingDecision = false, validationContext = context.copy(previous = previous))
+        val records = listOf(obj("id" to "question", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "How?"))),
+            obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "By retrying."))))
+        showDiscussion(state.copy(flowState = state.flowState.copy(runs = listOf(source, decided)), records = records))
+        compose.onNodeWithText("Approved").assertIsDisplayed()
+        compose.onNodeWithText("Validator").assertIsDisplayed()
+        compose.onNodeWithText("How?").assertIsDisplayed()
+        compose.onNodeWithText("By retrying.").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+        compose.onNodeWithText("Missing retry.").assertDoesNotExist()
+        fold.performClick()
+        compose.onNodeWithText("Tests").assertExists()
+        compose.onNodeWithText("Review").assertExists()
+        compose.onNodeWithText("Rejected").assertExists()
+        val tests = compose.onNodeWithText("Missing retry.").getUnclippedBoundsInRoot()
+        val review = compose.onNodeWithText("Fix retry.").getUnclippedBoundsInRoot()
+        assertTrue(tests.bottom <= review.top && review.bottom <= heading.getUnclippedBoundsInRoot().top)
+        compose.onAllNodesWithText(source.output).assertCountEquals(1)
+
+        showDiscussion(state.copy(page = obj("hasOlder" to true), records = records))
+        compose.onNodeWithText("Earlier messages").assertExists()
+        fold.assertDoesNotExist()
+        heading.assertDoesNotExist()
+    }
+
+    @Test
     fun validationBarStaysAboveTheComposerWhileScrollingAndChatting() {
         val task = FlowTask(id = "1", request = "Deliver the release")
         val run = FlowRun(id = "job", taskId = task.id, agentName = "Human validation", sessionId = "s2", runNumber = 2,
@@ -2357,6 +2544,7 @@ class MobileUiTest {
         compose.onNodeWithText("Human validation #2").assertIsDisplayed()
         compose.onNodeWithText(task.request).assertIsDisplayed()
         compose.onNodeWithText("Chat from Implement").assertIsDisplayed()
+        compose.onNodeWithText("Previous context").assertDoesNotExist()
         compose.onNodeWithText("Message Implement…").assertIsDisplayed()
         val bar = compose.onNodeWithText("Awaiting your decision")
         val approve = compose.onNodeWithText("Approve")
@@ -2709,10 +2897,20 @@ class MobileUiTest {
     }
 
     @Test
-    fun contextPercentageOpensTheBudgetWithoutTheModelPicker() {
-        val info = obj("provider" to "fixture", "model" to "alpha", "total_context" to 65536, "last_turn_used_context" to 32768)
-        showDiscussion(MobileState(Endpoints(), connected = true, info = info))
-        compose.onNodeWithContentDescription("Context usage: 32 768 / 65 536 [50%]").performClick()
+    fun contextStaysCenteredBetweenCountdownAndRedoAndOpensTheBudget() {
+        val info = obj("provider" to "fixture", "model" to "alpha", "total_context" to 65536,
+            "last_turn_used_context" to 32768, "can_redo" to true)
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info, session = obj("id" to "s1"),
+            sendDeadline = TestTimeSource().markNow() + 10.seconds))
+        val context = compose.onNodeWithContentDescription("Context usage: 32 768 / 65 536 [50%]")
+        val bounds = context.assertIsDisplayed().getUnclippedBoundsInRoot()
+        val field = compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()
+        val countdown = compose.onNodeWithContentDescription("Send available in 10 seconds").assertIsDisplayed()
+        val redo = compose.onNodeWithContentDescription("Redo last turn").assertIsDisplayed().assertIsEnabled()
+        assertEquals((bounds.left - field.left).value, (field.right - bounds.right).value, 1f)
+        assertTrue(countdown.getUnclippedBoundsInRoot().right <= bounds.left)
+        assertTrue(bounds.right <= redo.getUnclippedBoundsInRoot().left)
+        context.performClick()
         compose.onNodeWithText("Context budget").assertIsDisplayed()
         compose.onNodeWithText("Model & reasoning").assertDoesNotExist()
         compose.onNodeWithContentDescription("Search model or provider").assertDoesNotExist()

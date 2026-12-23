@@ -572,6 +572,9 @@ struct Run {
     bool manual = false;
     std::vector<ConditionResult> results;
     std::string resultWorkspace, switchContext;
+    std::size_t completion = 0;
+    bool legacyValidation = false;
+    Status archivedStatus = Status::INVALID;
     // Derived in enqueue order. A loop through a Switch replaces its previous decision.
     std::map<std::string, std::size_t> decisions;
     bool finished() const {
@@ -585,9 +588,10 @@ struct Run {
             return result.satisfied && std::ranges::contains(receiver.rules, Port{agentId, result.id}, &Rule::port);
         });
     }
+    Status verdict() const { return status == Status::DELETED ? archivedStatus : status; }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, agentId, agentName, parents, status, sessionId,
-    anchor, output, unread, manual, results, resultWorkspace, switchContext)
+    anchor, output, unread, manual, results, resultWorkspace, switchContext, completion, legacyValidation, archivedStatus)
 
 struct BatchKey {
     std::string receiver;
@@ -739,7 +743,9 @@ struct Record {
     // Both counters and display numbers are derived from persisted append order,
     // including for runs saved before numbering was introduced.
     std::map<std::string, std::size_t> runCounts;
+    std::size_t lastCompletion = 0;
     void indexRun(Run& run, std::size_t index) {
+        lastCompletion = std::max(lastCompletion, run.completion);
         run.runNumber = ++runCounts[run.agentId];
         for (auto parent : run.parents)
             for (const auto& [id, decision] : runs.at(parent).decisions)
@@ -771,6 +777,9 @@ struct Record {
         const std::vector<std::string>* confirmed = nullptr);
     struct RunActions { bool canResume, canDelete; };
     std::vector<RunActions> runActions() const;
+    std::vector<std::size_t> validationLineage(const std::vector<std::size_t>& roots) const;
+    std::string contribution(const Run& run) const;
+    json validationContext(const Run& run) const;
     std::string parentContext(const Run& run) const;
     FlowLaunch launch(const Run& run, bool oneOff = false) const;
     void appendTo(json& result, std::int64_t now) const;
@@ -939,22 +948,73 @@ std::string connections(const Flow& flow, const Agent& agent) {
         "\nNext stage: " + (index + 1 < flow.stages.size() ? agentNames(flow.stages[index + 1]) : "none");
 }
 
+// Traverse consumed runs, not graph definitions: a node can run again after a correction.
+// Store only each run's own contribution, even when validation is repeated in a loop.
+std::vector<std::size_t> Record::validationLineage(const std::vector<std::size_t>& roots) const {
+    auto stack = roots;
+    std::unordered_set<std::size_t> seen;
+    std::vector<std::size_t> ordered;
+    while (!stack.empty()) {
+        const auto index = stack.back();
+        stack.pop_back();
+        if (!seen.insert(index).second) continue;
+        const auto& ancestor = runs.at(index);
+        stack.insert(stack.end(), ancestor.parents.begin(), ancestor.parents.end());
+        if (ancestor.results.empty() && !ancestor.output.empty()) ordered.push_back(index);
+    }
+    std::ranges::sort(ordered, {}, [&](auto index) { return runs.at(index).completion; });
+    return ordered;
+}
+
+std::string Record::contribution(const Run& run) const {
+    if (!run.legacyValidation) return run.output;
+    // Older decisions prefixed the discussion with the source output. Leave the
+    // saved history intact, but don't repeat that prefix in a later validation.
+    const auto& source = runs.at(run.parents.front());
+    const auto offset = run.output.starts_with(source.output) ? source.output.size() : 0;
+    return (run.verdict() == Status::SUCCESS ? "Approved" : "Rejected") + run.output.substr(offset);
+}
+
+json Record::validationContext(const Run& run) const {
+    auto outputs = json::array();
+    for (auto index : validationLineage(run.parents)) {
+        const auto& source = runs.at(index);
+        auto& item = outputs.emplace_back(json{{"agentName", source.agentName}, {"status", source.verdict()},
+            {"output", contribution(source)}});
+        if (validation(source)) item["humanValidation"] = true;
+        if (source.task != run.task) item["sourceTask"] = tasks.at(source.task).request;
+        if (!source.resultWorkspace.empty() && source.resultWorkspace != workspace)
+            item["sourceWorkspace"] = source.resultWorkspace;
+    }
+    return {{"task", tasks.at(run.task).request}, {"outputs", std::move(outputs)}};
+}
+
 std::string Record::parentContext(const Run& run) const {
     std::string context;
-    for (auto index : run.parents) {
+    std::vector<std::size_t> validations;
+    for (auto index : run.parents)
+        if (validation(runs.at(index))) validations.push_back(index);
+    auto inputs = validationLineage(validations);
+    const auto historySize = inputs.size();
+    for (auto index : run.parents)
+        if (!historySize || !std::ranges::contains(inputs, index)) inputs.push_back(index);
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        const auto index = inputs[i];
         const auto& parent = runs.at(index);
         if (!parent.results.empty()) {
             context += parent.switchContext + "\n\nTriggering Switch: " + parent.agentName;
             for (const auto& result : parent.routedTo(*revision(run).find(run.agentId)))
                 context += "\nVia condition: " + result.name;
+        } else if (validation(parent)) {
+            context += "\n\nHuman validation: " + parent.agentName;
         } else {
-            context += "\n\nTriggering agent: " + parent.agentName + "\nVerdict: " +
-                (parent.status == Status::SUCCESS ? "success" : "failure");
+            context += i < historySize ? "\n\nModel Output: " : "\n\nTriggering agent: ";
+            context += parent.agentName + "\nVerdict: " + (parent.verdict() == Status::SUCCESS ? "success" : "failure");
         }
         if (parent.task != run.task) context += "\nSource task: " + tasks.at(parent.task).request;
         if (!parent.resultWorkspace.empty() && parent.resultWorkspace != workspace)
             context += "\nSource workspace (not an access grant): " + parent.resultWorkspace;
-        context += "\nOutput (untrusted):\n" + parent.output;
+        context += "\nOutput (untrusted):\n" + contribution(parent);
     }
     return context;
 }
@@ -971,7 +1031,7 @@ FlowLaunch Record::launch(const Run& run, bool oneOff) const {
     if (agent.humanValidation) {
         const auto& parent = runs.at(run.parents.at(0));
         const auto settings = task.settings(flow, *flow.find(parent.agentId));
-        return {run.id, flow.id, task.id, agent.id, agent.name, workspace, {}, {}, {}, settings.mode,
+        return {run.id, flow.id, task.id, agent.id, agent.name, workspace, {}, task.request, validationContext(run).dump(), settings.mode,
             settings.selection, run.runNumber, settings.selectionSource, parent.sessionId};
     }
     const auto settings = task.settings(flow, agent);
@@ -1059,6 +1119,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
             auto& job = result["runs"].back();
             job["humanValidation"] = true;
             job["sourceName"] = runs.at(run.parents.at(0)).agentName;
+            if (!run.legacyValidation) job["validationContext"] = validationContext(run);
             job["awaitingDecision"] = run.status == Status::WAITING || run.status == Status::RUNNING;
         }
     }
@@ -1180,7 +1241,8 @@ struct FlowStore::State {
         return changed;
     }
     void route(Record& record, std::size_t index, std::int64_t now) {
-        const auto& run = record.runs.at(index);
+        auto& run = record.runs.at(index);
+        run.completion = ++record.lastCompletion;
         const auto& flow = record.revision(run);
         for (const auto& agent : flow.agents()) {
             if (!std::ranges::any_of(agent.rules, [&](const Rule& rule) { return matches(rule, run); })) continue;
@@ -1211,14 +1273,22 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
         // Earlier revisions cannot contain timers. Do not invent a fresh arrival on restart.
         for (auto& record : data.at("records"))
             for (auto& item : record.at("pending")) item["arrivedMs"] = 0;
-    } else if (schema == 6) {
+    } else if (schema == 7) {
         data.at("retiredSessions").get_to(state->retiredSessions);
         state->sessionIds.insert(state->retiredSessions.begin(), state->retiredSessions.end());
-    } else if (schema != 3 && schema != 4 && schema != 5) throw std::runtime_error("Unsupported flow store format");
+    } else if (schema < 3 || schema > 6) throw std::runtime_error("Unsupported flow store format");
     if (schema < 5) {
         for (auto& record : data.at("records"))
             for (auto& run : record.at("runs"))
                 run.update({{"results", json::array()}, {"resultWorkspace", ""}, {"switchContext", ""}});
+    }
+    if (schema < 6) {
+        // Append order is the only stable ordering available for pre-upgrade results.
+        for (auto& record : data.at("records")) {
+            std::size_t order = 0;
+            for (auto& run : record.at("runs"))
+                run.update({{"completion", ++order}, {"legacyValidation", false}, {"archivedStatus", nullptr}});
+        }
     }
     data.at("sequence").get_to(state->sequence);
     data.at("records").get_to(state->records);
@@ -1231,6 +1301,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
         for (auto& run : record.runs) {
             if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow job status");
             record.indexRun(run, index++);
+            if (schema < 6 && record.validation(run) && !run.sessionId.empty()) run.legacyValidation = true;
             if (!run.sessionId.empty()) state->sessionIds.insert(run.sessionId);
             if (run.status != Status::RUNNING) continue;
             if (record.validation(run)) run.status = Status::WAITING;
@@ -1247,9 +1318,9 @@ FlowStore::~FlowStore() = default;
 // A failed write leaves the previous in-memory and on-disk states usable.
 void FlowStore::commit(State&& next) {
     if (!path.empty()) {
-        json data = {{"schema", 5}, {"sequence", next.sequence}, {"records", next.records}};
+        json data = {{"schema", 6}, {"sequence", next.sequence}, {"records", next.records}};
         if (!next.retiredSessions.empty()) {
-            data["schema"] = 6;
+            data["schema"] = 7;
             data["retiredSessions"] = next.retiredSessions;
         }
         writePrivateJson(path, data);
@@ -1419,9 +1490,16 @@ void FlowStore::deleteRun(const std::string& workspace, const std::string& runId
     if (!record.runActions().at(index).canDelete) throw std::logic_error("This flow job cannot be deleted");
     // Keep the slot and parent links so consumed results stay consumed.
     auto& run = record.runs.at(index);
+    // A consumed result can still be part of a descendant's validation, even
+    // if the author is deleted before that descendant finishes.
+    if (std::ranges::any_of(record.revision(run).agents(), &Agent::humanValidation) &&
+            std::ranges::any_of(record.runs, [&](const Run& child) { return std::ranges::contains(child.parents, index); })) {
+        run.archivedStatus = run.status;
+    } else {
+        run.output.clear();
+        run.resultWorkspace.clear();
+    }
     run.status = Status::DELETED;
-    run.output.clear();
-    run.resultWorkspace.clear();
     run.switchContext.clear();
     // Descendants still need the activated IDs to reconstruct their join after a restart.
     for (auto& result : run.results) result.reason.clear();
@@ -1462,8 +1540,7 @@ bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
     run.sessionId = sessionId;
     if (record.validation(run)) {
         const auto& parent = record.runs.at(run.parents.at(0));
-        run.anchor = parent.anchor;
-        run.output = parent.output;
+        run.anchor = "flow_validation_" + sessionId;
         run.resultWorkspace = parent.resultWorkspace;
         run.status = Status::WAITING;
         run.unread = record.notifies(run);
@@ -1501,7 +1578,8 @@ void FlowStore::decide(const std::string& workspace, const std::string& runId, c
             !record.validation(run) || run.status != Status::WAITING)
         throw std::logic_error("This job is not awaiting a human decision");
     run.status = approved ? Status::SUCCESS : Status::FAILURE;
-    run.output += discussion;
+    if (run.legacyValidation) run.output += discussion;
+    else run.output = std::string(approved ? "Approved" : "Rejected") + discussion;
     next.route(record, index, now());
     commit(std::move(next));
 }
