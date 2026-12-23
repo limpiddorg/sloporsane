@@ -47,7 +47,6 @@
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
-  import ValidationContext from './lib/flows/ValidationContext.svelte';
   import { isUnreadResult, type Flow, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -1646,10 +1645,8 @@
                  Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
                </div>
              {/if}
-             {#if run?.validationContext && !page.hasOlder}
-               {#key run.id}<ValidationContext context={run.validationContext} />{/key}
-             {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+               validationContext={page.hasOlder ? undefined : run?.validationContext}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}

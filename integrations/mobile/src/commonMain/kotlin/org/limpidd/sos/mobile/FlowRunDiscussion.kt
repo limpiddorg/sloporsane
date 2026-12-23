@@ -159,20 +159,38 @@ internal fun ValidationSummary(discussion: FlowRunDiscussion) {
     }
 }
 
+internal fun MobileState.canPreviewOutput(entry: ValidationOutput): Boolean {
+    val target = workspaceTarget ?: return false
+    // Omitted sourceWorkspace denotes the flow's launch directory, not necessarily this validation's checkout.
+    val source = entry.sourceWorkspace ?: flowWorkspace
+    val current = target.workspace.ifEmpty { target.sessionWorkspace }
+    return source.isNotBlank() && source == current && (target.sessionWorkspace.isEmpty() || target.sessionWorkspace == current)
+}
+
 @Composable
-internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache) {
+private fun ValidationResult(entry: ValidationOutput, markdown: MarkdownCache, files: ConversationFiles?) {
+    FlowVerdict(entry.statusLabel, entry.agentName)
+    val links = if (files == null) null else key(files, entry) {
+        val open = fileViewer()
+        remember(markdown, open) {
+            WorkspaceLinks { link -> files.outputSelection(entry.output, link, markdown)?.let(open) }
+        }
+    }
+    CompositionLocalProvider(LocalConversationFiles provides files) {
+        Markdown(entry.output, markdown, links)
+    }
+}
+
+@Composable
+internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache, filesFor: (ValidationOutput) -> ConversationFiles?) {
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Folding("Previous context") {
             Text("Original task", style = MaterialTheme.typography.titleMedium)
             SelectionContainer { Text(context.task, style = MaterialTheme.typography.bodyLarge) }
-            for (entry in context.previous) {
-                FlowVerdict(entry.statusLabel, entry.agentName)
-                Markdown(entry.output, markdown)
-            }
+            for (entry in context.previous) ValidationResult(entry, markdown, filesFor(entry))
         }
         Text("Model Output", style = MaterialTheme.typography.titleMedium)
-        FlowVerdict(context.latest.statusLabel, context.latest.agentName)
-        Markdown(context.latest.output, markdown)
+        ValidationResult(context.latest, markdown, filesFor(context.latest))
     }
 }
 

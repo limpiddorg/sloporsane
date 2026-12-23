@@ -742,6 +742,59 @@ class MobileControllerTest {
     }
 
     @Test
+    fun validationPreviewsOnlyTheAttachedCheckoutWithoutAChatTurn() = runTest {
+        val text = "[Image](out/a.png) [Demo](out/demo.mp4) [Again](out/a.png) [Notes](notes.md) [Bad](../bad.png)"
+        val earlier = obj("agentName" to "Plan", "status" to "success", "output" to text)
+        val latest = Record(earlier + obj("agentName" to "Build", "sourceWorkspace" to "/branch"))
+        val job = obj("id" to "gate", "sessionId" to "s1", "humanValidation" to true, "status" to "waiting",
+            "awaitingDecision" to true, "validationContext" to obj("task" to "Check", "outputs" to listOf(earlier, latest)))
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "workspace" to "/main"))
+        withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to Record(flowSnapshot + obj("runs" to listOf(job))), "flowRevision" to 1)
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(), info = obj("workspace" to "/branch"))
+            runCurrent()
+            wire.finishBtwList()
+            val state = controller.state.value
+            val context = assertNotNull(state.waitingValidation?.validationContext)
+            assertTrue(state.records.isEmpty())
+            assertFalse(state.canPreviewOutput(context.previous.single()))
+            assertTrue(state.canPreviewOutput(context.latest))
+            val main = state.copy(info = obj("workspace" to "/main"))
+            assertTrue(main.canPreviewOutput(context.previous.single()))
+            assertFalse(main.canPreviewOutput(context.latest))
+            for (blocked in listOf(state.copy(session = obj("id" to "s1", "frozen" to true)),
+                state.copy(session = obj("id" to "s1", "workspace" to "/other")), state.copy(restoring = true),
+                state.copy(info = obj("workspace" to "/branch", "implementation_view" to true)))) {
+                assertFalse(blocked.canPreviewOutput(context.latest))
+            }
+            val files = controller.workspaceFiles(assertNotNull(state.workspaceTarget))
+            val markdown = MarkdownCache()
+            val links = markdown.workspaceLinks(context.latest.output)
+            val selection = assertNotNull(files.outputSelection(text, links[2], markdown))
+            assertEquals(2, selection.index)
+            assertEquals(listOf("a.png", "demo.mp4", "a.png", "notes.md"), selection.files.map { it.name })
+            wire.assertNoRequest()
+            val open = async { assertNotNull(selection.files[1].video).invoke() }
+            runCurrent()
+            val request = wire.take("workspace.file")
+            assertEquals("s1", request.str("sessionId"))
+            assertEquals("out/demo.mp4", request.str("path"))
+            wire.reply(request, "workspace.file_chunk", "size" to 2, "data" to "YWI=", "device" to 1, "inode" to 3, "mtime" to 8)
+            assertEquals("video/mp4", open.await().mime)
+            controller.task { controller.attach("other") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("other"), emptyList(), info = obj("workspace" to "/branch"))
+            runCurrent()
+            wire.finishBtwList()
+            assertFailsWith<IllegalStateException> { selection.files.last().load() }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun validationRequiresCapabilityAndExplicitDecisionAfterRepeatedChat() = runTest {
         val validation = FlowAgent(id = "v", humanValidation = true, name = "Human validation", notifyArrival = true)
         val flow = Flow(id = "f", stages = listOf(listOf(validation)))

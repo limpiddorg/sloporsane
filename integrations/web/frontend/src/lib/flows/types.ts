@@ -111,7 +111,7 @@ export interface FlowRun {
   sourceName?: string;
   validationContext?: {
     task: string;
-    outputs: { agentName: string; output: string; status: 'success' | 'failure'; humanValidation?: boolean }[];
+    outputs: { agentName: string; output: string; status: 'success' | 'failure'; humanValidation?: boolean; sourceWorkspace?: string }[];
   };
   awaitingDecision?: boolean;
   sessionId: string;

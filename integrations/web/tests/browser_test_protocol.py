@@ -31,6 +31,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_records = []
         self.worktrees = []
         self.histories = {}
+        self.attach_info = {}
         self.history_ready = asyncio.Event()
         self.history_ready.set()
         self.session = {'id': 'a' * 32, 'title': 'Bash prompt test', 'mode': 'sane'}
@@ -121,7 +122,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                         await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': self.history_error}, writer)
                         continue
                     session, records = self.histories.get(request.get('sessionId'), (self.session, self.history_records))
-                    info = {'discussion_id': session['id']} if kind == 'session.attach' else None
+                    info = dict(self.attach_info, discussion_id=session['id']) if kind == 'session.attach' else None
                     await self.send_history(request_id, session, records, info=info, writer=writer)
                 elif kind == 'permission.reply':
                     await self.emit({'type': 'permission.resolved', 'requestId': request_id,
@@ -4498,21 +4499,29 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.row .run .anchor')).to_have_count(0)
         self.assertFalse(any(request['type'] == 'flow.decide' for request in self.requests))
 
-    async def test_flow_human_validation_single_output_without_source_job(self):
+    async def open_pending_validation(self, outputs, records=(), workspace='/projects/main'):
         page = self.page
         task = dict(id='9', flowId='f', request='Restore unsent drafts', status='waiting')
         validation = dict(id='v', name='Human validation', humanValidation=True, rules=[])
-        output = dict(agentName='Implement', status='failure', output='Missing **drafts**\n\n' + 'Long explanation. ' * 300)
         run = dict(id='check', flowId='f', taskId='9', agentId='v', agentName=validation['name'],
-                   sessionId='validation', anchor='', parents=[], status='waiting', sourceName='Implement',
+                   sessionId='b' * 32, anchor='', parents=[], status='waiting', sourceName='Implement',
                    humanValidation=True, awaitingDecision=True, unread=False,
-                   validationContext=dict(task=task['request'], outputs=[output]))
+                   validationContext=dict(task=task['request'], outputs=outputs))
         state = dict(flows=[dict(id='f', name='Delivery', stages=[[validation]])], runs=[run], tasks=[task], queues=[])
-        self.histories['validation'] = (dict(self.session, id='validation'), [])
-        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_human_validation=True)))
+        self.histories[run['sessionId']] = (dict(self.session, id=run['sessionId']), records)
+        self.attach_info = dict(agent_flows=True, flow_human_validation=True, workspace=workspace,
+                                configuration_workspace='/projects/main')
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=self.attach_info))
         await page.get_by_role('button', name='Delivery').click()
         await page.get_by_role('button', name='Show Human validation jobs').click()
         await page.locator('.row .run').click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], run['sessionId'])
+        return task
+
+    async def test_flow_human_validation_single_output_without_source_job(self):
+        page = self.page
+        output = dict(agentName='Implement', status='failure', output='Missing **drafts**\n\n' + 'Long explanation. ' * 300)
+        task = await self.open_pending_validation([output])
         previous = page.get_by_role('button', name='Previous context')
         await expect(previous).to_have_attribute('aria-expanded', 'false')
         await expect(page.get_by_text(task['request'])).to_have_count(0)
@@ -4527,6 +4536,133 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Missing drafts', exact=True)).to_have_count(1)
         await expect(page.get_by_role('button', name='Triggers')).to_be_disabled()
         self.assertFalse(any(request['type'] in ('flow.chat', 'flow.decide') for request in self.requests))
+
+    async def test_flow_human_validation_model_output_viewer_before_chat(self):
+        # Two seconds of blue, VP9 in MP4 for Chromium without proprietary codecs.
+        movie = base64.b64decode('''
+            AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAAvZtb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAH0AABAAABAAAA
+            AAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC
+            AAACRXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAA
+            AAEAAAAAAAAAAAAAAAAAAEAAAAAAQAAAAEAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAB9AAAAAAAAEAAAAAAb1tZGlh
+            AAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAACAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFu
+            ZGxlcgAAAAFobWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAAB
+            KHN0YmwAAACoc3RzZAAAAAAAAAABAAAAmHZwMDkAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAQABAAEgAAABIAAAAAAAAAAEP
+            TGF2YyBsaWJ2cHgtdnA5AAAAAAAAAAAAAAAAAAAAAAAY//8AAAAUdnBjQwEAAAAACoICAgIAAAAAAApmaWVsAQAAAAAQcGFz
+            cAAAAAEAAAABAAAAFGJ0cnQAAAAAAAAA5AAAAOQAAAAYc3R0cwAAAAAAAAABAAAAAgAAQAAAAAAUc3RzcwAAAAAAAAABAAAA
+            AQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAcc3RzegAAAAAAAAAAAAAAAgAAACoAAAAPAAAAFHN0Y28AAAAAAAAA
+            AQAAAyIAAAA9dWR0YQAAADVtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAAhpbHN0AAAACGZy
+            ZWUAAABBbWRhdIJJg0IAA/AD9gA4JBwYSgAAMGAAAGc///7/Tv/////Udh////1fHUTAAIYAQJKcAFAAAANgAABUcA==''')
+        page = self.page
+        await page.set_viewport_size(dict(width=1280, height=1200))
+        png = base64.b64decode(await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]"))
+        await self.open_pending_validation([dict(agentName='Implement', status='success', output=(
+            '![After](after.png) [Demo](./clips/demo%20run.mp4) [Report](report.md)'))])
+        output = page.get_by_role('article').filter(has_text='Model Output')
+        image = output.get_by_role('link', name='After')
+        await expect(image).to_be_visible()
+        await self.file_replies({'after.png': png, 'clips/demo run.mp4': movie})
+        await expect(output.get_by_alt_text('After')).to_be_visible()
+        poster = output.locator('.conversation-video')
+        await expect(poster.locator('canvas')).to_be_visible()
+        await expect(poster.locator('.video-duration')).to_have_text('0:02')
+        draft = page.get_by_placeholder('Message validator…')
+        await draft.fill('What changed?')
+        files = page.get_by_role('group', name='Files', exact=True)
+        await image.click()
+        await expect(page.locator('.image-dock').get_by_alt_text('after.png')).to_be_visible()
+        await expect(files).to_have_text('1 / 3')
+        await page.get_by_role('button', name='Close image viewer').click()
+        await expect(image).to_be_focused()
+        await poster.press('Enter')
+        await self.file_reply('clips/demo run.mp4', movie)
+        await expect(files).to_have_text('2 / 3')
+        player = page.locator('.viewer video')
+        await expect(player).to_have_js_property('duration', 2)
+        await expect(player).to_have_js_property('videoWidth', 64)
+        await player.evaluate('video => video.play()')
+        await expect(player).not_to_have_js_property('currentTime', 0)
+        await page.keyboard.press('Escape')
+        await expect(poster).to_be_focused()
+        await expect(player).to_have_count(0)
+        await page.set_viewport_size(dict(width=360, height=800))
+        await output.get_by_role('link', name='Report').click()
+        await self.file_reply('report.md', b'**Checked** on mobile')
+        await expect(page.locator('dialog[open] .viewer strong')).to_have_text('Checked')
+        await expect(files).to_have_text('3 / 3')
+        await page.get_by_role('button', name='Close file viewer').click()
+        await expect(page.locator('.viewer')).to_have_count(0)
+        await expect(draft).to_have_value('What changed?')
+        await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
+        for label in ('Approve', 'Reject'):
+            await expect(page.get_by_role('button', name=label, exact=True)).to_be_enabled()
+        self.assertFalse(any(r['type'] in ('flow.chat', 'flow.decide', 'message.send') for r in self.requests))
+        await page.get_by_role('button', name='Approve', exact=True).click()
+        decision = await self.next_request('flow.decide')
+        self.assertEqual((decision['runId'], decision['approved']), ('check', True))
+
+    async def test_flow_human_validation_only_previews_the_attached_checkout(self):
+        page = self.page
+        await self.open_pending_validation([
+            dict(agentName='Plan', status='success', output='[Original](report.md)'),
+            dict(agentName='Implement', status='success', sourceWorkspace='/projects/branch',
+                 output='[Updated](report.md) [Outside](../secret.png)')], workspace='/projects/branch')
+        await page.get_by_role('button', name='Previous context').click()
+        await expect(page.get_by_role('link', name='Original')).to_have_count(0)
+        await expect(page.locator('[data-workspace-preview]')).to_have_count(1)
+        await page.get_by_role('link', name='Updated').click()
+        await self.file_reply('report.md', b'Branch report')
+        await expect(page.get_by_role('region', name='File preview')).to_have_text('Branch report')
+        await self.emit(dict(type='session.updated', info=dict(self.attach_info, workspace='/projects/main')))
+        await expect(page.locator('.viewer')).to_have_count(0)
+        await expect(page.get_by_role('link', name='Updated')).to_have_count(0)
+        await expect(page.get_by_role('link', name='Original')).to_be_visible()
+        self.assertEqual([(r['sessionId'], r['path']) for r in self.requests if r['type'] == 'workspace.file'],
+                         [('b' * 32, 'report.md')])
+
+    async def test_flow_human_validation_previous_context_and_chat_viewers(self):
+        page = self.page
+        await self.open_pending_validation([
+            dict(agentName='Plan', status='success', output='[Before](before.png)'),
+            dict(agentName='Review', status='success', sourceWorkspace='/other',
+                 output='[Foreign](foreign.png) [Docs](https://example.org/docs)'),
+            dict(agentName='Implement', status='success', output='[Missing](gone.md)')], [
+            dict(id='question', role='user', content=[dict(type='text', text='What changed?')]),
+            dict(id='answer', role='assistant', content=[dict(type='text', text='[Changes](changes.md)')])])
+        previous = page.get_by_role('button', name='Previous context')
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await expect(page.get_by_text('Before', exact=True)).to_have_count(0)
+        await page.get_by_role('link', name='Changes').click()
+        await self.file_reply('changes.md', b'Validator notes')
+        await expect(page.get_by_role('region', name='File preview')).to_have_text('Validator notes')
+        await expect(page.get_by_role('group', name='Files', exact=True)).to_have_count(0)
+        await page.keyboard.press('Escape')
+        await previous.click()
+        await expect(previous).to_have_attribute('aria-expanded', 'true')
+        await expect(page.get_by_text('Original task')).to_be_visible()
+        await expect(page.get_by_text('Foreign', exact=False)).to_be_visible()
+        await expect(page.locator('[data-workspace-preview="foreign.png"], a[href$="foreign.png"]')).to_have_count(0)
+        await expect(page.get_by_role('link', name='Docs')).to_have_attribute('href', 'https://example.org/docs')
+        png = base64.b64decode(await page.evaluate("document.createElement('canvas').toDataURL().split(',')[1]"))
+        await self.file_reply('before.png', png)
+        await page.get_by_role('link', name='Before', exact=True).click()
+        await expect(page.locator('.viewer').get_by_alt_text('before.png')).to_be_visible()
+        await expect(page.get_by_role('group', name='Files', exact=True)).to_have_count(0)
+        await page.keyboard.press('Escape')
+        await expect(previous).to_have_attribute('aria-expanded', 'true')
+        await page.get_by_role('link', name='Missing').click()
+        missing = await self.next_request('workspace.file')
+        self.assertEqual(missing['path'], 'gone.md')
+        await self.emit(dict(type='request.failed', requestId=missing['requestId'], error='Gone'))
+        await expect(page.locator('.viewer [role=alert]')).to_contain_text('unavailable')
+        await page.keyboard.press('Escape')
+        await page.get_by_role('link', name='Before', exact=True).click()
+        await expect(page.locator('.viewer').get_by_alt_text('before.png')).to_be_visible()
+        await self.send_history('switch', self.session, [], info=dict(discussion_id=self.session['id']))
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
+        await expect(page.locator('.viewer')).to_have_count(0)
+        await expect(previous).to_have_count(0)
+        self.assertEqual([r['path'] for r in self.requests if r['type'] == 'workspace.file'],
+                         ['changes.md', 'before.png', 'gone.md'])
 
     async def test_flow_human_validation_chat_signals_and_explicit_decisions(self):
         page = self.page

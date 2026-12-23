@@ -16,7 +16,10 @@ internal data class SwitchCondition(val id: String, val name: String = "", val c
 
 internal data class SwitchResult(val id: String, val name: String, val satisfied: Boolean, val reason: String)
 internal data class ConditionSource(val runId: String, val conditionId: String, val name: String)
-internal data class ValidationOutput(val agentName: String, val output: String, val status: String, val humanValidation: Boolean = false) {
+internal data class ValidationOutput(
+    val agentName: String, val output: String, val status: String, val humanValidation: Boolean = false,
+    val sourceWorkspace: String? = null,
+) {
     val statusLabel get() = if (humanValidation) verdictLabels(true)[status] ?: status else status
 }
 internal data class ValidationContext(val task: String, val previous: List<ValidationOutput>, val latest: ValidationOutput)
@@ -166,7 +169,8 @@ private fun Record.validationContext(): ValidationContext? {
     if (this["humanValidation"] != JsonPrimitive(true)) return null
     val context = obj("validationContext")
     val outputs = context.items("outputs").map {
-        ValidationOutput(it.str("agentName"), it.str("output"), it.str("status"), it.flag("humanValidation"))
+        ValidationOutput(it.str("agentName"), it.str("output"), it.str("status"), it.flag("humanValidation"),
+            if ("sourceWorkspace" in it) it.str("sourceWorkspace") else null)
     }
     val latest = outputs.lastOrNull() ?: return null
     return ValidationContext(context.str("task"), outputs.dropLast(1), latest)

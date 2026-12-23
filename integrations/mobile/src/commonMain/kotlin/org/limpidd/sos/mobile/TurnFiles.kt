@@ -37,6 +37,23 @@ internal fun List<TimelineRow>.turnExports(at: Int, unavailable: Set<String> = e
     for (index in turnRange(at)) (this@turnExports[index] as? ActivityRow)?.desktopImages(this, unavailable)
 }
 
+private fun WorkspaceLink.viewerFile(
+    workspace: suspend (String) -> ByteArray, video: (suspend (String) -> WorkspaceVideo)?,
+): ViewerFile {
+    val play: (suspend () -> WorkspaceVideo)? = if (video != null && path.isVideoPath()) {
+        { video(path) }
+    } else null
+    return ViewerFile(path.substringAfterLast('/'), play) { workspace(path) }
+}
+
+// Validation outputs are separate documents, not messages in the validator's chat.
+internal fun ConversationFiles.outputSelection(text: String, link: WorkspaceLink, markdown: MarkdownCache): ViewerSelection? {
+    val links = markdown.workspaceLinks(text)
+    val index = links.indexOf(link)
+    if (index < 0) return null
+    return ViewerSelection(links.map { it.viewerFile(::file) { path -> video(path) } }, index)
+}
+
 // Snapshot the projected turn on tap. Position is a Markdown offset or an Activity's screenshot ordinal,
 // not a path or image ID: the same resource may appear more than once.
 @OptIn(ExperimentalEncodingApi::class)
@@ -63,10 +80,7 @@ internal fun List<TimelineRow>.turnSelection(
                 val text = flow?.results?.get(row.key)?.output ?: row.text
                 for (link in markdown.workspaceLinks(text, exports)) {
                     if (index == rowIndex && position == link.offset) selected = files.size
-                    val play: (suspend () -> WorkspaceVideo)? = if (video != null && link.path.isVideoPath()) {
-                        { video(link.path) }
-                    } else null
-                    files += ViewerFile(link.path.substringAfterLast('/'), play) { workspace(link.path) }
+                    files += link.viewerFile(workspace, video)
                 }
             }
             is ActivityRow -> if (screenshot != null) row.desktopImages().forEachIndexed { number, id ->

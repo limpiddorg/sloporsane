@@ -296,7 +296,11 @@ internal fun DiscussionScreen(
                         Text("Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (!older && validationContext != null) key(state.sessionId) { ValidationHistory(validationContext, markdown) }
+                    if (!older && validationContext != null) key(state.endpoint, state.sessionId) {
+                        ValidationHistory(validationContext, markdown) { entry ->
+                            files.takeIf { chatVisible && state.canPreviewOutput(entry) }
+                        }
+                    }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
                     TimelineGap(rows.getOrNull(index - 1), row)
