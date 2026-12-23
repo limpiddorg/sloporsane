@@ -36,7 +36,7 @@ internal enum class Screen(val title: String) {
     HOME("Discussion"), INBOX("Inbox"), FLOWS("Flows"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
-    SKILLS("Skills"), BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
+    BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
 
 @Composable
@@ -69,7 +69,6 @@ private fun MobileContent(controller: MobileController) {
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var sideText by remember { mutableStateOf("") }
     var sideId by remember { mutableStateOf("") }
-    var insertSkill by remember { mutableStateOf("") }
     var locate by remember { mutableStateOf<Pair<String, String>?>(null) }
     val saveableScreenState = rememberSaveableStateHolder()
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -262,8 +261,7 @@ private fun MobileContent(controller: MobileController) {
                                 val waveAtlas = rememberWaveAtlas()
                                 saveableScreenState.SaveableStateProvider("discussion:${state.endpoint}:${state.sessionId}") {
                                     DiscussionScreen(state, controller, ::invoke, onParent = { go(Screen.PARENT) }, onSide = { id -> sideId = id; go(Screen.BTW) },
-                                        onPickSkills = { go(Screen.SKILLS) }, onConnect = ::openDaemon, onSessions = ::openDrawer, incomingSkill = insertSkill,
-                                        consumeSkill = { insertSkill = "" }, locate = locate, consumeLocate = { locate = null },
+                                        onConnect = ::openDaemon, onSessions = ::openDrawer, locate = locate, consumeLocate = { locate = null },
                                         chatVisible = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
                                         waveAtlas = waveAtlas, reading = reading,
                                         desktopModifier = Modifier.onGloballyPositioned { desktopButton = it },
@@ -281,7 +279,6 @@ private fun MobileContent(controller: MobileController) {
                             Screen.WORKTREES -> WorktreesScreen(state, controller, ::home)
                             Screen.FOLDERS -> FoldersScreen(state, controller, ::home)
                             Screen.WALKTHROUGH -> key(state.endpoint, state.sessionId, state.info.str("workspace")) { WalkthroughScreen(state, controller) }
-                            Screen.SKILLS -> SkillsScreen(state) { insertSkill = it; home() }
                             Screen.BTW -> SideConversationScreen(state, controller, sideId, sideText) { anchor, pageAnchor ->
                                 locate = anchor to pageAnchor; home()
                             }
