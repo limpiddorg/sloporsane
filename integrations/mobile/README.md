@@ -98,9 +98,13 @@ When any flow has unread results, **Inbox** appears above **New chat** in the
 drawer. Tap it to see unread jobs grouped by flow, newest first in each group.
 Opening the inbox does not mark anything as read. Tap a job here, under **Input**
 or on its node to read it, even if an error left it without a session.
+From an Inbox job, **Back to Inbox** returns without deciding. **Approve** or
+**Reject** returns there automatically once the daemon confirms the decision.
+If the decision fails, the job stays open for retry. The Inbox shows the remaining
+notifications or **No notifications.** after the last one. Tap **Back** again to
+return to the screen or conversation you were viewing before opening Inbox.
 **Clear all notifications** marks only the currently unread jobs in that flow
-as read. Other flows and later results stay in the inbox. Tap **Back** to return
-to the previous screen.
+as read. Other flows and later results stay in the inbox.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one

@@ -190,10 +190,13 @@
   let sidebarCollapsed = $state(false);
   let flowId = $state<string | null>(null);
   let initialAgentId = $state('');
-  let inboxOpen = $state(false);
+  // Keep the parent panel (including its selected node or editor draft) mounted during a visit.
+  let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
+  let inboxVisit = $state.raw<{ runId: string; sessionId: string }>();
+  const inboxOpen = $derived(!!inboxParent && !inboxVisit);
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
-  const inChat = $derived(flowId === null && !inboxOpen);
+  const inChat = $derived(!!inboxVisit || (flowId === null && !inboxParent));
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
@@ -203,6 +206,7 @@
   const inbox = $derived(flowMenu.filter(item => item.alerts.length));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
+  const fromInbox = $derived(!!inboxVisit && inboxVisit.runId === run?.id);
   // Forks keep the original message IDs, but never inherit run navigation or execution.
   const historyRun = $derived.by(() => {
     if (run || !live.flows.runs.length) return run;
@@ -220,7 +224,19 @@
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null, agentId = '') {
-    error = ''; flowId = id; initialAgentId = agentId; inboxOpen = false; sidebarOpen = false;
+    inboxParent = inboxVisit = undefined;
+    error = ''; flowId = id; initialAgentId = agentId; sidebarOpen = false;
+  }
+  function openInbox() {
+    inboxParent ??= { sessionId: live.session?.id ?? null, temporary: !!live.info.ephemeral };
+    inboxVisit = undefined;
+    error = ''; sidebarOpen = false;
+  }
+  function leaveInbox() {
+    if (!inboxParent || switchingSession) return;
+    if (flowId === null && inboxParent.sessionId !== (live.session?.id ?? null)) {
+      void navigate(inboxParent.sessionId, inboxParent.temporary);
+    } else selectFlow(flowId, initialAgentId);
   }
   // Both local removals and changes from another client arrive as full snapshots.
   $effect.pre(() => {
@@ -244,17 +260,22 @@
     if (result && type === 'flow.save' && flowId === '') selectFlow(result.flowId);
     return !!result;
   }
-  async function openRun(item: FlowRun) {
+  function openRun(item: FlowRun, viaInbox = false) {
     if (!canSwitch || !item.sessionId) return;
-    if (live.session?.id === item.sessionId) selectFlow(null);
-    else await navigate(item.sessionId);
+    const visit = viaInbox ? { runId: item.id, sessionId: item.sessionId } : undefined;
+    if (live.session?.id !== item.sessionId) void navigate(item.sessionId, false, visit);
+    else if (visit) { error = ''; inboxVisit = visit; }
+    else selectFlow(null);
   }
-  function backToJobs() {
-    if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
+  function backFromRun() {
+    if (fromInbox) openInbox();
+    else if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
   }
-  function decide(approved: boolean) {
+  async function decide(approved: boolean) {
     if (!ready || !canValidate || !run) return;
-    void flowRequest('flow.decide', { runId: run.id, sessionId: run.sessionId, approved });
+    const visit = inboxVisit;
+    const decided = await flowRequest('flow.decide', { runId: run.id, sessionId: run.sessionId, approved });
+    if (decided && visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
   }
   // This includes results arriving while their session is already on screen.
   const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
@@ -632,6 +653,8 @@
     if (!next.recovery) joinedSession = next.connected && !next.restoring ? id : null;
     else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
+    if (inboxVisit && id !== inboxVisit.sessionId) selectFlow(null);
+    if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
@@ -828,11 +851,12 @@
       else busy = false;
     }
   }
-  function showConversation(state: LiveState) {
-    flowId = null; inboxOpen = false;
+  function showConversation(state: LiveState, visit?: typeof inboxVisit) {
+    if (visit && inboxParent && state.connected && state.session?.id === visit.sessionId) inboxVisit = visit;
+    else { flowId = null; inboxParent = inboxVisit = undefined; }
     mode = state.session?.mode ?? 'sane'; tab = state.info.implementation_view ? 'implement' : 'discussion';
   }
-  async function navigate(id: string | null, temporary = false) {
+  async function navigate(id: string | null, temporary = false, visit?: typeof inboxVisit) {
     if (resumeSwitch) return false;
     if (composer.queued && !composer.queued.queueId) restoreQueued();
     if ((composer.text || composer.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
@@ -854,7 +878,7 @@
     switchingSession = false; destination = null; resumeSwitch = undefined;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
-      showConversation(live);
+      showConversation(live, visit);
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
     }
@@ -1440,7 +1464,7 @@
     {:else}
       {#if live.info.agent_flows && inbox.length}
         <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
-          disabled={!ready} onclick={() => { error = ''; inboxOpen = true; sidebarOpen = false; }}>
+          disabled={!ready} onclick={openInbox}>
           <FlowSignals unread />
           <span class="sidebar-label">Inbox</span>
         </Button>
@@ -1539,7 +1563,7 @@
             {#each flowMenu as { flow, running, alerts, pending } (flow.id)}
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
-                <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
+                <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxParent && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                   <Icon name="workflow" />
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
                   <FlowSignals {running} unread={alerts.length > 0} {pending} />
@@ -1601,17 +1625,18 @@
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
-    {#if !inChat && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxOpen ? inbox : undefined} {connection}
+    {#if (inboxParent || flowId !== null) && live.info.agent_flows}
+      <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!inboxVisit} {connection}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
-        onRequest={flowRequest} onOpenRun={openRun} onSelect={selectFlow} onMenu={() => sidebarOpen = !sidebarOpen} />
-    {:else}
+        onRequest={flowRequest} onOpenRun={item => openRun(item, inboxOpen)} onSelect={selectFlow} onBack={leaveInbox} onMenu={() => sidebarOpen = !sidebarOpen} />
+    {/if}
+    {#if inChat || !live.info.agent_flows}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
     {#if run && !child && !implementing}
-      <RunHeader {run} task={runTask?.request} {inputs} {outputs} disabled={!ready} onOpen={openRun} onBack={backToJobs}
+      <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} disabled={!ready} onOpen={openRun} onBack={backFromRun}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
     {:else if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
       {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
@@ -1686,7 +1711,7 @@
               {/if}
               {#if canQueueRun}{@render pendingMessage()}{/if}
               {#if run.humanValidation}
-                <ValidationBar {run} disabled={!ready || !canValidate} onDecide={decide} onBack={backToJobs} />
+                <ValidationBar {run} {fromInbox} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
               {/if}
               {#if canQueueRun || canResumeRun || run.awaitingDecision}
                 {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}
@@ -1724,7 +1749,7 @@
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
-                    {#if run?.humanValidation}<ValidationBar {run} disabled onDecide={decide} onBack={backToJobs} />{/if}
+                    {#if run?.humanValidation}<ValidationBar {run} {fromInbox} disabled onDecide={decide} onBack={backFromRun} />{/if}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
                     {#if run}{@render jobModel()}{/if}
                   {/key}

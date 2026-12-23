@@ -13,9 +13,10 @@
   import JobOutput from './JobOutput.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, initialAgentId, inbox, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, inbox, hidden, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
+    hidden: boolean; onBack: () => void;
     triggers: boolean; timers: boolean; switchSupport: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null, agentId?: string) => void; onMenu: () => void;
@@ -184,12 +185,12 @@
 {/snippet}
 
 {#key flowId}
-  <section class="flow-panel" aria-label="Flow">
-    {#if (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
+  <section class="flow-panel" aria-label="Flow" {hidden}>
+    {#if !hidden && (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
     {#if inbox}
       {@const back = flowId === null ? 'Back to chat' : 'Back to flow'}
       <header>
-        <button type="button" class="icon-control" aria-label={back} title={back} onclick={() => onSelect(flowId, initialAgentId)}><Icon name="chevronLeft" /></button>
+        <button type="button" class="icon-control" aria-label={back} title={back} onclick={onBack}><Icon name="chevronLeft" /></button>
         <h1 class="type-section">Inbox</h1>
       </header>
       <div class="activity">

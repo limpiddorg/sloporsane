@@ -800,8 +800,9 @@ class MobileControllerTest {
                 assertEquals(run, controller.state.value.waitingValidation)
                 assertTrue(controller.state.value.draft.blank)
             }
-            controller.decideFlow(run, false)
-            controller.decideFlow(run, true)
+            var decisions = 0
+            controller.decideFlow(run, false) { decisions++ }
+            controller.decideFlow(run, true) { decisions++ }
             runCurrent()
             val reject = wire.take("flow.decide")
             assertEquals(obj("type" to "flow.decide", "requestId" to reject.str("requestId"), "runId" to run.id,
@@ -812,17 +813,48 @@ class MobileControllerTest {
             runCurrent()
             assertEquals("Not saved", controller.state.value.flowError)
             assertEquals(run, controller.state.value.waitingValidation)
-            controller.decideFlow(run, true)
+            assertEquals(0, decisions)
+            controller.decideFlow(run, true) { decisions++ }
             runCurrent()
             val approve = wire.take("flow.decide")
             assertTrue(approve.flag("approved"))
+            assertEquals(0, decisions)
             wire.reply(approve, "flow.state", "state" to snapshot("success"), "flowRevision" to 2)
             runCurrent()
             assertEquals("Approved", controller.state.value.flowRun?.statusLabel)
             assertNull(controller.state.value.waitingValidation)
+            assertEquals(1, decisions)
             controller.decideFlow(run, false)
             controller.chatFlow(run)
             runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun decisionAfterLeavingValidationUpdatesFlowsWithoutNavigating() = runTest {
+        val job = obj("id" to "job", "sessionId" to "s1", "humanValidation" to true)
+        fun snapshot(status: String) = Record(flowSnapshot + obj("runs" to listOf(
+            Record(job + obj("status" to status, "awaitingDecision" to (status == "waiting"))))))
+        withController(info = Record(flowInfo + obj("flow_human_validation" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("waiting"), "flowRevision" to 1)
+            runCurrent()
+            controller.editDraft("Unsent draft")
+            connectSession(controller, wire)
+            var returned = false
+            controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), false) { returned = true }
+            runCurrent()
+            val request = wire.take("flow.decide")
+            controller.task { controller.restoreEmptyChat(temporary = false) }
+            runCurrent()
+            wire.reply(wire.take("session.new"), "session.reset")
+            runCurrent()
+            wire.reply(request, "flow.state", "state" to snapshot("failure"), "flowRevision" to 2)
+            runCurrent()
+            assertFalse(returned)
+            assertEquals("Unsent draft", controller.state.value.draft.text)
+            assertEquals("Rejected", controller.state.value.flowState.runs.single().statusLabel)
             wire.assertNoRequest()
         }
     }

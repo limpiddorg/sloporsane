@@ -5,8 +5,9 @@
   import FlowSignals from './FlowSignals.svelte';
   import { conditionSuffix, isUnreadResult, runNumberLabel, runStatusLabel, type FlowRun } from './types';
 
-  let { run, task, inputs, outputs, disabled, onOpen, onBack, onFork }: {
+  let { run, task, inputs, outputs, disabled, fromInbox, onOpen, onBack, onFork }: {
     run: FlowRun; task?: string; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
+    fromInbox: boolean;
     onOpen: (run: FlowRun) => void; onBack: () => void; onFork?: () => void;
   } = $props();
   function items(runs: FlowRun[], group: string, icon: 'chevronLeft' | 'chevronRight') {
@@ -18,10 +19,11 @@
     });
   }
   const links = $derived([...items(inputs, 'Triggered by', 'chevronLeft'), ...items(outputs, 'Triggered', 'chevronRight')]);
+  const back = $derived(fromInbox ? 'Back to Inbox' : 'Back to flow');
 </script>
 
 <header class="run-heading">
-  <button class="icon-control" aria-label="Back to flow" title="Back to flow" onclick={onBack}><Icon name="chevronLeft" /></button>
+  <button class="icon-control" aria-label={back} title={back} onclick={onBack}><Icon name="chevronLeft" /></button>
   <FlowSignals {run} />
   <h1 class="session-title"><span class="agent-name">{run.agentName}</span> <span class="secondary">{runNumberLabel(run)}{run.manual ? ' · Manual' : ''}</span></h1>
   <div class="actions">

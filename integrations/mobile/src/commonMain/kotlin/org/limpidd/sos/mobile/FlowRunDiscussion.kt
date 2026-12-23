@@ -110,10 +110,12 @@ private fun FlowRun.matchesResult(text: String): Boolean {
 
 @Composable
 internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFlow: (String) -> Unit,
-                           onOpen: (FlowRun) -> Unit, onFork: () -> Unit) {
+                           onInboxBack: (() -> Unit)?, onOpen: (FlowRun) -> Unit, onFork: () -> Unit) {
     val run = discussion.source
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { onFlow(run.flowId) }, modifier = Modifier.semantics { contentDescription = "Back to flow" }) {
+        IconButton(onClick = onInboxBack ?: { onFlow(run.flowId) }, modifier = Modifier.semantics {
+            contentDescription = if (onInboxBack != null) "Back to Inbox" else "Back to flow"
+        }) {
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
         JobSignal(run)
@@ -183,7 +185,7 @@ internal val FlowRun.validationColor get() = when (status) {
 }
 
 @Composable
-internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean) -> Unit, back: () -> Unit) {
+internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean) -> Unit, back: () -> Unit, onInboxBack: (() -> Unit)?) {
     if (!run.awaitingDecision && run.status != "success" && run.status != "failure") return
     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -197,7 +199,7 @@ internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean)
             }
         } else Row(verticalAlignment = Alignment.CenterVertically) {
             Text(run.statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = run.validationColor)
-            TextButton(onClick = back) { Text("Back to jobs") }
+            TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }
         }
     }
 }
