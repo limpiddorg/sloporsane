@@ -124,7 +124,7 @@ results in consumption order. The **Jobs** total refers to tasks on an
 input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
-agent's job number and `v1` is the flow version when the task was submitted.
+agent's job number and `v1` is the flow version when the job was queued.
 Editing the flow does not change it for existing jobs.
 
 In **Flows**, tap the red trash icon beside a flow to review and confirm deletion.
@@ -136,12 +136,13 @@ without opening their conversations. Locked jobs cannot be deleted. **Cancel**
 clears the selection. Use the red trash icon to review and confirm removal from
 the flow. Tasks and conversation history are kept.
 
-Pending batches show the saved conditions, live counts and timer countdowns,
-separately by flow version and provider. Timers start with the first
-pending result. The daemon owns deadlines and launches, even when the app is
-closed. If the receiving agent has been removed, select an input to see its
-pending batches. Tap a result to open its conversation or **Output** to read
-its verdict. **Trigger now** asks for confirmation before
+Pending batches show the current conditions, live counts and timer countdowns.
+Compatible results accumulate across tasks and versions, separately by task
+provider. Saving rechecks pending results immediately and drops only deliveries
+whose links no longer apply. Lowering a count can start a job right away.
+Timers start with the first pending result. The daemon owns deadlines and
+launches, even when the app is closed. Tap a result to open its conversation
+or **Output** to read its verdict. **Trigger now** asks for confirmation before
 sending every result in that batch, even when its conditions are incomplete.
 The resulting job is marked **Manual**. Both automatic and manual launches send
 even uncounted verdicts and reset the counters for that batch.

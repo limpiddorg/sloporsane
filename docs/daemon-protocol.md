@@ -817,7 +817,7 @@ by job ID. An input reachable only via unselected outputs is excluded from that
 join, not counted as a verdict. Trigger progress marks it `skipped: true`,
 `received: 0`, `satisfied: false`. Ignore skipped operands (including entirely
 skipped subgroups); retain actual counts, verdicts and timers on other paths.
-Switch leaves include `conditionName` from the frozen definition. No synthetic
+Switch leaves include `conditionName` from the current definition. No synthetic
 result starts a batch or a timer. Single-source counters and unrelated batches
 keep their existing cross-task semantics.
 
@@ -829,7 +829,7 @@ no model selection or trigger tree, `policy: "any"` and at least one incoming
 agent rule (`success`, `failure` or `finished`, `count: 1`). Each chat keeps
 its source model even when sources differ. An agent inheriting through the
 validation needs all those models to agree or must pick its own. Each matching
-verdict produces a separate job in the task's frozen revision. Neither task
+verdict produces a separate validation job in the current revision. Neither task
 inputs nor other validations can supply a result. Validation nodes never start
 a cycle or run autonomously. `notifyArrival` defaults to false and, like the
 other notification settings, can change without advancing the flow version.
@@ -925,9 +925,11 @@ Independent forks remain ordinary conversations in those catalogs.
 
 Each flow's `version` starts at 1 and increases by one when `flow.save` changes
 its definition. Identical saves and notification-only edits do not
-advance it. Each task records that `version` at submission. Its runs expose the
-same value as `flowVersion`, including downstream jobs and resumed jobs after an
-edit. Display the current `vN` on the flow and `Flow vN` beside the job number.
+advance it. Each task records that `version` at submission. Each run exposes the
+version at **enqueue** as `flowVersion`. Queued, running, resumed and historical
+jobs retain their original definitions. A downstream job may therefore have a
+later version than its task and every parent. Display the current `vN` on the
+flow and `Flow vN` beside the job number.
 If an older daemon omits `flowVersion`, omit the job's version rather than using
 the current definition or the `flowRevision` refresh counter.
 
@@ -976,8 +978,7 @@ started directly by an input.
 When `graph` is absent or false, legacy stages remain ordered arrays of
 parallel agents. First-stage agents have no rules. Other agents reference
 only the previous stage. Each matching group can start a run, even if an
-earlier sibling already triggered the receiver. Tasks keep their original
-definition even after a graph edit.
+earlier sibling already triggered the receiver.
 
 Each node has `id`, `name`, optional `input` (default false),
 `icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
@@ -989,17 +990,27 @@ and a `required` flag for the minimum policy. In the legacy format only complete
 are consumed, oldest completion first per receiver. The final contributing
 result supplies the downstream task.
 
-All result triggers accumulate across tasks at every threshold. Only results
-for the same launch workspace, flow, receiver, frozen version and provider
-can be combined. Direct task inputs remain independent. Node `scope` is a
+All result triggers accumulate across tasks and revisions at every threshold.
+Only results for the same launch workspace, flow, receiving agent ID and task
+provider can be combined, with Switch activation isolation at joins as above.
+Direct task inputs remain independent. Node `scope` is a
 compatibility field, not a setting: the daemon accepts `"task"`, `"flow"` or
 an omitted field and emits `"flow"`. Clients send `"flow"` for older daemons.
 Changing only this field does not create a revision. The same behavior applies
-to previously saved definitions and frozen revisions without editing the flow.
+to previously saved definitions without editing the flow.
+
+On a definition change, `flow.save` rechecks only pending deliveries against
+the new rules. A result stays pending for each receiver whose matching source
+link remains connected (including the condition ID for a Switch). Removing a
+node or link drops only the affected deliveries. Connecting or reconnecting
+a port never replays history. Late results from older jobs follow still-applicable
+links into the current queues. Saving re-evaluates retained results immediately:
+lowering a threshold from five to three with three matching results enqueues
+the job in the same commit, without waiting for another result.
 
 Each new agent defaults to Slop in the editor.
 Clients save an explicit mode per agent. Each run uses its agent's mode from the
-task's frozen definition, never the submitting conversation's mode or a parent's
+job's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks.
 Notification settings apply immediately.
 
@@ -1034,9 +1045,10 @@ remain readable and editable. Tasks submitted before upstream inheritance keep
 their original selection semantics, including on resume. Legacy starts without
 input nodes or a configured model retain the task defaults. Both `flow.submit`
 and `submit_flow_task` capture the task settings at submission. Changing or
-removing an override creates a flow revision. Every launch, manual trigger and
-resume resolves the model against the task's frozen revision, not the latest
-flow. Batch grouping still uses the task provider. Explicit and inherited models
+removing an override creates a flow revision. Automatic, timed and manual
+launches resolve the model against the definition current at enqueue. Resume
+uses the run's own revision; a validation chat keeps the source job's settings.
+Batch grouping still uses the task provider. Explicit and inherited models
 are checked against the connected provider's catalog and reasoning capabilities
 at execution. Unavailable models, excessive budgets and unsupported efforts fail
 the job rather than selecting a different model. If the provider offers no
@@ -1070,7 +1082,7 @@ than two children; an empty root has no verdict trigger. The editor starts
 with a flat OR and one result per source. It
 preserves absent `trigger` and legacy policies, counts, required flags and
 text matching on ordinary edits. Replacing a policy is explicit and applies
-only to subsequent tasks. Existing tasks and queues keep their frozen rules.
+to pending results as soon as the flow is saved.
 
 With `info.flow_timers: true`, groups may also contain timer leaves, e.g.:
 
@@ -1088,8 +1100,8 @@ applies; removing a leaf lifts a lone sibling out of a redundant subgroup.
 Save `children` in display order, independently of `rules` and routing order.
 
 For explicit triggers, `batches` lists the actual nonempty batches. Each entry
-includes `flowId`, receiving `agentId`, flow definition `version`, `provider`,
-an empty `taskId` for compatibility, frozen `agentName`, `runIds` in arrival
+includes `flowId`, receiving `agentId`, current definition `version`, `provider`,
+an empty `taskId` for compatibility, current `agentName`, `runIds` in arrival
 order, `trigger`, `hint` and `canTrigger`. The daemon annotates every trigger
 node with `satisfied` and agent conditions with `name`, `icon`, `color` and uncapped
 `received`. An agent condition is satisfied at `received >= count`. Do not sum
@@ -1106,9 +1118,10 @@ neither an output nor a parent. Without pending results there is no clock or
 automatic launch. Manual or automatic consumption ends all timers in that batch.
 
 The daemon schedules one wake for the nearest active deadline, recalculating
-after changes and on startup. A wake rechecks live queues and frozen rules on
+after changes and on startup. A wake rechecks live queues and current rules on
 the same event loop as result arrival. No client, polling or periodic task is required.
-An edit, including removal of a timer, affects only subsequent revisions.
+Editing a duration preserves the original arrival time. Removing a timer or
+its last pending result cancels its wake.
 
 When the expression becomes true, the daemon enqueues **one** job with every
 routed result in that batch, including surplus, other branches and verdicts
@@ -1119,14 +1132,16 @@ their results.
 
 Only offer **Trigger now** for `canTrigger: true`. Confirm the incomplete
 batch, not a live selection. `flow.trigger` checks the same launch workspace,
-frozen provider authorization and exact nonempty ordered `runIds`
+authorization for the current receiver's resolved provider and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 through 5 `flows.json`
-stores are written as schema 6 on the next commit. Once a removed flow leaves
-bound session IDs, schema 7 keeps those IDs in `retiredSessions` so older
-writers cannot silently discard their ownership. Schema 6 tracks
+does not publish consumption or enqueue a job. Schema 1 through 6 `flows.json`
+stores are written as schema 7 on the next commit. Once a removed flow leaves
+bound session IDs, schema 8 keeps those IDs in `retiredSessions` so older
+writers cannot silently discard their ownership. Schema 7 persists
+each run's own `version`, inferred from its task for earlier stores. Older daemons
+reject it rather than running a job with the wrong definition. Schema 6 tracks
 completion order (enqueue order for older jobs), legacy validation journals
 and consumed results needed by validation descendants after job deletion.
 Schema 5 preserves
@@ -1137,7 +1152,7 @@ Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
 so restarting cannot reset a timer and older daemons cannot ignore it.
 The daemon ignores legacy `paused` fields in stored definitions and saves.
 On startup the daemon groups only persisted pending entries, in arrival order.
-If previously separate task queues together satisfy a trigger, the daemon
+If previously separate task or revision queues together satisfy a trigger, the daemon
 consumes them and queues the resulting job atomically. Legacy policies consume
 each complete matching group; timed batches use the normal deadline scheduler.
 Only queued children awaiting session binding can

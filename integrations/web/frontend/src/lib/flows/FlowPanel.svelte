@@ -41,12 +41,13 @@
   const activity = $derived(selected ? agentRuns : tasks);
   const running = $derived(activity.filter(item => item.status === 'running').length);
   const batches = $derived(live.batches?.filter(batch => batch.flowId === flowId) ?? []);
-  // Frozen jobs may still target an agent removed from the current graph.
+  // Older daemons may still report batches for agents removed from the current graph.
   const selectedBatches = $derived(batches.filter(batch => selected
     ? batch.agentId === selected.id : !agents.has(batch.agentId)));
   const canConfirm = $derived.by(() => {
     const snapshot = confirming;
     return triggers && !!snapshot && selectedBatches.some(batch => batch.canTrigger && batch.agentId === snapshot.agentId &&
+      batch.version === snapshot.version && batch.provider === snapshot.provider && batch.taskId === snapshot.taskId &&
       batch.runIds.length === snapshot.runIds.length && batch.runIds.every((id, i) => id === snapshot.runIds[i]));
   });
   // Compatibility queues include these same results. Deduplicate per recipient, not per flow.

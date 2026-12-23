@@ -106,7 +106,9 @@ nlohmann::json Integration::handleFlow(const IntegrationRequest& request) {
     auto& store = registry.flows();
     std::string flowId = request.flowId;
     if (request.type == "flow.save") {
+        registry.requireWorkspaceAvailable(workspace);
         flowId = store.save(workspace, request.flowDefinition);
+        dispatchJobs(store.readyTriggeredJobs(workspace, flowId));
     } else if (request.type == "flow.read") {
         store.read(workspace, request.flowRunId);
     } else if (request.type == "flow.decide") {
