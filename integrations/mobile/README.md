@@ -434,7 +434,8 @@ lazy loading of the recorded diffs, undo/redo, and
 both Implement paces through human validation and archive reentry. Test reports
 are under `build-ai/mobile/test-results/`; the fixture logs are under
 `build-ai/mobile-daemon-test/`. The [mobile CI workflow](../../.github/workflows/mobile-ci.yml)
-runs these checks and Android instrumentation, and builds the iOS simulator app.
+runs these checks and Android instrumentation. The [release workflow](../../.github/workflows/release.yml)
+builds the iOS simulator app on macOS before publication.
 
 Passing JVM checks, launching an APK, and completing a workflow against a running
 daemon on a device are separate verification levels. Run the

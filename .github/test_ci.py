@@ -13,15 +13,16 @@ class ChecksTest(unittest.TestCase):
             ('README.md', set()),
             ('integrations/mobile/build.gradle.kts', set()),
             ('integrations/tui/tests/test_chat.py', {'tui'}),
-            ('integrations/tui/src/sos_tui/chat.py', {'tui', 'macos'}),
+            ('integrations/tui/src/sos_tui/chat.py', {'tui'}),
             ('integrations/web/tests/browser_live.py', ci.WEB),
             ('integrations/web/tests/browser_test_protocol.py', {'web'}),
             ('integrations/web/frontend/src/App.svelte', ci.WEB),
+            ('src/web/main.cpp', ci.WEB),
             ('deployment/k8s/chart/Chart.yaml', set()),
             ('deployment/k8s/daemon/launch.py', {'native'}),
             ('.github/actions/k8s-smoke/action.yml', set()),
             ('Makefile', set()),
-            ('tests/transport_test.cpp', {'native', 'macos'}),
+            ('tests/transport_test.cpp', {'native'}),
         ):
             with self.subTest(path=path):
                 self.assertEqual(ci.checks(path), expected)
@@ -31,11 +32,11 @@ class ChecksTest(unittest.TestCase):
             self.assertEqual(ci.checks(path), ci.ALL)
         for path in ('integrations/tui/src/sos_tui/client.py', 'integrations/tui/src/sos_tui/visual_tokens.py',
                      'integrations/web/frontend/src/walkthrough/viewer.js'):
-            self.assertEqual(ci.checks(path), ci.WEB | {'tui', 'macos'})
+            self.assertEqual(ci.checks(path), ci.WEB | {'tui'})
         self.assertEqual(ci.checks('tests/session_fixture.cpp'), ci.ALL)
 
     def test_integration_matrix_respects_path_selection(self):
-        self.assertEqual(ci.integration_jobs({'native', 'macos'}), [])
+        self.assertEqual(ci.integration_jobs({'native'}), [])
         for selected, expected in (({'tui'}, {'tui'}), ({'web'}, {'web', 'browser'}),
                                    (ci.ALL, {'web', 'browser', 'live', 'docker', 'tui'})):
             jobs = ci.integration_jobs(selected)
@@ -64,7 +65,7 @@ class ChecksTest(unittest.TestCase):
     @patch('ci.subprocess.check_output')
     def test_combines_changes_including_renames(self, diff):
         diff.return_value = b'integrations/tui/tests/old name.py\0docs/new name.md\0tests/transport_test.cpp\0'
-        self.assertEqual(ci.select('base'), {'tui', 'native', 'macos'})
+        self.assertEqual(ci.select('base'), {'tui', 'native'})
         self.assertIn('--no-renames', diff.call_args.args[0])
 
     @patch('ci.subprocess.check_output')

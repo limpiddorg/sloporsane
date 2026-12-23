@@ -7,7 +7,7 @@ import sys
 
 
 WEB = {'web', 'live', 'docker'}
-ALL = {'native', 'macos', 'tui'} | WEB
+ALL = {'native', 'tui'} | WEB
 
 
 def checks(path):
@@ -20,32 +20,26 @@ def checks(path):
     if path == 'Makefile' or path.startswith(('deployment/k8s/', '.github/actions/k8s-smoke/')):
         return set()
     if path.startswith('tests/'):
-        return ALL if path in ('tests/session_fixture.cpp', 'tests/CMakeLists.txt') else {'native', 'macos'}
-    if path.startswith('src/web/'):
-        return WEB | {'macos'}
+        return ALL if path in ('tests/session_fixture.cpp', 'tests/CMakeLists.txt') else {'native'}
     if path.startswith(('integrations/web/tests/browser_test_', 'integrations/web/tests/test_')):
         return {'web'}
     if path == 'scripts/bind_web_image.py':
         return {'web'}
-    if path.startswith('integrations/web/tests/'):
-        return WEB
     if path == 'integrations/web/frontend/src/walkthrough/viewer.js':
-        return WEB | {'tui', 'macos'}
-    if path.startswith(('integrations/web/frontend/', 'integrations/web/Dockerfile')):
+        return WEB | {'tui'}
+    if path.startswith(('src/web/', 'integrations/web/')):
         return WEB
-    if path.startswith('integrations/web/'):
-        return WEB | {'macos'}
     if path.startswith('integrations/tui/tests/') or path == 'integrations/tui/run_tests.py':
         return {'tui'}
     if path.startswith('integrations/tui/src/sos_tui/'):
         module = os.path.basename(path)
         if module in ('__init__.py', 'client.py', 'daemon_startup.py', 'daemon_targets.py', 'visual_tokens.py', 'updates.py'):
-            return WEB | {'tui', 'macos'}
+            return WEB | {'tui'}
         if module in ('config.py', 'app.py'):
-            return {'tui', 'macos', 'web'}
-        return {'tui', 'macos'}
+            return {'tui', 'web'}
+        return {'tui'}
     if path.startswith('integrations/voice/') and path != 'integrations/voice/catalog/whisper.json':
-        return {'tui', 'macos'}
+        return {'tui'}
     if path in ('scripts/install.sh.in', 'scripts/test_installer.py'):
         return {'tui'}
     return ALL
@@ -89,5 +83,4 @@ if __name__ == '__main__':
     print(f'linux={json.dumps(bool(suites) or "native" in selected)}')
     print(f'suites={json.dumps(suites)}')
     print(f'design={json.dumps("live" in selected)}')
-    for job in ('native', 'macos'):
-        print(f'{job}={json.dumps(job in selected)}')
+    print(f'native={json.dumps("native" in selected)}')

@@ -167,6 +167,43 @@ jobs:
     env: *linux
     timeout-minutes: 30
     steps: *integration
+  ios:
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.3.app/Contents/Developer
+      ANDROID_USER_HOME: ${{ github.workspace }}/build-ai/mobile-ios/android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - name: Cache Gradle and Kotlin/Native dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-ai/mobile-ios/gradle/wrapper/dists
+            build-ai/mobile-ios/gradle/caches/modules-2
+            build-ai/mobile-ios/konan
+          key: >-
+            mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
+            'integrations/mobile/*.gradle.kts', 'integrations/mobile/gradle.properties',
+            'integrations/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Build the Swift and Kotlin application for Simulator
+        run: |
+          xcodebuild -version
+          out="$PWD/build-ai/mobile-ios"
+          xcodebuild -project integrations/mobile/iosApp/SOSMobileApp.xcodeproj \
+            -scheme SOSMobileApp -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$out/DerivedData" SOS_MOBILE_BUILD_ROOT="$out" \
+            SOS_KOTLIN_BUILD_DIR="$out/kotlin" ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build
   android:
     needs: validate
     runs-on: ubuntu-24.04
@@ -337,6 +374,7 @@ jobs:
       - native-tests
       - integration-linux
       - build-macos
+      - ios
       - integration-docker
       - design
       - sign-android

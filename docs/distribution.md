@@ -16,15 +16,16 @@ jobs: Textual and installer tests, web and Chromium tests, live and packaged
 browser checks, and Docker checks. Textual and Chromium each split discovered
 test cases across three runners. The installer runs on the first Textual shard.
 The design system needs no native binaries and runs alongside the host builds.
-Both host platforms run native tests for
-runtime changes and smoke-test each archive they build. The release workflow
-publishes Kubernetes images and the Helm chart without starting a test cluster.
+Linux also runs native tests for runtime changes and smoke-tests its archive.
+Only the release workflow uses macOS runners, for native tests, packaging,
+integration checks and the iOS simulator build. All must pass before publishing
+images or the Helm chart. The workflow does not start a test cluster.
 CI caches native objects (including the Android voice libraries), Docker layers
 and tool dependencies, not passing test results. Pull requests read the native
 object caches from `main` without writing private copies for every merge ref.
 
-Run CI manually to bypass path selection and include the full macOS integration
-suites. `.github/workflows/release.yml` always builds and tests the exact commit
+Run CI manually to bypass path selection on Linux.
+`.github/workflows/release.yml` always builds and tests the exact commit
 tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix) on both hosts,
 without relying on CI artifacts or cached native objects. Each host runs
 native tests in parallel with packaging and integration checks. Linux

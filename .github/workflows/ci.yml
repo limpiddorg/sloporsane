@@ -21,7 +21,6 @@ jobs:
       actions: read
     outputs:
       linux: ${{ steps.select.outputs.linux }}
-      macos: ${{ steps.select.outputs.macos }}
       native: ${{ steps.select.outputs.native }}
       design: ${{ steps.select.outputs.design }}
       suites: ${{ steps.select.outputs.suites }}
@@ -44,27 +43,6 @@ jobs:
               --jq '.workflow_runs[0].head_sha // empty') || BASE=''
           fi
           python3 -B .github/ci.py "$BASE" | tee -a "$GITHUB_OUTPUT"
-
-  macos:
-    needs: changes
-    if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/build
-        with:
-          platform: macos-arm64
-          checks: ${{ github.event_name == 'workflow_dispatch' && 'all' || needs.changes.outputs.native == 'true' && 'native' || 'bundle' }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sos-macos-arm64
-          path: build-ai/release/*.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
 
   linux:
     needs: changes
