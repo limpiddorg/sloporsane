@@ -861,6 +861,10 @@ the display history. Render **Previous context** collapsed initially with the
 **Model Output** once outside it, above the validation's own chat. Jobs created
 with copied history before this change omit `validationContext`; keep displaying
 their existing journals.
+Web and mobile use the live Discussion viewer for each output separately.
+Resolve relative links only when `sourceWorkspace` (the flow's launch workspace
+if omitted) matches the attached workspace. Use `workspace.file` with the
+validation session ID, never the source agent's session or a different root.
 
 Only the attached, idle `waiting` validation in its launch workspace accepts
 `flow.chat` or `flow.decide`. A chat uses the same literal text, acknowledgement,

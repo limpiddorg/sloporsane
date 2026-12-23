@@ -103,6 +103,7 @@ export interface FlowContextOutput {
   status: 'success' | 'failure';
   humanValidation?: boolean;
   switchNode?: boolean;
+  sourceWorkspace?: string;
 }
 
 export interface FlowRun {

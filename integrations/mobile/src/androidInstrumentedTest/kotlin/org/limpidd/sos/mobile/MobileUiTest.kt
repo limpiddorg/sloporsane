@@ -2641,6 +2641,81 @@ class MobileUiTest {
     }
 
     @Test
+    fun validationViewerKeepsOutputsSeparateAndLeavesTheDraftAndDecisionAlone() {
+        val info = obj("agent_flows" to true, "flow_human_validation" to true, "workspace" to "/fixture")
+        val wire = FixtureWire(info)
+        val controller = wire.controller
+        val outputs = listOf(obj("agentName" to "Plan", "status" to "success", "output" to "[Prior](prior.png)"),
+            obj("agentName" to "Review", "status" to "success", "output" to "[Foreign](foreign.png)", "sourceWorkspace" to "/other"),
+            obj("agentName" to "Build", "status" to "success", "output" to "![Result](result.png) [Notes](notes.md) [Demo](demo.mp4)"))
+        val job = obj("id" to "gate", "sessionId" to "gate", "humanValidation" to true, "status" to "waiting",
+            "agentName" to "Review gate", "runNumber" to 1, "awaitingDecision" to true,
+            "validationContext" to obj("task" to "Check", "outputs" to outputs))
+        val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "runs" to listOf(job), "queues" to emptyList<Record>())
+        val pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+        val reads = mutableListOf<String>()
+        wire.respond = { request ->
+            fun reply(kind: String, vararg fields: Pair<String, Any?>) {
+                wire.replies.trySend(obj("type" to kind, "requestId" to request.str("requestId"), *fields))
+            }
+            val id = request.str("sessionId")
+            when (request.kind) {
+                "flow.list" -> reply("flow.state", "state" to snapshot, "flowRevision" to 1)
+                "session.attach" -> {
+                    reply("session.attach_started", "sessionId" to id, "session" to obj("id" to id), "purpose" to "page", "messageCount" to 0)
+                    reply("session.attached", "sessionId" to id, "info" to info, "messageCount" to 0)
+                }
+                "btw.list" -> reply("btw.listed")
+                "workspace.file" -> {
+                    assertEquals("gate", id)
+                    val path = request.str("path")
+                    reads += path
+                    if (path == "demo.mp4") reply("request.failed", "error" to "Not found")
+                    else reply("workspace.file_chunk", "device" to 1, "inode" to 2, "mtime" to 3,
+                        "size" to (if (path == "notes.md") 4 else 68), "data" to (if (path == "notes.md") "RG9uZQ==" else pixel))
+                }
+            }
+        }
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            compose.waitUntil(5_000) { controller.state.value.flowState.runs.isNotEmpty() }
+            compose.runOnIdle { controller.task { controller.attach("gate") } }
+            compose.waitUntil(5_000) { controller.state.value.waitingValidation != null }
+            compose.runOnIdle {
+                controller.editDraft("Keep me", commands = false)
+                compose.activity.setContent { CompositionLocalProvider(LocalReducedMotion provides true) { MobileApp(controller) } }
+            }
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Image preview").fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { assertFalse(reads.any { it in listOf("notes.md", "prior.png", "foreign.png") }) }
+            compose.onNodeWithText("Result").performClick()
+            compose.onNodeWithText("1 / 3").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Next file").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Done").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Next file").performClick()
+            compose.onNodeWithText("demo.mp4").assertIsDisplayed()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Not found").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Close file viewer").performClick()
+            compose.onNodeWithText("Approve").assertIsEnabled()
+            compose.onNodeWithText("Reject").assertIsEnabled()
+            compose.onNode(hasSetTextAction() and hasText("Keep me")).assertIsDisplayed()
+            compose.onNodeWithText("Previous context").performClick()
+            compose.onNodeWithText("Foreign").assertHasNoClickAction()
+            compose.onNodeWithText("Prior").performClick()
+            compose.onNodeWithText("prior.png").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Next file").assertDoesNotExist()
+            compose.runOnIdle {
+                assertFalse("foreign.png" in reads)
+                controller.task { controller.attach("other") }
+            }
+            compose.waitUntil(5_000) { controller.state.value.sessionId == "other" }
+            compose.onNodeWithContentDescription("Close file viewer").assertDoesNotExist()
+            compose.onNodeWithText("Keep me").assertDoesNotExist()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun agentFoldsPreviousOutputsAboveNewWorkWithoutHidingTheTaskOrVerdict() {
         val task = FlowTask(id = "1", request = "Restore drafts.")
         val source = FlowRun(id = "source", agentName = "Implement", status = "success", output = "**Restored.**")

@@ -165,27 +165,48 @@ internal fun ValidationSummary(discussion: FlowRunDiscussion) {
     }
 }
 
+internal fun MobileState.canPreviewOutput(entry: FlowContextOutput): Boolean {
+    val target = workspaceTarget ?: return false
+    // Omitted sourceWorkspace denotes the flow's launch directory, not necessarily this validation's checkout.
+    val source = entry.sourceWorkspace ?: flowWorkspace
+    val current = target.workspace.ifEmpty { target.sessionWorkspace }
+    return source.isNotBlank() && source == current && (target.sessionWorkspace.isEmpty() || target.sessionWorkspace == current)
+}
+
 @Composable
-internal fun PreviousContext(previous: List<FlowContextOutput>, markdown: MarkdownCache?, task: String? = null) {
+private fun ContextResult(entry: FlowContextOutput, markdown: MarkdownCache?, files: ConversationFiles?) {
+    FlowVerdict(entry.statusLabel, entry.agentName)
+    val links = if (files == null || markdown == null) null else key(files, entry) {
+        val open = fileViewer()
+        remember(markdown, open) {
+            WorkspaceLinks { link -> files.outputSelection(entry.output, link, markdown)?.let(open) }
+        }
+    }
+    CompositionLocalProvider(LocalConversationFiles provides files) {
+        Markdown(entry.output, markdown, links)
+    }
+}
+
+@Composable
+internal fun PreviousContext(
+    previous: List<FlowContextOutput>, markdown: MarkdownCache?, task: String? = null,
+    filesFor: (FlowContextOutput) -> ConversationFiles? = { null },
+) {
     Folding("Previous context") {
         if (task != null) {
             Text("Original task", style = MaterialTheme.typography.titleMedium)
             SelectionContainer { Text(task, style = MaterialTheme.typography.bodyLarge) }
         }
-        for (entry in previous) {
-            FlowVerdict(entry.statusLabel, entry.agentName)
-            Markdown(entry.output, markdown)
-        }
+        for (entry in previous) ContextResult(entry, markdown, filesFor(entry))
     }
 }
 
 @Composable
-internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache) {
+internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache, filesFor: (FlowContextOutput) -> ConversationFiles?) {
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        PreviousContext(context.previous, markdown, context.task)
+        PreviousContext(context.previous, markdown, context.task, filesFor)
         Text("Model Output", style = MaterialTheme.typography.titleMedium)
-        FlowVerdict(context.latest.statusLabel, context.latest.agentName)
-        Markdown(context.latest.output, markdown)
+        ContextResult(context.latest, markdown, filesFor(context.latest))
     }
 }
 

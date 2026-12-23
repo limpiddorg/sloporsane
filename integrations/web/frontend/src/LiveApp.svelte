@@ -1666,10 +1666,11 @@
                  Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
                </div>
              {/if}
-             {#if !page.hasOlder && (run?.validationContext || previousContext.length)}
-               {#key live.session?.id}<FlowContext validation={run?.validationContext} previous={previousContext} />{/key}
+             {#if !page.hasOlder && !run?.validationContext && previousContext.length}
+               {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+               validationContext={page.hasOlder ? undefined : run?.validationContext}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}

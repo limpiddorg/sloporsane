@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.view.descendants
@@ -54,6 +56,32 @@ class AndroidVideoTest {
         assertEquals(2_000L, poster.durationMs)
         val bitmap = checkNotNull(BitmapFactory.decodeByteArray(poster.bytes, 0, poster.bytes.size))
         assertTrue(bitmap.width in 1..320 && bitmap.height in 1..320)
+    }
+
+    @Test fun validationOutputPlaysWorkspaceMp4AndReleasesItOnClose() {
+        val context = ValidationContext("Check", emptyList(), FlowContextOutput("Build", "[Demo](artifacts/demo.mp4)", "success"))
+        val files = ConversationFiles(workspace = { path, offset ->
+            assertEquals("artifacts/demo.mp4", path)
+            assertEquals(0, offset)
+            chunk(Base64.decode(Mp4, Base64.DEFAULT))
+        }, attachment = { error("Not an attachment") })
+        val markdown = MarkdownCache()
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme { ValidationHistory(context, markdown) { files } }
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("0:02").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Demo").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Mute").fetchSemanticsNodes().isNotEmpty() }
+        // The file viewer is a dialog with its own view hierarchy.
+        val root = compose.onNodeWithText("Mute").fetchSemanticsNode().root as ViewGroup
+        val view = compose.runOnIdle { root.descendants.filterIsInstance<PlayerView>().single() }
+        compose.runOnIdle { view.player!!.play() }
+        compose.waitUntil(10_000) { compose.runOnIdle { (view.player?.currentPosition ?: 0L) > 0L } }
+        compose.onNodeWithContentDescription("Close file viewer").performClick()
+        compose.runOnIdle { assertNull(view.player) }
+        compose.onNodeWithText("Model Output").assertIsDisplayed()
     }
 
     @Test fun unsupportedVideoReportsAnError() {

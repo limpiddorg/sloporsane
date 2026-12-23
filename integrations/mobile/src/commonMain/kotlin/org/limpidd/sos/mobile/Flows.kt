@@ -19,6 +19,7 @@ internal data class ConditionSource(val runId: String, val conditionId: String, 
 internal data class FlowContextOutput(
     val agentName: String, val output: String, val status: String,
     val humanValidation: Boolean = false, val switchNode: Boolean = false,
+    val sourceWorkspace: String? = null,
 ) {
     val statusLabel get() = flowStatusLabel(status, humanValidation, switchNode)
 }
@@ -174,7 +175,7 @@ private fun Record.flowVersion(key: String) =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
 
 private fun Record.contextOutput() = FlowContextOutput(str("agentName"), str("output"), str("status"),
-    flag("humanValidation"), flag("switchNode"))
+    flag("humanValidation"), flag("switchNode"), if ("sourceWorkspace" in this) str("sourceWorkspace") else null)
 
 private fun Record.validationContext(): ValidationContext? {
     if (this["humanValidation"] != JsonPrimitive(true)) return null
