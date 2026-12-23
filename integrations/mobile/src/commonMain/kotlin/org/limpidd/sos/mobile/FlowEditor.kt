@@ -283,7 +283,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Column(Modifier.weight(1f, fill = false).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NodeSettings(draft, !busy, modelController)
                 if (!draft.agent.switchNode) {
-                    if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Notifications apply immediately after saving. Other changes apply to new tasks only.")
+                    if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Saving updates notifications and rechecks pending results. New jobs use the saved settings.")
                     if (flowTriggers && !draft.agent.input && !draft.agent.humanValidation) TriggerSettings(draft, !busy, flowTimers)
                 }
             }
