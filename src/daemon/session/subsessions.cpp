@@ -260,21 +260,6 @@ Conversation resumeContext(std::vector<Message> history, const SessionInfo& pare
 }
 }
 
-void SessionJournal::copySubsessions(const SessionJournal& source) {
-    // Validation copies only persisted delegation history, never a live child or its permission manager.
-    Statement exists(source.db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='subsession_turns'");
-    if (!exists.step()) return;
-    createSubsessionTables(db);
-    Statement attach(db, "ATTACH DATABASE ? AS upstream");
-    attach.bind(1, (source.directory / "session.sqlite").string());
-    attach.step();
-    db.execute("INSERT INTO subsession_turns SELECT * FROM upstream.subsession_turns WHERE turn IN (SELECT id FROM main.messages);"
-        "INSERT INTO subsession_messages SELECT * FROM upstream.subsession_messages WHERE turn IN (SELECT id FROM main.messages);"
-        "INSERT INTO subsession_activities SELECT * FROM upstream.subsession_activities WHERE turn IN (SELECT id FROM main.messages);"
-        "INSERT INTO subsession_parents SELECT * FROM upstream.subsession_parents;");
-    db.execute("DETACH DATABASE upstream");
-}
-
 std::string SessionJournal::subsessionTurn(const std::string& message, std::size_t minimumSource) const {
     Statement parent(db, "SELECT id FROM messages WHERE role=? AND id NOT GLOB 'steer_*' AND position>=? AND "
         "position<=(SELECT position FROM messages WHERE id=?) ORDER BY position DESC LIMIT 1");

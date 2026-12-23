@@ -46,6 +46,7 @@
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
+  import ValidationContext from './lib/flows/ValidationContext.svelte';
   import { isUnreadResult, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
@@ -209,9 +210,10 @@
     return job?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? [];
   }
   const inputs = $derived(parentsOf(historyRun));
-  // Triggers belong to the validation, but the work message belongs to its source.
-  const workInputs = $derived(historyRun?.humanValidation ? parentsOf(inputs[0]) : inputs);
-  const workSources = $derived((historyRun?.humanValidation ? inputs[0] : historyRun)?.conditionSources);
+  // Only legacy validations contain a copy of the source's work message.
+  const copiedWork = $derived(historyRun?.humanValidation && !historyRun.validationContext);
+  const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : inputs);
+  const workSources = $derived((copiedWork ? inputs[0] : historyRun)?.conditionSources);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
   function selectFlow(id: string | null, agentId = '') {
@@ -394,7 +396,7 @@
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
-  let home = $derived(!live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
   $effect(() => {
@@ -1597,7 +1599,8 @@
         {/each}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
-          {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions} followLatest={!page.hasNewer}
+          {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
+            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0)}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              {#if live.info.ephemeral && !page.hasOlder}
@@ -1605,6 +1608,9 @@
                  <strong class="temporary-label"><Icon name="temporaryChat" />Temporary chat</strong>
                  Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
                </div>
+             {/if}
+             {#if run?.validationContext && !page.hasOlder}
+               {#key run.id}<ValidationContext context={run.validationContext} />{/key}
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
@@ -1648,9 +1654,10 @@
               {#if canQueueRun || canResumeRun || run.awaitingDecision}
                 {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}
                 {@const disabled = !canSend || (run.awaitingDecision && !canValidate)}
+                {@const recipient = run.validationContext ? 'validator' : run.sourceName}
                 <form class="chat-composer run-composer" class:validation={run.awaitingDecision} onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${run.sourceName}` : canQueueRun ? 'Job message' : 'Resume message'}
-                    placeholder={run.awaitingDecision ? `Message ${run.sourceName}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
+                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${recipient}` : canQueueRun ? 'Job message' : 'Resume message'}
+                    placeholder={run.awaitingDecision ? `Message ${recipient}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
                     bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
                   {@render sendTimer()}
                   {@render jobModel()}

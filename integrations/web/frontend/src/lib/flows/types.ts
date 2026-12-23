@@ -108,6 +108,10 @@ export interface FlowRun {
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   sourceName?: string;
+  validationContext?: {
+    task: string;
+    outputs: { agentName: string; output: string; status: 'success' | 'failure'; humanValidation?: boolean }[];
+  };
   awaitingDecision?: boolean;
   sessionId: string;
   anchor: string;

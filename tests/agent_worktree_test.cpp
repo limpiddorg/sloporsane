@@ -221,6 +221,34 @@ TEST_F(AgentWorktreeTest, WalkthroughPickerSeparatesCommitRangesAndLocalSnapshot
     EXPECT_FALSE(list()["entries"][0]["compatible"]);
 }
 
+TEST_F(AgentWorktreeTest, FlowValidationSummarizesOnlyObservedChangesAfterLegacyBoundary) {
+    const auto sessions = directory / "sessions";
+    fs::create_directories(sessions / "validation");
+    SessionInfo info;
+    info.id = "validation";
+    info.workspace = repo;
+    SessionJournal journal(sessions / info.id);
+    journal.save({{"source", MessageRole::USER, {TextContent{"Source task"}}},
+        {"flow_validation_validation", MessageRole::SYSTEM, {TextContent{"Legacy marker"}}}}, info);
+    EXPECT_TRUE(journal.validationDiscussion(info.id).empty());
+    journal.append({{"request", MessageRole::USER, {TextContent{"Add a test"}}},
+        {"call", MessageRole::ASSISTANT, {ToolCallContent{"cmd", "bash", {{"command", "private"}}}}},
+        {"result", MessageRole::TOOL, {ToolResultContent{"cmd", "private output", false}}},
+        {"answer", MessageRole::ASSISTANT, {TextContent{"Test added"}}}}, 1);
+    auto shell = walkthrough::observe(sessions, info, "request")(repo, {}, "bash", "");
+    ASSERT_TRUE(shell);
+    fs_tools::writeText(repo / "test.cpp", "test");
+    shell();
+    fs_tools::writeText(repo / "unrelated", "another agent");
+    const std::string discussion = "\n\nUser: Add a test\n\nAssistant: Test added";
+    EXPECT_EQ(journal.validationDiscussion(info.id), discussion + "\n\nChanges during validation:\n- Changed test.cpp");
+    auto revert = walkthrough::observe(sessions, info, "revert")(repo, {}, "bash", "");
+    ASSERT_TRUE(revert);
+    fs::remove(repo / "test.cpp");
+    revert();
+    EXPECT_EQ(journal.validationDiscussion(info.id), discussion);
+}
+
 TEST_F(AgentWorktreeTest, WalkthroughTracksPrivateSourcesAndUpdatesOnlyWhenContentChanges) {
     using namespace walkthrough;
     using Json = nlohmann::json;

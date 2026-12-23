@@ -1,4 +1,5 @@
 #include "session_journal.hpp"
+#include "../walkthrough/walkthrough.hpp"
 #include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <algorithm>
@@ -510,9 +511,11 @@ std::string SessionJournal::lastUserMessage() const {
     return result;
 }
 std::optional<std::int64_t> SessionJournal::validationBoundary(const std::string& sessionId) const {
-    Statement boundary(db, "SELECT position FROM messages WHERE id=? AND role=?");
+    // Older continuations used a system marker after the copied history.
+    Statement boundary(db, "SELECT position FROM messages WHERE id=? AND role IN (?,?)");
     boundary.bind(1, "flow_validation_" + sessionId);
     boundary.bind(2, static_cast<std::int64_t>(MessageRole::SYSTEM));
+    boundary.bind(3, static_cast<std::int64_t>(MessageRole::USER));
     if (!boundary.step()) return std::nullopt;
     return boundary.integer(0);
 }
@@ -530,13 +533,40 @@ std::string SessionJournal::validationDiscussion(const std::string& sessionId) c
         const auto message = read(rows.integer(0));
         if (message.displayOnly() || message.compaction) continue;
         std::string text;
-        if (const auto verdict = FlowResult::parse(message)) text = verdict->output;
+        const auto verdict = message.metadata && message.metadata->flowSuccess ? FlowResult::parse(message) : std::nullopt;
+        if (verdict) text = verdict->output;
         else for (const auto& part : message.content)
             if (const auto* content = std::get_if<TextContent>(&part)) text += content->text;
         if (text.empty()) continue;
-        result += message.role == MessageRole::USER ? "\n\nReviewer: " : "\n\nAgent: ";
+        result += message.role == MessageRole::USER ? "\n\nUser: " : "\n\nAssistant: ";
         result += text;
     }
+    if (result.empty()) return result;
+
+    // Use this journal's verified before/after states, not a diff of the current
+    // checkout (which can include the source agent's or a sibling's changes).
+    Statement turns(db, "SELECT body FROM undo_turns WHERE undone=0 AND json_extract(body,'$.start')>? ORDER BY id");
+    turns.bind(1, *boundary);
+    std::map<std::string, SnapshotEdit> files;
+    while (turns.step()) {
+        const auto turn = Json::parse(turns.text(0)).get<TurnSnapshot>();
+        for (const auto& edit : turn.edits) if (edit.complete) {
+            auto [entry, inserted] = files.emplace(edit.path, edit);
+            if (!inserted) entry->second.after = edit.after;
+        }
+    }
+    std::string changes;
+    for (const auto& [path, edit] : files) {
+        if (edit.before == edit.after) continue;
+        changes += !edit.before.exists ? "\n- Created " : !edit.after.exists ? "\n- Deleted " : "\n- Modified ";
+        changes += path;
+    }
+    // Bash has no explicit edit paths. Include only recorded Git observations.
+    for (const auto& path : walkthrough::changedPaths(directory.parent_path(), sessionId)) {
+        if (!std::ranges::any_of(files, [&](const auto& file) { return file.first.ends_with("/" + path); }))
+            changes += "\n- Changed " + path;
+    }
+    if (!changes.empty()) result += "\n\nChanges during validation:" + changes;
     return result;
 }
 bool SessionJournal::objectivePlanReady() const {

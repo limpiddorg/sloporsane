@@ -2383,6 +2383,66 @@ class MobileUiTest {
     }
 
     @Test
+    fun validationStartsWithTheModelOutputAndKeepsPreviousContextOutOfTheChat() {
+        val task = FlowTask(id = "1", request = "Restore drafts.")
+        val source = FlowRun(id = "source", agentName = "Implement", sessionId = "s1", runNumber = 1,
+            status = "success", output = "Drafts restored.")
+        val context = ValidationContext(task.request, emptyList(), ValidationOutput(source.agentName, source.output, source.status))
+        val job = FlowRun(id = "gate", taskId = task.id, agentName = "Release gate", sessionId = "s2", runNumber = 2,
+            humanValidation = true, sourceName = source.agentName, parents = listOf(source.id), status = "waiting",
+            awaitingDecision = true, validationContext = context)
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true, flowHumanValidation = true,
+            flowState = FlowState(tasks = listOf(task), runs = listOf(source, job)))
+        showDiscussion(state)
+        compose.onNodeWithText("Release gate #2").assertIsDisplayed()
+        compose.onNodeWithText("Chat from Implement").assertDoesNotExist()
+        compose.onNodeWithText("Message validator…").assertIsDisplayed()
+        compose.onNodeWithText("You").assertDoesNotExist()
+        compose.onNodeWithText("SOS · New work").assertDoesNotExist()
+        compose.onNodeWithText("Original task").assertDoesNotExist()
+        compose.onNodeWithText(task.request).assertDoesNotExist()
+        val fold = compose.onNodeWithText("Previous context")
+        val heading = compose.onNodeWithText("Model Output").assertIsDisplayed()
+        assertTrue(fold.assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= heading.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText(source.output).assertIsDisplayed()
+        fold.performClick()
+        compose.onNodeWithText("Original task").assertIsDisplayed()
+        compose.onNodeWithText(task.request).assertIsDisplayed()
+        compose.onAllNodesWithText(source.output).assertCountEquals(1)
+        compose.onNodeWithText("Approve").assertIsEnabled()
+        compose.onNodeWithText("Reject").assertIsEnabled()
+        fold.performClick()
+        compose.onNodeWithContentDescription("Triggers").performClick()
+        compose.onNodeWithText("Implement #1").assertIsEnabled().performClick()
+
+        val previous = listOf(ValidationOutput("Tests", "Missing retry.", "failure"),
+            ValidationOutput("Review", "Fix retry.", "failure", humanValidation = true))
+        val decided = job.copy(status = "success", awaitingDecision = false, validationContext = context.copy(previous = previous))
+        val records = listOf(obj("id" to "question", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "How?"))),
+            obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "By retrying."))))
+        showDiscussion(state.copy(flowState = state.flowState.copy(runs = listOf(source, decided)), records = records))
+        compose.onNodeWithText("Approved").assertIsDisplayed()
+        compose.onNodeWithText("Validator").assertIsDisplayed()
+        compose.onNodeWithText("How?").assertIsDisplayed()
+        compose.onNodeWithText("By retrying.").assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+        compose.onNodeWithText("Missing retry.").assertDoesNotExist()
+        fold.performClick()
+        compose.onNodeWithText("Tests").assertExists()
+        compose.onNodeWithText("Review").assertExists()
+        compose.onNodeWithText("Rejected").assertExists()
+        val tests = compose.onNodeWithText("Missing retry.").getUnclippedBoundsInRoot()
+        val review = compose.onNodeWithText("Fix retry.").getUnclippedBoundsInRoot()
+        assertTrue(tests.bottom <= review.top && review.bottom <= heading.getUnclippedBoundsInRoot().top)
+        compose.onAllNodesWithText(source.output).assertCountEquals(1)
+
+        showDiscussion(state.copy(page = obj("hasOlder" to true), records = records))
+        compose.onNodeWithText("Earlier messages").assertExists()
+        fold.assertDoesNotExist()
+        heading.assertDoesNotExist()
+    }
+
+    @Test
     fun validationBarStaysAboveTheComposerWhileScrollingAndChatting() {
         val task = FlowTask(id = "1", request = "Deliver the release")
         val run = FlowRun(id = "job", taskId = task.id, agentName = "Human validation", sessionId = "s2", runNumber = 2,
@@ -2396,6 +2456,7 @@ class MobileUiTest {
         compose.onNodeWithText("Human validation #2").assertIsDisplayed()
         compose.onNodeWithText(task.request).assertIsDisplayed()
         compose.onNodeWithText("Chat from Implement").assertIsDisplayed()
+        compose.onNodeWithText("Previous context").assertDoesNotExist()
         compose.onNodeWithText("Message Implement…").assertIsDisplayed()
         val bar = compose.onNodeWithText("Awaiting your decision")
         val approve = compose.onNodeWithText("Approve")

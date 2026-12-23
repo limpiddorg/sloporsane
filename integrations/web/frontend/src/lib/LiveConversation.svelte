@@ -56,6 +56,7 @@
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
+  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || 'Assistant');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   const unavailable = new SvelteSet<string>();
@@ -166,7 +167,7 @@
       // Steering splits the Activity, but does not start another execution turn.
       if (record.role === 'user' && !record.id.startsWith('steer_')) { previewTurn++; shared = new Set<string>(); }
       // Only an attached run can continue past its anchor. Later fork turns are ordinary chat.
-      if (flowWork && (runSession || turnId === flowWork.run.anchor)) {
+      if (flowWork && !flowWork.run.validationContext && (runSession || turnId === flowWork.run.anchor)) {
         // Only the daemon's validated results belong in the Switch history.
         if (flowWork.run.switchNode && record.role !== 'user') return [];
         if (record.role === 'user') reply = undefined;
@@ -221,7 +222,7 @@
 <div class="conversation" bind:this={conversation} onclick={viewFile}>
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
-    {@const work = flowWork && record.id === flowWork.run.anchor}
+    {@const work = flowWork && !flowWork.run.validationContext && record.id === flowWork.run.anchor}
     {@const verdict = discussion.verdicts.get(record)}
     {@const subsessions = discussion.drawers.get(row)}
     {@const active = generating && discussion.activeId === record.id}
@@ -234,7 +235,7 @@
     <div class="conversation-record" data-preview-turn={row.previewTurn} class:turn-start={record.role === 'user'} class:turn-has-mode={!!row.mode}
       class:flow-turn={runSession || row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
-      {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}Assistant</strong></div>{/if}
+      {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{assistantName}</strong></div>{/if}
       {#if record.compaction}
         {@render compactionDrawer(record)}
       {:else if record.role === 'system' && record.backgroundDone}
@@ -247,7 +248,7 @@
             {#if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
               {:else if record.recap}Conversation Recap
-              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{flowWork?.run.sourceName || (verdict ? flowWork?.run.agentName : 'Assistant')}{/if}
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{verdict ? flowWork?.run.sourceName || flowWork?.run.agentName : assistantName}{/if}
             </strong>{/if}
             {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
@@ -366,7 +367,7 @@
         </div>
       {/each}
     </div>
-  {:else}{#if !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {:else}{#if !runSession && !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
   {#if compaction}
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}

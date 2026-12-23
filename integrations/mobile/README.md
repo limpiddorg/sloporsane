@@ -76,8 +76,10 @@ creates a separate job. Connect **Approved** and **Rejected** to downstream agen
 **Notify me when a job arrives** is off by default. A waving hand marks pending
 decisions, independently of the unread anchor. Reading the job clears only the anchor.
 
-Select the validation node to see its jobs. Open one to read the upstream chat
-and ask follow-up questions. Only **Approve** or **Reject** routes a result.
+Select the validation node and open a job to read the latest **Model Output**.
+Expand **Previous context** for the **Original task**, earlier agent outputs and
+prior decisions. Ask follow-up questions in the validator’s own chat. The source
+chat stays separate. Only **Approve** or **Reject** routes a result.
 After the decision, use **Back to jobs** to return to the node. Reopening the job
 shows its history and decision.
 
