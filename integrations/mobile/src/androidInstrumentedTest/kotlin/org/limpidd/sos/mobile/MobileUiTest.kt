@@ -1740,14 +1740,18 @@ class MobileUiTest {
         switchLayout("vertical").performScrollTo().performClick()
         compose.runOnIdle { width.value = 300.dp }
         checkPorts(true)
-        compose.onNodeWithContentDescription("Docs from Route").assertIsSelected()
-        compose.onNodeWithContentDescription("Input to Build").performScrollTo().performClick()
+        // performScrollTo targets the graph's horizontal scroll, not the editor's vertical scroll.
+        compose.onRoot().performTouchInput { swipeUp() }
+        val docs = compose.onNodeWithContentDescription("Docs from Route").assertIsSelected()
+        compose.onNodeWithContentDescription("Input to Build").performScrollTo().assertIsDisplayed().performClick()
+        docs.assertIsNotSelected()
         toggle("Docs")
         switchLayout("horizontal").performScrollTo().performClick()
         checkPorts(false)
         try {
             compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
-            flowNode("Route").performScrollTo().performClick()
+            // The right-hand ports start at the center of the square. Tap the node title instead.
+            compose.onNodeWithText("Route", useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
             for (setting in listOf("Mode", "Instructions", "What counts as success?", "Notify me", "When to trigger")) {
                 compose.onNodeWithText(setting).assertDoesNotExist()
             }
