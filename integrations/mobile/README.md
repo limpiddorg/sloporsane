@@ -147,6 +147,10 @@ sending every result in that batch, even when its conditions are incomplete.
 The resulting job is marked **Manual**. Both automatic and manual launches send
 even uncounted verdicts and reset the counters for that batch.
 
+In an agent or **Switch** job, expand **Previous context** above **SOS · New work**
+to read upstream outputs and human decisions in completion order. Shared results
+appear once. Collapsing the section leaves the task and current result visible.
+
 Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**
 starts an independent Discussion. On daemons advertising `flow_message_queue`,

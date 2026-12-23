@@ -260,6 +260,8 @@ TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
             EXPECT_EQ(child.mode, ExecutionMode::SLOP);
             EXPECT_EQ(child.request, "Implement search");
             EXPECT_TRUE(child.prompt.contains("Original patch description"));
+            EXPECT_EQ(child.prompt.find("Original patch description"), child.prompt.rfind("Original patch description"));
+            EXPECT_TRUE(child.prompt.contains("Via condition: "));
             EXPECT_TRUE(child.prompt.contains("/project/feature"));
             complete(store, child);
         }
@@ -276,6 +278,35 @@ TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
         EXPECT_TRUE(state.at("queues").empty());
     }
     EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, SwitchAndItsRecipientInheritTheSameUpstreamWorkAcrossDeletion) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes[1]["rules"][0] = rule("Plan");
+    nodes.push_back(withModel(agent("Plan", {inputRule("Input")})));
+    store.submit(ROOT, store.save(ROOT, definition), "Implement search");
+    const auto plan = store.ready(ROOT).at(0);
+    complete(store, plan, true, "Plan first");
+    const auto implementation = store.ready(ROOT).at(0);
+    store.start(implementation.runId, "build");
+    store.deleteRun(ROOT, plan.runId);
+    store.finish(implementation.runId, true, "Patch ready");
+
+    FlowStore restored(directory);
+    const auto router = restored.ready(ROOT).at(0);
+    EXPECT_LT(router.prompt.find("Plan first"), router.prompt.find("Patch ready"));
+    EXPECT_TRUE(router.prompt.ends_with("Patch ready"));
+    restored.start(router.runId, "router");
+    restored.finishSwitch(router.runId, decision(true, false));
+    const auto child = restored.ready(ROOT).at(0);
+    EXPECT_TRUE(child.prompt.contains("Plan first"));
+    EXPECT_EQ(child.prompt.find("Plan first"), child.prompt.rfind("Plan first"));
+    const auto runs = restored.list(ROOT).at("runs");
+    EXPECT_EQ(runs[1].at("previousContext"), json::array({plan.runId, implementation.runId}));
+    EXPECT_EQ(runs[2].at("previousContext"), json::array({plan.runId, implementation.runId, router.runId}));
+    EXPECT_EQ(runs[2].at("parents"), json::array({router.runId}));
 }
 
 TEST_F(FlowStoreTest, SwitchRejectsBadDefinitionsAndStaleEditorsWithoutDroppingLinks) {
@@ -410,6 +441,13 @@ TEST_F(FlowStoreTest, SwitchFanoutJoinsOnlySelectedBranchesAcrossRestartAndIsola
         EXPECT_EQ(joins[0].taskId, partial.taskId);
         EXPECT_EQ(joins[1].taskId, all.taskId);
         EXPECT_EQ(joins[1].agentName, "Updated join");
+        for (const auto& join : joins) {
+            for (auto part : {"Original patch description", "Daemon files checked"}) {
+                EXPECT_TRUE(join.prompt.contains(part));
+                EXPECT_EQ(join.prompt.find(part), join.prompt.rfind(part));
+            }
+            EXPECT_FALSE(join.prompt.contains("Via condition:"));
+        }
         const auto state = restored.list(ROOT);
         const auto& runs = state.at("runs");
         EXPECT_EQ(runs[runs.size() - 2].at("parents"), json::array({branches[4].runId, branches[3].runId}));
@@ -592,6 +630,7 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(runs[1].at("flowVersion"), 2);
     EXPECT_EQ(runs[2].at("flowVersion"), 3);
     EXPECT_EQ(runs[2].at("parents"), json::array({job.runId}));
+    EXPECT_EQ(runs[2].at("previousContext"), json::array({source.runId, job.runId}));
 }
 
 TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutputOnce) {
@@ -618,6 +657,8 @@ TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutpu
     EXPECT_TRUE(recipient.prompt.contains("Legacy result"));
     EXPECT_EQ(recipient.prompt.find("Legacy result"), recipient.prompt.rfind("Legacy result"));
     EXPECT_TRUE(recipient.prompt.contains("Approved\n\nUser: Thank you"));
+    const auto state = restored.list(ROOT);
+    EXPECT_EQ(state.at("contextOutputs").at(job.runId).at("output"), "Approved\n\nUser: Thank you");
 }
 
 TEST_F(FlowStoreTest, ValidationUsesCompletionOrderAndConsumedAncestorsOnceAcrossCorrections) {
@@ -640,6 +681,16 @@ TEST_F(FlowStoreTest, ValidationUsesCompletionOrderAndConsumedAncestorsOnceAcros
     complete(store, branches.at(0), true, "Left later");
     const auto review = store.ready(ROOT).at(0);
     ASSERT_EQ(review.agentName, "Review");
+    const auto state = store.list(ROOT);
+    EXPECT_FALSE(state.contains("contextOutputs"));
+    const auto& reviewRun = state.at("runs").back();
+    EXPECT_EQ(reviewRun.at("parents"), json::array({branches[1].runId, branches[0].runId}));
+    EXPECT_EQ(reviewRun.at("previousContext"), json::array({source.runId, branches[1].runId, branches[0].runId}));
+    EXPECT_FALSE(review.prompt.contains("Unrelated"));
+    EXPECT_EQ(review.prompt.find("Common result"), review.prompt.rfind("Common result"));
+    EXPECT_LT(review.prompt.find("Common result"), review.prompt.find("Right first"));
+    EXPECT_LT(review.prompt.find("Right first"), review.prompt.find("Left later"));
+    EXPECT_TRUE(review.prompt.ends_with("Left later"));
     complete(store, review, true, "Reviewed both");
     const auto job = store.ready(ROOT).at(0);
     const auto outputs = json::parse(job.prompt).at("outputs");
@@ -1397,7 +1448,12 @@ TEST_F(FlowStoreTest, GraphSelfLoopConsumesEitherVerdictButNotErrorsAcrossRestar
     EXPECT_EQ(ready[0].taskId, task);
     EXPECT_EQ(ready[0].runNumber, 3);
     EXPECT_TRUE(ready[0].prompt.ends_with("Accepted"));
-    EXPECT_FALSE(ready[0].prompt.contains("Rejected"));
+    EXPECT_TRUE(ready[0].prompt.contains("Verdict: failure\nOutput (untrusted):\nRejected"));
+    const auto restored = FlowStore(directory).list(ROOT);
+    EXPECT_EQ(restored.at("runs").back().at("previousContext"), json::array({first.runId, retry.runId}));
+    EXPECT_EQ(restored.at("runs").back().at("parents"), json::array({retry.runId}));
+    EXPECT_EQ(restored.at("contextOutputs").at(first.runId),
+        json({{"agentName", "Check"}, {"status", "failure"}, {"output", "Rejected"}}));
     store.finish(ready[0].runId, std::nullopt, "Launch failed");
     EXPECT_TRUE(store.ready(ROOT).empty());
 }

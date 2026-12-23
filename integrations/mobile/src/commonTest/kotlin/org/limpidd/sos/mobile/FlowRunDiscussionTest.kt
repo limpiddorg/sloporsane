@@ -108,6 +108,45 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun previousContextUsesOnlyDaemonOrderAndPrefersFrozenContributionsInJobsAndForks() {
+        val tests = obj("id" to "tests", "agentName" to "Tests", "status" to "failure", "output" to "One failed.")
+        val gate = obj("id" to "gate", "agentName" to "Release gate", "status" to "success", "humanValidation" to true,
+            "output" to "Copied source and discussion")
+        val route = obj("id" to "route", "agentName" to "Route", "status" to "success", "switchNode" to true,
+            "output" to "Tests satisfied.")
+        val job = obj("id" to "job", "sessionId" to "s3", "anchor" to "work", "parents" to listOf("route"),
+            "previousContext" to listOf("tests", "removed", "gate", "route"))
+        val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(),
+            "runs" to listOf(route, gate, tests, obj("id" to "unrelated"), job),
+            "contextOutputs" to obj(
+                "removed" to obj("agentName" to "Fix", "status" to "success", "output" to "**Fixed.**"),
+                "gate" to obj("agentName" to "Release gate", "status" to "success", "humanValidation" to true, "output" to "Checked."),
+            )).flowState()
+        val attached = state.copy(flowState = snapshot)
+        val rows = project(listOf(work, tagged("answer", false, "Blocked.")))
+        val discussion = assertNotNull(attached.runDiscussion(rows))
+        assertEquals(listOf("One failed.", "**Fixed.**", "Checked.", "Tests satisfied."), discussion.previousContext.map { it.output })
+        assertEquals(listOf("failure", "success", "Approved", "Evaluated"), discussion.previousContext.map { it.statusLabel })
+        assertEquals(listOf("route"), discussion.inputs.map { it.id })
+        assertTrue(discussion.workInputs.isEmpty())
+        assertEquals(failure, discussion.results)
+        val fork = assertNotNull(attached.copy(session = obj("id" to "fork")).runDiscussion(rows))
+        assertFalse(fork.attached)
+        assertEquals(discussion.previousContext, fork.previousContext)
+        assertTrue(fork.workInputs.isEmpty())
+    }
+
+    @Test
+    fun emptyContextDoesNotFallBackToLegacyInlineParents() {
+        val run = handoff.copy(previousContext = emptyList(), switchNode = true)
+        val attached = state.copy(flowState = state.flowState.copy(runs = listOf(tests, review, run)))
+        val discussion = assertNotNull(attached.runDiscussion(project(listOf(work))))
+        assertTrue(discussion.previousContext.isEmpty())
+        assertTrue(discussion.workInputs.isEmpty())
+        assertEquals(listOf(review, tests), discussion.inputs)
+    }
+
+    @Test
     fun validationUsesFrozenOutputsInOrderAndKeepsTriggerNavigationSeparate() {
         val first = obj("agentName" to "Tests", "output" to "One failed.", "status" to "failure")
         val decision = obj("agentName" to "Release gate", "output" to "Please fix it.", "status" to "failure", "humanValidation" to true)
@@ -120,14 +159,14 @@ class FlowRunDiscussionTest {
                 "queues" to emptyList<Record>(), "runs" to listOf(job)).flowState()
             return state.copy(flowState = snapshot.copy(runs = snapshot.runs + review.copy(parents = listOf(tests.id)) + tests))
         }
-        val output = ValidationOutput("Tests", "Fixed.", "success")
+        val output = FlowContextOutput("Tests", "Fixed.", "success")
         val single = assertNotNull(attached(latest).runDiscussion(emptyList()))
         assertEquals(ValidationContext("Restore drafts.", emptyList(), output), single.source.validationContext)
         val history = project(listOf(textRecord("why", "user", "Why?"), textRecord("explain", "assistant", "A fix.")))
         val discussion = assertNotNull(attached(first, decision, latest).runDiscussion(history))
         val context = assertNotNull(discussion.source.validationContext)
-        assertEquals(listOf(ValidationOutput("Tests", "One failed.", "failure"),
-            ValidationOutput("Release gate", "Please fix it.", "failure", humanValidation = true)), context.previous)
+        assertEquals(listOf(FlowContextOutput("Tests", "One failed.", "failure"),
+            FlowContextOutput("Release gate", "Please fix it.", "failure", humanValidation = true)), context.previous)
         assertEquals("Rejected", context.previous.last().statusLabel)
         assertEquals(output, context.latest)
         assertEquals(review.id, discussion.inputs.single().id)
@@ -270,6 +309,8 @@ class FlowRunDiscussionTest {
         assertFalse(state.canCompose)
         assertEquals("Deliver the fixture.", discussion.request)
         assertEquals(listOf(review, tests), discussion.inputs)
+        assertEquals(discussion.inputs, discussion.workInputs)
+        assertTrue(discussion.previousContext.isEmpty())
         assertEquals(listOf(child), discussion.outputs)
         assertEquals(failure, discussion.results)
         // The last page of a run can arrive without its anchor.
