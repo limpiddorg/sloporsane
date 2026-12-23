@@ -4290,7 +4290,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                      notify=False, notifySuccess=False, notifyFailure=False, minimum=1, policy='any',
                      onSuccess='Ready', onFailure='Blocked', mode='slop', selection=dict(provider='openai', model='first'))
         state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent]])], runs=[], tasks=[], queues=[])
-        info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_switch=True)
+        info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_switch=True,
+                    provider='openai', model='chat', reasoning='low')
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         await page.get_by_role('button', name='Delivery').click()
         edit = page.get_by_role('button', name='Edit flow')
@@ -4300,14 +4301,29 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         settings = page.get_by_role('dialog', name='Node settings')
         done = settings.get_by_role('button', name='Done')
         add = settings.get_by_role('button', name='Increase conditions')
+        slider = settings.get_by_role('slider', name='Thinking')
+        router = dict(provider='openai', model='router')
+
+        async def list_levels():
+            request = await self.next_request('reasoning.list')
+            self.assertEqual((request['provider'], request['model']), ('openai', 'router'))
+            await self.emit(dict(type='reasoning.listed', requestId=request['requestId'], **router, levels=['high', 'xhigh']))
+
+        await expect(slider).to_have_count(0)
         await expect(settings.get_by_role('button', name='Decrease conditions')).to_be_disabled()
         await expect(settings.get_by_role('button', name='Remove condition')).to_have_count(0)
         await settings.get_by_role('button', name='Select model').click()
         request = await self.next_request('model.list')
-        await self.emit(dict(type='model.listed', requestId=request['requestId'], models=[agent['selection']]))
-        await page.get_by_role('dialog', name='Model catalog').get_by_role('button', name='first').click()
-        await expect(settings.get_by_role('button', name='Select model')).to_have_text('first')
-        await expect(settings).not_to_contain_text(re.compile(r'Mode\b|Instructions|Thinking|Notify me|When to trigger|Success|Failure'))
+        await self.emit(dict(type='model.listed', requestId=request['requestId'], models=[dict(router, max_context=65536)]))
+        catalog = page.get_by_role('dialog', name='Model catalog')
+        await catalog.get_by_role('button', name='router').click()
+        await expect(catalog).to_have_count(0)
+        await expect(settings.get_by_role('button', name='Select model')).to_have_text('router')
+        await list_levels()
+        await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
+        await slider.press('ArrowRight')
+        await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await expect(settings).not_to_contain_text(re.compile(r'Mode\b|Instructions|context|Notify me|When to trigger|Success|Failure'))
         names = ['Code', 'Tests', 'Documentation', 'Needs clarification']
         for i, name in enumerate(names, 1):
             if i > 1:
@@ -4370,12 +4386,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         _, target, switch = flow['stages'][0]
         self.assertTrue(switch['switchNode'])
         self.assertNotIn('trigger', switch)
-        self.assertEqual(switch['selection'], agent['selection'])
+        self.assertEqual(switch['selection'], dict(router, reasoning='high'))
         ids = [row['id'] for row in switch['conditions']]
         self.assertEqual([row['conditionId'] for row in target['trigger']['children']], ids[:3])
         self.assertEqual(target['trigger']['children'][1]['count'], 2)
         state['flows'] = [flow]
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state, info=info))
+        await edit.click()
+        await graph.get_by_role('button', name='Switch', exact=True).click()
+        await list_levels()
+        await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await slider.press('Home')
+        await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
+        await done.click()
+        await save.click()
+        request = await self.next_request('flow.save')
+        self.assertEqual(request['flow']['stages'][0][-1]['selection'], router)
+        self.assertFalse(any(r['type'] in ('model.select', 'reasoning.set') for r in self.requests))
+        state['flows'] = [request['flow']]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state, info=info))
         await edit.click()
         await graph.get_by_role('button', name='Switch', exact=True).click()
         await settings.get_by_role('button', name='Remove node').click()
@@ -4449,6 +4478,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(previous).to_have_attribute('aria-expanded', 'false')
         await previous.click()
         await expect(page.get_by_text('Review all areas.', exact=True)).to_be_visible()
+        await self.send_history('job', *self.histories['evaluation'],
+                                info=dict(agent_flows=True, flow_switch=True, discussion_id='evaluation',
+                                          provider='openai', model='router', reasoning='high'))
+        label = page.get_by_role('group', name='Job model and thinking')
+        await expect(label).to_contain_text('router')
+        await expect(label.locator('.level')).to_have_text('high')
         triggers = page.get_by_role('button', name='Triggers', exact=True)
         await triggers.click()
         await page.get_by_role('menuitem', name='Review #3 / Tests · success', exact=True).click()
