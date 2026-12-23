@@ -83,7 +83,7 @@ internal fun discussionFlows(rows: List<TimelineRow>, latest: Boolean = true): M
 }
 
 internal class DiscussionFlowDrawer(val flow: DiscussionFlow, val received: TimeMark, val expanded: MutableState<Boolean>,
-                                    val selected: MutableState<String?>, val scroll: ScrollState)
+                                    val selected: MutableState<String?>, val scroll: ScrollState, val vertical: MutableState<Boolean>)
 
 internal class ReaderSource(val item: Record, val received: TimeMark, val flows: List<DiscussionFlow> = emptyList())
 
@@ -128,7 +128,8 @@ internal fun rememberDrawers(groups: Map<String, SubsessionGroup>, flows: Map<St
     val drawers = flows.mapValues { (_, entries) ->
         entries.map { flow -> key(flow.turn, flow.id) {
             DiscussionFlowDrawer(flow, remember(flow) { TimeSource.Monotonic.markNow() },
-                rememberSaveable { mutableStateOf(false) }, rememberSaveable { mutableStateOf<String?>(null) }, rememberScrollState())
+                rememberSaveable { mutableStateOf(false) }, rememberSaveable { mutableStateOf<String?>(null) },
+                rememberScrollState(), rememberSaveable { mutableStateOf(false) })
         } }
     }
     return TurnDrawers(groups, drawers)
@@ -152,11 +153,13 @@ private fun FlowDrawer(mode: String, drawer: DiscussionFlowDrawer, read: (Pair<S
     }
     if (!expanded) return
     val graph = remember(flow) { flow.graph() }
-    FlowGraph(graph, emptyList(), drawer.selected.value, onSelect = { id ->
-        val job = flow.nodes.getValue(id).job
-        if (job != null) {
-            drawer.selected.value = id
-            read(flow.turn to job.str("id"))
-        }
-    }, discussionNodes = flow.nodes, scroll = drawer.scroll)
+    FlowGraphViewport(flow.id, drawer.vertical) { vertical ->
+        FlowGraph(graph, emptyList(), drawer.selected.value, onSelect = { id ->
+            val job = flow.nodes.getValue(id).job
+            if (job != null) {
+                drawer.selected.value = id
+                read(flow.turn to job.str("id"))
+            }
+        }, discussionNodes = flow.nodes, vertical = vertical, scroll = drawer.scroll)
+    }
 }

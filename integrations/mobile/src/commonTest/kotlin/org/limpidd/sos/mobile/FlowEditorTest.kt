@@ -1,5 +1,7 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -686,6 +688,49 @@ class FlowEditorTest {
         assertEquals(TriggerGroup("or", listOf(TriggerCondition("Build", "finished", 2), TriggerCondition("Audit", "failure"),
             TriggerCondition("Review", "failure"))), replaced.trigger)
         assertFalse("trigger" in review.payload())
+    }
+
+    @Test
+    fun layoutOrdersSwitchOutputsAndCentersTheJoinInBothDirections() {
+        val conditions = listOf("Code", "Docs", "Tests", "Other").map { SwitchCondition(it, it, "Includes $it.") }
+        val route = agent("Route").copy(switchNode = true, conditions = conditions)
+        val branches = conditions.map { agent(it.name).copy(rules = listOf(FlowRule(route.id, "condition", conditionId = it.id))) }
+        val join = agent("Join").copy(rules = branches.map { FlowRule(it.id) })
+        val graph = FlowGraphLayout(listOf(route, join) + branches.reversed())
+        for (vertical in listOf(false, true)) {
+            val diagram = graph.place(320.dp, vertical, editing = true) { agent, _ ->
+                if (agent.switchNode) DpSize(288.dp, 192.dp) else DpSize(160.dp, 96.dp)
+            }
+            val source = diagram.cards.getValue(route.id)
+            val end = diagram.cards.getValue(join.id).input(vertical)
+            val ports = route.outputs.map { source.output(vertical, graph.offsets.getValue(it)) }
+            val targets = branches.map { diagram.cards.getValue(it.id).input(vertical) }
+            for ((i, target) in targets.withIndex()) {
+                val port = ports[i]
+                if (vertical) {
+                    assertEquals(source.position.x + 36.dp + 72.dp * i, port.x)
+                    assertTrue(port.y < target.y && target.y < end.y)
+                    assertEquals(end.x + 176.dp * (i - 1.5f), target.x)
+                } else {
+                    assertEquals(source.position.y + 24.dp + 48.dp * i, port.y)
+                    assertTrue(port.x < target.x && target.x < end.x)
+                    assertEquals(end.y + 112.dp * (i - 1.5f), target.y)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun longChainsExtendTheCanvasWithoutShrinkingCards() {
+        val chain = (0..31).map { agent("$it").copy(rules = if (it == 0) emptyList() else listOf(FlowRule("${it - 1}"))) }
+        val graph = FlowGraphLayout(chain)
+        for (vertical in listOf(false, true)) {
+            val diagram = graph.place(320.dp, vertical, editing = false) { _, _ -> DpSize(188.dp, 96.dp) }
+            val last = diagram.cards.getValue("31")
+            val port = last.output(vertical, 0f)
+            assertEquals(40.dp + (if (vertical) 146 else 238).dp * 31, if (vertical) last.position.y else last.position.x)
+            assertTrue(diagram.size.width > port.x && diagram.size.height > port.y)
+        }
     }
 
     @Test

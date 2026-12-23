@@ -52,6 +52,7 @@
   const expandedActivities = new SvelteSet<string>();
   const expandedSubsessions = new SvelteSet<string>();
   const expandedFlows = new SvelteSet<string>();
+  const verticalFlows = new SvelteSet<string>();
   const expandedBranches = new SvelteSet<string>();
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
@@ -340,6 +341,7 @@
         {#each discussion.flows.get(row) ?? [] as { turn, flow } (`${turn}/${flow.id}`)}
           {@const key = `${sessionId}/${turn}/${flow.id}`}
           <FlowDrawer {flow} open={expandedFlows.has(key)} onchange={open => open ? expandedFlows.add(key) : expandedFlows.delete(key)}
+            bind:vertical={() => verticalFlows.has(key), vertical => vertical ? verticalFlows.add(key) : verticalFlows.delete(key)}
             onread={id => onread?.(turn, id)} />
         {/each}
       {/if}
