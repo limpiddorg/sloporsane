@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
@@ -38,6 +39,11 @@ internal enum class Screen(val title: String) {
     WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
     BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
+
+private data class InboxVisit(
+    val parent: Screen, val sessionId: String, val temporary: Boolean,
+    val jobSessionId: String? = null, val returning: Boolean = false,
+)
 
 @Composable
 internal fun MobileApp(controller: MobileController) {
@@ -63,7 +69,11 @@ private fun MobileContent(controller: MobileController) {
         }
     }
     var screen by remember { mutableStateOf(Screen.HOME) }
-    var inboxParent by remember(state.endpoint) { mutableStateOf(Screen.HOME) }
+    var inbox by remember(state.endpoint, state.connected) {
+        mutableStateOf(if (screen == Screen.INBOX) InboxVisit(Screen.HOME, state.sessionId, state.info.flag("ephemeral")) else null)
+    }
+    val visit = inbox
+    if (visit?.jobSessionId != null && visit.jobSessionId != state.sessionId) SideEffect { inbox = null }
     var initialFlow by remember(state.endpoint) { mutableStateOf("") }
     val reading = remember(screen, state.endpoint, state.sessionId) { SubsessionNavigation() }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
@@ -82,12 +92,14 @@ private fun MobileContent(controller: MobileController) {
     fun openDrawer() { focus.clearFocus(); scope.launch { drawer.open() } }
     fun go(page: Screen) {
         controller.clearError()
-        if (page == Screen.INBOX && screen != page) inboxParent = screen
+        inbox = if (page == Screen.INBOX) {
+            val current = controller.state.value
+            inbox?.copy(jobSessionId = null) ?: InboxVisit(screen, current.sessionId, current.info.flag("ephemeral"))
+        } else null
         initialFlow = ""
         screen = page
     }
     fun home() { go(Screen.HOME) }
-    fun back() { go(if (screen == Screen.INBOX) inboxParent else Screen.HOME) }
     fun openDaemon() { openDrawer(); showDaemons = true }
     fun switchConversation(action: () -> Unit) {
         if (controller.state.value.needsSwitchConfirmation) {
@@ -95,18 +107,60 @@ private fun MobileContent(controller: MobileController) {
                 "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
         } else action()
     }
+    val onInboxBack: (() -> Unit)? = visit?.takeIf { it.jobSessionId == state.sessionId }?.let { job ->
+        // A decision response belongs to this visit, not a later opening of the same job.
+        { if (inbox === job && !drawerVisible && reading.active == null) go(Screen.INBOX) }
+    }
+    fun back() {
+        val origin = inbox
+        if (screen != Screen.INBOX || origin == null) {
+            if (onInboxBack != null) onInboxBack() else home()
+            return
+        }
+        if (origin.returning) return
+        val current = controller.state.value
+        if (origin.parent != Screen.HOME || (!current.historyBusy && current.sessionId == origin.sessionId)) {
+            go(origin.parent)
+            return
+        }
+        switchConversation {
+            // HOME shares the daemon attachment with the job. Restore it only on leaving Inbox.
+            val leaving = origin.copy(returning = true)
+            inbox = leaving
+            controller.task {
+                try {
+                    val attached = controller.state.first { !it.historyBusy }
+                    if (inbox !== leaving || !attached.connected || attached.endpoint != current.endpoint) return@task
+                    if (attached.sessionId != origin.sessionId) {
+                        if (origin.sessionId.isEmpty()) controller.restoreEmptyChat(origin.temporary)
+                        else controller.attach(origin.sessionId)
+                    }
+                    if (inbox === leaving) home()
+                } finally {
+                    if (inbox === leaving) inbox = origin
+                }
+            }
+        }
+    }
     fun showChat() {
         closeDrawer()
-        if (screen == Screen.FLOWS || screen == Screen.INBOX) home()
+        if (screen == Screen.FLOWS || screen == Screen.INBOX || inbox != null) home()
     }
     fun openNew(temporary: Boolean = false) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) showChat()
         else switchConversation { controller.task { controller.freshSession(temporary); showChat() } }
     }
-    fun openSession(id: String) {
+    fun openSession(id: String, fromInbox: InboxVisit? = null) {
         val current = controller.state.value
-        if (id == current.discussionId || id == current.sessionId) {
+        val source = screen
+        if (fromInbox?.returning == true) return
+        fun opened() {
+            if (screen != source || (fromInbox != null && inbox !== fromInbox)) return
             showChat()
+            if (fromInbox != null) inbox = fromInbox.copy(jobSessionId = id)
+        }
+        if (id == current.discussionId || id == current.sessionId) {
+            opened()
             return
         }
         val endpoint = current.endpoint
@@ -115,7 +169,7 @@ private fun MobileContent(controller: MobileController) {
                 require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
                 closeDrawer()
                 controller.attach(id)
-                if (screen == Screen.FLOWS || screen == Screen.INBOX) home()
+                opened()
             }
         }
     }
@@ -156,7 +210,7 @@ private fun MobileContent(controller: MobileController) {
     }
 
     SosTheme {
-        LaunchedEffect(controller) {
+        LaunchedEffect(controller, state.endpoint, state.connected) {
             controller.notificationTap.collect { target ->
                 if (target != null) {
                     controller.notificationTap.value = null
@@ -169,7 +223,7 @@ private fun MobileContent(controller: MobileController) {
             }
         }
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
-        PlatformBack(screen != Screen.HOME || drawerVisible || reading.active != null) {
+        PlatformBack(screen != Screen.HOME || drawerVisible || reading.active != null || onInboxBack != null) {
             if (drawerVisible) closeDrawer() else if (reading.active != null) reading.back() else back()
         }
         LaunchedEffect(screen, drawerVisible) {
@@ -273,13 +327,14 @@ private fun MobileContent(controller: MobileController) {
                                         chatVisible = !drawerVisible && !state.connecting && !state.restoring && state.connectionError.isEmpty(),
                                         waveAtlas = waveAtlas, reading = reading,
                                         desktopModifier = Modifier.onGloballyPositioned { desktopButton = it },
-                                        onFlow = { go(Screen.FLOWS); initialFlow = it }, onOpenRun = { openSession(it.sessionId) },
+                                        onFlow = { go(Screen.FLOWS); initialFlow = it }, onInboxBack = onInboxBack,
+                                        onOpenRun = { openSession(it.sessionId) },
                                         currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
-                            Screen.INBOX -> FlowInbox(state, controller, ::openSession)
-                            Screen.FLOWS -> key(state.endpoint) { FlowsScreen(state, controller, initialFlow, ::openDrawer, ::openSession) }
+                            Screen.INBOX -> FlowInbox(state, controller) { openSession(it, visit) }
+                            Screen.FLOWS -> key(state.endpoint) { FlowsScreen(state, controller, initialFlow, ::openDrawer) { openSession(it) } }
                             Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)
                             Screen.PERMISSIONS -> PoliciesScreen(state, controller, ::home)

@@ -100,6 +100,12 @@ flow. Tap a row to open its session when available. Choose **Reject** or
 **Approve** directly in a waiting validation row to decide without switching
 conversations. Pending decisions stay in the Inbox even after reading.
 
+From an Inbox job, **Back to Inbox** returns without deciding. **Approve** or
+**Reject** returns there automatically once the daemon confirms the decision.
+If the decision fails, the job stays open for retry. The Inbox shows the remaining
+notifications or **No notifications.** after the last one. Tap **Back** again to
+return to the screen or conversation you were viewing before opening Inbox.
+
 Swipe a result or tap **Clear** to acknowledge just that result. **Clear all**
 acknowledges current results across all flows, never pending decisions or later
 arrivals. Clearing does not delete jobs or history.

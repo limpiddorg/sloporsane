@@ -2120,6 +2120,171 @@ class MobileUiTest {
         }
     }
 
+    private class InboxJobs(val otherUnread: Boolean) {
+        private val wire = FixtureWire(obj("agent_flows" to true, "flow_human_validation" to true))
+        val controller = wire.controller
+        val requests = mutableListOf<Record>()
+        var holdAttach = false
+        private var revision = 0
+        private var status = "waiting"
+        private val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build")),
+            listOf(FlowAgent(id = "v", name = "Review", humanValidation = true))))
+
+        private fun reply(request: Record, type: String, vararg fields: Pair<String, Any?>) {
+            wire.replies.trySend(obj("type" to type, "requestId" to request.str("requestId"), *fields))
+        }
+
+        private fun snapshot(request: Record) {
+            val read = requests.filter { it.kind == "flow.read" }.map { it.str("runId") }
+            val jobs = listOf(
+                obj("id" to "build", "flowId" to "f", "taskId" to "1", "agentId" to "a", "agentName" to "Build",
+                    "status" to "success", "sessionId" to "build-chat", "unread" to (otherUnread && "build" !in read)),
+                obj("id" to "review", "flowId" to "f", "taskId" to "1", "agentId" to "v", "agentName" to "Review",
+                    "status" to status, "sessionId" to "review-chat", "unread" to ("review" !in read),
+                    "humanValidation" to true, "sourceName" to "Build", "awaitingDecision" to (status == "waiting")))
+            val task = obj("id" to "1", "flowId" to "f", "request" to "Check", "status" to "running")
+            reply(request, "flow.state", "flowRevision" to ++revision, "state" to obj("flows" to listOf(flow.payload()),
+                "tasks" to listOf(task), "runs" to jobs, "queues" to emptyList<Record>()))
+        }
+
+        fun answer(approved: Boolean, error: String? = null) {
+            val request = requests.last { it.kind == "flow.decide" }
+            assertEquals(approved, request.flag("approved"))
+            if (error != null) reply(request, "request.failed", "error" to error)
+            else {
+                status = if (approved) "success" else "failure"
+                snapshot(request)
+            }
+        }
+
+        fun finishAttach(error: String? = null) {
+            val request = requests.last { it.kind == "session.attach" }
+            if (error != null) return reply(request, "request.failed", "error" to error)
+            val id = request.str("sessionId")
+            reply(request, "session.attach_started", "sessionId" to id, "session" to obj("id" to id),
+                "messageCount" to 0, "purpose" to "page")
+            reply(request, "session.attached", "sessionId" to id, "messageCount" to 0)
+        }
+
+        init {
+            wire.respond = { request ->
+                requests.add(request)
+                when (request.kind) {
+                    "flow.list", "flow.read" -> snapshot(request)
+                    "session.list" -> reply(request, "session.listed")
+                    "session.new" -> reply(request, "session.reset")
+                    "btw.list" -> reply(request, "btw.listed")
+                    "session.attach" -> if (!holdAttach) finishAttach()
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun withInboxJobs(otherUnread: Boolean = false, test: InboxJobs.() -> Unit) {
+        val jobs = InboxJobs(otherUnread)
+        try {
+            compose.runOnIdle {
+                jobs.controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent { MobileApp(jobs.controller) }
+            }
+            jobs.test()
+        } finally {
+            compose.runOnIdle { jobs.controller.close() }
+        }
+    }
+
+    private fun openDrawerPage(name: String) {
+        compose.onNodeWithContentDescription("Open conversations").performClick()
+        compose.onNodeWithText(name).performClick()
+    }
+
+    @Test
+    fun inboxApprovalWaitsForSuccessThenReturnsToEmptyInboxAndOriginalDraft() = withInboxJobs {
+        compose.runOnIdle { controller.editDraft("Unsent draft") }
+        openDrawerPage("Inbox")
+        compose.onNodeWithText("Review #1").performClick()
+        compose.onNodeWithContentDescription("Back to Inbox").assertIsDisplayed()
+        val approve = compose.onNodeWithText("Approve")
+        approve.performClick()
+        approve.assertIsNotEnabled()
+        compose.runOnIdle { answer(true, "Not saved") }
+        compose.onNodeWithText("Not saved").assertIsDisplayed()
+        approve.assertIsEnabled().performClick()
+        compose.runOnIdle { answer(true) }
+        compose.onNodeWithText("No notifications.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNode(hasSetTextAction() and hasText("Unsent draft")).assertIsDisplayed()
+    }
+
+    @Test
+    fun inboxRejectionKeepsRemainingJobAndReturnsToOriginalConversation() = withInboxJobs(otherUnread = true) {
+        compose.runOnIdle { controller.task { controller.attach("original") } }
+        openDrawerPage("Inbox")
+        val review = compose.onNodeWithText("Review #1")
+        review.performClick()
+        compose.onNodeWithText("Reject").performClick()
+        compose.runOnIdle { answer(false) }
+        review.assertDoesNotExist()
+        compose.onNodeWithText("Build #1").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Back to Inbox").performClick()
+        compose.onNodeWithText("No notifications.").assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("Message SOS").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("original", controller.state.value.sessionId) }
+    }
+
+    @Test
+    fun leavingInboxDuringAttachmentDoesNotShowOrReadTheJob() = withInboxJobs {
+        openDrawerPage("Inbox")
+        compose.runOnIdle { holdAttach = true }
+        compose.onNodeWithText("Review #1").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { finishAttach() }
+        compose.onNodeWithText("Message SOS").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(requests.any { it.kind == "flow.read" }) }
+    }
+
+    @Test
+    fun inboxBackWithoutDecidingRestoresFlowsAndReopeningThereUsesJobs() = withInboxJobs {
+        openDrawerPage("Flows")
+        openDrawerPage("Inbox")
+        val job = compose.onNodeWithText("Review #1")
+        compose.runOnIdle { holdAttach = true }
+        job.performClick()
+        compose.runOnIdle { finishAttach("Unavailable") }
+        compose.onNodeWithText("Unavailable").assertIsDisplayed()
+        compose.runOnIdle { holdAttach = false }
+        job.performClick()
+        compose.onNodeWithText("Approve").assertIsEnabled()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        job.assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Delivery").performClick()
+        compose.onNodeWithText("Review #1").performClick()
+        compose.onNodeWithContentDescription("Back to flow").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(requests.any { it.kind == "flow.decide" }) }
+        compose.onNodeWithText("Approve").performClick()
+        compose.runOnIdle { answer(true) }
+        compose.onNodeWithText("Back to jobs").assertIsDisplayed()
+    }
+
+    @Test
+    fun alreadyAttachedInboxJobDoesNotHijackNavigationWhenDecisionArrivesLate() = withInboxJobs {
+        openDrawerPage("Flows")
+        compose.runOnIdle { controller.task { controller.attach("review-chat") } }
+        openDrawerPage("Inbox")
+        compose.onNodeWithText("Review #1").performClick()
+        compose.onNodeWithText("Reject").performClick()
+        compose.onNodeWithContentDescription("Back to Inbox").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle {
+            assertEquals(1, requests.count { it.kind == "session.attach" })
+            answer(false)
+        }
+        compose.onNodeWithText("New flow").assertIsDisplayed()
+    }
+
     @Test
     fun clearAllCoversAllFlowsAndLeavesPendingDecisionsInTheDrawer() {
         val wire = FixtureWire(obj("agent_flows" to true, "flow_human_validation" to true))

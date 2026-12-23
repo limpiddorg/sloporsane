@@ -4554,6 +4554,130 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('trigger', validation)
         self.assertEqual(implement['trigger']['children'], [dict(agentId=validation['id'], event='failure', count=1)])
 
+    async def validation_inbox(self):
+        validation = dict(id='v', name='Human validation', humanValidation=True, notifyArrival=True,
+                          rules=[dict(agentId='impl', event='success')])
+        flow = dict(id='f', name='Delivery', stages=[[dict(id='impl', name='Implement', rules=[]), validation]])
+        jobs = [dict(id=str(n), flowId='f', taskId=str(n), agentId='v', agentName=validation['name'], runNumber=n,
+                     sessionId=f'chat{n}', parents=[], status='waiting', sourceName='Implement',
+                     humanValidation=True, awaitingDecision=True, unread=True) for n in (1, 2)]
+        tasks = [dict(id=job['taskId'], flowId='f', request=job['id'], status='waiting') for job in jobs]
+        state = dict(flows=[flow], runs=jobs, tasks=tasks, queues=[])
+        for job in jobs:
+            self.histories[job['sessionId']] = (dict(self.session, id=job['sessionId']), [])
+        info = dict(agent_flows=True, flow_human_validation=True)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        return state, info
+
+    async def test_flow_inbox_decisions_return_on_success_and_restore_original_chat(self):
+        page = self.page
+        state, info = await self.validation_inbox()
+        inbox = page.get_by_role('button', name='Inbox', exact=True)
+        await inbox.click()
+        for index, job in enumerate(reversed(state['runs'])):
+            await page.locator('.result').first.click()
+            read = await self.next_request('flow.read')
+            self.assertEqual(read['runId'], job['id'])
+            job['unread'] = False
+            await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=2+2*index, state=state, info=info))
+            await expect(inbox).to_have_count(1)
+            action = page.get_by_role('button', name='Reject' if index else 'Approve', exact=True)
+            if not index:
+                await action.click()
+                failed = await self.next_request('flow.decide')
+                await self.emit(dict(type='request.failed', requestId=failed['requestId'], error='Decision refused'))
+                await expect(page.get_by_text('Decision refused')).to_be_visible()
+                await expect(action).to_be_enabled()
+            await action.click()
+            decision = await self.next_request('flow.decide')
+            self.assertEqual((decision['runId'], decision['approved']), (job['id'], not index))
+            self.assertNotIn('inbox', decision)
+            await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
+            job.update(status='failure' if index else 'success', awaitingDecision=False)
+            await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=3+2*index, state=state))
+            await expect(page.get_by_role('heading', name='Inbox')).to_be_visible()
+            await expect(inbox).to_have_count(1-index)
+            await expect(page.locator('.result')).to_have_count(1-index)
+        await expect(page.get_by_text('No notifications.')).to_be_visible()
+        await page.get_by_role('button', name='Back to chat').click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
+
+    async def test_flow_inbox_active_job_manual_back_and_reopen_from_node(self):
+        page = self.page
+        state, info = await self.validation_inbox()
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Human validation jobs').click()
+        job = state['runs'][-1]
+        job['sessionId'] = self.session['id']
+        await self.emit(dict(type='execution.completed', info=info))
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await page.get_by_role('button', name='Inbox').click()
+        await page.locator('.result').first.click()
+        read = await self.next_request('flow.read')
+        self.assertEqual(read['runId'], job['id'])
+        job['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=3, state=state))
+        await page.get_by_role('button', name='Back to Inbox').click()
+        await expect(page.locator('.result')).to_have_count(2)
+        await page.get_by_role('button', name='Back to flow').click()
+        await page.locator('.row .run').first.click()
+        await expect(page.get_by_role('button', name='Back to flow')).to_be_visible()
+        self.assertFalse(any(r['type'] in ('flow.decide', 'session.attach') for r in self.requests))
+        await page.get_by_role('button', name='Approve', exact=True).click()
+        decision = await self.next_request('flow.decide')
+        job.update(status='success', awaitingDecision=False)
+        await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=4, state=state))
+        await page.get_by_role('button', name='Back to jobs').click()
+        await expect(page.locator('.row .run')).to_have_count(2)
+
+    async def test_flow_inbox_cancelled_open_does_not_redirect_a_sidebar_visit(self):
+        page = self.page
+        await page.get_by_label('Discussion draft', exact=True).fill('Keep this draft')
+        state, info = await self.validation_inbox()
+        job = state['runs'][-1]
+        session = dict(self.session, id=job['sessionId'], title='Review session')
+        await self.emit(dict(type='session.listed', sessions=[self.session, session]))
+        await page.get_by_role('button', name='Inbox').click()
+        await page.locator('.result').first.click()
+        await page.get_by_role('button', name='Cancel', exact=True).click()
+        await expect(page.get_by_role('heading', name='Inbox')).to_be_visible()
+        self.assertFalse(any(r['type'] in ('session.attach', 'flow.read') for r in self.requests))
+        await page.get_by_role('button', name='Review session', exact=True).click()
+        await page.get_by_role('button', name='Continue', exact=True).click()
+        read = await self.next_request('flow.read')
+        job['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=2, state=state, info=info))
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(page.locator('.row .run')).to_have_count(2)
+
+    async def test_flow_inbox_failed_attach_and_late_decision_do_not_redirect(self):
+        page = self.page
+        state, info = await self.validation_inbox()
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Inbox').click()
+        self.history_error = 'Cannot open validation'
+        await page.locator('.result').first.click()
+        await expect(page.get_by_text(self.history_error)).to_be_visible()
+        self.assertFalse(any(r['type'] == 'flow.read' for r in self.requests))
+        self.history_error = ''
+        await page.locator('.result').first.click()
+        read = await self.next_request('flow.read')
+        job = state['runs'][-1]
+        job['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=2, state=state, info=info))
+        await page.get_by_role('button', name='Reject', exact=True).click()
+        decision = await self.next_request('flow.decide')
+        await page.get_by_role('button', name='Settings', exact=True).click()
+        settings = page.get_by_role('dialog', name='Settings')
+        await expect(settings).to_be_visible()
+        job.update(status='failure', awaitingDecision=False)
+        await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=3, state=state))
+        await expect(page.locator('.validation-bar')).to_contain_text('Rejected')
+        await expect(settings).to_be_visible()
+        await page.keyboard.press('Escape')
+        await expect(page.get_by_role('button', name='Back to Inbox').first).to_be_visible()
+
     async def test_flow_inbox_decides_in_other_sessions_without_switching_or_losing_the_draft(self):
         page = self.page
         validation = dict(id='v', name='Human validation', humanValidation=True, rules=[])
@@ -5455,6 +5579,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['runId'], success['id'])
         success['unread'] = False
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=4, state=state, info=dict(agent_flows=True)))
+        await page.get_by_role('button', name='Back to Inbox').click()
+        await expect(page.get_by_text('No notifications.')).to_be_visible()
         await page.get_by_role('button', name='Back to flow').click()
         await aggregates(False)
         await expect(alerts).to_have_count(0)

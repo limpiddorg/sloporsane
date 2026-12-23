@@ -445,7 +445,7 @@ internal class MobileController(
         changeQueue(s.queued?.followedBy(draft) ?: draft)
     }
 
-    fun decideFlow(run: FlowRun, approved: Boolean, fromInbox: Boolean = false) {
+    fun decideFlow(run: FlowRun, approved: Boolean, fromInbox: Boolean = false, onDecided: () -> Unit = {}) {
         fun eligible() = if (fromInbox) s.canDecideFromInbox(run) && run in s.flowState.runs else s.waitingValidation == run
         if (s.flowBusy || !eligible()) return
         flowOperation("flow.decide") { source ->
@@ -458,6 +458,7 @@ internal class MobileController(
             check(reply != null && s.flowState.runs.any {
                 it.id == run.id && it.sessionId == run.sessionId && !it.awaitingDecision && it.status == expected
             }) { "The daemon did not confirm the decision." }
+            if (s.sessionReady && s.sessionId == run.sessionId) onDecided()
         }
     }
 
@@ -1530,6 +1531,12 @@ internal class MobileController(
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
         require(!temporary || s.info.flag("temporary_chats")) { "This daemon does not support temporary chats." }
         resetSession(temporary)
+    }
+
+    suspend fun restoreEmptyChat(temporary: Boolean) {
+        freshSession(temporary)
+        val input = parkedInput.remove(currentDraftTarget()) ?: return
+        update { it.copy(draft = input.draft, uncertainSend = input.uncertain) }
     }
 
     private suspend fun resetSession(temporary: Boolean = false) {

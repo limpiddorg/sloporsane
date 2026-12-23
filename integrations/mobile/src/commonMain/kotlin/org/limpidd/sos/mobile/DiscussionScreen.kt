@@ -110,6 +110,7 @@ internal fun DiscussionScreen(
     currentRecords: () -> List<Record> = { state.records },
     reading: SubsessionNavigation = remember { SubsessionNavigation() },
     onFlow: (String) -> Unit = {},
+    onInboxBack: (() -> Unit)? = null,
     onOpenRun: (FlowRun) -> Unit = {},
 ) {
     var showStop by remember { mutableStateOf(false) }
@@ -238,7 +239,7 @@ internal fun DiscussionScreen(
     @Composable fun menu() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ConversationMenu(onSessions)
-            if (flow != null && run != null) FlowRunHeader(flow, state.sessionReady && !state.restoring, onFlow, onOpenRun) {
+            if (flow != null && run != null) FlowRunHeader(flow, state.sessionReady && !state.restoring, onFlow, onInboxBack, onOpenRun) {
                 controller.task { controller.forkFlow(run) }
             }
         }
@@ -466,7 +467,8 @@ internal fun DiscussionScreen(
                     if (validation) {
                         state.flowError?.let { Failure(it) }
                         ValidationActions(run, state.waitingValidation != null && !state.flowBusy,
-                            decide = { controller.decideFlow(run, it) }, back = { onFlow(run.flowId) })
+                            decide = { controller.decideFlow(run, it) { onInboxBack?.invoke() } },
+                            back = { onFlow(run.flowId) }, onInboxBack = onInboxBack)
                     }
                     if (resume || queue || run.awaitingDecision) key(state.endpoint, run.id, resume) {
                         FlowRunComposer(run, state, resume, draft, { controller.editDraft(it, commands = false) }) {

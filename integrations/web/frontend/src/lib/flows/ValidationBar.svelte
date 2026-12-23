@@ -4,8 +4,8 @@
   import ValidationActions from './ValidationActions.svelte';
   import { runStatusLabel, type FlowRun } from './types';
 
-  let { run, disabled, onDecide, onBack }: {
-    run: FlowRun; disabled: boolean; onDecide: (approved: boolean) => void; onBack: () => void;
+  let { run, disabled, fromInbox, onDecide, onBack }: {
+    run: FlowRun; disabled: boolean; fromInbox: boolean; onDecide: (approved: boolean) => void; onBack: () => void;
   } = $props();
 </script>
 
@@ -17,7 +17,7 @@
 {:else if run.status === 'success' || run.status === 'failure'}
   <div class="validation-bar decided" class:rejected={run.status === 'failure'}>
     <strong role="status"><Icon name={run.status === 'success' ? 'check' : 'close'} />{runStatusLabel(run)}</strong>
-    <Button onclick={onBack}><Icon name="chevronLeft" />Back to jobs</Button>
+    <Button onclick={onBack}><Icon name="chevronLeft" />{fromInbox ? 'Back to Inbox' : 'Back to jobs'}</Button>
   </div>
 {/if}
 
