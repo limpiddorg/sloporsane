@@ -97,6 +97,15 @@ export function statusLabel(status: DiscussionNode['status'] | DiscussionFlow['s
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+export interface FlowContextOutput {
+  agentName: string;
+  output: string;
+  status: 'success' | 'failure';
+  humanValidation?: boolean;
+  switchNode?: boolean;
+  sourceWorkspace?: string;
+}
+
 export interface FlowRun {
   id: string;
   flowId: string;
@@ -109,9 +118,10 @@ export interface FlowRun {
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   sourceName?: string;
+  previousContext?: string[];
   validationContext?: {
     task: string;
-    outputs: { agentName: string; output: string; status: 'success' | 'failure'; humanValidation?: boolean; sourceWorkspace?: string }[];
+    outputs: FlowContextOutput[];
   };
   awaitingDecision?: boolean;
   sessionId: string;
@@ -141,7 +151,7 @@ export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: 
   return names?.length ? ` / ${names.join(', ')}` : '';
 }
 
-export function runStatusLabel(run: FlowRun) {
+export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'awaitingDecision'>) {
   if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
     if (run.awaitingDecision) return 'Awaiting decision';
@@ -197,5 +207,6 @@ export interface FlowBatch {
 
 export interface FlowState {
   flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[];
+  contextOutputs?: Record<string, FlowContextOutput>;
   receivedAt?: number;
 }

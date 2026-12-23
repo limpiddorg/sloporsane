@@ -728,7 +728,7 @@ No task is created for missing or disconnected inputs.
 | `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
-| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only) |
+| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `inbox: true` for a scoped attachment |
 
 With `info.flow_message_queue`, viewers attached to a `running` agent in its
 launch workspace and mode can use `message.queue` and `message.unqueue` while
@@ -769,10 +769,13 @@ An editor changing a flow containing a Switch must include `switchSupport: true`
 on the `flow.save` definition, even when removing the last Switch. This is a
 write capability, not a stored setting. A node cannot change type in place.
 
-The only Switch settings are **Name**, **Model** and **Conditions**. For example:
+Switch settings are **Name**, **Model**, **Thinking** and **Conditions**.
+With an explicit model, use the same `reasoning.list` choices as for an agent.
+Omit `selection.reasoning` for **Inherit from task**. For example:
 
 ```json
-{"id":"areas","name":"Changed areas","switchNode":true,"conditions":[
+{"id":"areas","name":"Changed areas","switchNode":true,
+ "selection":{"provider":"openai","model":"gpt-5.4","reasoning":"high"},"conditions":[
   {"id":"ui","name":"Frontend","criterion":"Changes something visible in the web UI."},
   {"id":"api","name":"Backend","criterion":"Modifies the daemon or API."}
 ]}
@@ -787,7 +790,7 @@ can link to one receiver and one output can feed several receivers. Human
 validation requires an ordinary agent's final result, not a routing decision.
 
 Each activation creates one job. A single read-only turn evaluates **all**
-conditions together, with the original task and untrusted parent results. It
+conditions together, with the original task and untrusted upstream results. It
 can inspect files and tracked Git changes, not edit, start a desktop, delegate,
 execute arbitrary commands or accept follow-ups. A source workspace is context,
 not an access grant. The tool-free reply must contain exactly one entry per
@@ -872,9 +875,16 @@ states `awaitingDecision` remains true. Neither prose nor model verdicts route
 the job. `canResume` is always false, including after rejection. An ordinary
 send, undo or Implement request cannot take over a validation session.
 
+By default `flow.decide` targets the requesting viewer's attached session.
+For an explicit Inbox decision, send `inbox: true` with the validation's own
+IDs. The daemon checks the waiting job in the peer's launch workspace before
+sharing its idle session or attaching it just for this request. This never
+switches the viewer, changes its permissions or starts a validation chat.
+On error refresh with `flow.list`; never automatically replay a verdict.
+
 `flow.decide` returns `flow.state`. Only the first successful decision commits:
-it sets `success` or `failure`, clears `awaitingDecision` and routes in one
-store write. Both branches receive the original task and branch results, then
+it sets `success` or `failure`, clears `awaitingDecision` and `unread`, and routes
+in one store write. Both branches receive the original task and branch results, then
 `Approved` or `Rejected`, the full validation discussion (user and assistant
 text only, in order) if present, and a summary of actual changes if present.
 The summary uses saved edit states and observed Git changes for this session,
@@ -887,10 +897,10 @@ error is never a rejection. The decided job retains its history.
 Show the animated intervention hand for `awaitingDecision`, independently of
 `unread`. If `notifyArrival` is enabled when the job enters `waiting`, it
 creates one unread Inbox entry and uses the same phone delivery as agent
-results. Acknowledging with `flow.read` only removes the anchor; deciding only
-ends the wait. Chat, refresh and recovery never generate a second alert.
-Display both signals side by side and aggregate them separately by node,
-flow and Flows menu, even when they come from different jobs.
+results. `flow.read` acknowledges only the arrival, never the decision. Keep
+the job in the Inbox while `awaitingDecision`, even when already read. Chat,
+refresh and recovery never generate a second alert. Only the intervention
+hand aggregates pending decisions by node, flow and Flows menu.
 
 `flow.delete` is available only when the daemon reports `canDelete: true`.
 Clients treat an absent flag as false. The daemon rechecks the launch workspace
@@ -926,6 +936,22 @@ using `session.attach` as usual. Run sessions, including completed runs, are
 omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
 Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
+
+For agent and Switch runs with inputs, `previousContext` lists the run IDs of
+all consumed ancestors in completion order, including Switch summaries and human
+decisions. A shared ancestor occurs once; separate executions of the same node
+are distinct. Never infer this list from task membership or the current graph.
+Resolve each ID from `state.contextOutputs[id]` if present, otherwise from
+`state.runs`. The optional map contains only contributions unavailable verbatim
+in `runs` (removed jobs or legacy validations with copied output). Entries use
+`agentName`, `status`, `output` and optional `humanValidation` or `switchNode`.
+These are historical results, not additional jobs or trigger links.
+
+Show nonempty lists in a collapsed **Previous context** above **SOS · New work**,
+with node names, outcomes and Markdown outputs. Keep the request and current
+result visible and do not repeat direct inputs. When `previousContext` is absent,
+retain inline inputs for older daemons. Validation jobs use `validationContext`
+as described above.
 
 Each flow's `version` starts at 1 and increases by one when `flow.save` changes
 its definition. Identical saves and notification-only edits do not
@@ -1164,10 +1190,12 @@ be dispatched on recovery; past runs are never routed again.
 
 An agent result is `unread` only when the agent requested that outcome on completion
 (`notifySuccess` for success, `notifyFailure` for failure or execution error),
-that setting is still enabled and the result has not been acknowledged. Display
-the unread anchor on the job, its agent, its flow and the Flows menu. A parent
-keeps its anchor until the last such job clears. Running activity (`notify`)
-is independent. The `anchor` message ID is unrelated to these indicators.
+that setting is still enabled and the result has not been acknowledged. Show
+notifications only in the Inbox, not as unread markers on jobs or their parents.
+Clear and swipe send `flow.read` for one run. Clear all takes a snapshot of
+unread, non-pending run IDs across all flows and acknowledges only those runs.
+Never send a verdict or delete a run to clear a notification. Running activity
+(`notify`) and the `anchor` message ID are independent of notification state.
 
 With `info.flow_push`, an authenticated remote phone can include
 `flowPush: {delivery, references}` in `flow.list` for its launch workspace.
@@ -1182,8 +1210,9 @@ listing or re-enabling notifications never replays old results. Flow turns do
 not also subscribe through ordinary chat steering or `message.watch`.
 
 For ordinary agents, the system context contains the role and result contract. The initial user
-message contains the human task. Only the model input includes each actual
-parent's verdict and untrusted output; AI Check uses the human task alone.
+message contains the human task. Only the model input includes the ordered
+upstream verdicts and untrusted outputs, with source tasks and workspaces where
+they differ. AI Check uses the human task alone.
 The last model reply must be a JSON object with boolean `success` and nonblank
 string `output`. The first valid tool-free verdict ends the flow turn, stopping
 outstanding subsessions and local background commands before routing the result.

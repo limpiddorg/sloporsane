@@ -59,7 +59,7 @@ class AndroidVideoTest {
     }
 
     @Test fun validationOutputPlaysWorkspaceMp4AndReleasesItOnClose() {
-        val context = ValidationContext("Check", emptyList(), ValidationOutput("Build", "[Demo](artifacts/demo.mp4)", "success"))
+        val context = ValidationContext("Check", emptyList(), FlowContextOutput("Build", "[Demo](artifacts/demo.mp4)", "success"))
         val files = ConversationFiles(workspace = { path, offset ->
             assertEquals("artifacts/demo.mp4", path)
             assertEquals(0, offset)

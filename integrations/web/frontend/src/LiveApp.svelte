@@ -47,7 +47,8 @@
   import RunHeader from './lib/flows/RunHeader.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
-  import { isUnreadResult, type Flow, type FlowRun } from './lib/flows/types';
+  import FlowContext from './lib/flows/FlowContext.svelte';
+  import { isUnreadResult, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -197,7 +198,8 @@
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
     const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
-    return { flow, running, alerts: runs.filter(isUnreadResult).reverse(), pending: runs.some(run => run.awaitingDecision) };
+    const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
+    return { flow, running, alerts, pending: alerts.some(run => run.awaitingDecision) };
   }));
   const inbox = $derived(flowMenu.filter(item => item.alerts.length));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
@@ -212,9 +214,13 @@
     return job?.parents.map(id => runsById.get(id)).filter(item => item !== undefined) ?? [];
   }
   const inputs = $derived(parentsOf(historyRun));
+  // The daemon orders the consumed outputs, including jobs no longer in the trigger graph.
+  const previousContext = $derived(historyRun?.humanValidation ? [] : historyRun?.previousContext
+    ?.map(id => live.flows.contextOutputs?.[id] ?? runsById.get(id))
+    .filter((item): item is FlowContextOutput => item?.status === 'success' || item?.status === 'failure') ?? []);
   // Only legacy validations contain a copy of the source's work message.
   const copiedWork = $derived(historyRun?.humanValidation && !historyRun.validationContext);
-  const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : inputs);
+  const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : historyRun?.previousContext ? [] : inputs);
   const workSources = $derived((copiedWork ? inputs[0] : historyRun)?.conditionSources);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
   const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
@@ -251,9 +257,14 @@
   function backToJobs() {
     if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
   }
-  function decide(approved: boolean) {
-    if (!ready || !canValidate || !run) return;
-    void flowRequest('flow.decide', { runId: run.id, sessionId: run.sessionId, approved });
+  function canDecide(item: FlowRun) {
+    return live.info.flow_human_validation === true && item.humanValidation === true && item.awaitingDecision === true &&
+      !!item.sessionId && item.status === 'waiting' &&
+      (item.sessionId !== live.session?.id || (!working && !live.question && !live.permission));
+  }
+  function decide(approved: boolean, item = run) {
+    if (!ready || !item || runsById.get(item.id) !== item || !canDecide(item)) return;
+    void flowRequest('flow.decide', { runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }) });
   }
   // This includes results arriving while their session is already on screen.
   const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
@@ -409,8 +420,7 @@
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   const canQueueRun = $derived(!run?.humanValidation && !run?.switchNode && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
-  const canValidate = $derived(live.info.flow_human_validation === true && run?.humanValidation && run.awaitingDecision &&
-    run.status === 'waiting' && !working && !live.question && !live.permission);
+  const canValidate = $derived(run && canDecide(run));
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
@@ -820,9 +830,19 @@
     if (message) sending = true;
     else busy = true;
     connection.clearError();
-    try { return await connection.request(type, fields); }
-    catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
-    finally {
+    try {
+      const reply = await connection.request(type, fields);
+      if (type === 'flow.decide' && fields.inbox) {
+        const job = runsById.get(fields.runId);
+        if (!job || job.sessionId !== fields.sessionId || job.awaitingDecision || job.status !== (fields.approved ? 'success' : 'failure'))
+          throw new Error('The daemon did not confirm the decision.');
+      }
+      return reply;
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+      // Another viewer may have decided. Refresh before allowing retry, without hiding the rejection.
+      if (type === 'flow.decide' && fields.inbox) await connection.request('flow.list').catch(() => {});
+    } finally {
       if (message) sending = false;
       else busy = false;
     }
@@ -1440,7 +1460,7 @@
       {#if live.info.agent_flows && inbox.length}
         <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
           disabled={!ready} onclick={() => { error = ''; inboxOpen = true; sidebarOpen = false; }}>
-          <FlowSignals unread />
+          <Icon name="inbox" />
           <span class="sidebar-label">Inbox</span>
         </Button>
       {/if}
@@ -1529,19 +1549,19 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} unread={inbox.length > 0} pending={flowMenu.some(item => item.pending)} />
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} pending={flowMenu.some(item => item.pending)} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, alerts, pending } (flow.id)}
+            {#each flowMenu as { flow, running, pending } (flow.id)}
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
                 <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxOpen && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                   <Icon name="workflow" />
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                  <FlowSignals {running} unread={alerts.length > 0} {pending} />
+                  <FlowSignals {running} {pending} />
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
@@ -1602,6 +1622,7 @@
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if !inChat && live.info.agent_flows}
       <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxOpen ? inbox : undefined} {connection}
+        {ready} {canDecide} onDecide={(item, approved) => decide(approved, item)}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
@@ -1645,6 +1666,9 @@
                  Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.
                </div>
              {/if}
+             {#if !page.hasOlder && !run?.validationContext && previousContext.length}
+               {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
+             {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
@@ -1663,8 +1687,8 @@
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
-              <div class="composer-model" role="group" aria-label={run?.switchNode ? 'Job model' : 'Job model and thinking'} title={live.info.model}>
-                <ModelLabel model={live.info.model} reasoning={run?.switchNode ? undefined : live.info.reasoning} />
+              <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
+                <ModelLabel model={live.info.model} reasoning={live.info.reasoning} />
               </div>
             {/if}
           {/snippet}

@@ -362,6 +362,17 @@ async def check_flow_navigation(page, project, command):
 
     draft = page.get_by_label('Discussion draft', exact=True)
     conversation = page.locator('.conversation')
+
+    async def check_context(*sources):
+        history = page.get_by_role('region', name='Conversation history')
+        previous = history.get_by_role('button', name='Previous context', exact=True)
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await expect(conversation.get_by_text('Deliver the browser fixture.', exact=True)).to_be_visible()
+        await expect(history.locator('.flow-input')).to_have_count(0)
+        await previous.click()
+        await expect(history.locator('.flow-input > strong')).to_have_text(list(sources))
+        await expect(history.locator('.flow-input p')).to_have_text([f'{source} result.' for source in sources])
+
     # Fork the running session before approving its tool. The fork gets no pending tool or later reply.
     target = project / 'flow-test.txt'
     allow = page.get_by_role('button', name='Allow once', exact=True)
@@ -395,7 +406,7 @@ async def check_flow_navigation(page, project, command):
     await entry.click()
     await expect(run('Tests', 'Running')).to_have_count(0)
     await run('Jobs Tests', 'Running').click()
-    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await check_context('Implement')
     await expect(allow).to_be_enabled(timeout=15000)
     await expect(conversation.get_by_role('img', name='Slop', exact=True)).to_have_count(2)
     await page.get_by_role('button', name='Fork to chat').click()
@@ -412,13 +423,13 @@ async def check_flow_navigation(page, project, command):
     await expect(run('Jobs Handoff')).to_be_enabled(timeout=15000)
     await expect(run_rows).to_have_count(0)
     await page.get_by_role('button', name=re.compile(r'^Fork: Tests · #')).click()
-    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await check_context('Implement')
     await expect(conversation).not_to_contain_text('Tests result.')
     await flow.click()
     await run('Jobs Tests').click()
     await expect(conversation.get_by_text('Tests result.', exact=True)).to_be_visible()
     await expect(draft).to_have_count(0)
-    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await check_context('Implement')
 
     # Follow the outgoing edge to the join, then a different incoming edge back to Review.
     triggers = page.get_by_role('button', name='Triggers', exact=True)
@@ -428,19 +439,20 @@ async def check_flow_navigation(page, project, command):
     await expect(menu.get_by_text('Triggered', exact=True)).to_be_visible()
     await menu.get_by_role('menuitem', name='Handoff #').click()
     await expect(conversation.get_by_text('Handoff result.', exact=True)).to_be_visible()
-    for source in ('Tests', 'Review'):
-        await expect(conversation.locator('.flow-input').get_by_text(f'{source} result.', exact=True)).to_be_visible()
+    # The shared ancestor is shown once; Review completed before the pending Tests approval.
+    await check_context('Implement', 'Review', 'Tests')
     await triggers.click()
+    await expect(menu.get_by_role('menuitem', name='Implement #')).to_have_count(0)
     await menu.get_by_role('menuitem', name='Review #').click()
     await expect(page.get_by_role('heading', name='Review #')).to_be_visible()
     await expect(conversation.get_by_text('Review result.', exact=True)).to_be_visible()
-    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await check_context('Implement')
     await expect(conversation.get_by_role('img', name='Sane', exact=True)).to_have_count(2)
 
     await page.get_by_role('button', name='Fork to chat').click()
     await expect(page.get_by_role('heading', name='Fork: Review')).to_be_visible()
     await expect(conversation.get_by_text('Review result.', exact=True)).to_be_visible()
-    await expect(conversation.locator('.flow-input')).to_contain_text('Implement result.')
+    await check_context('Implement')
     await expect(triggers).to_have_count(0)
     await draft.fill('Continue in the fork only.')
     await draft.press('Enter')

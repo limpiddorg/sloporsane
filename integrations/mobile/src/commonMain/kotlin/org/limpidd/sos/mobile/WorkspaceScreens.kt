@@ -325,7 +325,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         if (showFlows && visible && state.flowState.inbox.isNotEmpty()) {
             TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                UnreadFlowAnchor(Modifier.size(20.dp))
+                ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
                 Text("Inbox", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
             }
         }

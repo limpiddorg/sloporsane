@@ -3,7 +3,7 @@
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
-  import { isUnreadResult, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
+  import { statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts, vertical = $bindable(false) }: {
     flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
@@ -21,16 +21,12 @@
   const selection = $derived(agents.some(node => node.id === selected) ? selected : agents.find(node => node.input)?.id);
 
   const activity = $derived.by(() => {
-    const counts = new Map<string, { running: number; success: number; failure: number; awaiting: number; unread: boolean }>();
+    const counts = new Map<string, { running: number; awaiting: number }>();
     for (const run of runs) {
-      const unread = isUnreadResult(run);
-      if (run.flowId !== flow.id || (!run.awaitingDecision && run.status !== 'running' && !unread)) continue;
-      const count = counts.get(run.agentId) ?? { running: 0, success: 0, failure: 0, awaiting: 0, unread: false };
-      count.unread ||= unread;
+      if (run.flowId !== flow.id || (!run.awaitingDecision && run.status !== 'running')) continue;
+      const count = counts.get(run.agentId) ?? { running: 0, awaiting: 0 };
       if (run.awaitingDecision) count.awaiting++;
-      else if (run.status === 'running') count.running++;
-      else if (run.status === 'success') count.success++;
-      else if (run.status === 'failure' || run.status === 'error') count.failure++;
+      else count.running++;
       counts.set(run.agentId, count);
     }
     return counts;
@@ -65,10 +61,8 @@
       {@const tally = agent.input ? undefined : activity.get(agent.id)}
       {@const running = tally?.running ?? 0}
       {@const awaiting = tally?.awaiting ?? 0}
-      {@const decisionLabel = awaiting ? `${awaiting} awaiting decision${tally?.unread ? ' · Unread arrival' : ''}` : undefined}
+      {@const decisionLabel = awaiting ? `${awaiting} awaiting decision` : undefined}
       {@const count = !agent.input && pendingCounts?.get(agent.id)}
-      {@const success = tally?.success}
-      {@const failure = tally?.failure}
       {@const name = agent.name.trim() || 'Unnamed'}
       {@const available = active && canConnect(agent, active)}
       {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active))}
@@ -76,17 +70,16 @@
       {@const title = node ? [node.job ? `Read ${name}` : name, statusLabel(node.status),
         dependencies && `Depends on ${dependencies}`, node.preview].filter(Boolean).join(' · ') :
         onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
-        [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`,
-          success && `Unread success: ${success}`, failure && `Unread failure: ${failure}`].filter(Boolean).join(' · ')}
-      <div class="card" class:diamond={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
+        [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`].filter(Boolean).join(' · ')}
+      <div class="card" class:switch-node={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
           disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading">
             <span class="identity">{#if !agent.switchNode}<AgentIcon icon={agent.icon} color={agent.color} />{/if}<span class="name">{name}</span></span>
-            {#if node || running || awaiting || tally?.unread || count}
+            {#if node || running || awaiting || count}
               <span class="signals">
-                <FlowSignals {node} running={running > 0} pending={awaiting > 0} unread={tally?.unread} />
+                <FlowSignals {node} running={running > 0} pending={awaiting > 0} />
                 {#if count}<span class="secondary">{count} pending</span>{/if}
               </span>
             {/if}
@@ -175,21 +168,17 @@
   .vertical .success { left: 0; }
   .vertical .failure { left: 50%; }
   .vertical .output.input { left: 25%; }
-  .diamond .node { position: relative; width: 166px; height: 128px; display: block; top: 50%; transform: translateY(-50%);
-    border: 0; background: var(--border-strong); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
-  .diamond .node::before { content: ''; position: absolute; inset: 2px; clip-path: inherit; background: var(--color-surface); }
-  .diamond .node:hover, .diamond .node[aria-pressed=true], .diamond .node:focus-visible { background: var(--border-focus); }
-  .diamond .node:hover::before { background: var(--color-hover); }
-  .diamond .node[aria-pressed=true]::before { background: var(--color-selected); }
-  .diamond .heading { inset: 50% 18% auto; transform: translateY(-50%); border: none; font-size: var(--text-control); }
-  .diamond .identity { justify-content: center; }
-  .diamond .inlet { top: calc(50% - 22px); }
-  .output.condition { top: calc(var(--position) - 22px); width: 134px; justify-content: flex-end; gap: var(--space-2); --accent: var(--color-text-secondary); }
+  .switch-node .heading { inset: 50% 50% auto 30px; transform: translateY(-50%); border: none; font-size: var(--text-control); }
+  .switch-node .signals { flex-wrap: wrap; }
+  .switch-node .inlet { top: calc(50% - 22px); width: 44px; }
+  .output.condition { top: calc(var(--position) - 22px); width: calc(50% + 16px); justify-content: flex-end;
+    text-align: right; --accent: var(--color-text-secondary); }
   .condition .dot { flex: none; }
   .condition .label { display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     overflow-wrap: anywhere; font-size: var(--text-description); line-height: 1.25; }
-  .vertical .diamond .node { margin-inline: auto; top: 0; transform: none; height: 108px; }
-  .vertical .diamond .inlet { top: -22px; }
+  .vertical .switch-node .heading { inset: 40% var(--space-4) auto; }
+  .vertical .switch-node .identity { justify-content: center; }
+  .vertical .switch-node .inlet { top: -22px; }
   .vertical .output.condition { top: auto; width: calc(100% / var(--count)); left: var(--position); transform: translateX(-50%); height: 90px; padding-inline: 2px; text-align: center; }
   .vertical .condition .label { line-clamp: 3; -webkit-line-clamp: 3; }
   @media (prefers-reduced-motion: no-preference) {

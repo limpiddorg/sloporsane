@@ -504,7 +504,7 @@ internal fun DiscussionScreen(
                 })
                 if (run != null && !validation && state.info.str("model").isNotBlank()) {
                     Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
-                        AgentContext(state.info, showUsage = false, showReasoning = !run.switchNode && state.info.str("reasoning").isNotBlank())
+                        AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
                     }
                 }
                 if (run == null && prompt == null && state.unavailableSession.isEmpty()) {

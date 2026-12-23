@@ -301,8 +301,8 @@ export function layout(agents: Agent[], width: number, { discussion = false, ver
   // Use flow-relative coordinates so both orientations share the same routing.
   const cards = columns.map(column => column.map(agent => {
     const ports = outputs(agent);
-    const w = !agent.switchNode ? cardWidth : vertical ? Math.max(184, ports.length * 68) : 284;
-    const h = !agent.switchNode ? cardHeight : vertical ? 178 : Math.max(132, ports.length * 44);
+    const switchSide = agent.switchNode ? Math.max(192, ports.length * (vertical ? 68 : 48)) : undefined;
+    const w = switchSide ?? cardWidth, h = switchSide ?? cardHeight;
     return { agent, ports, w, h, length: vertical ? h : w, size: vertical ? w : h };
   }));
   const spans = cards.map(column => column.reduce((n, card) => n + card.size + spacing, -spacing));

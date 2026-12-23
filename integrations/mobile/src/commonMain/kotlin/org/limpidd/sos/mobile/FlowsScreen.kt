@@ -21,10 +21,9 @@ import androidx.compose.ui.unit.dp
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.job_success
 import org.limpidd.sos.mobile.resources.job_torn
-import org.limpidd.sos.mobile.resources.session_anchor
 import org.limpidd.sos.mobile.resources.session_hand
 
-internal data class FlowIndicators(val running: Int, val unread: Boolean, val awaitingDecision: Boolean = false)
+internal data class FlowIndicators(val running: Int, val awaitingDecision: Boolean)
 
 // A waiting job still needs attention if the daemon omitted the action flag.
 private val FlowRun.showHand get() = awaitingDecision || status == "waiting"
@@ -35,14 +34,8 @@ internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null
         flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet()
     }
     val running = runs.count { !it.humanValidation && it.status == "running" && (enabled == null || enabled[it.flowId]?.contains(it.agentId) == true) }
-    val unread = runs.any { it.unreadResult && (enabled == null || it.flowId in enabled) }
     val awaitingDecision = runs.any { it.showHand && (enabled == null || it.flowId in enabled) }
-    return FlowIndicators(running, unread, awaitingDecision)
-}
-
-@Composable
-internal fun UnreadFlowAnchor(modifier: Modifier) {
-    AnimatedSignal(Res.drawable.session_anchor, Sand, modifier.semantics { contentDescription = "Unread results" }, true)
+    return FlowIndicators(running, awaitingDecision)
 }
 
 @Composable
@@ -52,15 +45,14 @@ private fun ValidationHand(modifier: Modifier) {
 
 @Composable
 internal fun FlowSignals(runs: List<FlowRun>, notifyFlows: List<Flow>? = null) {
-    val (running, unread, awaitingDecision) = remember(runs, notifyFlows) { flowIndicators(runs, notifyFlows) }
-    if (running == 0 && !awaitingDecision && !unread) return
+    val (running, awaitingDecision) = remember(runs, notifyFlows) { flowIndicators(runs, notifyFlows) }
+    if (running == 0 && !awaitingDecision) return
     val icon = Modifier.size(if (notifyFlows == null) 24.dp else 28.dp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (running > 0) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, icon.semantics {
             contentDescription = if (notifyFlows == null) "$running running" else "Running"
         })
         if (awaitingDecision) ValidationHand(icon)
-        if (unread) UnreadFlowAnchor(icon)
     }
 }
 
@@ -85,18 +77,15 @@ internal fun JobStatusSignal(status: String, label: String) {
 }
 
 @Composable
-internal fun JobSignal(run: FlowRun, reserveAnchor: Boolean = false) {
+internal fun JobSignal(run: FlowRun) {
     val icon = Modifier.size(24.dp)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        when {
-            run.showHand -> ValidationHand(icon)
-            run.status == "queued" && run.humanValidation -> Unit
-            run.switchNode && run.status == "success" -> Box(icon.semantics { stateDescription = run.statusLabel }, contentAlignment = Alignment.Center) {
-                FlowAgentIcon(FlowAgent(icon = "diamond"))
-            }
-            else -> JobStatusSignal(run.status, run.statusLabel.replaceFirstChar { it.uppercase() })
+    when {
+        run.showHand -> ValidationHand(icon)
+        run.status == "queued" && run.humanValidation -> Unit
+        run.switchNode && run.status == "success" -> Box(icon.semantics { stateDescription = run.statusLabel }, contentAlignment = Alignment.Center) {
+            FlowAgentIcon(FlowAgent(icon = "diamond"))
         }
-        if (run.unreadResult) UnreadFlowAnchor(icon) else if (reserveAnchor) Spacer(icon)
+        else -> JobStatusSignal(run.status, run.statusLabel.replaceFirstChar { it.uppercase() })
     }
 }
 
@@ -124,14 +113,14 @@ private fun FlowHeader(index: FlowActivityIndex?, onSessions: () -> Unit, back: 
     }
 }
 
-private val MobileState.flowUnavailable get() = flowBusy || !connected || !agentFlows
+internal val MobileState.flowUnavailable get() = flowBusy || !connected || !agentFlows
 
 private fun MobileController.openJob(run: FlowRun, open: (String) -> Unit) {
     if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run.id)
 }
 
 @Composable
-private fun FlowError(state: MobileState, controller: MobileController) {
+internal fun FlowError(state: MobileState, controller: MobileController) {
     state.flowError?.let { error ->
         Failure(error)
         TextButton(onClick = { controller.listFlows() }, enabled = !state.flowUnavailable) { Text("Retry") }
@@ -337,34 +326,6 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     }
 }
 
-@Composable
-internal fun FlowInbox(state: MobileState, controller: MobileController, open: (String) -> Unit) {
-    val groups = state.flowState.inbox
-    val busy = state.flowUnavailable
-    Column(Modifier.fillMaxSize()) {
-        FlowError(state, controller)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-            if (groups.isEmpty()) item { Muted("No notifications.") }
-            for ((flow, unread) in groups) {
-                item(key = "flow:${flow.id}") {
-                    Text(flow.name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { controller.clearFlowNotifications(flow.id) }, enabled = !busy, shape = CompactShape) {
-                        Text("Clear all notifications")
-                    }
-                }
-                items(unread, key = { it.id }) { run ->
-                    TextButton(onClick = { controller.openJob(run, open) }, enabled = !busy || run.sessionId.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(), shape = CompactShape) {
-                        JobSignal(run)
-                        Text("${run.label} · ${run.statusLabel}", Modifier.weight(1f).padding(start = 8.dp))
-                        ChatIcon.Right.Draw(LocalContentColor.current)
-                    }
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean, vertical: Boolean,
@@ -444,7 +405,7 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
         .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (checked != null) SelectionMark(checked, run.canDelete)
-        JobSignal(run, reserveAnchor = true)
+        JobSignal(run)
         Column(Modifier.weight(1f)) {
             if (run.humanValidation) {
                 Text(request.ifBlank { "Task #${run.taskId}" }, style = MaterialTheme.typography.titleMedium,

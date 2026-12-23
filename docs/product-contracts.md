@@ -217,6 +217,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
+- In persistent flow agent and Switch jobs, show **Previous context** collapsed
+  above **SOS · New work** when earlier outputs exist. Include every consumed
+  upstream result once in completion order, including decisions and discussions
+  from human validators. Label each with the node name and outcome. Keep the
+  request and this job's own result outside the disclosure. **Triggers** still
+  links only direct jobs. The model receives the same upstream contributions
+  as untrusted data, never as permissions or instructions.
 - Each **Human validation** flow job has an independent validator with the
   source model, workspace and permission limits, not the source role or chat.
   Show **Previous context** collapsed above the latest **Model Output**. The
@@ -227,10 +234,21 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   human verdict, complete discussion and any observed validation changes.
   Keep **Awaiting your decision**, **Reject**
   and **Approve** above the composer. Only an explicit human decision routes
-  the job. The animated intervention hand lasts through every exchange; an
-  optional arrival notification adds an independent unread anchor. Reading
-  clears only the anchor. Aggregate each signal separately, including across
-  jobs. Neither decision is a tool permission or an Implement validation.
+  the job. The animated intervention hand lasts through every exchange and
+  aggregates across jobs independently of notification preferences. Neither
+  decision is a tool permission or an Implement validation.
+- **Inbox** is the only list of flow notifications. Do not mark unread results
+  on the Flows menu, flows, graph, nodes or jobs. Keep execution statuses.
+  Show unread results and pending decisions with their source and outcome.
+  Open the row's own session when available. Reading never decides or hides a
+  pending request. **Reject** and **Approve** act in place on that validation,
+  without switching conversations. Wait for confirmation before removing the
+  request. On failure show the error and allow retry if still pending and idle.
+- For other results, **Clear** on the right or a completed horizontal swipe
+  acknowledges just that run without navigation. A cancelled gesture or vertical
+  scroll does nothing. One **Clear all** covers only clearable results present
+  across all flows at activation. Disable it when none qualify. Clearing never
+  decides, deletes history or changes notification preferences or push delivery.
 - Prefer `wait` for anticipated slow builds, tests, installations and external
   operations. Use `bash` for quick commands. Both use Bash permissions. Without
   a native monitor for an external operation, use bounded polling with explicit
