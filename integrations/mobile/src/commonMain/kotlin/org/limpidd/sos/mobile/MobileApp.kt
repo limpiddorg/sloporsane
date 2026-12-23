@@ -65,7 +65,7 @@ private fun MobileContent(controller: MobileController) {
     var screen by remember { mutableStateOf(Screen.HOME) }
     var inboxParent by remember(state.endpoint) { mutableStateOf(Screen.HOME) }
     var initialFlow by remember(state.endpoint) { mutableStateOf("") }
-    val reading = remember(screen, state.endpoint, state.sessionId) { mutableStateOf<Pair<String, String>?>(null) }
+    val reading = remember(screen, state.endpoint, state.sessionId) { SubsessionNavigation() }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var sideText by remember { mutableStateOf("") }
     var sideId by remember { mutableStateOf("") }
@@ -170,8 +170,8 @@ private fun MobileContent(controller: MobileController) {
             }
         }
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
-        PlatformBack(screen != Screen.HOME || drawerVisible || reading.value != null) {
-            if (drawerVisible) closeDrawer() else if (reading.value != null) reading.value = null else back()
+        PlatformBack(screen != Screen.HOME || drawerVisible || reading.active != null) {
+            if (drawerVisible) closeDrawer() else if (reading.active != null) reading.back() else back()
         }
         LaunchedEffect(screen, drawerVisible) {
             if (!drawerVisible) showDaemons = false
@@ -214,7 +214,7 @@ private fun MobileContent(controller: MobileController) {
         ) {
             val background = MaterialTheme.colorScheme.background
             val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing) ||
-                screen == Screen.PARENT && reading.value != null
+                screen == Screen.PARENT && reading.active != null
             val settingsPage = screen == Screen.MCPS || screen == Screen.PERMISSIONS || screen == Screen.PROVIDERS
             Scaffold(
                 // Material's closed drawer can snap back on a slow rightward drag. Handle opening

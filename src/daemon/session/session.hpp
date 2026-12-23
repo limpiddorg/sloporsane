@@ -59,7 +59,7 @@ public:
     asio::awaitable<bool> prepareAgent(core::CancellationCheck cancelled);
     SessionHistoryService& history();
     nlohmann::json subsessionSummary(const std::string& message, bool continuation = false) const;
-    std::vector<Message> subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
+    SessionJournal::SubsessionHistory subsessionHistory(const std::string& turn, const std::string& id, std::size_t offset) const;
     bool lastHistoryIsRecap() const;
     bool hasStoredImages() const;
     bool hasActiveImages() const;

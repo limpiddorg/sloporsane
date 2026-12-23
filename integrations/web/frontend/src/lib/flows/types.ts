@@ -82,7 +82,9 @@ export interface DiscussionNode {
 export interface DiscussionFlow {
   id: string;
   name: string;
-  after: string;
+  after?: string;
+  parentId?: string;
+  afterOffset?: number;
   running: boolean;
   duration_ms: number;
   status: 'running' | 'paused' | 'success' | 'error' | 'cancelled';

@@ -1394,6 +1394,100 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await drawer.click()
         await expect(graph.locator('.job-status')).to_have_text(['Success'] * 5)
 
+    async def test_nested_discussion_flow_follows_caller_then_freezes_and_reads_with_its_turn(self):
+        page = self.page
+        user = dict(id='u', role='user', content=[dict(type='text', text='Launch both')])
+        activity = dict(id='u/activity/0', role='activity', count=1, content=[])
+        await self.send_history('original', self.session, [user, activity])
+        metrics = dict(messages=1, duration_ms=2000, running=True)
+        child = dict(metrics, id='sub_4', name='Nested flow test', revision=1)
+        node = dict(id='test', name='Web', status='waiting', dependsOn=[], preview='')
+        main = dict(id='once_5', name='Main flow test', after=activity['id'], running=True,
+                    status='running', duration_ms=1000, completed=0, nodes=[dict(node)])
+        nested = dict(id='once_9', name='Nested graph', parentId=child['id'], afterOffset=3, running=True,
+                      status='running', duration_ms=1000, completed=0, nodes=[node])
+        drawer = dict(metrics, after=activity['id'], ids=[child['id']])
+        summary = dict(turn='u', items=[child], drawers=[drawer], flows=[main, nested])
+
+        async def update():
+            await self.emit(dict(type='subsessions.updated', sessionId=self.session['id'], subsessions=summary))
+
+        async def send_records(turn, child_id, records, offset=0):
+            request = await self.next_request('session.subsession')
+            self.assertEqual((request['anchor'], request['groupId'], request['offset']), (turn, child_id, offset))
+            await self.send_history(request['requestId'], self.session, records, purpose='subsession')
+
+        await update()
+        await expect(page.locator('.discussion-flow')).to_have_count(1)
+        await expect(page.locator('.discussion-flow')).to_contain_text('Main flow test')
+        await page.locator('#live-draft').fill('Keep this draft')
+        read = page.get_by_role('button', name='Read', exact=True)
+        await page.locator('.subsessions > button').click()
+        await read.click()
+        call = dict(type='tool_call', toolName='run_flow', callId='run', arguments={})
+        start = dict(id='start', role='assistant', content=[call])
+        result = dict(id='result', role='tool', content=[dict(type='tool_result', callId='run')])
+        records = [dict(user, id='request'), start, result]
+        await send_records('u', 'sub_4', records)
+        reader = page.get_by_role('region', name='Subsession history')
+        graph = reader.locator('.discussion-flow')
+        await expect(graph).to_have_count(1)
+        await expect(graph).to_contain_text('Nested graph')
+        await graph.locator('button').click()
+        await expect(graph.get_by_role('button', name='Web · Waiting')).to_be_disabled()
+        # Node changes are live even though the caller has written no further records.
+        job = dict(child, id='job_10', name='Web', parentId='sub_4', running=False)
+        node.update(status='blocked', job=job)
+        nested.update(status='paused')
+        await update()
+        await expect(graph).to_contain_text('Paused at Web')
+        await graph.get_by_role('button', name='Read Web · Blocked').click()
+        await send_records('u', 'job_10', [dict(user, id='work', content=[dict(type='text', text='Inspect job')])])
+        await expect(reader).to_contain_text('Inspect job')
+        await expect(reader.locator('.discussion-flow')).to_have_count(0)
+        job.update(revision=2, running=True)
+        node.update(status='running')
+        nested.update(status='running')
+        await update()
+        await send_records('u', 'job_10', [dict(user, id='resume', content=[dict(type='text', text='Resume job')])], 1)
+        await expect(reader).to_contain_text('Resume job')
+        await page.keyboard.press('Escape')
+        await expect(page.locator('.session-title')).to_have_text('Nested flow test')
+        await expect(graph.get_by_role('button', name='Read Web · Running')).to_have_attribute('aria-pressed', 'true')
+        job.update(revision=3, running=False)
+        node.update(status='success')
+        nested.update(running=False, status='success', completed=1, afterOffset=len(records))
+        child.update(revision=2)
+        await update()
+        check = dict(start, id='verify', content=[dict(call, toolName='read', callId='check')])
+        await send_records('u', 'sub_4', [check], len(records))
+        await expect(reader.locator('[data-message-id="start"] .discussion-flow')).to_contain_text('1/1 job')
+        await expect(reader.locator('[data-message-id="verify"] .live-activity')).to_be_visible()
+        await page.screenshot(path=str(ROOT / 'build-ai/nested-discussion-flow.png'), animations='disabled')
+        back = page.get_by_role('button', name='Back', exact=True)
+        await back.click()
+        await expect(read).to_be_visible()
+        await expect(page.locator('#live-draft')).to_have_value('Keep this draft')
+
+        # A later follow-up includes the earlier graph in its transcript, not the main page.
+        follow = dict(user, id='later', subsessions=dict(summary, turn='later', flows=[],
+                      items=[dict(child, running=False)], drawers=[dict(drawer, running=False, after='later')]))
+        self.history_records = [follow]
+        await page.reload()
+        await page.locator('.subsessions > button').click()
+        await read.click()
+        earlier = dict(records[0], subsessions=dict(turn='u', flows=[nested]))
+        await send_records('later', 'sub_4', [earlier, start, result, check, user])
+        await expect(graph).to_have_count(1)
+        await graph.locator('button').click()
+        await graph.get_by_role('button', name='Read Web · Success').click()
+        await send_records('u', 'job_10', [user])
+        await expect(page.locator('.session-title')).to_have_text('Web')
+        await back.click()
+        await expect(graph.locator('.flow-graph')).to_be_visible()
+        await back.click()
+        await expect(page.locator('.discussion-flow')).to_have_count(0)
+
     async def test_discussion_flow_separates_adjacent_activities_and_ordinary_subsessions(self):
         page = self.page
         user = dict(id='u', role='user', content=[dict(type='text', text='Check the export')])

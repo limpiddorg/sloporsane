@@ -92,7 +92,10 @@ internal fun TimelineGap(previous: TimelineRow?, row: TimelineRow) {
 internal fun project(records: List<Record>, offset: Int = 0) = TimelineProjection(offset).update(records)
 
 /** A discussion owns one projection. Only an unchanged prefix of immutable records can be reused. */
-internal class TimelineProjection(private val offset: Int = 0) {
+internal class TimelineProjection(private val offset: Int = 0, private val splitAfter: Set<Int> = emptySet()) {
+    private val anchors = mutableMapOf<Int, String>()
+    fun flowTarget(flow: DiscussionFlow) = anchors[flow.afterOffset] ?: snapshot.lastOrNull()?.key.orEmpty()
+
     private var source = emptyList<Record>()
     private var snapshot = emptyList<TimelineRow>()
     private var group = -1
@@ -109,6 +112,7 @@ internal class TimelineProjection(private val offset: Int = 0) {
             snapshot = emptyList()
             group = -1
             mode = ""
+            anchors.clear()
             calls.clear()
             textKeys.clear()
             lastTextRow.clear()
@@ -137,6 +141,11 @@ internal class TimelineProjection(private val offset: Int = 0) {
         }
 
         for (index in source.size until records.size) {
+            // Child offsets count raw records. Split before the next record, retaining late tool-result links.
+            if (index in splitAfter) {
+                rows.lastOrNull()?.let { anchors[index] = it.key }
+                group = -1
+            }
             val record = records[index]
             val rawId = record.str("id")
             val id = rawId.ifEmpty { "message-${offset + index}" }
