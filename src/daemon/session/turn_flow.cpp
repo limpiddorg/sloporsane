@@ -29,6 +29,11 @@ bool TurnSubsessions::activeFlows(bool runnableOnly) const {
     });
 }
 
+std::size_t TurnSubsessions::callerTail(const Flow& flow) const {
+    const auto caller = tree->children.find(flow.owner);
+    return caller == tree->children.end() ? 0 : caller->second.displayRecords;
+}
+
 Json TurnSubsessions::flowSummary(const Flow& flow, Clock::time_point now) const {
     auto nodes = Json::array();
     std::size_t completed = 0;
@@ -44,9 +49,15 @@ Json TurnSubsessions::flowSummary(const Flow& flow, Clock::time_point now) const
         }
         nodes.push_back(std::move(item));
     }
-    return {{"id", flow.id}, {"name", flow.name}, {"after", flow.timer.start ? tree->tail : flow.after},
+    Json summary{{"id", flow.id}, {"name", flow.name},
         {"duration_ms", flow.timer.value(now)}, {"running", flow.timer.start.has_value()},
         {"status", paused ? "paused" : flow.status}, {"completed", completed}, {"nodes", std::move(nodes)}};
+    if (flow.owner.empty()) summary["after"] = flow.timer.start ? tree->tail : flow.after;
+    else {
+        summary["parentId"] = flow.owner;
+        summary["afterOffset"] = flow.timer.start ? callerTail(flow) : flow.afterOffset;
+    }
+    return summary;
 }
 
 ToolResult TurnSubsessions::flowTool(Lock& lock, const std::string& tool, const Json& args, const ToolContext& context) {
@@ -56,10 +67,11 @@ ToolResult TurnSubsessions::flowTool(Lock& lock, const std::string& tool, const 
             throw std::logic_error("Wait for a one-off flow to finish");
         Flow initial;
         initial.id = reserveId("once_");
+        initial.owner = owner;
         initial.name = args.at("name");
         for (const auto& spec : args.at("nodes"))
             initial.nodes.push_back({spec.at("id"), spec.at("name"), spec.at("dependsOn").get<std::vector<std::string>>()});
-        tree->tail = SessionHistoryIndex(*tree->db).lastRecordId();
+        if (owner.empty()) tree->tail = SessionHistoryIndex(*tree->db).lastRecordId();
         initial.timer.start = Clock::now();
         // Never capture the calling tool's permission, shell or cancellation callbacks.
         ToolContext scope{context.directory, context.worktree};
@@ -219,7 +231,8 @@ void TurnSubsessions::runFlow(Flow& flow, OneOffFlow& engine, const ToolContext&
         })) result += "\n" + tree->children.at(node.jobId).answer;
     }
     flow.timer.finish(Clock::now());
-    flow.after = SessionHistoryIndex(*tree->db).lastRecordId();
+    if (flow.owner.empty()) flow.after = SessionHistoryIndex(*tree->db).lastRecordId();
+    else flow.afterOffset = callerTail(flow);
     if (!flow.stopping) report(flow.status, result);
     publish();
 }

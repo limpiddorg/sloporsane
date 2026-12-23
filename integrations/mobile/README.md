@@ -38,10 +38,11 @@ Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
 
-In Discussion, tap **Flow** to expand a one-off graph in the conversation.
-It follows the turn while work is running or paused, then stays where it finished.
-Tap a node that has started to read its job and Activities. **Back** returns to the
-open graph. These jobs do not appear in **Flows**, **Inbox** or **Subsessions**.
+Tap **Flow** to expand a one-off graph in the caller's conversation. For a graph
+started by a subsession, open that subsession with **Read**. The graph follows
+its caller while running or paused, then stays where it finished. Tap a started
+node to read its job and Activities. **Back** returns to the open graph. These jobs
+do not appear in **Flows**, **Inbox** or **Subsessions**.
 
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create
 or edit a flow and add tasks. Set each agent's mode in the editor:

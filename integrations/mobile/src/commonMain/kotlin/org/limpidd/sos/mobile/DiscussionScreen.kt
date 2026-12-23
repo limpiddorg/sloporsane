@@ -108,7 +108,7 @@ internal fun DiscussionScreen(
     desktopModifier: Modifier = Modifier,
     currentDraft: () -> Draft = { state.draft },
     currentRecords: () -> List<Record> = { state.records },
-    reading: MutableState<Pair<String, String>?> = remember { mutableStateOf(null) },
+    reading: SubsessionNavigation = remember { SubsessionNavigation() },
     onFlow: (String) -> Unit = {},
     onOpenRun: (FlowRun) -> Unit = {},
 ) {
@@ -158,8 +158,8 @@ internal fun DiscussionScreen(
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val backgroundOnly = state.latest && (!generating || rows.lastOrNull() !is ActivityRow) && state.liveShells.values.any { it.job.isNotEmpty() }
     val extras = if (state.uncertainSend || backgroundOnly) 1 else 0
-    val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.value, currentRecords()) else null)
-    val parentDesktop = desktop.takeIf { reading.value == null }
+    val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.active, currentRecords()) else null)
+    val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + (parentDesktop?.rowCount ?: 0) + if (liveCompaction) 1 else 0
@@ -224,13 +224,13 @@ internal fun DiscussionScreen(
         }
     }
     val parentHistory = rememberSaveableStateHolder()
-    reading.value?.let { selection ->
+    reading.selection?.let { selection ->
         // A child read from an earlier parent turn is historical, even if its ID was reused.
         val latestTurn = currentRecords().lastOrNull {
             "subsessions" in it || it.startsTurn
         }?.obj("subsessions")?.str("turn")
-        SubsessionReader(selection, drawers, state, controller, state.sessionId, onSessions,
-            state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop) { reading.value = null }
+        SubsessionReader(reading, drawers, state, controller, state.sessionId, onSessions,
+            state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop)
         return
     }
     @Composable fun menu() {
@@ -351,7 +351,7 @@ internal fun DiscussionScreen(
                             if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
                         }
                     }
-                    drawers.After(row) { reading.value = it }
+                    drawers.After(row) { reading.selection = it }
                     if (row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {

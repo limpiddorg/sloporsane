@@ -11,7 +11,6 @@ from textual.geometry import Region
 from textual.widgets import Static
 
 from .config import ALGAE_MD, BOLD_MD, MISC_MD, MUTED_COLOR, SLOP_COLOR
-from .subsessions import SubsessionReader
 from .turn_activity import ActivityToggle, format_duration
 
 
@@ -19,6 +18,17 @@ STATES = {
     'waiting': ('○', MUTED_COLOR), 'running': ('●', MISC_MD), 'blocked': ('!', BOLD_MD),
     'success': ('✓', ALGAE_MD), 'error': ('×', SLOP_COLOR), 'cancelled': ('–', MUTED_COLOR),
 }
+
+
+def caller_flows(summary, caller=None):
+    result = []
+    for flow in summary.get('flows', []):
+        # Older summaries only identified the caller on started jobs.
+        owner = flow.get('parentId') or next((node['job']['parentId'] for node in flow['nodes']
+                                             if node.get('job') and node['job'].get('parentId')), None)
+        if owner == caller and flow['nodes']:
+            result.append(dict(flow, turn=summary['turn']))
+    return result
 
 
 def graph_lines(nodes):
@@ -183,6 +193,7 @@ class FlowGraph(Vertical, can_focus=True):
             self.viewport.scroll_to_region(Region(column, row, 1, 1), animate=False)
 
     def action_read(self):
+        from .subsessions import SubsessionReader
         job = self.nodes[self.selected].get('job')
         if job:
             drawer = self.parent

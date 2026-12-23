@@ -15,7 +15,7 @@ from textual.widgets import Collapsible, Link, Static
 from .history_window import HistoryWindow
 from .local_viewer import open_private_file
 from .subsessions import SubsessionDrawer
-from .discussion_flow import FlowDrawer
+from .discussion_flow import FlowDrawer, caller_flows
 from .chat_collapsible import ChatCollapsible
 from .history_layout import HistoryLayout
 from .history_detail import ActivityDetailRequested, HistoryToolView, HistoryReasoning
@@ -487,11 +487,11 @@ class HistoryViewport(StableScroll):
             targets = {record['id']: widget for record, widget in turn}
             prior = [d for d in previous if d.summary['turn'] == summary['turn']]
             # Insert after the anchor in reverse, so colocated flows retain daemon order.
-            for flow in reversed(summary.get('flows', [])):
+            for flow in reversed(caller_flows(summary)):
                 target = turn[-1][1] if latest and flow['running'] else targets.get(flow['after'])
-                if target is None or not flow['nodes']:
+                if target is None:
                     continue
-                data = dict(flow, turn=summary['turn'], follows_tail=flow['running'])
+                data = dict(flow, follows_tail=flow['running'])
                 drawer = next((d for d in prior if isinstance(d, FlowDrawer) and d.summary['id'] == flow['id']), None)
                 if drawer is None:
                     drawer = FlowDrawer(data, self.window, self.send)
@@ -519,7 +519,8 @@ class HistoryViewport(StableScroll):
                     target = next((w for _, w in turn if isinstance(w, HistoryActivity) and w.toggle.step_count), None)
                 if target is None:
                     continue
-                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids], follows_tail=follow)
+                data = dict(group, turn=summary['turn'], items=[items[key] for key in ids], follows_tail=follow,
+                            flows=summary.get('flows', []))
                 drawer = next((d for d in old if [item['id'] for item in d.summary['items']] == ids), None)
                 if drawer is None:
                     drawer = SubsessionDrawer(data, self.window, self.send)

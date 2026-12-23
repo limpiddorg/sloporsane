@@ -117,15 +117,68 @@ class HistoryEvidenceTest {
         val rows = project(listOf(activity, steer, textRecord("b", "assistant", "Working")))
         assertEquals(listOf(child), subsessionGroups(rows).getValue("a").items("items"))
         val flows = discussionFlows(rows)
-        assertEquals(listOf("one", "two"), flows.getValue("a").map { it.id })
-        assertEquals(listOf(primary, nested), flows.getValue("a").map { it.nodes.getValue("review").job })
+        assertEquals("one", flows.getValue("a").single().id)
+        assertEquals(primary, flows.getValue("a").single().nodes.getValue("review").job)
+        val childFlow = subsessionGroups(rows).getValue("a").flowsFor("sub_1").single()
+        assertEquals("two", childFlow.id)
+        assertEquals(nested, childFlow.nodes.getValue("review").job)
+        assertTrue(childFlow.metrics(0).endsWith("Cancelled"))
         assertEquals("three", flows.getValue("b:0").single().id)
-        assertEquals(3, discussionFlows(rows, latest = false).getValue("a").size)
+        assertEquals(2, discussionFlows(rows, latest = false).getValue("a").size)
         val history = HistoryWindow(listOf(activity, steer), emptyRecord).append((1..20).map { textRecord("m$it", "assistant", "Update") })
         val retained = project(history.records)
         assertEquals("u", discussionFlows(retained).getValue("m20:0").single().turn)
         assertTrue(discussionFlows(retained, latest = false).isEmpty())
         assertTrue(subsessionGroups(retained).isEmpty())
+    }
+
+    @Test
+    fun onlyTheDirectCallerSeesItsGraphEvenBeforeTheFirstJobStarts() {
+        val child = obj("id" to "sub_4", "name" to "Nested flow test")
+        val sibling = obj("id" to "sub_6")
+        val deeper = obj("id" to "sub_7", "parentId" to "sub_4")
+        val nested = obj("id" to "once_9", "parentId" to "sub_4", "running" to true, "after" to "u",
+            "nodes" to listOf(obj("id" to "review", "status" to "waiting")))
+        val legacy = obj("id" to "once_10", "after" to "u", "status" to "error", "nodes" to listOf(
+            obj("id" to "waiting"), obj("id" to "test", "job" to obj("id" to "job_2", "parentId" to "sub_7"))))
+        val summary = obj("turn" to "u", "items" to listOf(deeper, sibling, child), "flows" to listOf(nested, legacy),
+            "drawers" to listOf(obj("after" to "u", "ids" to listOf("sub_7", "sub_4", "sub_6"))))
+        val rows = project(listOf(obj("role" to "user", "id" to "u", "subsessions" to summary)))
+        assertTrue(discussionFlows(rows).isEmpty())
+        val group = subsessionGroups(rows).getValue("u")
+        assertEquals("once_9", group.flowsFor("sub_4").single().id)
+        assertTrue(group.flowsFor("sub_6").isEmpty())
+        val deepFlow = group.flowsFor("sub_7").single()
+        assertTrue(deepFlow.metrics(0).endsWith("Error"))
+        val reader = TimelineProjection()
+        reader.update(listOf(textRecord("reply", "assistant", "Done")))
+        assertEquals("reply:0", reader.flowTarget(deepFlow))
+    }
+
+    @Test
+    fun frozenGraphsSplitActivityAtAbsoluteChildOffsetsAcrossFollowUps() {
+        fun call(name: String) = obj("role" to "assistant", "id" to name, "content" to listOf(
+            obj("type" to "tool_call", "toolName" to name, "callId" to name)))
+        fun result(name: String) = obj("role" to "tool", "content" to listOf(obj("type" to "tool_result", "callId" to name)))
+        fun summary(turn: String, offset: Int) = obj("turn" to turn, "flows" to listOf(obj("id" to "once_9",
+            "parentId" to "sub_4", "afterOffset" to offset, "nodes" to listOf(obj("id" to "test",
+                "job" to obj("id" to "job_$turn", "parentId" to "sub_4"))))))
+        val first = obj("role" to "user", "id" to "first", "subsessions" to summary("before", 3))
+        val current = summary("now", 7).flowsFor("sub_4")
+        val start = listOf(first, call("run"), result("run"), call("verify"), textRecord("next", "user", "More"),
+            call("again"), result("again"))
+        val flows = childFlows(start, "now", "sub_4", current)
+        val projection = TimelineProjection(splitAfter = flows.mapNotNull { it.afterOffset }.toSet())
+        projection.update(start)
+        assertEquals(listOf("first/activity/0", "next/activity/0"), flows.map(projection::flowTarget))
+        val rows = projection.update(start + listOf(call("validate"), result("verify")))
+        val activities = rows.filterIsInstance<ActivityRow>()
+        assertEquals(listOf("run", "verify", "again", "validate"), activities.map { it.items.single().str("toolName") })
+        assertTrue("result" in activities[1].items.single())
+        assertEquals(listOf("first/activity/0", "next/activity/0"), flows.map(projection::flowTarget))
+        assertEquals(listOf("before" to "job_before", "now" to "job_now"), flows.map {
+            it.turn to it.nodes.getValue("test").job!!.str("id")
+        })
     }
 
     @Test

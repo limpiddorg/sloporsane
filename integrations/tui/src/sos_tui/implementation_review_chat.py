@@ -25,6 +25,7 @@ class ImplementationReviewChat(StableScroll):
         self.frame = 0
         self.render_lock = asyncio.Lock()
         self.rendered_records = []
+        self.flow_drawers = {}
         self.render_activity = None
         self.pending_activity = None
         self.previous_activity = None
@@ -73,6 +74,7 @@ class ImplementationReviewChat(StableScroll):
             await self.remove_children()
             self.compaction = None
             self.rendered_records = []
+            self.flow_drawers = {}
             self.render_activity = None
             self.pending_activity = None
             self.previous_activity = None
@@ -86,11 +88,11 @@ class ImplementationReviewChat(StableScroll):
             notice = "Reconnecting…" if not retry["seconds"] else f'Retrying in {retry["seconds"]}s'
             self.running.add_activity(Static(Text(f'{retry.get("error") or retry["reason"]}\n{notice}')), "tools")
 
-    async def show_records(self, records, running):
+    async def show_records(self, records, running, flow_drawers=None):
         async with self.render_lock:
-            await self._show_records(records, running)
+            await self._show_records(records, running, flow_drawers or {})
 
-    async def _show_records(self, records, running):
+    async def _show_records(self, records, running, flow_drawers):
         follow, scroll = self.follow_tail, self.scroll_y
         self.review_anchor = self.reading_anchor() if not follow else None
         if self.pending_activity is not None:
@@ -101,22 +103,29 @@ class ImplementationReviewChat(StableScroll):
         common = min(len(self.rendered_records), len(records))
         matches = all(self._record_key(old) == self._record_key(new)
                       for old, new in zip(self.rendered_records[:common], records[:common]))
-        if not matches or common != len(self.rendered_records):
-            expanded = [activity.toggle.expanded for activity in self.query(TurnActivity)]
-            await self.remove_children()
+        # A completion can reach the reader after the next tool call. Split
+        # that Activity retroactively, without recreating the open graph.
+        frozen_changed = any(offset is not None and offset < common
+                             and self.flow_drawers.get(offset) != flow_drawers.get(offset)
+                             for offset in flow_drawers.keys() | self.flow_drawers.keys())
+        expanded = [activity.toggle.expanded for activity in self.query(TurnActivity)]
+        keep = {drawer for group in flow_drawers.values() for drawer in group}
+        if not matches or common != len(self.rendered_records) or frozen_changed:
+            await self.remove_children(child for child in self.children if child not in keep)
             self.compaction = None
             self.render_activity = None
             self.render_after_text = False
             self.render_tools = {}
             self.rendered_records = []
-            activity = await self._render_messages(records, 0, running)
-            self.rendered_records = list(records)
-            self._restore_activity(expanded, activity if running else None, running)
+            common = 0
         else:
-            expanded = [activity.toggle.expanded for activity in self.query(TurnActivity)]
-            activity = await self._render_messages(records, common, running)
-            self.rendered_records = list(records)
-            self._restore_activity(expanded, activity if running else None, running)
+            previous = {drawer for group in self.flow_drawers.values() for drawer in group}
+            for drawer in previous - keep:
+                await drawer.remove()
+        self.flow_drawers = flow_drawers
+        activity = await self._render_messages(records, common, running)
+        self.rendered_records = list(records)
+        self._restore_activity(expanded, activity if running else None, running)
         self.position_generation += 1
         self.call_after_refresh(self.restore_position, self.position_generation, follow, scroll)
 
@@ -150,9 +159,19 @@ class ImplementationReviewChat(StableScroll):
     def _record_key(message):
         return message["role"], message["content"], message.get("model_call"), message.get("metadata"), message.get("compaction")
 
+    async def _place_flows(self, offset):
+        for drawer in self.flow_drawers.get(offset, ()):
+            if drawer in self.children:
+                self.move_child(drawer, after=-1)
+            else:
+                await self.mount(drawer)
+
     async def _render_messages(self, records, start, running=False):
         activity, after_text, tools = self.render_activity, self.render_after_text, self.render_tools
         for message_index, message in enumerate(records[start:], start):
+            if message_index in self.flow_drawers:
+                await self._place_flows(message_index)
+                after_text = activity is not None
             previous_children = set(self.children)
             checkpoint = compaction_record(message)
             if checkpoint is not None:
@@ -205,6 +224,7 @@ class ImplementationReviewChat(StableScroll):
                 activity.toggle.finish_generation(message["metadata"])
             for part_index, widget in enumerate(child for child in self.children if child not in previous_children):
                 widget.scroll_key = (message.get("id", message_index), part_index)
+        await self._place_flows(len(records))
         if running and after_text:
             if activity is not None:
                 activity.toggle.finish_generation()
@@ -218,6 +238,7 @@ class ImplementationReviewChat(StableScroll):
             if compaction_record(records[-1])[0] == "completed":
                 activity = TurnActivity()
                 await self.mount(activity)
+        await self._place_flows(None)
         self.render_activity, self.render_after_text, self.render_tools = activity, after_text, tools
         return activity
 

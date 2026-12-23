@@ -9,6 +9,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static, Switch
 
 from .dialog_screen import DialogScreen
+from .discussion_flow import FlowDrawer, caller_flows
 from .implementation_review_chat import ImplementationReviewChat
 from .manual_approval import CompactActionButton
 from .turn_activity import ActivityToggle, format_duration
@@ -212,7 +213,8 @@ class SubsessionDrawer(Vertical):
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
         item = next(row for row in self.summary['items'] if row['id'] == event.button.name)
-        self.app.push_screen(SubsessionReader(self.window, self.send, self.summary['turn'], item))
+        flows = caller_flows(self.summary, item['id'])
+        self.app.push_screen(SubsessionReader(self.window, self.send, self.summary['turn'], item, flows))
 
 
 class SubsessionReader(ModalScreen):
@@ -225,10 +227,12 @@ class SubsessionReader(ModalScreen):
     SubsessionReader > .running { height: 1; text-align: right; padding-right: 1; color: $muted; }
     """
 
-    def __init__(self, window, send, turn, item):
+    def __init__(self, window, send, turn, item, flows=()):
         super().__init__()
         self.window, self.send = window, send
         self.turn, self.item = turn, item
+        self.flows = list(flows)
+        self.loaded_revision = None
         self.chat = ImplementationReviewChat(subsession=True, classes='conversation-history')
         self.back = CompactActionButton('← Back')
         self.spinner = Static('', classes='running', markup=False)
@@ -256,9 +260,33 @@ class SubsessionReader(ModalScreen):
         if item is None:
             item = next((node['job'] for flow in summary.get('flows', []) for node in flow['nodes']
                          if node.get('job') and node['job']['id'] == self.item['id']), None)
-        if item and item['revision'] != self.item['revision']:
-            self.item = item
+        flows = caller_flows(summary, self.item['id'])
+        if item and (item['revision'] != self.item['revision'] or flows != self.flows):
+            self.item, self.flows = item, flows
             self.request_load()
+
+    def flow_drawers(self, records, flows):
+        # A follow-up includes the earlier turns' transcripts. Their job reads
+        # must still use the turn in which the graph actually ran.
+        graphs = {}
+        for record in records:
+            summary = record.get('subsessions')
+            if summary and summary['turn'] != self.turn:
+                for flow in caller_flows(summary, self.item['id']):
+                    graphs[flow['turn'], flow['id']] = flow
+        for flow in flows:
+            graphs[self.turn, flow['id']] = flow
+        previous = {(d.summary['turn'], d.summary['id']): d for d in self.chat.query(FlowDrawer)}
+        drawers = {}
+        for key, flow in graphs.items():
+            drawer = previous.get(key)
+            if drawer is None:
+                drawer = FlowDrawer(flow, self.window, self.send)
+            elif drawer.summary != flow:
+                drawer.sync(flow)
+            offset = None if flow['running'] else flow.get('afterOffset')
+            drawers.setdefault(offset, []).append(drawer)
+        return drawers
 
     def request_load(self):
         self.spinner.display = self.item['running']
@@ -277,14 +305,21 @@ class SubsessionReader(ModalScreen):
         try:
             while self.is_mounted:
                 item = self.item
-                previous = self.chat.rendered_records
-                page = await self.window.request(self.send, type='session.subsession', anchor=self.turn,
-                                                 groupId=item['id'], offset=len(previous))
-                if page['purpose'] != 'subsession' or page['groupId'] != item['id']:
-                    raise ValueError('Mismatched subsession history')
-                self.notice.display = False
-                await self.chat.show_records(previous + page['messages'], item['running'])
-                if item is self.item:
+                records = self.chat.rendered_records
+                changed = self.loaded_revision != item['revision']
+                if changed:
+                    page = await self.window.request(self.send, type='session.subsession', anchor=self.turn,
+                                                     groupId=item['id'], offset=len(records))
+                    if page['purpose'] != 'subsession' or page['groupId'] != item['id']:
+                        raise ValueError('Mismatched subsession history')
+                    self.notice.display = False
+                    records = records + page['messages']
+                flows = self.flows
+                drawers = self.flow_drawers(records, flows)
+                if changed or drawers != self.chat.flow_drawers:
+                    await self.chat.show_records(records, item['running'], drawers)
+                self.loaded_revision = item['revision']
+                if item is self.item and flows is self.flows:
                     break
         except (ValueError, OSError) as error:
             self.notice.update(str(error))

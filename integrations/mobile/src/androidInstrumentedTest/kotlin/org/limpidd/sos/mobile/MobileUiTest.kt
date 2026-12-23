@@ -954,6 +954,41 @@ class MobileUiTest {
         flowNode("Review").assertIsDisplayed().assertIsNotEnabled()
     }
 
+    @Test
+    fun nestedJobReturnsToTheOpenCallerGraphThenTheDiscussion() {
+        val child = obj("id" to "sub_4", "name" to "Nested flow test", "revision" to 1)
+        val main = obj("id" to "once_5", "name" to "Main flow test", "after" to "a", "nodes" to listOf(
+            obj("id" to "main", "name" to "Main job", "status" to "success")))
+        val job = obj("id" to "job_11", "name" to "Review result", "parentId" to "sub_4", "revision" to 2)
+        val nested = obj("id" to "once_9", "name" to "Child graph", "after" to "a", "parentId" to "sub_4",
+            "nodes" to listOf(obj("id" to "review", "name" to "Review", "status" to "success", "job" to job)))
+        val summary = obj("turn" to "u", "items" to listOf(child), "flows" to listOf(main, nested),
+            "drawers" to listOf(obj("after" to "a", "ids" to listOf("sub_4"))))
+        val records = listOf(obj("role" to "user", "id" to "u", "subsessions" to summary),
+            obj("role" to "activity", "id" to "a", "count" to 1))
+        showDiscussion(MobileState(Endpoints(), connected = true, records = records))
+        val parent = compose.onNodeWithText("Main flow test", substring = true)
+        val graph = compose.onNodeWithText("Child graph", substring = true)
+        parent.assertIsDisplayed()
+        graph.assertDoesNotExist()
+        compose.onNodeWithText("Subsessions").performClick()
+        compose.onNodeWithText("Read").performClick()
+        parent.assertDoesNotExist()
+        graph.assertIsDisplayed().performClick()
+        val review = flowNode("Review").performScrollTo()
+        val top = review.getUnclippedBoundsInRoot().top
+        review.performClick()
+        compose.onNodeWithText("Review result").assertIsDisplayed()
+        graph.assertDoesNotExist()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Nested flow test").assertIsDisplayed()
+        assertEquals(top, review.assertIsSelected().assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Read").assertIsDisplayed()
+        graph.assertDoesNotExist()
+        parent.assertIsDisplayed()
+    }
+
     private fun checkJobs(total: Int, running: Int) {
         compose.onNodeWithText("Jobs $total").assert(withStatus("$running running"))
         compose.onNodeWithText("running", substring = true, ignoreCase = true).assertDoesNotExist()
