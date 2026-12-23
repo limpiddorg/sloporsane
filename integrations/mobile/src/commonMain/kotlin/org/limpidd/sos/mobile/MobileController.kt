@@ -116,6 +116,8 @@ internal class MobileController(
     private data class DraftTarget(val endpoint: String, val session: String, val workspace: String)
     private data class UnsentInput(val draft: Draft = Draft(), val uncertain: Boolean = false)
 
+    private class HistoryRejected(message: String) : IllegalStateException(message)
+
     private data class HistoryRequest(
         val result: CompletableDeferred<HistoryPage>, val session: String,
         val install: ((HistoryPage) -> Unit)? = null,
@@ -628,6 +630,7 @@ internal class MobileController(
         while (currentCoroutineContext().isActive) {
             val connectedAt = TimeSource.Monotonic.markNow()
             val resume = resumeId()
+            val source = wire
             connection = wire
             flowPushEnabled = info.flag("flow_push")
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
@@ -639,7 +642,6 @@ internal class MobileController(
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
                 if (info.flag("session_watch")) {
-                    val source = wire
                     task { if (connection === source) transmit(requestId(), "session.list", arrayOf("watch" to true)) }
                 }
                 listFlows()
@@ -649,13 +651,18 @@ internal class MobileController(
                     attach(resume, alreadyLoading = true)
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    if (connection === wire) {
+                    if (connection !== source || !s.restoring || resumeId() != resume) return@launch
+                    if (e is HistoryRejected && e.message == "Session not found") {
+                        // This fresh connection is still unattached. Use the daemon.ready defaults.
+                        parkedInput.remove(DraftTarget(s.endpoint, resume, ""))
+                        resetConversation(info)
+                    } else {
                         if (s.unavailableSession.isEmpty()) parkInput()
                         resetConversation(info, unavailable = resume)
                         update { it.copy(connectionError = "Could not restore your conversation. ${e.message.orEmpty()}") }
                     }
                 } finally {
-                    if (connection === wire) update { it.copy(restoring = false) }
+                    if (connection === source) update { it.copy(restoring = false) }
                 }
             } else null
             val failure = try {
@@ -876,7 +883,7 @@ internal class MobileController(
         when (event.kind) {
             "request.failed" -> {
                 require(id !in transfers) { "A history transfer failed after it started." }
-                pending.result.completeExceptionally(IllegalStateException(event.str("error")))
+                pending.result.completeExceptionally(HistoryRejected(event.str("error")))
             }
             "session.attach_started" -> {
                 val actual = event.str("sessionId")
@@ -1225,7 +1232,7 @@ internal class MobileController(
     private fun messageFields(draft: Draft): MutableList<Pair<String, Any?>> {
         val text = draft.checkedMessageText()
         val skills = if (draft.commands) skillChain(draft.text, s.info.items("skills")) else emptyList()
-        require(!draft.commands || !draft.text.trimStart().startsWith('/') || skills.isNotEmpty()) { "Unknown command or skill. Choose an action or send it as literal text." }
+        require(!draft.commands || !draft.text.trimStart().startsWith('/') || skills.isNotEmpty()) { "Unknown command or skill. Type / to see suggestions." }
         val fields = mutableListOf<Pair<String, Any?>>("text" to text)
         if (skills.isNotEmpty()) fields += "skills" to skills
         val images = draft.images

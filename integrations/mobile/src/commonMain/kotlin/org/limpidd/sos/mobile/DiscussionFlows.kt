@@ -29,6 +29,7 @@ internal data class DiscussionFlow(val turn: String, val summary: Record) {
     val id = summary.str("id")
     val nodes = summary.items("nodes").map(::DiscussionNode).associateBy { it.id }
     val running = summary.flag("running")
+    val afterOffset = if (running) null else summary.int("afterOffset")
     val status = summary.str("status")
     private val blocked = nodes.values.filter { it.status == "blocked" }.joinToString { it.name }
 
@@ -53,12 +54,29 @@ internal data class DiscussionFlow(val turn: String, val summary: Record) {
     }
 }
 
+private fun Record.flowOwner(): String = str("parentId").ifEmpty {
+    // Older summaries identify a caller only once a job has started.
+    items("nodes").firstNotNullOfOrNull { it.obj("job").str("parentId").ifEmpty { null } }.orEmpty()
+}
+
+internal fun Record.flowsFor(owner: String) = items("flows").filter { it.flowOwner() == owner }
+    .map { DiscussionFlow(str("turn"), it) }
+
+internal fun childFlows(records: List<Record>, turn: String, owner: String, current: List<DiscussionFlow>) = buildList {
+    // A follow-up includes the earlier turns' frozen graphs in the transcript itself.
+    for (record in records) if ("subsessions" in record) {
+        val summary = record.obj("subsessions")
+        if (summary.str("turn") != turn) addAll(summary.flowsFor(owner))
+    }
+    addAll(current)
+}
+
 internal fun discussionFlows(rows: List<TimelineRow>, latest: Boolean = true): Map<String, List<DiscussionFlow>> {
     val flows = mutableMapOf<String, MutableList<DiscussionFlow>>()
     forEachSubsessionTurn(rows) { turn, summary ->
-        for (record in summary.items("flows")) {
-            val target = turn.drawerTarget(record.str("after"), latest && record.flag("running")) ?: continue
-            flows.getOrPut(target) { mutableListOf() }.add(DiscussionFlow(summary.str("turn"), record))
+        for (flow in summary.flowsFor("")) {
+            val target = turn.drawerTarget(flow.summary.str("after"), latest && flow.running) ?: continue
+            flows.getOrPut(target) { mutableListOf() }.add(flow)
         }
     }
     return flows
@@ -67,27 +85,33 @@ internal fun discussionFlows(rows: List<TimelineRow>, latest: Boolean = true): M
 internal class DiscussionFlowDrawer(val flow: DiscussionFlow, val received: TimeMark, val expanded: MutableState<Boolean>,
                                     val selected: MutableState<String?>, val scroll: ScrollState)
 
+internal class ReaderSource(val item: Record, val received: TimeMark, val flows: List<DiscussionFlow> = emptyList())
+
 internal class TurnDrawers(private val groups: Map<String, SubsessionGroup>,
                            private val flows: Map<String, List<DiscussionFlowDrawer>>) {
     fun runningAfter(key: String?) = groups[key]?.summary?.flag("running") == true || flows[key].orEmpty().any { it.flow.running }
 
-    fun reader(turn: String, id: String): Pair<Record, TimeMark>? {
+    fun reader(turn: String, id: String): ReaderSource? {
         for (group in groups.values) if (group.summary.str("turn") == turn) {
-            group.summary.items("items").firstOrNull { it.str("id") == id }?.let { return it to group.received }
+            group.summary.items("items").firstOrNull { it.str("id") == id }?.let {
+                return ReaderSource(it, group.received, group.summary.flowsFor(id))
+            }
         }
         for (drawers in flows.values) for (drawer in drawers) if (drawer.flow.turn == turn) {
             for (node in drawer.flow.nodes.values) {
                 val job = node.job ?: continue
-                if (job.str("id") == id) return job to drawer.received
+                if (job.str("id") == id) return ReaderSource(job, drawer.received)
             }
         }
         return null
     }
 
     @Composable
-    fun After(row: TimelineRow, read: (Pair<String, String>) -> Unit) {
-        groups[row.key]?.let { SubsessionDrawer(row.mode, it, read) }
-        for (drawer in flows[row.key].orEmpty()) key(drawer.flow.id) { FlowDrawer(row.mode, drawer, read) }
+    fun After(row: TimelineRow?, read: (Pair<String, String>) -> Unit) {
+        if (row != null) groups[row.key]?.let { SubsessionDrawer(row.mode, it, read) }
+        for (drawer in flows[row?.key.orEmpty()].orEmpty()) key(drawer.flow.turn, drawer.flow.id) {
+            FlowDrawer(row?.mode.orEmpty(), drawer, read)
+        }
     }
 }
 
@@ -95,6 +119,11 @@ internal class TurnDrawers(private val groups: Map<String, SubsessionGroup>,
 internal fun rememberTurnDrawers(rows: List<TimelineRow>, latest: Boolean = true): TurnDrawers {
     val groups = rememberSubsessions(rows, latest)
     val flows = remember(rows, latest) { discussionFlows(rows, latest) }
+    return rememberDrawers(groups, flows)
+}
+
+@Composable
+internal fun rememberDrawers(groups: Map<String, SubsessionGroup>, flows: Map<String, List<DiscussionFlow>>): TurnDrawers {
     // Key by identity rather than anchor: a live graph changes lazy rows as the parent works.
     val drawers = flows.mapValues { (_, entries) ->
         entries.map { flow -> key(flow.turn, flow.id) {

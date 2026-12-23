@@ -1216,7 +1216,7 @@ or flow push is created.
 
 `subsessions.updated` and history summaries (below) include graphs from all
 callers in the turn's `flows` array, even when `items` and `drawers` are empty.
-Each entry has `id`, `name`, `after`,
+Each entry has `id`, `name`, a caller-relative anchor (below),
 `duration_ms`, `running` (unfinished, including pause), `status` (`running`,
 `paused`, `success`, `error`, `cancelled`), `completed` (successful nodes) and
 `nodes`. Each node has `id`, `name`, `dependsOn`, `status` (`waiting`, `running`,
@@ -1224,8 +1224,24 @@ Each entry has `id`, `name`, `after`,
 started, `job` with the same fields as a subsession item, including `parentId`
 when a subsession launched the graph. Read it with `session.subsession`, using
 the summary's `turn` and `job.id`. Jobs are not duplicated in `items`. Track
-flows by turn and ID, not anchor. Use the same tail and `after` placement rules
-as for subsession drawers, always relative to the main Discussion timeline.
+flows by turn and ID, not anchor. The array is a transport envelope, not a
+list of rows for the main timeline. Filter before projecting Activities:
+
+- Principal graphs have no `parentId`. Use the same tail and `after` placement
+  rules as for subsession drawers in Discussion.
+- A subsession graph has `parentId` from its first update, even without jobs.
+  Show it only in the reader of that exact child, never its ancestors or siblings.
+  `afterOffset` replaces `after`: the absolute number of `session.subsession`
+  records preceding the graph, including earlier requests and tool records,
+  excluding hidden system reports. Follow the caller's tail while `running`;
+  once frozen, split Activity at this boundary before grouping subsequent calls.
+  A late tool result still belongs to its call. Apply graph changes even when
+  the caller's transcript `revision` has not changed.
+- For older snapshots the daemon restores ownership from `job.parentId` or the
+  reserved graph ID and reconstructs the local offset from the completion report
+  or the caller's end of turn, without rewriting history. With an older daemon,
+  fall back to a started job's `parentId` and the caller's tail when no local
+  offset exists. Never use a nested graph's legacy `after` in Discussion.
 
 For graphs started by the principal, a hidden system report with ID prefix
 `subsession_reply_flow_end_` closes the current live Activity group so subsequent
@@ -1412,6 +1428,11 @@ the read-only transcript through that turn, including child activity records,
 without changing attachment. `user` denotes the parent. Fetch only while open,
 on first read and on revision changes. The offset counts all received records,
 including tool calls and results, not just the visible text message count.
+On the initial read (`offset: 0`), the first record of each earlier parent turn
+with graphs owned by this child carries `subsessions: {turn, flows}` for those
+graphs only. Use that original `turn` to read their jobs. Graphs of the requested
+turn come only from the parent summary, not from transcript records. No synthetic
+records are added and offsets are unchanged.
 There is no client command to message a child.
 
 ## BTW conversations

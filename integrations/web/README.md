@@ -291,10 +291,13 @@ Returning to a tab checks the connection and retries immediately if a reconnect
 is pending. If the bridge retained the session, it restores the conversation and
 live state itself, using `session.attach` for pending follow-ups. Otherwise, even
 after a full reload, the visible tab automatically requests `session.attach` for
-the same conversation. Initial connections and offline conversation switches use
-the centered dialog. In an already loaded conversation, a small `Reconnecting…` buoy
-appears above the composer after 500 ms. You can keep reading, editing and copying
-the draft, but sending waits for a complete snapshot and requires a fresh submit.
+the same conversation. If the daemon confirms that the conversation no longer
+exists, only that tab forgets it and opens **New chat**. A failed connection or
+history read keeps the target for retry. Initial connections and offline
+conversation switches use the centered dialog. In an already loaded conversation,
+a small `Reconnecting…` buoy appears above the composer after 500 ms. You can keep
+reading, editing and copying the draft, but sending waits for a complete snapshot
+and requires a fresh submit.
 If recovery fails, click `Connection lost` for retry options or return to the draft.
 With reduced motion or on failure, the buoy stays on its first frame.
 The standalone app also offers `Select or add a daemon`. In the portal, `Retry`

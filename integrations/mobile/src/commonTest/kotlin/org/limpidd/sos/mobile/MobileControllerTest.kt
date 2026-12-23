@@ -101,6 +101,53 @@ class MobileControllerTest {
     }
 
     @Test
+    fun nestedFlowUpdatesAndReopensWithoutChangingItsCallersRevision() = runTest {
+        val child = obj("id" to "sub_4", "name" to "Nested flow test", "revision" to 3)
+        val main = obj("id" to "once_5", "name" to "Main flow test", "after" to "m21/activity/0", "running" to true)
+        val records = listOf(textRecord("request", "user", "Review"), textRecord("progress", "assistant", "Working"),
+            textRecord("reply", "assistant", "Verified"))
+        val timeline = TimelineProjection(splitAfter = setOf(2))
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            fun current(): DiscussionFlow {
+                val rows = project(controller.state.value.records)
+                assertEquals("once_5", discussionFlows(rows).values.single().single().id)
+                val group = subsessionGroups(rows).values.single()
+                assertEquals(child, group.items("items").single())
+                return childFlows(records, "m21", "sub_4", group.flowsFor("sub_4")).single()
+            }
+            fun update(status: String, revision: Int): DiscussionFlow {
+                val job = obj("id" to "job_11", "parentId" to "sub_4", "revision" to revision)
+                val node = obj("id" to "review", "name" to "Review", "job" to job,
+                    "status" to if (status == "paused") "blocked" else status)
+                val flow = obj("id" to "once_9", "parentId" to "sub_4", "nodes" to listOf(node), "after" to "m21",
+                    "status" to status, "afterOffset" to 2, "running" to (status != "success"))
+                val summary = obj("turn" to "m21", "items" to listOf(child), "flows" to listOf(main, flow),
+                    "drawers" to listOf(obj("after" to "m21", "ids" to listOf("sub_4"))))
+                wire.emit("subsessions.updated", "sessionId" to "s1", "subsessions" to summary)
+                runCurrent()
+                return current()
+            }
+            timeline.update(records.take(2))
+            assertEquals("progress:0", timeline.flowTarget(update("running", 1)))
+            timeline.update(records)
+            val paused = update("paused", 2)
+            assertTrue(paused.metrics(0).endsWith("Paused at Review"))
+            assertEquals("reply:0", timeline.flowTarget(paused))
+            assertEquals(3, update("running", 3).nodes.getValue("review").job?.int("revision"))
+            val frozen = update("success", 4)
+            assertEquals("progress:0", timeline.flowTarget(frozen))
+            val history = controller.state.value.records
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("s1"), history)
+            runCurrent()
+            assertEquals(frozen, current())
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun onlyFinishedUnreadJobsSignalAResult() {
         for (status in listOf("running", "queued", "success", "failure", "error")) {
             val run = FlowRun(status = status)
@@ -1380,6 +1427,177 @@ class MobileControllerTest {
             assertEquals("", profile.lastSession)
             wire.assertNoRequest()
         } finally { reopened.close() }
+    }
+
+    @Test
+    fun authenticationAndMetadataFailuresKeepTheSavedSessionForRetry() = runTest {
+        val profile = Endpoint("Fixture", "wss://daemon.test/sos", lastSession = "s1")
+        val storage = MemoryStorage()
+        storage.savePreferences(Endpoints(profile.id, listOf(profile)).encode())
+        storage.saveToken(profile.id, "0".repeat(64))
+        val wire = TestWire()
+        var rejected = true
+        val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ ->
+            if (rejected) throw ConnectionFailure("Unauthorized", retryable = false, rejectedToken = true)
+            wire
+        })
+        try {
+            controller.start()
+            runCurrent()
+            assertEquals("Unauthorized", controller.state.value.connectionError)
+            assertEquals(profile, Endpoints.load(storage).saved.single())
+            rejected = false
+            wire.emit("daemon.ready", "protocolVersion" to 7, "info" to queueInfo)
+            controller.retry()
+            runCurrent()
+            val attach = wire.take("session.attach")
+            assertEquals("s1", attach.str("sessionId"))
+            wire.reply(attach, "request.failed", "error" to "Session metadata not found")
+            runCurrent()
+            assertEquals("s1", controller.state.value.unavailableSession)
+            assertFalse(controller.state.value.canCompose)
+            assertEquals(profile, Endpoints.load(storage).saved.single())
+            wire.assertNoRequest()
+        } finally { controller.close() }
+    }
+
+    @Test
+    fun historyTimeoutAndFailureAfterTheHeaderKeepTheRestoreTarget() = runTest {
+        val storage = MemoryStorage()
+        withController(connectionCount = 4, storage = storage) { controller, (first, stalled, partial, last) ->
+            connectSession(controller, first)
+            first.drop()
+            advanceTimeBy(1_000)
+            stalled.take("session.attach")
+            advanceTimeBy(92_000)
+            assertTrue(stalled.closed)
+            val attach = partial.take("session.attach")
+            assertEquals("s1", attach.str("sessionId"))
+            partial.historyStart(attach, session("s1"), 1)
+            partial.reply(attach, "request.failed", "error" to "Session not found")
+            runCurrent()
+            assertTrue(partial.closed)
+            assertEquals("s1", Endpoints.load(storage).saved.single().lastSession)
+            assertFalse(controller.state.value.canCompose)
+            controller.retry()
+            runCurrent()
+            assertEquals("s1", last.take("session.attach").str("sessionId"))
+        }
+    }
+
+    @Test
+    fun missingSavedSessionIsForgottenOnlyOnTheActiveProfileAndNotRetriedOnLaunch() = runTest {
+        val direct = Endpoint("Fixture", "wss://daemon.test/sos", lastSession = "gone")
+        val portal = Endpoint("", direct.url, portal = PortalAccount("https://portal.test", "alice"), lastSession = "gone")
+        val storage = MemoryStorage()
+        storage.savePreferences(Endpoints(direct.id, listOf(direct, portal)).encode())
+        storage.saveToken(direct.id, "0".repeat(64))
+        repeat(2) { launch ->
+            val wire = TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to queueInfo) }
+            val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { _, _ -> wire })
+            try {
+                controller.start()
+                runCurrent()
+                if (launch == 0) {
+                    val attach = wire.take("session.attach")
+                    assertEquals("gone", attach.str("sessionId"))
+                    wire.reply(attach, "request.failed", "error" to "Session not found")
+                    runCurrent()
+                }
+                val expected = Endpoints(direct.id, listOf(portal, direct.copy(lastSession = "")))
+                assertEquals(expected, controller.state.value.endpoints)
+                assertEquals(expected, Endpoints.load(storage))
+                assertTrue(controller.state.value.canCompose)
+                assertEquals("", controller.state.value.connectionError)
+                wire.assertNoRequest()
+            } finally { controller.close() }
+        }
+    }
+
+    @Test
+    fun temporaryChatRestoresUntilItExpiresThenAllowsANewSendWithoutReplayingInput() = runTest {
+        val storage = MemoryStorage()
+        withController(connectionCount = 3, storage = storage) { controller, (first, live, expired) ->
+            val temporary = obj("id" to "s1", "ephemeral" to true)
+            val message = textRecord("m1", "user", "Old message")
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            first.history(first.take("session.attach"), temporary, listOf(message), info = obj("ephemeral" to true))
+            runCurrent()
+            first.finishBtwList()
+            controller.editDraft("Only for this chat")
+            first.drop()
+            advanceTimeBy(1_000)
+            live.history(live.take("session.attach"), temporary, listOf(message), info = obj("ephemeral" to true))
+            runCurrent()
+            live.finishBtwList()
+            assertTrue(controller.state.value.info.flag("ephemeral"))
+            assertEquals("Only for this chat", controller.state.value.draft.text)
+            assertEquals(listOf(message), controller.state.value.records)
+            controller.submit()
+            runCurrent()
+            live.take("message.send")
+            controller.editDraft("Another draft")
+            live.drop()
+            advanceTimeBy(2_000)
+            expired.reply(expired.take("session.attach"), "request.failed", "error" to "Session not found")
+            runCurrent()
+            with(controller.state.value) {
+                assertTrue(canCompose)
+                assertFalse(restoring || historyBusy || uncertainSend)
+                assertEquals("", sessionId)
+                assertEquals("", unavailableSession)
+                assertEquals("", connectionError)
+                assertEquals("", failure)
+                assertEquals(queueInfo, info)
+                assertTrue(records.isEmpty() && draft.blank)
+                assertNull(unconfirmed)
+                assertNull(pending)
+            }
+            assertEquals("", Endpoints.load(storage).saved.single().lastSession)
+            expired.assertNoRequest()
+            val sent = firstMessage(controller, expired)
+            expired.reply(sent, "session.created", "session" to session("new"))
+            runCurrent()
+            assertEquals("new", Endpoints.load(storage).saved.single().lastSession)
+            expired.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun missingManualSelectionKeepsTheOpenChatAndItsDraft() = runTest {
+        val storage = MemoryStorage()
+        withController(storage = storage) { controller, (wire) ->
+            val original = connectSession(controller, wire)
+            controller.editDraft("Keep me")
+            controller.task { controller.attach("gone") }
+            runCurrent()
+            wire.reply(wire.take("session.attach"), "request.failed", "error" to "Session not found")
+            runCurrent()
+            assertEquals("Session not found", controller.state.value.failure)
+            assertEquals(listOf(original), controller.state.value.records)
+            assertEquals("Keep me", controller.state.value.draft.text)
+            assertEquals("s1", Endpoints.load(storage).saved.single().lastSession)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun missingRestoreReplyCannotClearANewerConfirmedSession() = runTest {
+        val storage = MemoryStorage()
+        withController(connectionCount = 2, storage = storage) { controller, (first, second) ->
+            connectSession(controller, first)
+            first.drop()
+            advanceTimeBy(1_000)
+            val stale = second.take("session.attach")
+            second.emit("session.updated", "session" to session("newer"))
+            second.reply(stale, "request.failed", "error" to "Session not found")
+            runCurrent()
+            assertEquals("newer", controller.state.value.sessionId)
+            assertEquals("newer", Endpoints.load(storage).saved.single().lastSession)
+            assertTrue(controller.state.value.canCompose)
+            second.assertNoRequest()
+        }
     }
 
     @Test

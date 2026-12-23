@@ -356,14 +356,31 @@
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
   const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
   let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
-  const child = $derived(reading && reading.sessionId === discussionId && !inspecting ?
-    subsessionItem(displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions, reading.id) : undefined);
-  const title = $derived(child?.name ?? live.session?.title);
-  $effect(() => { if (reading && !child) reading = undefined; });
+  let nested = $state.raw<{ turn: string; job: Payload; trigger: Element | null }>();
+  const summary = $derived(reading && reading.sessionId === discussionId && !inspecting ?
+    displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions : undefined);
+  const child = $derived(reading && subsessionItem(summary, reading.id));
+  // Keep the caller mounted while reading its job. Earlier turns only exist in the caller's transcript.
+  const readers = $derived.by(() => {
+    if (!reading || !child) return [];
+    const stack = [{ turn: reading.turn, item: child }];
+    if (nested) {
+      const item = nested.turn === reading.turn ? subsessionItem(summary, nested.job.id) : nested.job;
+      if (item) stack.push({ turn: nested.turn, item });
+    }
+    return stack;
+  });
+  const activeReader = $derived(readers.at(-1));
+  const title = $derived(activeReader?.item.name ?? live.session?.title);
+  $effect(() => {
+    if (reading && !child) reading = undefined;
+    if (nested && readers.length < 2) nested = undefined;
+  });
   function backToParent() {
-    const trigger = reading?.trigger;
+    const trigger = (nested ?? reading)?.trigger;
     filePreview = undefined;
-    reading = undefined;
+    if (nested) nested = undefined;
+    else reading = undefined;
     if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
   }
   let page = $derived(frozenDiscussion ? previewPage : live.page);
@@ -401,9 +418,9 @@
     ?? live.messages[0]?.subsessions?.turn);
   const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
     !switchingSession && inChat && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
-    (!reading || (child && reading.turn === latestTurn)) ? discussionId : '');
+    (!reading || activeReader?.turn === latestTurn) ? discussionId : '');
   const desktop = watchDesktop(connection, () => desktopSession ? {
-    sessionId: desktopSession, ...(reading && { anchor: reading.turn, groupId: reading.id }),
+    sessionId: desktopSession, ...(activeReader && { anchor: activeReader.turn, groupId: activeReader.item.id }),
   } : undefined);
   function closeDesktop() {
     desktop.close();
@@ -595,9 +612,14 @@
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
-    // A refused attachment can still be retried here, but must not trap a reload.
-    if (next.sessionLost) rememberSession('');
-    else if (next.connected && !next.restoring) rememberSession(id);
+    // Only a confirmed attachment or New chat replaces the tab's restore target.
+    if (next.connected && !next.restoring) rememberSession(id);
+    if (live.recovery && live.restoring && next.connected && !next.restoring && !id) {
+      composerDrafts.delete(composerSession);
+      composerSession = ''; composer = emptyDraft(); queuedReady = false;
+      retraction = undefined; error = '';
+      showConversation(next);
+    }
     // Keep the current input with the last confirmed view during partial restoration.
     if (id !== composerSession && next.connected && !next.restoring) {
       retraction = undefined;
@@ -706,7 +728,9 @@
       try {
         const resume = JSON.parse(saved);
         if (!live.session && resume.offerId === update.offerId && resume.version === update.current &&
-            Date.now() - resume.created < 86400000 && typeof resume.sessionId === 'string') void request('session.attach', { sessionId: resume.sessionId });
+            Date.now() - resume.created < 86400000 && typeof resume.sessionId === 'string') {
+          if (connection.resumeSession(resume.sessionId)) rememberSession(resume.sessionId);
+        }
       } catch { /* Invalid resume metadata never becomes a daemon request. */ }
     });
   });
@@ -779,6 +803,10 @@
       else busy = false;
     }
   }
+  function showConversation(state: LiveState) {
+    flowId = null; inboxOpen = false;
+    mode = state.session?.mode ?? 'sane'; tab = state.info.implementation_view ? 'implement' : 'discussion';
+  }
   async function navigate(id: string | null, temporary = false) {
     if (resumeSwitch) return false;
     if (composer.queued && !composer.queued.queueId) restoreQueued();
@@ -801,11 +829,9 @@
     switchingSession = false; destination = null; resumeSwitch = undefined;
     enabled.forEach(control => control.classList.remove('session-lock'));
     if (result) {
-      flowId = null;
-      inboxOpen = false;
+      showConversation(live);
       if (source.text === previousDraft) { source.text = ''; source.literal = false; }
       if (source.attachments === previousAttachments) source.attachments = [];
-      mode = live.session?.mode ?? 'sane'; tab = live.info.implementation_view ? 'implement' : 'discussion';
     }
     return !!result;
   }
@@ -1137,7 +1163,7 @@
     if (child) {
       if (event.key === 'Escape') { event.preventDefault(); backToParent(); }
       else if (event.key === 'PageUp' || event.key === 'PageDown') {
-        event.preventDefault(); pageScroll(document.querySelector('.subsession-reader .reading-pane'), event.key === 'PageUp' ? -1 : 1);
+        event.preventDefault(); pageScroll(document.querySelector('.subsession-reader:not([inert]) .reading-pane'), event.key === 'PageUp' ? -1 : 1);
       }
       return;
     }
@@ -1529,12 +1555,12 @@
       {#if implementing && tab === 'implement' && live.implementation}
         {#key live.session?.id}<LiveImplementation bind:this={inspection} bind:help={implementationHelp} bind:drafts={reviewDrafts} {focused} state={live} {connection} {initialInspection} status={implementationStatus} {sendTimer} {blockSend} {attention} {reviewPositions} {draftDisabled} blocked={updateBlocked} memory={inspectionMemory} positions={inspectionPositions} oncommand={localCommand} onfinish={discussion} onerror={message => error = message} />{/key}
       {:else}
-        {#if reading && child}
-          {#key reading}
-            <SubsessionReader {connection} sessionId={discussionId} turn={reading.turn} item={child} info={live.info} {desktopRow}
-              fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reading.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
-          {/key}
-        {/if}
+        {#each readers as reader, index (`${discussionId}/${reader.turn}/${reader.item.id}`)}
+          <SubsessionReader {connection} sessionId={discussionId} turn={reader.turn} item={reader.item} info={live.info} {desktopRow}
+            hidden={reader !== activeReader} summary={index === 0 ? summary : undefined}
+            onjob={index === 0 ? (turn, job) => { filePreview = undefined; nested = { turn, job, trigger: document.activeElement }; } : undefined}
+            fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reader.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
+        {/each}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}

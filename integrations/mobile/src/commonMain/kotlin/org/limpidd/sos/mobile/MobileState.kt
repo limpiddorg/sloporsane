@@ -49,7 +49,7 @@ internal fun attachmentPreview(asset: ImageAsset, limit: Int = PreviewPixels): I
     }.value
 }
 
-internal data class AttachmentActions(val pickImage: () -> Unit, val pickFile: () -> Unit, val paste: () -> Unit)
+internal data class AttachmentActions(val pickImage: () -> Unit, val pickFile: () -> Unit)
 internal data class PortalAccount(val origin: String, val username: String) {
     val address = origin.removePrefix("https://")
 }

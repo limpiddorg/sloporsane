@@ -10,7 +10,7 @@
   import LiveActivity from './LiveActivity.svelte';
   import Subsessions from './Subsessions.svelte';
   import FlowDrawer from './flows/FlowDrawer.svelte';
-  import { subsessionDrawers } from './subsessionDrawers';
+  import { ownedFlows, subsessionDrawers, subsessionFlows } from './subsessionDrawers';
   import ExecutionTiming from './ExecutionTiming.svelte';
   import Disclosure from './ui/Disclosure.svelte';
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
@@ -26,10 +26,10 @@
   import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
   import JobOutput from './flows/JobOutput.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child = false, onread, onsettings, flowWork, onresume }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, onresume }: {
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
     onresume?: () => void;
-    child?: boolean;
+    child?: { id: string; summary?: Payload };
     onread?: (turn: string, id: string) => void;
     records: RecordMessage[]; info?: Payload; connection: DaemonConnection; sessionId: string; fileKey?: string; readonly?: boolean;
     onpreview?: (preview: TurnPreview) => void;
@@ -126,23 +126,26 @@
     let afterStop = false;
     let reply: RecordMessage | undefined;
     const verdicts = new Map<RecordMessage, { success: boolean; output: string }>();
-    const rows = activityRows(records, bundleActivities).flatMap(row => {
+    const nested = child && subsessionFlows(records, child.id, child.summary);
+    const rows = activityRows(records, bundleActivities, nested).flatMap(row => {
       const { record } = row;
       // Do not merge a parent's subsequent verification into the Activity above a finished flow.
       if (record.flowBoundary) { adjacent = undefined; return []; }
-      for (const flow of record.subsessions?.flows ?? []) if (!flow.running) frozenFlows.add(flow.after);
+      if (!child && record.subsessions) {
+        for (const flow of ownedFlows(record.subsessions)) if (!flow.running && flow.after) frozenFlows.add(flow.after);
+      }
       const history = record.role === 'activity';
       const entries = history ? [] : activityEntries(record.content, results, permissions);
       const activity = history ? record.count !== 0 || !!record.activities?.length : entries.length > 0;
       const message = !history && !!(textContent(record) || (record.role !== 'tool' && record.images?.length));
       // Join adjacent drawers, not their data: each saved group owns its lazy detail indices.
-      const source = { record, inline: history ? undefined : entries, measured: history || row.bundled };
+      const source = { record, inline: history ? undefined : entries, measured: history || row.bundled, flowOffset: row.flowOffset };
       const boundary = message || record.role === 'user' || record.backgroundDone || record.compaction || record.recap ||
         record.id.startsWith('compaction-status-') || record.metadata?.model ||
         Object.values(threads).some(thread => thread.branch.anchor === record.id) ||
         info.objective_plan_turns?.some((turn: Payload) => turn.message_id === record.id);
       if (boundary || afterStop || (adjacent && frozenFlows.has(adjacent.at(-1)!.record.id))) adjacent = undefined;
-      afterStop = !!row.endsFlow;
+      afterStop = !!row.endsFlow || !!row.flowOffset;
       if (activity && adjacent) { adjacent.push(source); return []; }
       if (activity && !record.compaction && record.role !== 'system') lastActivity = record;
       const sources = [source];
@@ -179,7 +182,7 @@
       const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
       return [{ ...row, turnId, previewTurn, shared, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     }).map(row => ({ ...row, images: sharedImages(row.sources, row.shared) }));
-    const { drawers, flows } = subsessionDrawers(rows, generating);
+    const { drawers, flows } = subsessionDrawers(rows, generating, nested);
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
     const tail = rows[rows.length - 1];
@@ -334,7 +337,7 @@
           onread={id => onread?.(subsessions.turn, id)} />
       {/if}
       {#if onread}
-        {#each discussion.flows.get(row) ?? [] as { turn, flow } (flow.id)}
+        {#each discussion.flows.get(row) ?? [] as { turn, flow } (`${turn}/${flow.id}`)}
           {@const key = `${sessionId}/${turn}/${flow.id}`}
           <FlowDrawer {flow} open={expandedFlows.has(key)} onchange={open => open ? expandedFlows.add(key) : expandedFlows.delete(key)}
             onread={id => onread?.(turn, id)} />

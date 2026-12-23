@@ -41,7 +41,7 @@ private:
         SubsessionReport report;
         std::vector<std::pair<std::int64_t, std::int64_t>> intervals;
         Timer timer;
-        std::size_t count = 0, revision = 0;
+        std::size_t count = 0, revision = 0, displayRecords = 0;
         bool cancelled = false;
         std::optional<FlowResult> verdict;
         std::string preview;
@@ -58,7 +58,8 @@ private:
         std::string status = "waiting", jobId, followUp, error;
     };
     struct Flow {
-        std::string id, name, after, status = "running";
+        std::string id, name, owner, after, status = "running";
+        std::size_t afterOffset = 0;
         Timer timer;
         std::vector<Node> nodes;
         bool stopping = false, awaitingDecision = false;
@@ -70,6 +71,7 @@ private:
         const ToolContext& context, bool followUp, bool flowJob);
     ToolResult flowTool(Lock& lock, const std::string& tool, const nlohmann::json& args, const ToolContext& context);
     void runFlow(Flow& flow, OneOffFlow& engine, const ToolContext& context);
+    std::size_t callerTail(const Flow& flow) const;
     nlohmann::json flowSummary(const Flow& flow, Clock::time_point now) const;
     bool activeFlows(bool runnableOnly = false) const;
     ToolResult execute(const std::string& tool, const nlohmann::json& args, const ToolContext& context);

@@ -38,10 +38,11 @@ Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
 
-In Discussion, tap **Flow** to expand a one-off graph in the conversation.
-It follows the turn while work is running or paused, then stays where it finished.
-Tap a node that has started to read its job and Activities. **Back** returns to the
-open graph. These jobs do not appear in **Flows**, **Inbox** or **Subsessions**.
+Tap **Flow** to expand a one-off graph in the caller's conversation. For a graph
+started by a subsession, open that subsession with **Read**. The graph follows
+its caller while running or paused, then stays where it finished. Tap a started
+node to read its job and Activities. **Back** returns to the open graph. These jobs
+do not appear in **Flows**, **Inbox** or **Subsessions**.
 
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create
 or edit a flow and add tasks. Set each agent's mode in the editor:
@@ -334,8 +335,10 @@ upgrading the portal to enable automatic renewal for that profile.
 
 On launch, the app reconnects to the selected profile and reopens its last
 confirmed conversation. Each profile remembers its own session ID on this device.
-An incomplete switch does not replace it. **New chat** clears it. If the saved
-conversation is unavailable, retry, choose another conversation or start a new one.
+An incomplete switch does not replace it. **New chat** clears it. If the daemon
+confirms that the saved conversation no longer exists, the app forgets it for that
+profile and opens an empty **New chat**. Nothing is sent until you send a message.
+Other restoration errors keep the saved conversation available for retry.
 
 Tap either line of the model and reasoning control in the composer to open
 **Model & reasoning**. Release the **Thinking** slider to save a level without
@@ -367,8 +370,10 @@ Tap **+** and choose **Attach image** for the system photo library or **Attach f
 for the document picker. Tap an attachment to preview or remove it. Up to eight
 files can be sent together. PNG, JPEG and WebP images are limited to 5 MiB each
 and 10 MiB total. UTF-8 documents are limited to 80 kB total and included in the
-message text (100 kB including document labels). The separate **Draft actions**
-ellipsis keeps image paste, quoting, full editing, skills and literal text available.
+message text (100 kB including document labels).
+
+For drafts of at least 200 characters or three lines, tap **Preview draft**,
+then **Edit**. Tap **Keep draft** to return to the composer without sending.
 
 An unsent draft and its attachments stay in memory for their original session.
 For up to five seconds after sending in Discussion, tap **Undo** beside your

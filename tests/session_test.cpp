@@ -379,7 +379,7 @@ TEST_F(SessionTest, SubsessionReportsArePublishedOnlyAfterSuccessfulCompletion) 
     const auto cancelled = work.receive(true, [] {});
     ASSERT_EQ(cancelled.size(), 1u);
     EXPECT_EQ(json(cancelled).dump().find("Cancelled draft"), std::string::npos);
-    EXPECT_NE(json(journal.subsessionHistory("turn", "sub_1", 0)).dump().find("Cancelled draft"), std::string::npos);
+    EXPECT_NE(json(journal.subsessionHistory("turn", "sub_1", 0).messages).dump().find("Cancelled draft"), std::string::npos);
     EXPECT_EQ(work.summary().at("messages"), 1);
     const json id{{"id", "sub_1"}};
     EXPECT_EQ(tools.get("read_subsession").execute(id, context).output, "Parent:\nInspect");
@@ -549,7 +549,7 @@ TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDraf
     EXPECT_EQ(saved.at("messages"), 3);
     EXPECT_EQ(saved.at("items")[0].at("messages"), 3);
     EXPECT_EQ(saved.at("drawers")[0].at("messages"), 3);
-    EXPECT_EQ(journal.subsessionHistory("turn", "sub_1", 0).size(), 5u);
+    EXPECT_EQ(journal.subsessionHistory("turn", "sub_1", 0).messages.size(), 5u);
 
     journal.append({{"next", MessageRole::USER, {TextContent{"Resume"}}}}, 2);
     TurnSubsessions resumed(directory, info(), "next", factory(), {}, {}, *parent);
@@ -879,7 +879,7 @@ TEST_F(SessionTest, DiscussionFlowResumesTheBlockedJobThenJoinsBothBranchesOnce)
     EXPECT_EQ(jobs.size(), 5u);
     EXPECT_EQ(flow.at("nodes")[2].at("job").at("id"), mobile);
     EXPECT_EQ(journal.subsessionSummary("turn"), summary);
-    const auto transcript = journal.subsessionHistory("turn", mobile, 0);
+    const auto transcript = journal.subsessionHistory("turn", mobile, 0).messages;
     EXPECT_EQ(std::ranges::count_if(transcript, [](const auto& m) { return m.role == MessageRole::USER; }), 2);
     EXPECT_TRUE(json(transcript).dump().contains(answer));
 
@@ -1349,6 +1349,59 @@ json delegateCall(const std::string& tool, const json& args) {
         {"type", "function_call"}, {"id", "fc_" + tool}, {"call_id", tool}, {"name", tool}, {"arguments", args.dump()}}})}};
 }
 
+TEST_F(SessionTest, NestedFlowKeepsItsDirectCallerAcrossFollowUpsAndLegacyHistory) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent, 3);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    tools.get("create_subsession").execute({{"name", "A"}, {"message", "Check"}}, context);
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    TurnSubsessions a(work, "sub_1", *parent);
+    tools.replaceDynamic(a.tools());
+    const auto b = json::parse(tools.get("create_subsession").execute({{"name", "B"}, {"message", "Inspect"}}, context).output)
+        .at("id").get<std::string>();
+    ASSERT_EQ(a.receive(true, [] {}).size(), 1u);
+    TurnSubsessions nested(a, b, *parent);
+    tools.replaceDynamic(nested.tools());
+    provider->fail = true;
+    tools.get("run_flow").execute(csvExportFlow(), context);
+    ASSERT_EQ(nested.receive(true, [] {}).size(), 1u);
+    provider->fail = false;
+    const auto graph = work.summary().at("flows").front();
+    EXPECT_EQ(graph.at("status"), "error");
+    EXPECT_EQ(graph.at("parentId"), b);
+    EXPECT_FALSE(graph.contains("after"));
+    EXPECT_EQ(graph.at("afterOffset"), journal.subsessionHistory("turn", b, 0).messages.size());
+    EXPECT_TRUE(journal.subsessionHistory("turn", b, 0).priorFlows.empty());
+
+    journal.append({{"next", MessageRole::USER, {TextContent{"Continue"}}}}, 2);
+    TurnSubsessions next(directory, info(), "next", factory(), {}, {}, *parent, 3);
+    TurnSubsessions follow(next, "sub_1", *parent);
+    tools.replaceDynamic(follow.tools());
+    tools.get("send_message_to_subsession").execute({{"id", b}, {"message", "Verify"}}, context);
+    ASSERT_EQ(follow.receive(true, [] {}).size(), 1u);
+    const auto transcript = journal.subsessionHistory("next", b, 0);
+    ASSERT_EQ(transcript.priorFlows.size(), 1u);
+    EXPECT_EQ(transcript.priorFlows.at(0).at("turn"), "turn");
+    EXPECT_EQ(transcript.priorFlows.at(0).at("flows"), json::array({graph}));
+    EXPECT_TRUE(journal.subsessionHistory("next", b, graph.at("afterOffset")).priorFlows.empty());
+    EXPECT_EQ(journal.subsessionSummary("turn"), work.summary());
+
+    // Even an interrupted pre-dispatch graph has a reserved parent in old journals.
+    SessionDatabase db(directory / "session.sqlite");
+    db.execute("UPDATE subsession_turns SET summary=json_remove(summary,'$.flows[0].parentId',"
+        "'$.flows[0].afterOffset') WHERE turn='turn'");
+    EXPECT_EQ(journal.subsessionSummary("turn").at("flows")[0], graph);
+    db.execute("UPDATE subsession_turns SET summary=json_remove(summary,'$.flows[0].nodes[0].job') WHERE turn='turn'");
+    EXPECT_EQ(journal.subsessionSummary("turn").at("flows")[0].at("parentId"), b);
+    SessionDatabase::Statement saved(db, "SELECT summary FROM subsession_turns WHERE turn='turn'");
+    ASSERT_TRUE(saved.step());
+    EXPECT_FALSE(json::parse(saved.text(0)).at("flows")[0].contains("parentId"));
+}
+
 TEST_F(SessionTest, OneOffCommandsJobReadsAndReportsArePrivateToEachCaller) {
     SessionJournal journal(directory);
     journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
@@ -1387,6 +1440,8 @@ TEST_F(SessionTest, OneOffCommandsJobReadsAndReportsArePrivateToEachCaller) {
     EXPECT_FALSE(left.canWait());
     EXPECT_TRUE(left.pending());
     const auto paused = json::parse(a.get("read_flow").execute({{"id", first}}, context).output);
+    EXPECT_EQ(paused.at("parentId"), "sub_10");
+    EXPECT_EQ(json::parse(b.get("read_flow").execute({{"id", second}}, context).output).at("parentId"), "sub_20");
     const auto job = paused.at("nodes")[0].at("job").at("id");
     for (auto* other : {&mainTools, &b}) {
         for (const auto* tool : {"read_flow", "stop_flow", "resume_flow"})
@@ -1436,6 +1491,18 @@ TEST_F(SessionTest, StoppingASubsessionDrainsOnlyItsFlowAndRespectsEachParentsCa
     // The branch is full but the principal can still start a job of its own.
     const auto run = json::parse(tools.get("run_flow").execute(csvExportFlow(), context).output);
     ASSERT_EQ(jobs.back()->entered.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+    const auto live = work.summary();
+    ASSERT_EQ(live.at("flows").size(), 2u);
+    for (const auto& flow : live.at("flows")) {
+        if (flow.at("id") == run.at("id")) {
+            EXPECT_EQ(flow.at("after"), "turn/activity/0");
+            EXPECT_FALSE(flow.contains("parentId"));
+        } else {
+            EXPECT_EQ(flow.at("parentId"), owner.at("id"));
+            EXPECT_GT(flow.at("afterOffset"), 0);
+            EXPECT_FALSE(flow.contains("after"));
+        }
+    }
     tools.get("stop_subsession").execute({{"id", owner.at("id")}}, context);
     for (int i = 0; i < 8; ++i) EXPECT_TRUE(jobs[i]->cancellationObserved);
     EXPECT_FALSE(jobs.back()->cancellationObserved);
@@ -1450,6 +1517,7 @@ TEST_F(SessionTest, StoppingASubsessionDrainsOnlyItsFlowAndRespectsEachParentsCa
     ASSERT_EQ(summary.at("flows").size(), 2u);
     for (const auto& flow : summary.at("flows")) {
         EXPECT_EQ(flow.at("status"), "cancelled");
+        EXPECT_EQ(flow.contains("parentId"), flow.at("id") != run.at("id"));
         const auto& nodes = flow.at("nodes");
         EXPECT_EQ(std::ranges::count_if(nodes, [](const auto& node) { return node.contains("job"); }), nodes.size() == 9 ? 8 : 1);
         for (const auto& node : nodes) if (node.contains("job")) {
@@ -1572,6 +1640,16 @@ void SessionTest::exerciseSubsessionFlow(ExecutionMode mode) {
         co_await discussionEvent(client, "integration.configured");
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"text", "Audit CSV export"}});
         sessionId = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        // Check the first snapshot containing the graph, independently of job startup.
+        for (;;) {
+            const auto update = (co_await discussionEvent(client, "subsessions.updated")).at("subsessions");
+            if (!update.contains("flows")) continue;
+            const auto& graph = update.at("flows").front();
+            EXPECT_EQ(graph.at("parentId"), update.at("items").front().at("id"));
+            EXPECT_GT(graph.at("afterOffset"), 0);
+            EXPECT_FALSE(graph.contains("after"));
+            break;
+        }
         if (slop) {
             const auto request = co_await discussionEvent(client, "permission.requested");
             EXPECT_EQ(request.at("tool"), "write");
@@ -1618,11 +1696,16 @@ void SessionTest::exerciseSubsessionFlow(ExecutionMode mode) {
     EXPECT_EQ(check.at("id"), secondJob);
     EXPECT_EQ(check.at("messages"), 4);
     EXPECT_EQ(check.at("parentId"), summary.at("items")[0].at("id"));
-    const auto transcript = session->subsessionHistory(user->id, secondJob, 0);
+    EXPECT_EQ(flow.at("parentId"), check.at("parentId"));
+    const auto transcript = session->subsessionHistory(user->id, secondJob, 0).messages;
     EXPECT_EQ(std::ranges::count(transcript, MessageRole::USER, &Message::role), 2);
     EXPECT_TRUE(json(transcript).dump().contains("Use UTC"));
     EXPECT_EQ(std::get<TextContent>(transcript.back().content.front()).text, "Export matches <UTC>");
-    const auto ownerHistory = session->subsessionHistory(user->id, check.at("parentId"), 0);
+    const auto ownerHistory = session->subsessionHistory(user->id, check.at("parentId"), 0).messages;
+    const auto offset = flow.at("afterOffset").get<std::size_t>();
+    EXPECT_GT(offset, 0u);
+    EXPECT_LT(offset, ownerHistory.size());
+    EXPECT_EQ(session->subsessionHistory(user->id, check.at("parentId"), offset).messages.size(), ownerHistory.size() - offset);
     EXPECT_EQ(std::ranges::count(ownerHistory, MessageRole::SYSTEM, &Message::role), 0);
     EXPECT_TRUE(json(ownerHistory).dump().contains("resume_flow"));
 }
@@ -3147,8 +3230,10 @@ TEST_F(SessionTest, FlowProgressWaitsForAReplyButFirstVerdictStopsRemainingSubse
     EXPECT_FALSE(json(fork->getHistory()).dump().contains("Human Validation assistant"));
     EXPECT_TRUE(json(fork->getHistory()).dump().contains("Build passed"));
     const auto original = restored.load(source.at("sessionId"));
-    EXPECT_EQ(original->subsessionSummary(anchor).at("items").size(), 2u);
-    EXPECT_TRUE(json(original->subsessionHistory(anchor, "sub_1", 0)).dump().contains("Build verified"));
+    const auto delegates = original->subsessionSummary(anchor);
+    EXPECT_EQ(delegates.at("items").size(), 2u);
+    EXPECT_FALSE(delegates.at("running"));
+    EXPECT_TRUE(json(original->subsessionHistory(anchor, "sub_1", 0).messages).dump().contains("Build verified"));
 }
 
 TEST_F(SessionTest, FailedFlowResumesInItsWorktreeWithOriginalContextAndOneExtraMessage) {
