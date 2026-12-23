@@ -1657,6 +1657,158 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.keyboard.press('Escape')
         self.assertEqual([r['id'] for r in self.requests if r['type'] == 'message.image'], ['user-pixels'])
 
+    async def annotation_line(self, fraction, *, touch=False):
+        canvas = self.page.get_by_role('dialog', name='Annotate').locator('canvas')
+        await expect(canvas).to_be_visible()
+        await canvas.hover()
+        box = await canvas.bounding_box()
+        y = box['y'] + fraction * box['height']
+        left, right = (box['x'] + x * box['width'] for x in (.2, .8))
+        if touch:
+            client = await self.page.context.new_cdp_session(self.page)
+            for kind, x in [('touchStart', left), ('touchMove', right), ('touchEnd', None)]:
+                await client.send('Input.dispatchTouchEvent', dict(type=kind, touchPoints=[dict(x=x, y=y)] if x else []))
+            await client.detach()
+        else:
+            await self.page.mouse.move(left, y)
+            await self.page.mouse.down()
+            await self.page.mouse.move(right, y, steps=6)
+            await self.page.mouse.up()
+
+    async def annotation_pixels(self, url):
+        return await self.page.evaluate('''async url => {
+            const image = new Image(); image.src = url; await image.decode();
+            const c = document.createElement('canvas'); c.width = image.width; c.height = image.height;
+            const ctx = c.getContext('2d'); ctx.drawImage(image, 0, 0);
+            return [c.width, c.height, ...[0, .25, .75].map(y => [...ctx.getImageData(c.width/2, c.height*y, 1, 1).data])];
+        }''', url)
+
+    async def test_annotation_chat_to_message(self):
+        page = self.page
+        data = await page.evaluate('''() => {
+            const c = document.createElement('canvas'); c.width = 1200; c.height = 600;
+            c.getContext('2d').fillRect(0, 0, c.width, c.height); return c.toDataURL().split(',')[1];
+        }''')
+        self.history_records = [dict(id='saved', role='activity', content=[], count=1, desktopImages=['shared'])]
+        await self.emit(dict(type='execution.completed'))
+        request = await self.next_request('desktop.image')
+        await self.emit(dict(request, image=dict(id='shared', mime='image/png', data=data, width=1200, height=600)))
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Move the circled button closer to the title.')
+        await page.get_by_label('Choose documents').set_input_files(dict(name='notes.txt', mimeType='text/plain', buffer=b'Keep'))
+        preview = page.get_by_role('button', name='Open shared desktop screenshot')
+        editor = page.get_by_role('dialog', name='Annotate')
+        for cancel in (True, False):
+            await preview.click()
+            await page.get_by_role('button', name='Annotate', exact=True).click()
+            await expect(editor.get_by_label('Yellow')).to_have_attribute('aria-pressed', 'true')
+            await self.annotation_line(.25)
+            if cancel:
+                await page.keyboard.press('Escape')
+                await expect(page.locator('.draft-attachments img')).to_have_count(0)
+        await editor.get_by_label('Red', exact=True).click()
+        await editor.get_by_label('Thick').click()
+        await self.annotation_line(.75)
+        await page.keyboard.press('Control+z')
+        await expect(editor.get_by_label('Redo')).to_be_enabled()
+        await page.keyboard.press('Control+Shift+z')
+        await expect(editor.get_by_label('Redo')).to_be_disabled()
+        await editor.get_by_text('Add to message').click()
+        await expect(draft).to_be_focused()
+        await expect(preview.locator('img')).to_have_attribute('src', f'data:image/png;base64,{data}')
+        thumbnail = page.get_by_label('View Desktop screenshot-annotated.png').locator('img')
+        first = await thumbnail.get_attribute('src')
+        black, yellow, red = [0, 0, 0, 255], [255, 221, 57, 255], [255, 86, 91, 255]
+        self.assertEqual(await self.annotation_pixels(first), [1200, 600, black, yellow, red])
+        for cancel in (True, False):
+            await page.get_by_role('button', name='Edit annotation').click()
+            await editor.get_by_label('Undo').click()
+            if cancel:
+                await editor.get_by_text('Cancel').click()
+                self.assertEqual(await thumbnail.get_attribute('src'), first)
+        await editor.get_by_text('Save changes').click()
+        await expect(draft).to_be_focused()
+        await expect(page.locator('.draft-attachments img')).to_have_count(1)
+        self.assertFalse(any(r['type'] in ('message.send', 'message.queue') for r in self.requests))
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        self.assertEqual(sent['text'], 'Move the circled button closer to the title.\n\nAttached document "notes.txt":\nKeep')
+        image, = sent['images']
+        self.assertEqual(set(image), {'name', 'mime', 'origin', 'data'})
+        self.assertEqual(await self.annotation_pixels(f"data:{image['mime']};base64,{image['data']}"),
+                         [1200, 600, black, yellow, black])
+
+    async def test_annotation_local_touch_rotation_and_session_switch(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=375, height=780))
+        data = await page.evaluate('''() => {
+            const c = document.createElement('canvas'); c.width = 400; c.height = 800; return c.toDataURL().split(',')[1];
+        }''')
+        await page.get_by_label('Choose images').set_input_files(dict(name='local.png', mimeType='image/png', buffer=base64.b64decode(data)))
+        await page.get_by_label('View local.png').click()
+        await page.get_by_role('dialog').get_by_text('Annotate').click()
+        await self.annotation_line(.25, touch=True)
+        await page.set_viewport_size(dict(width=780, height=375))
+        editor = page.get_by_role('dialog', name='Annotate')
+        await editor.get_by_label('Blue').click()
+        await self.annotation_line(.75, touch=True)
+        await editor.get_by_label('Undo').click()
+        await editor.get_by_label('Redo').click()
+        await editor.get_by_text('Add to message').click()
+        thumbnail = page.get_by_label('View local-annotated.png').locator('img')
+        self.assertEqual(await self.annotation_pixels(await thumbnail.get_attribute('src')),
+                         [400, 800, [0, 0, 0, 0], [255, 221, 57, 255], [76, 163, 255, 255]])
+        await expect(page.locator('.draft-attachments img')).to_have_count(1)
+        await page.get_by_text('Edit annotation').click()
+        await editor.get_by_label('Undo').click()
+        await self.send_history('switch', dict(self.session, id='b' * 32, title='Other'), [], info={})
+        await expect(editor).to_have_count(0)
+        await expect(page.locator('.draft-attachments img')).to_have_count(0)
+        await self.send_history('return', self.session, [], info={})
+        await page.get_by_label('Remove local-annotated.png').click()
+        await expect(page.locator('.draft-attachments img')).to_have_count(0)
+        self.assertFalse(any(r['type'] in ('message.send', 'message.queue') for r in self.requests))
+
+    async def test_annotation_paste_retries_failed_export_before_explicit_send(self):
+        page = self.page
+        await self.emit(dict(type='execution.completed'))
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.evaluate('''async node => {
+            const c = document.createElement('canvas'); c.width = 1200; c.height = 600;
+            const blob = await new Promise(resolve => c.toBlob(resolve, 'image/jpeg'));
+            const data = new DataTransfer();
+            data.items.add(new File([blob], 'destination.jpg', {type: blob.type}));
+            node.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));
+        }''')
+        await page.get_by_role('button', name='Annotate').click()
+        editor = page.get_by_role('dialog', name='Annotate')
+        await self.annotation_line(.25)
+        await editor.locator('canvas').evaluate('''canvas => {
+            canvas.toBlob = callback => { delete canvas.toBlob; callback(null); };
+        }''')
+        await editor.get_by_text('Add to message').click()
+        await expect(editor.get_by_role('alert')).to_contain_text('Could not export')
+        await expect(page.locator('.draft-attachments img')).to_have_attribute('src', re.compile('^data:image/jpeg;'))
+        await editor.get_by_text('Add to message').click()
+        await expect(draft).to_be_focused()
+        self.assertFalse(any(r['type'] in ('message.send', 'message.queue') for r in self.requests))
+        await draft.fill('Move this button.')
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        image, = sent['images']
+        self.assertEqual((image['origin'], image['name'], image['mime']), ('clipboard', 'destination-annotated.png', 'image/png'))
+        self.assertEqual((await self.annotation_pixels('data:image/png;base64,' + image['data']))[3], [255, 221, 57, 255])
+
+    async def test_annotation_decode_error_preserves_draft(self):
+        page = self.page
+        await page.get_by_label('Choose images').set_input_files(dict(name='broken.png', mimeType='image/png', buffer=b'not an image'))
+        await page.get_by_role('button', name='Annotate').click()
+        editor = page.get_by_role('dialog', name='Annotate')
+        await expect(editor.get_by_role('alert')).to_contain_text('Could not open')
+        await expect(editor.get_by_text('Add to message')).to_be_disabled()
+        await editor.get_by_text('Cancel').click()
+        await expect(page.get_by_label('Remove broken.png')).to_be_enabled()
+
     async def test_turn_files_in_dock_and_compact_viewer(self):
         page = self.page
         def message(key, role, text):

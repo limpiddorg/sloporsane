@@ -260,7 +260,11 @@ internal fun DiscussionScreen(
     }
     val files = rememberConversationFiles(state, controller)
     var unavailable by remember(state.endpoint, state.sessionId) { mutableStateOf(emptySet<String>()) }
-    val open = turnFileViewer(state, controller, rows, markdown, flow, files = files, unavailable = unavailable)
+    val target = state.annotationTarget
+    var editing by remember(target) { mutableStateOf<AnnotationRequest?>(null) }
+    val focusAfterSave = remember(target) { mutableStateOf(false) }
+    val annotate: ((AnnotationRequest) -> Unit)? = if (target == null) null else { request -> editing = request }
+    val open = turnFileViewer(state, controller, rows, markdown, flow, files = files, unavailable = unavailable, annotate = annotate)
     val imageSlots = files?.slots ?: remember { Semaphore(2) }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         if (validation && flow != null) Column(Modifier.widthIn(max = 832.dp)) {
@@ -494,7 +498,8 @@ internal fun DiscussionScreen(
                         }
                     }
                 }
-                else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
+                else Composer(state, controller, lastAnswer, onPickSkills, modeModifier, currentDraft, draftFocused, annotate, focusAfterSave,
+                    onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
                     val draft = currentDraft()
                     if (!draft.commands || !command(draft.text)) {
                         if (!draft.blank) {
@@ -517,6 +522,18 @@ internal fun DiscussionScreen(
                     if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
                 }
             }
+        }
+    }
+    if (target != null) editing?.let { request ->
+        val source = request.source
+        ImageAnnotationEditor(source.bytes, source.name, source.previous, onCancel = { editing = null }) { annotation, png ->
+            val error = controller.saveAnnotation(target, source.copy(previous = annotation), png, request.replacing)
+            if (error == null) {
+                editing = null
+                request.closePreview()
+                focusAfterSave.value = true
+            }
+            error
         }
     }
     if (confirmResend) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history. Sending now starts a new turn in the displayed conversation.",
@@ -718,7 +735,8 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
 
 @Composable
 private fun Composer(state: MobileState, controller: MobileController, answer: String, skillsScreen: () -> Unit, modeModifier: Modifier,
-                     currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
+                     currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, annotate: ((AnnotationRequest) -> Unit)?,
+                     focusAfterSave: MutableState<Boolean>, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
     val draft = currentDraft()
     var input by remember(state.sessionId) { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
     var attaching by remember { mutableStateOf(false) }
@@ -733,8 +751,10 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
     }
     fun openPanel(panel: ModelPanel) { focus.clearFocus(); modelPanel = panel }
     var editPreview by remember(draft.text) { mutableStateOf(false) }
-    val attachment = rememberAttachments { result ->
-        result.onSuccess(controller::addAttachment).onFailure { controller.error(it.message ?: "Could not read the attachment.") }
+    val attachment = key(state.endpoint, state.sessionId, state.info.str("workspace")) {
+        rememberAttachments { result ->
+            result.onSuccess(controller::addAttachment).onFailure { controller.error(it.message ?: "Could not read the attachment.") }
+        }
     }
     val enabled = state.canCompose
     val dictation = if (enabled) rememberDictation(state, controller, draft, input) { value, commands ->
@@ -742,6 +762,11 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
         controller.editDraft(value.text, commands)
     } else null
     val recording = dictation?.recording != null
+    if (focusAfterSave.value && enabled && !recording) LaunchedEffect(focusAfterSave) {
+        draftFocus.requestFocus()
+        keyboard?.show()
+        focusAfterSave.value = false
+    }
     val waitSeconds = deadlineSeconds(state.sendDeadline)
     val disabledSend = !enabled || draft.blank || state.answering || state.sendingChange || state.explainingTurn.isNotEmpty() || waitSeconds > 0
     LaunchedEffect(draft.text) { if (draft.text != input.text) input = TextFieldValue(draft.text, TextRange(draft.text.length)) }
@@ -759,12 +784,32 @@ private fun Composer(state: MobileState, controller: MobileController, answer: S
             if (!recording && draft.attachments.isNotEmpty()) FlowActions {
                 draft.attachments.forEachIndexed { index, asset ->
                     var inspect by remember(asset) { mutableStateOf(false) }
-                    AssistChip(onClick = { inspect = true }, label = { Text(asset.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }, modifier = Modifier.widthIn(max = 200.dp))
-                    if (inspect) AlertDialog(onDismissRequest = { inspect = false }, title = { Text(asset.name) },
+                    AssistChip(onClick = { inspect = true }, modifier = Modifier.widthIn(max = 240.dp),
+                        label = { Text(asset.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = if (asset is ImageAsset) {
+                            { key(asset) {
+                                attachmentPreview(asset, 192)?.let { thumbnail ->
+                                    Image(thumbnail, "Attached image thumbnail", Modifier.size(64.dp, 44.dp))
+                                }
+                            } }
+                        } else null)
+                    if (inspect) AlertDialog(onDismissRequest = { inspect = false }, title = { Text(asset.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         text = {
                             when (asset) {
-                                is ImageAsset -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                is ImageAsset -> Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val preview = attachmentPreview(asset)
+                                    if (annotate != null) TextButton(onClick = {
+                                        try {
+                                            annotate(AnnotationRequest(asset.annotationSource(), IndexedValue(index, asset)) { inspect = false })
+                                        } catch (_: IllegalArgumentException) {
+                                            inspect = false
+                                            controller.error("Could not open this image for annotation.")
+                                        }
+                                    }) {
+                                        ChatIcon.Pencil.Draw(LocalContentColor.current)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (asset.annotation == null) "Annotate" else "Edit annotation")
+                                    }
                                     if (preview != null) Image(preview, contentDescription = "Attached image preview", modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp))
                                     Muted("${asset.mime} · ${asset.size / 1024} KiB")
                                 }

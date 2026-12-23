@@ -7,7 +7,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'));
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/attachments.ts')],
   outfile: resolve(root, 'build-ai/web-unit/attachments.mjs'), platform: 'node', format: 'esm', bundle: true });
-const { readAttachments, messageWithAttachments, restoredDraft } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/attachments.mjs')));
+const { annotatedDraft, readAttachments, messageWithAttachments, restoredDraft } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/attachments.mjs')));
 
 test('text documents stay local until explicitly composed into a message', async () => {
   const original = [];
@@ -80,4 +80,26 @@ test('undo restores captured image bytes and origin without opening original pat
     assert.throws(() => restoredDraft({ role: 'user', content: [], images: [invalid] }));
   }
   assert.throws(() => restoredDraft({ role: 'assistant', content: [] }));
+});
+
+test('annotation replaces just its target at the file and image limits, keeping editable data local', () => {
+  const image = { kind: 'image', id: 'one', name: 'one.png', mime: 'image/png', data: 'AAEC', origin: 'clipboard', size: 5 * 1024 * 1024 };
+  const other = { ...image, id: 'two' };
+  const draft = [image, other, ...Array.from({ length: 6 }, (_, id) => ({ kind: 'text', id, name: 'notes', size: 1, text: '.' }))];
+  const encoded = { ...image, id: 'encoded', name: 'one-annotated.png', data: 'AwQF', origin: 'file' };
+  const original = { source: 'original pixels', filename: image.name };
+  const replace = (current, result, target) => annotatedDraft('draft', current, result, original, [], target);
+  const next = replace(draft, encoded, image);
+  assert.equal(next[0].id, image.id);
+  assert.equal(next[0].annotation.source, original.source);
+  assert.deepEqual(next.slice(1), draft.slice(1));
+  assert.deepEqual(messageWithAttachments('', next).images[0],
+    { name: encoded.name, mime: 'image/png', data: encoded.data, origin: 'clipboard' });
+  assert.throws(() => replace(draft, encoded), /eight files/);
+  assert.throws(() => replace([image, other], { ...encoded, size: 1 }), /10 MiB/);
+  assert.throws(() => replace([image], { ...encoded, size: image.size + 1 }, image), /5 MiB/);
+  assert.throws(() => replace([other], encoded, image), /no longer available/);
+  assert.throws(() => replace(draft, { ...encoded, size: 0 }, image), /export/);
+  assert.equal(draft[0].data, 'AAEC');
+  assert.equal(draft[0].annotation, undefined);
 });

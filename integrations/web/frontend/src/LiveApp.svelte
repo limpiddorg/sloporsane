@@ -24,6 +24,8 @@
   import BashPrompt from './lib/BashPrompt.svelte';
   import PermissionCard from './lib/PermissionCard.svelte';
   import AttachmentDialog from './lib/AttachmentDialog.svelte';
+  import AnnotationEditor from './lib/AnnotationEditor.svelte';
+  import type { Annotation } from './lib/annotation';
   import FileViewer from './lib/FileViewer.svelte';
   import type { TurnPreview } from './lib/turnFiles';
   import RetryStatus from './lib/RetryStatus.svelte';
@@ -75,8 +77,8 @@
   import { DaemonConnection, emptyState } from './lib/daemon';
   import type { LiveState, Payload, RecordMessage, WorktreeCleanup } from './lib/daemon';
   import { renderMarkdown, textContent } from './lib/markdown';
-  import { ACCEPT_DOCUMENTS, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
-  import type { Attachment } from './lib/attachments';
+  import { ACCEPT_DOCUMENTS, annotatedDraft, imageUrl, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
+  import type { AnnotationSource, Attachment, ImageAttachment } from './lib/attachments';
   import './live.css';
 
   let live = $state.raw(emptyState());
@@ -156,6 +158,8 @@
   let feature = $state(''), btwBranch = $state(''), btwDrafts = $state<Record<string, string>>({});
   let expandedThreads = $state<string[]>([]), pendingThread = '';
   let attachmentDetail = $state<Attachment | null>(null);
+  type AnnotationEdit = AnnotationSource & { draft: ComposerDraft; target?: ImageAttachment; previewKey?: string };
+  let editingImage = $state.raw<AnnotationEdit>();
   const recapIdle = new RecapIdle();
   let idleSession = '';
   // Review drafts belong to the page, not the conditionally mounted Implement tab.
@@ -598,6 +602,8 @@
     else if (next.connected && !next.restoring) rememberSession(id);
     // Keep the current input with the last confirmed view during partial restoration.
     if (id !== composerSession && next.connected && !next.restoring) {
+      editingImage = undefined;
+      attachmentDetail = null;
       retraction = undefined;
       if (composer.queued?.queueId) composer.queued = null;
       else restoreQueued();
@@ -960,6 +966,30 @@
     if (result && frozenDiscussion) { preview = result.records; previewPage = result.header.page; }
     return !!result;
   }
+  function annotatePreview(source: string, filename: string) {
+    if (!fileKey || filePreview?.fileKey !== fileKey || filePreview.sessionId !== composerSession) return;
+    editingImage = { source, filename, draft: composer, previewKey: fileKey };
+    filePreview = undefined;
+  }
+  function annotateAttachment(target: ImageAttachment) {
+    attachmentDetail = null;
+    const { source, filename } = target.annotation ?? { source: imageUrl(target), filename: target.name };
+    editingImage = { source, filename, draft: composer, target };
+  }
+  async function saveAnnotation(edit: AnnotationEdit, strokes: Annotation, file: File) {
+    try {
+      const [image] = await readAttachments([file], [], 'image');
+      if (edit !== editingImage || composer !== edit.draft || (edit.previewKey && edit.previewKey !== fileKey) ||
+          draftDisabled || !inChat || run || child || archived || frozenDiscussion || inspecting || switchingSession)
+        return 'The original conversation is unavailable. Reopen the image to try again.';
+      composer.attachments = annotatedDraft(composer.text, composer.attachments, image, edit, strokes, edit.target);
+      editingImage = undefined;
+      error = '';
+      await tick();
+      if (composer === edit.draft) document.getElementById('live-draft')?.focus();
+      return null;
+    } catch (failure) { return failure instanceof Error ? failure.message : String(failure); }
+  }
   function chooseAttachments(input: HTMLInputElement, kind: 'image' | 'file') {
     if (input.files?.length) void attachFiles(input.files, kind);
     input.value = '';
@@ -1263,7 +1293,13 @@
   {:else if feature === 'model' || feature === 'context'}<ModelsDialog {connection} info={live.info} editContext={feature === 'context'} onclose={() => feature = ''} />
   {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
-  {#if attachmentDetail}<AttachmentDialog attachment={attachmentDetail} onclose={() => attachmentDetail = null} />{/if}
+  {#if editingImage}
+    {@const edit = editingImage}
+    <AnnotationEditor source={edit.source} filename={edit.filename} previous={edit.target?.annotation?.strokes}
+      onCancel={() => editingImage = undefined} onSave={(strokes, file) => saveAnnotation(edit, strokes, file)} />
+  {:else if attachmentDetail}
+    <AttachmentDialog attachment={attachmentDetail} onAnnotate={annotateAttachment} onclose={() => attachmentDetail = null} />
+  {/if}
   {#if worktreesOpen}
     <WorktreeDialog {connection} info={live.info} {mode} onclose={() => worktreesOpen = false} onerror={message => error = message} />
   {:else if worktreeCleanups.length}
@@ -1640,9 +1676,24 @@
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />
                 {#if composer.attachments.length}<div class="draft-attachments" aria-label="Attachments">
                   {#each composer.attachments as attachment (attachment.id)}
-                    <button type="button" class="attachment-chip" aria-label={`View ${attachment.name}`} onclick={() => attachmentDetail = attachment}>{attachment.kind === 'image' ? 'Image' : attachment.pasted ? 'Pasted text' : 'Document'} · {attachment.name}</button>
-                    <button type="button" class="attachment-chip" title={attachment.name} aria-label={`Remove ${attachment.name}`} disabled={readingFiles || busy}
-                      onclick={() => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
+                    {@const remove = () => composer.attachments = composer.attachments.filter(item => item.id !== attachment.id)}
+                    {#if attachment.kind === 'image'}
+                      {@const image = attachment}
+                      <div class="attachment-chip image-chip">
+                        <button type="button" class="image-thumb" aria-label={`View ${image.name}`} onclick={() => attachmentDetail = image}>
+                          <img alt="" src={imageUrl(image)} />
+                        </button>
+                        <div class="image-info">
+                          <span title={image.name}>{image.name}</span>
+                          <Button disabled={readingFiles || busy} onclick={() => annotateAttachment(image)}><Icon name="pencil" size="sm" />{image.annotation ? 'Edit annotation' : 'Annotate'}</Button>
+                        </div>
+                        <button type="button" class="icon-control" aria-label={`Remove ${image.name}`} disabled={readingFiles || busy} onclick={remove}><Icon name="close" size="sm" /></button>
+                      </div>
+                    {:else}
+                      <button type="button" class="attachment-chip" aria-label={`View ${attachment.name}`} onclick={() => attachmentDetail = attachment}>{attachment.pasted ? 'Pasted text' : 'Document'} · {attachment.name}</button>
+                      <button type="button" class="attachment-chip" title={attachment.name} aria-label={`Remove ${attachment.name}`} disabled={readingFiles || busy}
+                        onclick={remove}><span>{attachment.name}</span><span aria-hidden="true">×</span></button>
+                    {/if}
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
@@ -1707,6 +1758,7 @@
             <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
               compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
+              onAnnotate={!run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if implementing && tab === 'implement' && live.info.implementation_plan}
