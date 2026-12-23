@@ -1322,11 +1322,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator('.subsessions')).to_have_count(0)
         await drawer.click()
         graph = page.get_by_role('group', name='Flow nodes')
-        await expect(graph.locator('button')).to_have_count(5)
+        await expect(graph.locator('button.node')).to_have_count(5)
         await expect(graph.locator('svg > g > path.success')).to_have_count(5)
         await expect(graph.get_by_role('button', name='Integration · Waiting · Depends on Web, Mobile')).to_be_disabled()
         await expect(graph.get_by_role('button', name='Read Mobile · Running')).to_be_enabled()
         self.assertFalse(any(r['type'] == 'session.subsession' for r in self.requests))
+        vertical = graph.get_by_role('button', name='Switch to vertical layout')
+        horizontal = graph.get_by_role('button', name='Switch to horizontal layout')
+        await vertical.press('Enter')
+        await expect(graph.locator('.diagram.vertical')).to_have_count(1)
 
         await self.emit(dict(type='provider.message_arrived', messages=[progress]))
         anchored = page.locator('[data-message-id="progress"] .discussion-flow')
@@ -1339,11 +1343,21 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         button = graph.get_by_role('button', name='Read Mobile · Blocked · Depends on Contract · Which delimiter?')
         for width in (390, 1280):
             await page.set_viewport_size(dict(width=width, height=1120 if width == 390 else 920))
-            await expect(graph.locator('.diagram.vertical')).to_have_count(int(width == 390))
+            await expect(horizontal).to_be_visible()
+            await expect(graph.locator('.diagram.vertical')).to_have_count(1)
             await button.scroll_into_view_if_needed()
             await expect(button).to_be_in_viewport()
             await page.screenshot(path=str(ROOT / f'build-ai/discussion-flow-{width}.png'), animations='disabled')
             self.assertTrue(await graph.evaluate('el => el.scrollWidth <= el.clientWidth'))
+        await horizontal.click()
+        await expect(graph.locator('.diagram.vertical')).to_have_count(0)
+        await page.set_viewport_size(dict(width=390, height=920))
+        await expect(vertical).to_be_visible()
+        self.assertTrue(await graph.evaluate('el => el.clientHeight === el.querySelector(".diagram").offsetHeight'))
+        left = (await vertical.bounding_box())['x']
+        self.assertGreater(await graph.evaluate('el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft; }'), 0)
+        self.assertEqual((await vertical.bounding_box())['x'], left)
+        await page.screenshot(path=str(ROOT / 'build-ai/discussion-flow-scrolled.png'), animations='disabled')
 
         await page.locator('#live-draft').fill('Keep this draft')
         await page.set_viewport_size(dict(width=1000, height=920))
@@ -3933,6 +3947,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         graph = page.get_by_role('group', name='Flow nodes')
         await page.get_by_role('button', name='Show Build jobs').click()
         await expect(graph.locator('.loading-buoy')).to_have_count(1)
+        await graph.get_by_role('button', name='Switch to vertical layout').click()
+        await expect(page.get_by_role('button', name='Show Build jobs')).to_have_attribute('aria-pressed', 'true')
         await expect(page.get_by_role('button', name='Resume flow')).to_have_count(0)
         await expect(page.get_by_role('group', name='Flow activity').get_by_role('status')).to_have_accessible_name('0 running')
         await page.get_by_role('button', name='Edit flow').click()
@@ -3942,6 +3958,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             return graph.get_by_role('button', name=name, exact=True)
 
         await page.emulate_media(reduced_motion='reduce')
+        await expect(button('Switch to vertical layout')).to_be_visible()
         await button('Output from Input').click()
         await button('Input of Fix').click()
         fix = button('Fix')
@@ -3952,6 +3969,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await button('Input of Fix').click()
         self.assertGreater((await fix.bounding_box())['x'], (await button('Review').bounding_box())['x'])
         await page.set_viewport_size(dict(width=390, height=800))
+        await button('Switch to vertical layout').click()
         for source, target in [('Success from Fix', 'Review'), ('Failure from Fix', 'Fix'),
                                ('Success from Fix', 'Fix'), ('Success from Fix', 'Fix')]:
             await button(source).click()
@@ -4018,20 +4036,32 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await graph.get_by_role('button', name='Output from Input').click()
         await graph.get_by_role('button', name='Input of Switch').click()
         await page.set_viewport_size(dict(width=320, height=800))
+        vertical = graph.get_by_role('button', name='Switch to vertical layout')
+        horizontal = graph.get_by_role('button', name='Switch to horizontal layout')
+        await expect(vertical).to_be_visible()
         for name in names + [names[-1]]:
             await graph.get_by_role('button', name=f'{name} from Switch').click()
+            if name == 'Documentation':
+                await vertical.click()
             await graph.get_by_role('button', name='Input of Implement').click()
         await expect(graph.locator('path.condition')).to_have_count(3)
         ports = graph.locator('.output.condition .dot')
-        for width, axis in ((320, 'top'), (1280, 'left')):
-            await page.set_viewport_size(dict(width=width, height=800))
-            await expect(graph.locator('.diagram.vertical')).to_have_count(1 if width == 320 else 0)
+
+        async def check_ports(axis):
+            await expect(graph.locator('.diagram.vertical')).to_have_count(int(axis == 'top'))
             positions = await ports.evaluate_all('''(dots, axis) => dots.map(dot => {
                 const rect = dot.getBoundingClientRect();
                 return rect[axis] + (axis === 'top' ? rect.height : rect.width) / 2;
             })''', axis)
             self.assertLess(max(positions) - min(positions), 1)
+
+        await check_ports('top')
+        await page.set_viewport_size(dict(width=1280, height=800))
+        await check_ports('top')
+        await horizontal.click()
+        await check_ports('left')
         await page.set_viewport_size(dict(width=320, height=800))
+        await check_ports('left')
         await graph.get_by_role('button', name='Implement', exact=True).click()
         await settings.get_by_role('button', name='Increase results from Switch / Tests').click()
         await done.click()
