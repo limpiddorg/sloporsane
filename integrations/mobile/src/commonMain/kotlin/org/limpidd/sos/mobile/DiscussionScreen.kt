@@ -129,6 +129,7 @@ internal fun DiscussionScreen(
     val projectedHistory = timeline.update(currentRecords())
     val run = state.flowRun
     val validation = run?.humanValidation == true
+    val validationContext = run?.validationContext
     val flow = remember(state.flowState, state.sessionId, projectedHistory) { state.runDiscussion(projectedHistory) }
     val projected = remember(flow, projectedHistory) { flow?.visibleRows(projectedHistory) ?: projectedHistory }
     val resumeRun = state.resumableFlowRun
@@ -166,12 +167,13 @@ internal fun DiscussionScreen(
     val extras = if (state.uncertainSend || backgroundOnly) 1 else 0
     val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.value, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.value == null }
-    val emptyChat = parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
+    val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
     val endIndex = 1 + rows.size + extras + (parentDesktop?.rowCount ?: 0) + if (liveCompaction) 1 else 0
-    // Measure the last viewport straight away instead of composing the oldest messages and then jumping.
-    val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (state.latest) endIndex else 0) }
-    FollowLatest(list, state.latest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, endIndex, forceJump)
+    // A fresh validation starts at the top of the output, even when it spans several screens.
+    val followLatest = state.latest && (validationContext == null || rows.isNotEmpty())
+    val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (followLatest) endIndex else 0) }
+    FollowLatest(list, followLatest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, endIndex, forceJump)
 
     LaunchedEffect(markdown, state.detailsEpoch) {
         // Let the first viewport draw before preparing the rest of this history page for scrolling.
@@ -265,7 +267,7 @@ internal fun DiscussionScreen(
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
         if (validation && flow != null) Column(Modifier.widthIn(max = 832.dp)) {
             Box(Modifier.padding(start = 6.dp, top = 4.dp)) { menu() }
-            ValidationSummary(flow)
+            if (validationContext == null) ValidationSummary(flow)
         }
         Box(Modifier.weight(1f).widthIn(max = 832.dp).fillMaxWidth().clipToBounds()) {
             parentHistory.ParentTimeline(state = list, modifier = Modifier.fillMaxSize().nestedScroll(dismissOnPullDown),
@@ -307,6 +309,7 @@ internal fun DiscussionScreen(
                         Text("Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    if (!older && validationContext != null) key(state.sessionId) { ValidationHistory(validationContext, markdown) }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
                     TimelineGap(rows.getOrNull(index - 1), row)
@@ -690,6 +693,7 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
     val waitSeconds = deadlineSeconds(state.sendDeadline)
     val label = when {
         waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
+        run.validationContext != null -> "Message validator…"
         run.humanValidation -> "Message ${run.sourceName}…"
         resume -> "Message ${run.agentName} to resume this job"
         else -> "Message ${run.agentName}"

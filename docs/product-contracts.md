@@ -213,8 +213,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
-- A **Human validation** flow job continues the source agent's chat without
-  resuming or rerouting that agent. Keep **Awaiting your decision**, **Reject**
+- Each **Human validation** flow job has an independent validator with the
+  source model, workspace and permission limits, not the source role or chat.
+  Show **Previous context** collapsed above the latest **Model Output**. The
+  disclosure holds the original task and earlier branch results in chronological
+  order, including prior human contributions. The validator sees all of them
+  as data and may check the work, but only makes explicitly requested changes.
+  Opening the job never runs the model. Both decisions pass on the context,
+  human verdict, complete discussion and any observed validation changes.
+  Keep **Awaiting your decision**, **Reject**
   and **Approve** above the composer. Only an explicit human decision routes
   the job. The animated intervention hand lasts through every exchange; an
   optional arrival notification adds an independent unread anchor. Reading

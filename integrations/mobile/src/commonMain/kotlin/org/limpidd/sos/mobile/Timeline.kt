@@ -312,8 +312,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
             val metadata = record.obj("metadata")
-            // A validation continues the upstream chat, including the original work message and verdict.
-            val work = flow?.takeIf { it.source.anchor.isNotBlank() && it.source.anchor == row.key }
+            val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }
             Column(Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     MessageAuthor(if (child) "Parent" else if (work != null) "SOS · New work" else "You", row.mode)
@@ -359,7 +358,11 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 ModeGlyph(row.mode)
                 FlowVerdict(result.status, if (flow.source.humanValidation) flow.source.sourceName else flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
-            else MessageAuthor(if (flow?.source?.humanValidation == true && flow.attached) flow.source.sourceName else "Assistant", row.mode)
+            else MessageAuthor(when {
+                flow?.attached != true || !flow.source.humanValidation -> "Assistant"
+                flow.source.legacyValidation -> flow.source.sourceName
+                else -> "Validator"
+            }, row.mode)
             CompositionLocalProvider(LocalConversationFiles provides files) {
                 Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
             }

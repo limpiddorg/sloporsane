@@ -965,7 +965,8 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executionReasoning = state.info.reasoning;
     if (!state.info.flowSwitch) prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    execution = state.discussionAgent->run(startedAt, flowTurn, {}, std::move(switchConditions));
+    // A validation reply is ordinary prose, even if it happens to contain verdict JSON.
+    execution = state.discussionAgent->run(startedAt, flowTurn && !isValidation(), {}, std::move(switchConditions));
     executing = true;
 }
 

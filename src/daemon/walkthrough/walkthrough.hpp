@@ -19,8 +19,9 @@ struct Change {
 };
 
 MutationObserver observe(const std::filesystem::path& sessions, const SessionInfo& info, const std::string& message);
+// An empty message selects the session's net observed changes across turns.
 std::vector<std::string> changedPaths(const std::filesystem::path& sessions, const std::string& session,
-    const std::string& message);
+    const std::string& message = {});
 void forget(const std::filesystem::path& sessions, const std::string& session);
 std::string repository(const GitSnapshot& git);
 void initialize(SessionDatabase& db);

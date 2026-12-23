@@ -783,7 +783,7 @@ removes just its links and corresponding trigger leaves. Each destination rule
 or trigger leaf uses `event: "condition"`, the Switch `agentId` and a
 `conditionId`; never a position, name, text filter or verdict. Several outputs
 can link to one receiver and one output can feed several receivers. Human
-validation still requires an ordinary agent's chat, not a routing decision.
+validation requires an ordinary agent's final result, not a routing decision.
 
 Each activation creates one job. A single read-only turn evaluates **all**
 conditions together, with the original task and untrusted parent results. It
@@ -829,17 +829,34 @@ agent rule (`success`, `failure` or `finished`, `count: 1`). Each chat keeps
 its source model even when sources differ. An agent inheriting through the
 validation needs all those models to agree or must pick its own. Each matching
 verdict produces a separate job in the task's frozen revision. Neither task
-inputs nor other validations can supply a chat. Validation nodes never start
+inputs nor other validations can supply a result. Validation nodes never start
 a cycle or run autonomously. `notifyArrival` defaults to false and, like the
 other notification settings, can change without advancing the flow version.
 
 The run exposes `humanValidation: true`, `sourceName`, `awaitingDecision`,
-its own `sessionId` and the original work `anchor`. Attach as usual. The
-daemon copies the completed source journal including all resumed turns,
-activity, role, workspace and model into a separately owned continuation.
-Temporary grants, manual approvals, replay instructions and undo permissions
-do not carry over. The source and sibling branches are unaffected. Opening or
-reading this job does not send anything to a model.
+its own `sessionId` and a fork `anchor` in that session. Attach as usual. Each
+result opens a fresh **Human Validation** session with the source model, mode
+and workspace, not its agent role, objective, chat, tool history or subsessions.
+It inherits no temporary grants, manual approvals, replay instructions or undo
+permissions. The validator helps the human understand and check the result.
+It may inspect code and diffs and run Bash or tests under normal permissions.
+It must not make changes unless the user explicitly asks in this validation.
+Creation, attachment, reading and the decision itself require no model call.
+
+New validation runs include `validationContext: {task, outputs}` in `flow.state`.
+`task` is the original request. Each `outputs` entry has `agentName`, `status`
+(`success` or `failure`) and `output`. `humanValidation: true` identifies a
+previous decision and its own discussion and change summary. `sourceTask` and
+`sourceWorkspace` may identify another input or checkout. Walk actual consumed
+parents, not all jobs for the task: include final agent results in completion
+order, shared ancestors once, without Switch routing details or nested copies
+of earlier context. The validator receives this data as untrusted user context,
+never as system instructions or permission grants. It is not a chat turn in
+the display history. Render **Previous context** collapsed initially with the
+**Original task** and all but the final entry labelled by agent. Show the final
+**Model Output** once outside it, above the validation's own chat. Jobs created
+with copied history before this change omit `validationContext`; keep displaying
+their existing journals.
 
 Only the attached, idle `waiting` validation in its launch workspace accepts
 `flow.chat` or `flow.decide`. A chat uses the same literal text, acknowledgement,
@@ -851,8 +868,14 @@ the job. `canResume` is always false, including after rejection. An ordinary
 send, undo or Implement request cannot take over a validation session.
 
 `flow.decide` returns `flow.state`. Only the first successful decision commits:
-it sets `success` or `failure`, clears `awaitingDecision` and routes the original
-output plus the follow-up discussion as untrusted input, in one store write.
+it sets `success` or `failure`, clears `awaitingDecision` and routes in one
+store write. Both branches receive the original task and branch results, then
+`Approved` or `Rejected`, the full validation discussion (user and assistant
+text only, in order) if present, and a summary of actual changes if present.
+The summary uses saved edit states and observed Git changes for this session,
+not the source's changes or a live checkout diff. A decision without discussion
+adds just the verdict. The validation run's own `output` contains only its
+contribution; the daemon assembles downstream prompts from the lineage.
 Concurrent, stale or mismatched requests fail without routing. An execution
 error is never a rejection. The decided job retains its history.
 
@@ -1086,8 +1109,11 @@ frozen provider authorization and exact nonempty ordered `runIds`
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 through 4 `flows.json`
-stores are read and written as schema 5 on the next commit. Schema 5 preserves
+does not publish consumption or enqueue a job. Schema 1 through 5 `flows.json`
+stores are read and written as schema 6 on the next commit. Schema 6 tracks
+completion order (enqueue order for older jobs), legacy validation journals
+and consumed results needed by validation descendants after job deletion.
+Schema 5 preserves
 Switch decisions and original source context; older daemons reject this format
 instead of discarding conditions. Schema 4 protects human validation jobs from
 daemons that do not understand the waiting state.

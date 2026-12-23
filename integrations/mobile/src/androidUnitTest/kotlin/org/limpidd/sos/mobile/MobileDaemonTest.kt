@@ -492,10 +492,11 @@ class MobileDaemonTest {
         assertTrue(arrival.unread)
         controller.attach(arrival.sessionId)
         snapshot { it.runs.none { run -> run.unread } }
-        assertTrue(controller.state.value.records.any { it.text() == "Restore unsent drafts" })
-        assertTrue(controller.state.value.records.any { it.text() == "Restored drafts." })
+        assertEquals(ValidationContext("Restore unsent drafts", emptyList(), ValidationOutput("Implement", "Restored drafts.", "success")),
+            discussion().source.validationContext)
+        assertTrue(project(controller.state.value.records).isEmpty())
         for ((prompt, answer) in listOf("Why did sending fail?" to "Network timeout.",
-            "Keep the draft until success." to "Draft retained.")) {
+            "Keep the draft until success." to """{"success": false, "output": "Draft retained."}""")) {
             controller.editDraft(prompt, commands = false)
             withTimeout(12_000) {
                 controller.chatFlow(assertNotNull(controller.state.value.waitingValidation)).join()
@@ -520,6 +521,9 @@ class MobileDaemonTest {
         val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
         assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
         assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(arrival.validationContext, approved.runs.single { it.humanValidation }.validationContext)
+        assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
+            controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
         assertEquals(listOf(arrival.id), approved.runs.single { it.agentId == ship.id }.parents)
     }
 }

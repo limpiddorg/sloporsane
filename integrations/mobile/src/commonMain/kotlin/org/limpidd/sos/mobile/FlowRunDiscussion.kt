@@ -67,11 +67,15 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     val byId = runs.associateBy { it.id }
     val request = flowState.tasks.find { it.id == source.taskId }?.request
     val inputs = source.parents.mapNotNull(byId::get)
-    // Keep trigger navigation on this job, but render the upstream work message with its own inputs.
-    val workInputs = if (source.humanValidation) inputs.singleOrNull()?.parents.orEmpty().mapNotNull(byId::get) else inputs
+    // Only legacy validations copied the work message and its inputs into their journal.
+    val workInputs = when {
+        source.validationContext != null -> emptyList()
+        source.legacyValidation -> inputs.singleOrNull()?.parents.orEmpty().mapNotNull(byId::get)
+        else -> inputs
+    }
     return FlowRunDiscussion(source, attached != null, request, inputs, workInputs,
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),
-        if (source.switchNode) emptyMap() else source.results(messages, attached != null))
+        if (source.switchNode || source.validationContext != null) emptyMap() else source.results(messages, attached != null))
 }
 
 private fun FlowRun.results(messages: List<MessageRow>, attached: Boolean) = buildMap {
@@ -113,7 +117,7 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
         JobSignal(run)
-        Text(if (run.humanValidation) "Chat from ${run.sourceName}" else run.label,
+        Text(if (run.legacyValidation) "Chat from ${run.sourceName}" else run.label,
             Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         Box {
@@ -152,6 +156,23 @@ internal fun ValidationSummary(discussion: FlowRunDiscussion) {
         Text(discussion.source.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(discussion.request ?: "Task #${discussion.source.taskId}", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Folding("Previous context") {
+            Text("Original task", style = MaterialTheme.typography.titleMedium)
+            SelectionContainer { Text(context.task, style = MaterialTheme.typography.bodyLarge) }
+            for (entry in context.previous) {
+                FlowVerdict(entry.statusLabel, entry.agentName)
+                Markdown(entry.output, markdown)
+            }
+        }
+        Text("Model Output", style = MaterialTheme.typography.titleMedium)
+        FlowVerdict(context.latest.statusLabel, context.latest.agentName)
+        Markdown(context.latest.output, markdown)
     }
 }
 
