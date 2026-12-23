@@ -697,6 +697,8 @@ class MobileUiTest {
             compose.runOnIdle { controller.editDraft("Look here") }
             compose.onNodeWithText("Two").performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithText("Annotate").fetchSemanticsNodes().isNotEmpty() }
+            // Both opens reuse the visible thumbnail. Focusing the draft later can scroll it out of the cache.
+            compose.runOnIdle { assertEquals(1, paths.count { it == "two.png" }) }
             compose.onNodeWithText("Annotate").performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Draw on two.png").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("Draw on two.png").performTouchInput { click(center) }
@@ -714,7 +716,10 @@ class MobileUiTest {
             compose.waitUntil(5_000) { controller.state.value.draft.images.single().annotation?.previous?.strokes?.isEmpty() == true }
             compose.onNodeWithText("two-annotated.png").assertIsDisplayed()
             composer.assertIsFocused().assertTextEquals("Look here")
-            compose.runOnIdle { assertEquals(1, paths.count { it == "two.png" }) }
+            compose.runOnIdle {
+                val original = requireNotNull(controller.state.value.draft.images.single().annotation).bytes
+                assertEquals(pixel, android.util.Base64.encodeToString(original, android.util.Base64.NO_WRAP))
+            }
         } finally {
             compose.runOnIdle { controller.close() }
         }
