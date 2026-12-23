@@ -29,8 +29,7 @@ class NativeWebServer:
         self.directory = Path(directory)
         self.socket_path = str(socket_path)
         self.workspace = str(workspace)
-        self.port = port or free_port()
-        self.public_url = f'http://127.0.0.1:{self.port}'
+        self.port = port
         self.assets = ROOT / 'build-ai/web-dist'
         self.binary = binary or native_binary()
         self.daemon = daemon
@@ -38,6 +37,10 @@ class NativeWebServer:
         self.unload_grace_ms = unload_grace_ms
         self.relay = self.server = None
         self.logs = []
+
+    def _select_web_port(self):
+        self.port = self.port or free_port()
+        self.public_url = f'http://127.0.0.1:{self.port}'
 
     async def start(self):
         try:
@@ -63,6 +66,8 @@ class NativeWebServer:
         line = await asyncio.wait_for(self.relay.stdout.readline(), 10)
         assert line.startswith(b'Relay port: '), (line, (self.directory / 'relay.log').read_text())
         self.relay_port = int(line.split(b': ')[1])
+        # The relay also binds a random loopback port. Let it bind before choosing ours.
+        self._select_web_port()
         config = self.directory / 'web.json'
         settings = {'credentials': str(credentials / 'client'), 'assets': str(self.assets),
                     'origin': self.public_url, 'workspace': self.workspace, 'relayHost': '127.0.0.1',
@@ -115,6 +120,7 @@ class DockerWebServer(NativeWebServer):
         log_path = self.directory / 'launcher.log'
         log = log_path.open('w')
         self.logs.append(log)
+        self._select_web_port()
         command = [str(self.binary), 'launch', '--image', self.image, '--port', str(self.port),
                    '--socket', self.socket_path, '--workspace', self.workspace]
         if self.daemon:

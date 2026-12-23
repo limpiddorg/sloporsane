@@ -29,18 +29,19 @@ runs:
         if [[ -z "$SHARD" || "$SHARD" == 1/* ]]; then
           build-ai/tui-venv/bin/python -B scripts/test_installer.py build-ai/installer-tests
         fi
+    # Docker tests use the frontend inside the image, never the host's web-dist.
     - uses: actions/setup-node@v4
-      if: inputs.suite != 'tui'
+      if: inputs.suite != 'tui' && inputs.suite != 'docker'
       with:
         node-version: '24'
     - uses: actions/cache@v4
-      if: inputs.suite != 'tui'
+      if: inputs.suite != 'tui' && inputs.suite != 'docker'
       with:
         path: build-ai/npm-cache
         key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('integrations/web/frontend/package-lock.json') }}
         restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
     - name: Build web assets
-      if: inputs.suite != 'tui'
+      if: inputs.suite != 'tui' && inputs.suite != 'docker'
       shell: bash
       env:
         npm_config_prefer_offline: 'true'
@@ -89,7 +90,9 @@ runs:
     - name: Browser tests
       if: inputs.suite == 'all-web'
       shell: bash
-      run: build-ai/web-venv/bin/python -B -m unittest discover -s integrations/web/tests -p 'browser_test_*.py'
+      run: |
+        # Two independent browsers on the same Mac, with one shared install.
+        printf '%s\n' 1/2 2/2 | xargs -P 2 -n 1 build-ai/web-venv/bin/python -B .github/run_shard.py browser
     - name: Live browser checks
       if: inputs.suite == 'live' || inputs.suite == 'all-web'
       shell: bash
@@ -109,6 +112,7 @@ runs:
       with:
         context: .
         file: integrations/web/Dockerfile
+        build-args: BUILD_JOBS=${{ env.SOS_BUILD_JOBS }}
         tags: sos-web:test
         load: true
         cache-from: type=gha,scope=ci-web

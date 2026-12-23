@@ -2550,7 +2550,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_model_command_keyboard_search_and_context(self):
         info = dict(provider='openai', model='alpha', context_limit=65536)
         await self.emit({'type': 'execution.completed', 'info': info})
+        await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_visible()
         draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.click()
         await draft.fill('/model ')
         await draft.press('Enter')
         request = await self.next_request('model.list')
@@ -3238,10 +3240,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_daemon_switch_confirms_draft_and_blocks_while_connecting(self):
         await self.observe_browser_socket()
         page = self.page
+        # Reload can briefly enable the empty composer before session restoration.
+        await expect(page.get_by_role('heading', name=self.session['title'], exact=True)).to_be_visible()
         await self.emit({'type': 'execution.completed'})
         await expect(page.get_by_role('button', name='Send', exact=True)).to_be_visible()
         draft = page.get_by_label('Discussion draft')
+        await draft.click()
         await draft.fill('Keep this draft')
+        await expect(page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
         await page.evaluate('testSockets[0].close(1000)')
         await page.get_by_role('button', name='Connection lost').click()
         await page.get_by_role('button', name='Select or add a daemon').click()
@@ -3794,10 +3800,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_switch_during_message_preparation(self):
         await self.emit({'type': 'execution.completed'})
+        await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_visible()
         other = dict(self.session, id='b' * 32, title='Another session')
         self.histories[other['id']] = (other, [])
         draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.click()
         await draft.fill('Keep working')
+        await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
         await draft.press('Enter')
         send = await self.next_request('message.send')
         await expect(self.page.get_by_role('status', name='Generating title')).to_have_count(0)

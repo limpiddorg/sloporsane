@@ -9,16 +9,27 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    name: Build ${{ matrix.component.name }} (${{ matrix.platform.arch }})
     if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
-        include:
+        platform:
           - runner: ubuntu-24.04
             arch: amd64
           - runner: ubuntu-24.04-arm
             arch: arm64
-    runs-on: ${{ matrix.runner }}
+        component:
+          - name: sos-remote-daemon
+            dockerfile: deployment/k8s/daemon/Dockerfile
+            context: .
+          - name: sos-remote-portal
+            dockerfile: deployment/k8s/portal/Dockerfile
+            context: deployment/k8s/portal
+          - name: sos-web
+            dockerfile: integrations/web/Dockerfile
+            context: .
+    runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -30,29 +41,31 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Build and push untagged images by digest
+      - name: Build and push untagged image by digest
         shell: bash
         env:
-          ARCH: ${{ matrix.arch }}
+          ARCH: ${{ matrix.platform.arch }}
+          NAME: ${{ matrix.component.name }}
+          DOCKERFILE: ${{ matrix.component.dockerfile }}
+          CONTEXT: ${{ matrix.component.context }}
         run: |
-          mkdir -p build-ai/dev-digests
-          build() {
-            local image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$1"
-            docker buildx build --platform "linux/$ARCH" --file "$2" \
-              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --label "org.opencontainers.image.version=dev-${GITHUB_SHA:0:7}" \
-              --metadata-file "build-ai/$1.json" \
-              --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true" "$3"
-            jq -er '."containerimage.digest"' "build-ai/$1.json" > "build-ai/dev-digests/$1"
-          }
-          build sos-remote-portal deployment/k8s/portal/Dockerfile deployment/k8s/portal
-          build sos-remote-daemon deployment/k8s/daemon/Dockerfile .
-          build sos-web integrations/web/Dockerfile .
+          mkdir -p build-ai
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$NAME"
+          args=()
+          if [[ "$NAME" == sos-remote-daemon || "$NAME" == sos-web ]]; then
+            args+=(--build-arg "BUILD_JOBS=$(nproc)")
+          fi
+          docker buildx build --platform "linux/$ARCH" --file "$DOCKERFILE" "${args[@]}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=dev-${GITHUB_SHA:0:7}" \
+            --metadata-file build-ai/metadata.json \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true" "$CONTEXT"
+          jq -er '."containerimage.digest"' build-ai/metadata.json > build-ai/digest
       - uses: actions/upload-artifact@v4
         with:
-          name: dev-digests-${{ matrix.arch }}
-          path: build-ai/dev-digests/*
+          name: dev-digests-${{ matrix.platform.arch }}-${{ matrix.component.name }}
+          path: build-ai/digest
           if-no-files-found: error
   publish:
     needs: build
@@ -79,8 +92,8 @@ jobs:
             # Resume a partial publication without replacing a commit tag.
             if ! docker buildx imagetools inspect --raw "$image:$tag" > build-ai/index.json 2> build-ai/inspect.err; then
               grep -Fq "$image:$tag: not found" build-ai/inspect.err || { cat build-ai/inspect.err >&2; exit 1; }
-              read -r amd64 < "build-ai/dev-digests-amd64/$name"
-              read -r arm64 < "build-ai/dev-digests-arm64/$name"
+              read -r amd64 < "build-ai/dev-digests-amd64-$name/digest"
+              read -r arm64 < "build-ai/dev-digests-arm64-$name/digest"
               if [[ ! "$amd64" =~ ^sha256:[0-9a-f]{64}$ || ! "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]; then
                 echo "Invalid build digest for $name" >&2
                 exit 1

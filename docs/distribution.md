@@ -19,8 +19,9 @@ The design system needs no native binaries and runs alongside the host builds.
 Both host platforms run native tests for
 runtime changes and smoke-test each archive they build. The release workflow
 publishes Kubernetes images and the Helm chart without starting a test cluster.
-CI caches native
-objects, Docker layers and tool dependencies, not passing test results.
+CI caches native objects (including the Android voice libraries), Docker layers
+and tool dependencies, not passing test results. Pull requests read the native
+object caches from `main` without writing private copies for every merge ref.
 
 Run CI manually to bypass path selection and include the full macOS integration
 suites. `.github/workflows/release.yml` always builds and tests the exact commit
@@ -30,6 +31,7 @@ native tests in parallel with packaging and integration checks. Linux
 distributes the binaries and archive to parallel shards. On macOS, the packaging
 runner runs the full Textual, installer, web, Chromium, live, packaged and design
 suites itself to avoid repeated runner queues and dependency installation.
+Two local browser workers split the same discovered cases on that Mac.
 Both workflows use `.github/actions/build`
 and `.github/actions/integration-tests`. The archive includes `sos`, the native `sos web` launcher/relay and the
 shared daemon, without fixture pages or galleries. Web assets live in the single

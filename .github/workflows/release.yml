@@ -221,6 +221,7 @@ jobs:
         with:
           name: android-unsigned
           path: build-ai/mobile/outputs/apk/release/sos-mobile-release-unsigned.apk
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
   sign-android:
@@ -254,6 +255,7 @@ jobs:
         with:
           name: release-android
           path: build-ai/android/sos-android.apk
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
   web-image:
@@ -289,6 +291,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           docker build -f integrations/web/Dockerfile -t sos-web:test --build-arg "SOS_VERSION=$TAG" \
+            --build-arg "BUILD_JOBS=$(nproc)" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$TAG" .

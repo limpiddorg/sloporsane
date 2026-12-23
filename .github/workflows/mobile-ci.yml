@@ -66,6 +66,16 @@ jobs:
             'integrations/mobile/*.gradle.kts', 'integrations/mobile/gradle.properties',
             'integrations/mobile/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+      - uses: ./.github/actions/ccache
+        with:
+          scope: android-voice
+      - name: Enable caching for the native voice libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-upgrade --no-install-recommends ccache
+          ccache --zero-stats
+          echo 'CMAKE_C_COMPILER_LAUNCHER=ccache' >> "$GITHUB_ENV"
+          echo 'CMAKE_CXX_COMPILER_LAUNCHER=ccache' >> "$GITHUB_ENV"
       - name: Enable the Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -88,6 +98,7 @@ jobs:
         if: success() || (failure() && hashFiles('build-ai/mobile/outputs/apk/debug/sos-mobile-debug.apk') != '')
         run: |
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose build-ai/mobile/outputs/apk/debug/sos-mobile-debug.apk
+          ccache --show-stats
       - uses: actions/upload-artifact@v4
         if: always()
         with:
