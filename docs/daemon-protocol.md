@@ -769,10 +769,13 @@ An editor changing a flow containing a Switch must include `switchSupport: true`
 on the `flow.save` definition, even when removing the last Switch. This is a
 write capability, not a stored setting. A node cannot change type in place.
 
-The only Switch settings are **Name**, **Model** and **Conditions**. For example:
+Switch settings are **Name**, **Model**, **Thinking** and **Conditions**.
+With an explicit model, use the same `reasoning.list` choices as for an agent.
+Omit `selection.reasoning` for **Inherit from task**. For example:
 
 ```json
-{"id":"areas","name":"Changed areas","switchNode":true,"conditions":[
+{"id":"areas","name":"Changed areas","switchNode":true,
+ "selection":{"provider":"openai","model":"gpt-5.4","reasoning":"high"},"conditions":[
   {"id":"ui","name":"Frontend","criterion":"Changes something visible in the web UI."},
   {"id":"api","name":"Backend","criterion":"Modifies the daemon or API."}
 ]}

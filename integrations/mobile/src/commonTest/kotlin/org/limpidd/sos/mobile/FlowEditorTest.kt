@@ -314,6 +314,16 @@ class FlowEditorTest {
         assertEquals(listOf(SwitchCondition(first.id, "Review", "Needs review.")), saved.conditions)
         assertEquals(model.payload(), saved.payload().obj("selection"))
         assertFalse("trigger" in saved.payload())
+        val choice = model.copy(reasoning = "high")
+        draft.update(draft.agent.copy(selection = choice))
+        val flow = assertNotNull(draft.prepareSave())
+        val state = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        reopened.select(node.id)
+        assertEquals(saved.copy(selection = choice), reopened.agent)
+        reopened.update(reopened.agent.copy(selection = model))
+        assertFalse("reasoning" in reopened.agent.payload().obj("selection"))
         repeat(5) { draft.addCondition() }
         assertEquals(4, draft.agent.conditions.size)
         assertEquals(4, draft.agent.conditions.map { it.id }.distinct().size)

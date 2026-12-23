@@ -64,8 +64,9 @@ in the drawer too. Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its anchor clears.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it
-as for an agent. Under **Conditions**, add one to four outputs, each with a
-**Name** and **Satisfied when**. Tap a named port on the right or bottom edge of
+as for an agent. When you select a model, use **Thinking** to choose a supported
+level or keep **Inherit from task**. Under **Conditions**, add one to four outputs,
+each with a **Name** and **Satisfied when**. Tap a named port on the right or bottom edge of
 the square Switch, then a destination to connect or disconnect them. Every
 matching output fires, not just the first. In **Jobs**, open the evaluation to
 read the result and reason for every condition. No matches is a completed

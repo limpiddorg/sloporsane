@@ -1670,8 +1670,8 @@
           {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
-              <div class="composer-model" role="group" aria-label={run?.switchNode ? 'Job model' : 'Job model and thinking'} title={live.info.model}>
-                <ModelLabel model={live.info.model} reasoning={run?.switchNode ? undefined : live.info.reasoning} />
+              <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
+                <ModelLabel model={live.info.model} reasoning={live.info.reasoning} />
               </div>
             {/if}
           {/snippet}

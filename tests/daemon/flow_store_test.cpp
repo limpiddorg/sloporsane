@@ -309,6 +309,36 @@ TEST_F(FlowStoreTest, SwitchAndItsRecipientInheritTheSameUpstreamWorkAcrossDelet
     EXPECT_EQ(runs[2].at("parents"), json::array({router.runId}));
 }
 
+TEST_F(FlowStoreTest, SwitchReasoningOverridesOnlyItsOwnEvaluationAndCanReturnToTaskEffort) {
+    auto definition = switchGraph();
+    auto& selection = definition["stages"][0][2]["selection"];
+    selection = {{"provider", "openai"}, {"model", "gpt-5.4"}, {"reasoning", "high"}};
+    const auto id = FlowStore(directory).save(ROOT, definition);
+    FlowStore store(directory);
+    const ProviderSelection task{"openai", "gpt-5.4", "low"};
+    store.submit(ROOT, id, "First", task);
+    complete(store, store.ready(ROOT).at(0));
+    const auto router = store.ready(ROOT).at(0);
+    ASSERT_EQ(router.agentId, "Switch");
+    EXPECT_EQ(router.selection.reasoning, "high");
+    EXPECT_EQ(router.selectionSource, FlowSelectionSource::AGENT_MODEL_AND_REASONING);
+    store.start(router.runId, "session-switch");
+    store.finishSwitch(router.runId, decision(true, false));
+    const auto child = store.ready(ROOT).at(0);
+    EXPECT_EQ(child.selection.reasoning, task.reasoning);
+    complete(store, child);
+
+    definition.update({{"id", id}, {"switchSupport", true}});
+    selection.erase("reasoning");
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Second", task);
+    complete(store, store.ready(ROOT).at(0));
+    const auto inherited = store.ready(ROOT).at(0);
+    EXPECT_EQ(inherited.agentId, "Switch");
+    EXPECT_EQ(inherited.selection.reasoning, task.reasoning);
+    EXPECT_EQ(inherited.selectionSource, FlowSelectionSource::AGENT_MODEL);
+}
+
 TEST_F(FlowStoreTest, SwitchRejectsBadDefinitionsAndStaleEditorsWithoutDroppingLinks) {
     FlowStore store(directory);
     auto graph = switchGraph();
