@@ -2517,7 +2517,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         quota = page.locator('.codex-remaining')
         model = page.get_by_role('button', name='Select model')
         await expect(quota).to_have_count(0)
-        await self.emit({'type': 'execution.completed', 'info': dict(info, codex_remaining_percent=72)})
+        await self.finish_before_composer_interaction(dict(info, codex_remaining_percent=72))
         await expect(quota).to_have_text('72%')
         await page.locator('.mode-toggle').press('Tab')
         await expect(model).to_be_focused()
@@ -2621,15 +2621,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_have_count(0)
         await expect(usage).to_have_text('32 768 / 131 072 [25%]')
 
-    async def finish_before_context_edit(self, info):
-        # Completion requests the latest history. Restoring an empty timeline closes the context dialog.
+    async def finish_before_composer_interaction(self, info):
+        # Completion refreshes history. Wait for the saved reply before using controls disabled during restoration.
         self.history_records = [{'id': 'reply', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Saved reply'}]}]
         await self.emit({'type': 'execution.completed', 'info': info})
         await expect(self.page.get_by_text('Saved reply', exact=True)).to_be_visible()
 
     async def test_context_percentage_edits_the_active_pair_without_opening_the_catalog(self):
         info = dict(provider='openai', model='same', context_limit=65536, total_context=65536, last_turn_used_context=32768)
-        await self.finish_before_context_edit(info)
+        await self.finish_before_composer_interaction(info)
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
         usage = self.page.get_by_role('button', name='Context usage')
@@ -2658,7 +2658,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_context_shortcut_can_retry_and_cancel_without_changing_models(self):
         info = dict(provider='local', model='alpha', total_context=65536)
-        await self.finish_before_context_edit(info)
+        await self.finish_before_composer_interaction(info)
         usage = self.page.get_by_role('button', name='Context usage')
         await expect(usage).to_be_enabled()
         await usage.press('Enter')

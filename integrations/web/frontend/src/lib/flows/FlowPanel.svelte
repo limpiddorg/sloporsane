@@ -191,7 +191,7 @@
 {#key flowId}
   <section class="flow-panel" class:inbox={!!inbox} aria-label="Flow" {hidden}>
     {#if !hidden && (error || selectionError) && !adding && !deleting && !confirming}<Notice title={error || selectionError} tone="error" />{/if}
-    {#if inbox}
+    {#if inbox && !hidden}
       {@const back = flowId === null ? 'Back to chat' : 'Back to flow'}
       <header class="inbox-header">
         <button type="button" class="icon-control" aria-label={back} title={back} disabled={busy || !ready} onclick={onBack}><Icon name="chevronLeft" /></button>
