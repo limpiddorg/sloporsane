@@ -6,7 +6,10 @@
 against `main` and pushes since the last successful `main` run. This includes
 changes from cancelled or failed pushes. Missing comparisons and unknown paths
 select all CI jobs. Documentation-only changes run just the selection checks;
-mobile has its own workflow.
+mobile has its own workflow. Its `android` job builds and verifies the debug
+APK and runs the emulator tests in parallel with `android-jvm`, which builds
+the daemon and exercises it from the JVM. Retry the failed job independently.
+The jobs publish `mobile-android-checks` and `mobile-android-jvm-checks` respectively.
 
 Linux builds the host binaries once and shares them with the relevant parallel
 jobs: Textual and installer tests, web and Chromium tests, live and packaged
@@ -22,10 +25,12 @@ objects, Docker layers and tool dependencies, not passing test results.
 Run CI manually to bypass path selection and include the full macOS integration
 suites. `.github/workflows/release.yml` always builds and tests the exact commit
 tagged `vMAJOR.MINOR.PATCH` (optionally with a prerelease suffix) on both hosts,
-without relying on CI artifacts or cached native objects. Each host builds and
-runs the native tests in parallel with packaging. The packaging job smoke-tests
-its archive and shares that run's binaries and archive with the integration
-suites without waiting for native tests. Both workflows use `.github/actions/build`
+without relying on CI artifacts or cached native objects. Each host runs
+native tests in parallel with packaging and integration checks. Linux
+distributes the binaries and archive to parallel shards. On macOS, the packaging
+runner runs the full Textual, installer, web, Chromium, live, packaged and design
+suites itself to avoid repeated runner queues and dependency installation.
+Both workflows use `.github/actions/build`
 and `.github/actions/integration-tests`. The archive includes `sos`, the native `sos web` launcher/relay and the
 shared daemon, without fixture pages or galleries. Web assets live in the single
 `ghcr.io/limpiddorg/sos-web` image. No provider credentials are

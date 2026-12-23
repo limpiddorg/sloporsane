@@ -38,9 +38,12 @@ runs:
       with:
         path: build-ai/npm-cache
         key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('integrations/web/frontend/package-lock.json') }}
+        restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
     - name: Build web assets
       if: inputs.suite != 'tui'
       shell: bash
+      env:
+        npm_config_prefer_offline: 'true'
       run: |
         node integrations/web/frontend/tasks.mjs install
         node integrations/web/frontend/tasks.mjs build
@@ -68,7 +71,15 @@ runs:
         uv sync --project integrations/web --locked --group browser --python 3.12
         export PLAYWRIGHT_BROWSERS_PATH="$GITHUB_WORKSPACE/build-ai/playwright"
         echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
-        build-ai/web-venv/bin/python -m playwright install --with-deps --only-shell chromium
+        python=build-ai/web-venv/bin/python
+        "$python" -m playwright install --only-shell chromium
+        # Hosted images usually have Chrome's libraries. Only install system packages
+        # when this exact Playwright browser cannot start on the runner.
+        if [[ $RUNNER_OS == Linux ]] && ! "$python" -c 'from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            p.chromium.launch().close()'; then
+          "$python" -m playwright install-deps chromium
+        fi
     - name: Browser test shard
       if: inputs.suite == 'browser'
       shell: bash

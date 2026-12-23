@@ -36,59 +36,43 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
+    env: &android-env
       GRADLE_USER_HOME: ${{ github.workspace }}/build-ai/mobile-gradle
       ANDROID_USER_HOME: ${{ github.workspace }}/build-ai/mobile-android
       ANDROID_AVD_HOME: ${{ github.workspace }}/build-ai/mobile-avd
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - &java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - &android-sdk
+        uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018 cmake;3.22.1'
-      - name: Cache Gradle dependencies
+      - &android-dependencies
+        name: Cache Gradle dependencies
         uses: actions/cache@v4
         with:
           path: |
             build-ai/mobile-gradle/wrapper/dists
             build-ai/mobile-gradle/caches/modules-2
           key: >-
-            mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(
+            mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles(
             'integrations/mobile/*.gradle.kts', 'integrations/mobile/gradle.properties',
             'integrations/mobile/gradle/wrapper/gradle-wrapper.properties') }}
-      - uses: ./.github/actions/ccache
-        with:
-          scope: mobile
-      - name: Build the remote daemon fixture
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y g++-14 ccache ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev openssl
-          CC=gcc-14 CXX=g++-14 cmake -S . -B build-ai/mobile-daemon -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DSOS_BUILD_TEXTUAL=OFF -DBUILD_TESTING=OFF
-          cmake --build build-ai/mobile-daemon --parallel "$(nproc)" --target sosd
-      - name: Run JVM checks against the remote daemon
-        run: python3 -u integrations/mobile/tests/verify_daemon.py --daemon build-ai/mobile-daemon/bin/sosd
-      - name: Build and verify the APK
-        run: |
-          ./integrations/mobile/gradlew -p integrations/mobile \
-            --project-cache-dir "$PWD/build-ai/mobile-project-cache" \
-            -Pkotlin.project.persistent.dir="$PWD/build-ai/mobile-kotlin" \
-            -PsosBuildDir="$PWD/build-ai/mobile" assembleDebug
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose build-ai/mobile/outputs/apk/debug/sos-mobile-debug.apk
+          restore-keys: mobile-gradle-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
       - name: Enable the Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           mkdir -p "$ANDROID_AVD_HOME"
-      - name: Run Android UI and storage checks
+      - name: Build the APK and run Android UI and storage checks
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -99,16 +83,52 @@ jobs:
             ./integrations/mobile/gradlew -p integrations/mobile
             --project-cache-dir "$PWD/build-ai/mobile-project-cache"
             -Pkotlin.project.persistent.dir="$PWD/build-ai/mobile-kotlin"
-            -PsosBuildDir="$PWD/build-ai/mobile" connectedDebugAndroidTest
+            -PsosBuildDir="$PWD/build-ai/mobile" assembleDebug connectedDebugAndroidTest
+      - name: Verify the APK signature
+        if: success() || (failure() && hashFiles('build-ai/mobile/outputs/apk/debug/sos-mobile-debug.apk') != '')
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose build-ai/mobile/outputs/apk/debug/sos-mobile-debug.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mobile-android-checks
+          path: build-ai/mobile/outputs/androidTest-results/
+          retention-days: 7
+
+  android-jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *android-env
+    steps:
+      - *checkout
+      - *java
+      - *android-sdk
+      - *android-dependencies
+      - uses: ./.github/actions/ccache
+        with:
+          scope: mobile
+      - name: Build the remote daemon fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-upgrade --no-install-recommends g++-14 ccache ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev openssl
+          ccache --zero-stats
+          CC=gcc-14 CXX=g++-14 cmake -S . -B build-ai/mobile-daemon -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DSOS_BUILD_TEXTUAL=OFF -DBUILD_TESTING=OFF
+          cmake --build build-ai/mobile-daemon --parallel "$(nproc)" --target sosd
+          ccache --show-stats
+      - name: Run JVM checks against the remote daemon
+        run: python3 -u integrations/mobile/tests/verify_daemon.py --daemon build-ai/mobile-daemon/bin/sosd
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobile-android-jvm-checks
           path: |
             build-ai/mobile/test-results/
-            build-ai/mobile/outputs/androidTest-results/
             build-ai/mobile-daemon-test/*.log
           retention-days: 7
+
   ios:
     runs-on: macos-15
     timeout-minutes: 40
@@ -116,13 +136,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_16.3.app/Contents/Developer
       ANDROID_USER_HOME: ${{ github.workspace }}/build-ai/mobile-ios/android
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+      - *checkout
+      - *java
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0'

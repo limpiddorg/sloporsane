@@ -21,13 +21,19 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y ccache g++-14 ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev ripgrep
+        # Keep the runner's installed toolchain instead of upgrading the entire GCC stack.
+        sudo apt-get install -y --no-upgrade --no-install-recommends ccache g++-14 ninja-build libcurl4-openssl-dev libssl-dev libxml2-dev ripgrep
         echo "CC=gcc-14" >> "$GITHUB_ENV"
         echo "CXX=g++-14" >> "$GITHUB_ENV"
     - name: Install macOS dependencies
       if: runner.os == 'macOS'
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_UPGRADE: '1'
       shell: bash
-      run: brew install ccache ninja openssl@3 libxml2 ripgrep
+      run: |
+        brew install ccache ninja openssl@3 libxml2 ripgrep
+        echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
     - id: ccache
       uses: ./.github/actions/ccache
       if: inputs.version == 'dev' && inputs.checks != 'all'
@@ -38,6 +44,7 @@ runs:
       run: |
         uv python install 3.12
         echo "UV_PYTHON=3.12" >> "$GITHUB_ENV"
+        if [[ -n "$CCACHE_DIR" ]]; then ccache --zero-stats; fi
         echo "SOS_BUILD_JOBS=$(python3 -c 'import os; print(os.cpu_count() or 1)')" >> "$GITHUB_ENV"
     - name: Configure
       shell: bash

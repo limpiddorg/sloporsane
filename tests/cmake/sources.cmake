@@ -24,6 +24,8 @@ set(DAEMON_TRANSPORT_TEST_SOURCES
 )
 
 set(DAEMON_SESSION_TEST_SOURCES
+    # Give Ninja the longest test compilation first so it can overlap the smaller ones.
+    session_test.cpp
     daemon/flow_store_test.cpp
     agent_worktree_test.cpp
     mcp_config_test.cpp
@@ -40,7 +42,6 @@ set(DAEMON_SESSION_TEST_SOURCES
     session_journal_test.cpp
     compaction_test.cpp
     provider_auth_test.cpp
-    session_test.cpp
     permission_test.cpp
     permission_modes_test.cpp
     approved_replay_test.cpp

@@ -42,7 +42,7 @@ class ChecksTest(unittest.TestCase):
             self.assertEqual({job['suite'] for job in jobs}, expected)
             self.assertCountEqual([job['suite'] for job in jobs if 'shard' not in job], selected & ci.WEB)
 
-    def test_release_hosts_run_every_shard_except_the_separate_docker_job(self):
+    def test_release_linux_runs_every_shard_except_the_separate_docker_job(self):
         self.assertCountEqual(ci.release_suites() + [{'suite': 'docker'}], ci.integration_jobs(ci.ALL))
 
     def test_matrix_shards_cover_each_case_once_across_discovery_orders(self):

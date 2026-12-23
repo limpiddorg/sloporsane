@@ -76,7 +76,7 @@ def integration_jobs(selected):
 
 
 def release_suites():
-    # Both hosts run the full suite. Only the separate Docker job needs an image.
+    # Linux fans out; macOS runs the same suites on its packaging runner.
     return integration_jobs(ALL - {'docker'})
 
 

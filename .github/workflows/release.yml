@@ -31,7 +31,7 @@ jobs:
           python3 -B .github/ci.py --release >> "$GITHUB_OUTPUT"
   native-tests:
     needs: validate
-    strategy: &hosts
+    strategy:
       fail-fast: false
       matrix:
         include:
@@ -65,7 +65,17 @@ jobs:
           platform: ${{ env.PLATFORM }}
           version: ${{ github.ref_name }}
           checks: bundle
+      # Keep the Mac for integration checks instead of queueing for nine more runners.
+      - uses: ./.github/actions/integration-tests
+        if: runner.os == 'macOS'
+        with:
+          suite: tui
+      - uses: ./.github/actions/integration-tests
+        if: runner.os == 'macOS'
+        with:
+          suite: all-web
       - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
         with:
           name: test-binaries-${{ env.PLATFORM }}
           path: |
@@ -84,14 +94,13 @@ jobs:
   build-macos:
     needs: validate
     runs-on: macos-15
-    env: &macos
+    env:
       PLATFORM: macos-arm64
     timeout-minutes: 60
     steps: *package
   design:
     needs: validate
-    strategy: *hosts
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -105,7 +114,7 @@ jobs:
           suite: design
   integration-linux:
     needs: [validate, build-linux]
-    strategy: &suites
+    strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.validate.outputs.suites) }}
@@ -137,11 +146,8 @@ jobs:
         shell: bash
         run: |
           chmod +x build-ai/bin/{sosd,sos-web-native,session-fixture}
-          echo "SOS_BUILD_JOBS=$(python3 -c 'import os; print(os.cpu_count() or 1)')" >> "$GITHUB_ENV"
-          if [[ $RUNNER_OS == macOS ]]; then
-            brew install openssl@3 libxml2 ripgrep
-            echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          elif ! command -v rg; then
+          echo "SOS_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
+          if ! command -v rg; then
             sudo apt-get update
             sudo apt-get install -y ripgrep
           fi
@@ -150,13 +156,6 @@ jobs:
           suite: ${{ matrix.suite }}
           shard: ${{ matrix.shard }}
           docker-image: build-ai/web.tar
-  integration-macos:
-    needs: [validate, build-macos]
-    strategy: *suites
-    runs-on: macos-15
-    env: *macos
-    timeout-minutes: 30
-    steps: *integration
   integration-docker:
     needs: [build-linux, web-image]
     strategy:
@@ -281,7 +280,7 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/build-ai/web-venv
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ ninja-build libssl-dev
+          sudo apt-get install -y --no-upgrade --no-install-recommends cmake g++ ninja-build libssl-dev
           cmake -S . -B build-ai -G Ninja -DSOS_WEB_ONLY=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build-ai --parallel "$(nproc)" --target sos-web-native
           uv sync --project integrations/web --locked --group test --python 3.12
@@ -334,7 +333,7 @@ jobs:
     needs: &release-checks
       - native-tests
       - integration-linux
-      - integration-macos
+      - build-macos
       - integration-docker
       - design
       - sign-android
