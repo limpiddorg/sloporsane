@@ -214,7 +214,7 @@
             </div>
           {/if}
           {#if modelSelection}
-            <div class="model-settings" role="group" aria-label={agent.switchNode ? 'Model' : 'Model and thinking'}>
+            <div class="model-settings" role="group" aria-label="Model and thinking">
               <div class="field">
                 <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
                 <div class="row">
@@ -225,7 +225,7 @@
                 </div>
                 {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
               </div>
-              {#if selection && !agent.switchNode}
+              {#if selection}
                 {#key JSON.stringify([selection.provider, selection.model])}
                   <div class="thinking">
                     <ReasoningPicker {connection} info={selection} ready ondraft={reasoning => selection!.reasoning = reasoning} />

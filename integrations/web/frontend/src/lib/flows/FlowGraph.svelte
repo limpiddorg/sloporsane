@@ -71,7 +71,7 @@
         dependencies && `Depends on ${dependencies}`, node.preview].filter(Boolean).join(' · ') :
         onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
         [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`].filter(Boolean).join(' · ')}
-      <div class="card" class:diamond={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
+      <div class="card" class:switch-node={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
         <button type="button" class="node" title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
           disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
@@ -168,21 +168,17 @@
   .vertical .success { left: 0; }
   .vertical .failure { left: 50%; }
   .vertical .output.input { left: 25%; }
-  .diamond .node { position: relative; width: 166px; height: 128px; display: block; top: 50%; transform: translateY(-50%);
-    border: 0; background: var(--border-strong); clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
-  .diamond .node::before { content: ''; position: absolute; inset: 2px; clip-path: inherit; background: var(--color-surface); }
-  .diamond .node:hover, .diamond .node[aria-pressed=true], .diamond .node:focus-visible { background: var(--border-focus); }
-  .diamond .node:hover::before { background: var(--color-hover); }
-  .diamond .node[aria-pressed=true]::before { background: var(--color-selected); }
-  .diamond .heading { inset: 50% 18% auto; transform: translateY(-50%); border: none; font-size: var(--text-control); }
-  .diamond .identity { justify-content: center; }
-  .diamond .inlet { top: calc(50% - 22px); }
-  .output.condition { top: calc(var(--position) - 22px); width: 134px; justify-content: flex-end; gap: var(--space-2); --accent: var(--color-text-secondary); }
+  .switch-node .heading { inset: 50% 50% auto 30px; transform: translateY(-50%); border: none; font-size: var(--text-control); }
+  .switch-node .signals { flex-wrap: wrap; }
+  .switch-node .inlet { top: calc(50% - 22px); width: 44px; }
+  .output.condition { top: calc(var(--position) - 22px); width: calc(50% + 16px); justify-content: flex-end;
+    text-align: right; --accent: var(--color-text-secondary); }
   .condition .dot { flex: none; }
   .condition .label { display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     overflow-wrap: anywhere; font-size: var(--text-description); line-height: 1.25; }
-  .vertical .diamond .node { margin-inline: auto; top: 0; transform: none; height: 108px; }
-  .vertical .diamond .inlet { top: -22px; }
+  .vertical .switch-node .heading { inset: 40% var(--space-4) auto; }
+  .vertical .switch-node .identity { justify-content: center; }
+  .vertical .switch-node .inlet { top: -22px; }
   .vertical .output.condition { top: auto; width: calc(100% / var(--count)); left: var(--position); transform: translateX(-50%); height: 90px; padding-inline: 2px; text-align: center; }
   .vertical .condition .label { line-clamp: 3; -webkit-line-clamp: 3; }
   @media (prefers-reduced-motion: no-preference) {

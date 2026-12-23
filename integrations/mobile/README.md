@@ -64,11 +64,13 @@ in the drawer too. Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its notification is cleared.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it
-as for an agent. Under **Conditions**, add one to four outputs, each with a
-**Name** and **Satisfied when**. Tap a named port on the diamond node and a
-destination to connect or disconnect them. Every matching output fires, not
-just the first. In **Jobs**, open the evaluation to read the result and reason
-for every condition. No matches is a completed evaluation, not a failure.
+as for an agent. When you select a model, use **Thinking** to choose a supported
+level or keep **Inherit from task**. Under **Conditions**, add one to four outputs,
+each with a **Name** and **Satisfied when**. Tap a named port on the right or bottom edge of
+the square Switch, then a destination to connect or disconnect them. Every
+matching output fires, not just the first. In **Jobs**, open the evaluation to
+read the result and reason for every condition. No matches is a completed
+evaluation, not a failure.
 
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result
@@ -146,6 +148,10 @@ or **Output** to read its verdict. **Trigger now** asks for confirmation before
 sending every result in that batch, even when its conditions are incomplete.
 The resulting job is marked **Manual**. Both automatic and manual launches send
 even uncounted verdicts and reset the counters for that batch.
+
+In an agent or **Switch** job, expand **Previous context** above **SOS · New work**
+to read upstream outputs and human decisions in completion order. Shared results
+appear once. Collapsing the section leaves the task and current result visible.
 
 Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**

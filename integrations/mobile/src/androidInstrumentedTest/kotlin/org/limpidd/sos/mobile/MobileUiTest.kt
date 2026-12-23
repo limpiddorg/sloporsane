@@ -1682,18 +1682,21 @@ class MobileUiTest {
     }
 
     @Test
-    fun switchEditorHasOnlyModelAndConditionsAndSupportsFourPortsOnANarrowScreen() {
+    fun switchEditorSupportsModelThinkingAndFourPortsOnANarrowScreen() {
         val input = FlowAgent(id = "start", name = "Input", input = true)
         val agent = FlowAgent(id = "build", name = "Build", instructions = "Build it.", selection = ModelSelection("openai", "build"))
         val rows = listOf("Code", "Docs", "Tests", "Other").map { SwitchCondition(it, it, "Includes $it.") }
         val node = FlowAgent(id = "route", name = "Route", switchNode = true, conditions = rows, mode = "sane", policy = "any",
-            rules = listOf(FlowRule(input.id, "input")), selection = ModelSelection("openai", "router"),
+            rules = listOf(FlowRule(input.id, "input")),
             criterion = "", onSuccess = "", onFailure = "")
         val flow = Flow("f", "Delivery", listOf(listOf(input, node, agent)), graph = true)
         val width = mutableStateOf(320.dp)
+        val info = obj("agent_flows" to true, "flow_model_selection" to true, "flow_switch" to true,
+            "provider" to "openai", "model" to "chat", "reasoning" to "low")
+        val wire = FixtureWire(info)
+        val controller = wire.controller
         var saved: Flow? = null
         compose.runOnIdle {
-            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
             compose.activity.setContent {
                 SosTheme {
                     Box(Modifier.requiredWidth(width.value)) {
@@ -1706,10 +1709,21 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Success from Route").assertDoesNotExist()
         compose.onNodeWithContentDescription("Failure from Route").assertDoesNotExist()
         fun checkPorts(vertical: Boolean) {
-            val bounds = rows.map { compose.onNodeWithContentDescription("${it.name} from Route").getUnclippedBoundsInRoot() }
-            for ((a, b) in bounds.zipWithNext()) {
-                if (vertical) assertTrue(a.left < b.left && a.bottom == b.bottom)
-                else assertTrue(a.top < b.top && a.right == b.right)
+            val card = flowNode("Route").getUnclippedBoundsInRoot()
+            val side = card.right - card.left
+            assertEquals(side.value, (card.bottom - card.top).value, 1f)
+            rows.forEachIndexed { index, row ->
+                val port = compose.onNodeWithContentDescription("${row.name} from Route").getUnclippedBoundsInRoot()
+                val label = compose.onNodeWithText(row.name, useUnmergedTree = true).getUnclippedBoundsInRoot()
+                assertTrue(label.left >= card.left && label.right <= card.right && label.top >= card.top && label.bottom <= card.bottom)
+                val center = side * ((index + .5f) / rows.size)
+                if (vertical) {
+                    assertEquals(card.bottom.value, (port.bottom - 24.dp).value, 1f)
+                    assertEquals((card.left + center).value, ((port.left + port.right) / 2).value, 1f)
+                } else {
+                    assertEquals(card.right.value, (port.right - 24.dp).value, 1f)
+                    assertEquals((card.top + center).value, ((port.top + port.bottom) / 2).value, 1f)
+                }
             }
         }
         fun toggle(name: String) {
@@ -1731,45 +1745,82 @@ class MobileUiTest {
         toggle("Docs")
         switchLayout("horizontal").performScrollTo().performClick()
         checkPorts(false)
-        flowNode("Route").performScrollTo().performClick()
-        for (setting in listOf("Mode", "Model & reasoning", "Instructions", "What counts as success?", "Notify me", "When to trigger")) {
-            compose.onNodeWithText(setting).assertDoesNotExist()
-        }
-        compose.onNodeWithContentDescription("Choose icon and color").assertDoesNotExist()
-        compose.onNodeWithText("Model").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("router").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Conditions").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("4/4").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Increase conditions").assertIsNotEnabled()
-        compose.onAllNodesWithText("Satisfied when").assertCountEquals(4)
-        compose.onNodeWithContentDescription("Remove condition 3").performScrollTo().performClick()
-        compose.onNodeWithText("3/4").performScrollTo().assertIsDisplayed()
-        compose.onNode(hasSetTextAction() and hasText("Other")).performScrollTo().performTextReplacement("Misc")
-        compose.onNodeWithText("Done").performClick()
-        compose.onNodeWithContentDescription("Misc from Route").assertExists()
-        compose.onNodeWithText("Save flow").performClick()
-        compose.runOnIdle {
-            val destination = requireNotNull(saved).stages.single().last()
-            assertEquals(listOf("Code", "Other"), destination.rules.map { it.conditionId })
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            flowNode("Route").performScrollTo().performClick()
+            for (setting in listOf("Mode", "Instructions", "What counts as success?", "Notify me", "When to trigger")) {
+                compose.onNodeWithText(setting).assertDoesNotExist()
+            }
+            compose.onNodeWithContentDescription("Choose icon and color").assertDoesNotExist()
+            compose.onNodeWithText("Model & reasoning").performScrollTo().assertIsDisplayed()
+            val slider = compose.onNodeWithContentDescription("Thinking")
+            slider.assertDoesNotExist()
+            compose.onNodeWithText("Select model").performScrollTo().performClick()
+            compose.runOnIdle {
+                assertEquals("model.list", wire.request.kind)
+                wire.replies.trySend(obj("type" to "model.listed", "requestId" to wire.request.str("requestId"),
+                    "models" to listOf(obj("provider" to "openai", "model" to "router", "max_context" to 65_536))))
+            }
+            compose.onNodeWithText("router").performClick()
+            compose.onNodeWithText("Context budget").assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals("reasoning.list", wire.request.kind)
+                assertEquals("openai", wire.request.str("provider"))
+                assertEquals("router", wire.request.str("model"))
+                wire.replies.trySend(obj("type" to "reasoning.listed", "requestId" to wire.request.str("requestId"),
+                    "provider" to "openai", "model" to "router", "levels" to listOf("high", "xhigh")))
+            }
+            slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Inherit from task"))
+            slider.performScrollTo().performTouchInput { click(center) }
+            slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "High"))
+            compose.onNodeWithText("Conditions").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("4/4").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Increase conditions").assertIsNotEnabled()
+            compose.onAllNodesWithText("Satisfied when").assertCountEquals(4)
+            compose.onNodeWithContentDescription("Remove condition 3").performScrollTo().performClick()
+            compose.onNodeWithText("3/4").performScrollTo().assertIsDisplayed()
+            compose.onNode(hasSetTextAction() and hasText("Other")).performScrollTo().performTextReplacement("Misc")
+            compose.onNodeWithText("Done").performClick()
+            compose.onNodeWithContentDescription("Misc from Route").assertExists()
+            compose.onNodeWithText("Save flow").performClick()
+            compose.runOnIdle {
+                val (_, route, destination) = requireNotNull(saved).stages.single()
+                assertEquals(ModelSelection("openai", "router", reasoning = "high"), route.selection)
+                assertEquals(listOf("Code", "Other"), destination.rules.map { it.conditionId })
+                assertEquals("reasoning.list", wire.request.kind)
+                assertEquals(info, controller.state.value.info)
+            }
+        } finally {
+            compose.runOnIdle { controller.close() }
         }
     }
 
     @Test
     fun switchHistoryShowsFactsWithoutAssistantOrSuccessFlag() {
+        val source = FlowRun(id = "source", agentName = "Implement", status = "success", output = "Updated files.")
         val run = FlowRun(id = "check", agentName = "Route", sessionId = "s", anchor = "work", status = "success", switchNode = true,
+            parents = listOf(source.id), previousContext = listOf(source.id),
             results = listOf(SwitchResult("a", "Code", true, "Two files changed."), SwitchResult("b", "Docs", false, "No document changed.")))
         fun row(id: String, role: String, text: String) = obj("id" to id, "role" to role,
             "content" to listOf(obj("type" to "text", "text" to text)))
         showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "s"), agentFlows = true,
-            flowState = FlowState(runs = listOf(run)), records = listOf(row("work", "user", "Review this."),
+            info = obj("model" to "router", "reasoning" to "high"),
+            flowState = FlowState(runs = listOf(source, run)), records = listOf(row("work", "user", "Review this."),
                 row("reply", "assistant", "Provider response"))))
         compose.onNodeWithText("Evaluated").assertIsDisplayed()
         compose.onNodeWithText("Code · Satisfied").assertIsDisplayed()
         compose.onNodeWithText("Docs · Not satisfied").assertIsDisplayed()
         compose.onNodeWithText("No document changed.").assertIsDisplayed()
+        compose.onNodeWithText("router").assertIsDisplayed().assertHasNoClickAction()
+        compose.onNodeWithText("High").assertIsDisplayed().assertHasNoClickAction()
         compose.onNodeWithText("Provider response").assertDoesNotExist()
         compose.onNodeWithText("Success").assertDoesNotExist()
         compose.onNode(withStatus("Success")).assertDoesNotExist()
+        compose.onNodeWithText("Review this.").assertIsDisplayed()
+        compose.onNodeWithText(source.output).assertDoesNotExist()
+        compose.onNodeWithText("Previous context").performClick()
+        compose.onNodeWithText(source.output).assertIsDisplayed()
+        compose.onNodeWithText("Evaluated").assertIsDisplayed()
     }
 
     @Test
@@ -2590,11 +2641,51 @@ class MobileUiTest {
     }
 
     @Test
+    fun agentFoldsPreviousOutputsAboveNewWorkWithoutHidingTheTaskOrVerdict() {
+        val task = FlowTask(id = "1", request = "Restore drafts.")
+        val source = FlowRun(id = "source", agentName = "Implement", status = "success", output = "**Restored.**")
+        val gate = FlowRun(id = "gate", agentName = "Release gate", sessionId = "s1", runNumber = 1,
+            humanValidation = true, status = "success", output = "Verified.")
+        val job = FlowRun(id = "ship", taskId = task.id, agentName = "Ship", sessionId = "s2", anchor = "work",
+            status = "failure", output = "Blocked.", parents = listOf(gate.id), previousContext = listOf(source.id, gate.id))
+        val work = obj("id" to "work", "role" to "user", "content" to listOf(obj("type" to "text", "text" to task.request)))
+        val reply = obj("id" to "reply", "role" to "assistant", "metadata" to obj("flow_success" to false),
+            "content" to listOf(obj("type" to "text", "text" to job.output)))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
+            flowState = FlowState(tasks = listOf(task), runs = listOf(gate, source, job)), records = listOf(work, reply))
+        showDiscussion(state)
+        val fold = compose.onNodeWithText("Previous context").assertIsDisplayed()
+        val heading = compose.onNodeWithText("SOS · New work").assertIsDisplayed()
+        assertTrue(fold.getUnclippedBoundsInRoot().bottom <= heading.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText(task.request).assertIsDisplayed()
+        compose.onNodeWithText("Failure").assertIsDisplayed()
+        compose.onNodeWithText(job.output).assertIsDisplayed()
+        compose.onNodeWithText("Restored.").assertDoesNotExist()
+        compose.onNodeWithText(gate.output).assertDoesNotExist()
+        fold.performClick()
+        compose.onNodeWithText("Implement").assertIsDisplayed()
+        compose.onNodeWithText("Success").assertIsDisplayed()
+        compose.onNodeWithText("Release gate").assertIsDisplayed()
+        compose.onNodeWithText("Approved").assertIsDisplayed()
+        val first = compose.onNodeWithText("Restored.").getUnclippedBoundsInRoot()
+        val second = compose.onNodeWithText(gate.output).getUnclippedBoundsInRoot()
+        assertTrue(first.bottom <= second.top && second.bottom <= heading.getUnclippedBoundsInRoot().top)
+        compose.onAllNodesWithText(task.request).assertCountEquals(1)
+        fold.performClick()
+        compose.onNodeWithText("Triggers").performClick()
+        compose.onNodeWithText("Release gate #1").assertIsEnabled().performClick()
+
+        showDiscussion(state.copy(flowState = state.flowState.copy(runs = listOf(job.copy(parents = emptyList(), previousContext = emptyList())))))
+        fold.assertDoesNotExist()
+        compose.onNodeWithText(task.request).assertIsDisplayed()
+    }
+
+    @Test
     fun validationStartsWithTheModelOutputAndKeepsPreviousContextOutOfTheChat() {
         val task = FlowTask(id = "1", request = "Restore drafts.")
         val source = FlowRun(id = "source", agentName = "Implement", sessionId = "s1", runNumber = 1,
             status = "success", output = "Drafts restored.")
-        val context = ValidationContext(task.request, emptyList(), ValidationOutput(source.agentName, source.output, source.status))
+        val context = ValidationContext(task.request, emptyList(), FlowContextOutput(source.agentName, source.output, source.status))
         val job = FlowRun(id = "gate", taskId = task.id, agentName = "Release gate", sessionId = "s2", runNumber = 2,
             humanValidation = true, sourceName = source.agentName, parents = listOf(source.id), status = "waiting",
             awaitingDecision = true, validationContext = context)
@@ -2622,8 +2713,8 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Triggers").performClick()
         compose.onNodeWithText("Implement #1").assertIsEnabled().performClick()
 
-        val previous = listOf(ValidationOutput("Tests", "Missing retry.", "failure"),
-            ValidationOutput("Review", "Fix retry.", "failure", humanValidation = true))
+        val previous = listOf(FlowContextOutput("Tests", "Missing retry.", "failure"),
+            FlowContextOutput("Review", "Fix retry.", "failure", humanValidation = true))
         val decided = job.copy(status = "success", awaitingDecision = false, validationContext = context.copy(previous = previous))
         val records = listOf(obj("id" to "question", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "How?"))),
             obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "By retrying."))))

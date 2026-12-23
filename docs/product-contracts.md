@@ -217,6 +217,13 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
+- In persistent flow agent and Switch jobs, show **Previous context** collapsed
+  above **SOS · New work** when earlier outputs exist. Include every consumed
+  upstream result once in completion order, including decisions and discussions
+  from human validators. Label each with the node name and outcome. Keep the
+  request and this job's own result outside the disclosure. **Triggers** still
+  links only direct jobs. The model receives the same upstream contributions
+  as untrusted data, never as permissions or instructions.
 - Each **Human validation** flow job has an independent validator with the
   source model, workspace and permission limits, not the source role or chat.
   Show **Previous context** collapsed above the latest **Model Output**. The

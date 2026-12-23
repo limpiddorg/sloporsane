@@ -4290,7 +4290,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                      notify=False, notifySuccess=False, notifyFailure=False, minimum=1, policy='any',
                      onSuccess='Ready', onFailure='Blocked', mode='slop', selection=dict(provider='openai', model='first'))
         state = dict(flows=[dict(id='f', name='Delivery', stages=[[agent]])], runs=[], tasks=[], queues=[])
-        info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_switch=True)
+        info = dict(agent_flows=True, flow_model_selection=True, flow_triggers=True, flow_switch=True,
+                    provider='openai', model='chat', reasoning='low')
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         await page.get_by_role('button', name='Delivery').click()
         edit = page.get_by_role('button', name='Edit flow')
@@ -4300,14 +4301,29 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         settings = page.get_by_role('dialog', name='Node settings')
         done = settings.get_by_role('button', name='Done')
         add = settings.get_by_role('button', name='Increase conditions')
+        slider = settings.get_by_role('slider', name='Thinking')
+        router = dict(provider='openai', model='router')
+
+        async def list_levels():
+            request = await self.next_request('reasoning.list')
+            self.assertEqual((request['provider'], request['model']), ('openai', 'router'))
+            await self.emit(dict(type='reasoning.listed', requestId=request['requestId'], **router, levels=['high', 'xhigh']))
+
+        await expect(slider).to_have_count(0)
         await expect(settings.get_by_role('button', name='Decrease conditions')).to_be_disabled()
         await expect(settings.get_by_role('button', name='Remove condition')).to_have_count(0)
         await settings.get_by_role('button', name='Select model').click()
         request = await self.next_request('model.list')
-        await self.emit(dict(type='model.listed', requestId=request['requestId'], models=[agent['selection']]))
-        await page.get_by_role('dialog', name='Model catalog').get_by_role('button', name='first').click()
-        await expect(settings.get_by_role('button', name='Select model')).to_have_text('first')
-        await expect(settings).not_to_contain_text(re.compile(r'Mode\b|Instructions|Thinking|Notify me|When to trigger|Success|Failure'))
+        await self.emit(dict(type='model.listed', requestId=request['requestId'], models=[dict(router, max_context=65536)]))
+        catalog = page.get_by_role('dialog', name='Model catalog')
+        await catalog.get_by_role('button', name='router').click()
+        await expect(catalog).to_have_count(0)
+        await expect(settings.get_by_role('button', name='Select model')).to_have_text('router')
+        await list_levels()
+        await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
+        await slider.press('ArrowRight')
+        await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await expect(settings).not_to_contain_text(re.compile(r'Mode\b|Instructions|context|Notify me|When to trigger|Success|Failure'))
         names = ['Code', 'Tests', 'Documentation', 'Needs clarification']
         for i, name in enumerate(names, 1):
             if i > 1:
@@ -4332,15 +4348,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await vertical.click()
             await graph.get_by_role('button', name='Input of Implement').click()
         await expect(graph.locator('path.condition')).to_have_count(3)
-        ports = graph.locator('.output.condition .dot')
+        switch_card = graph.locator('.card').filter(has=page.get_by_role('button', name='Switch', exact=True))
 
         async def check_ports(axis):
-            await expect(graph.locator('.diagram.vertical')).to_have_count(int(axis == 'top'))
-            positions = await ports.evaluate_all('''(dots, axis) => dots.map(dot => {
-                const rect = dot.getBoundingClientRect();
-                return rect[axis] + (axis === 'top' ? rect.height : rect.width) / 2;
-            })''', axis)
-            self.assertLess(max(positions) - min(positions), 1)
+            vertical = axis == 'top'
+            await expect(graph.locator('.diagram.vertical')).to_have_count(int(vertical))
+            size, inlet, ports = await switch_card.evaluate('''card => {
+                const node = card.querySelector('.node').getBoundingClientRect();
+                const center = dot => {
+                    const rect = dot.getBoundingClientRect();
+                    return [rect.x + rect.width / 2 - node.x, rect.y + rect.height / 2 - node.y];
+                };
+                return [[node.width, node.height], center(card.querySelector('.inlet .dot')),
+                        Array.from(card.querySelectorAll('.output.condition .dot'), center)];
+            }''')
+            side = size[0]
+            self.assertEqual(side, size[1])
+            self.assertEqual(inlet, [side / 2, 0] if vertical else [0, side / 2])
+            offsets = [side * (i + .5) / len(names) for i in range(len(names))]
+            self.assertEqual(ports, [[pos, side] if vertical else [side, pos] for pos in offsets])
 
         await check_ports('top')
         await page.set_viewport_size(dict(width=1280, height=800))
@@ -4360,12 +4386,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         _, target, switch = flow['stages'][0]
         self.assertTrue(switch['switchNode'])
         self.assertNotIn('trigger', switch)
-        self.assertEqual(switch['selection'], agent['selection'])
+        self.assertEqual(switch['selection'], dict(router, reasoning='high'))
         ids = [row['id'] for row in switch['conditions']]
         self.assertEqual([row['conditionId'] for row in target['trigger']['children']], ids[:3])
         self.assertEqual(target['trigger']['children'][1]['count'], 2)
         state['flows'] = [flow]
         await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state, info=info))
+        await edit.click()
+        await graph.get_by_role('button', name='Switch', exact=True).click()
+        await list_levels()
+        await expect(slider).to_have_attribute('aria-valuetext', 'high')
+        await slider.press('Home')
+        await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
+        await done.click()
+        await save.click()
+        request = await self.next_request('flow.save')
+        self.assertEqual(request['flow']['stages'][0][-1]['selection'], router)
+        self.assertFalse(any(r['type'] in ('model.select', 'reasoning.set') for r in self.requests))
+        state['flows'] = [request['flow']]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=3, state=state, info=info))
         await edit.click()
         await graph.get_by_role('button', name='Switch', exact=True).click()
         await settings.get_by_role('button', name='Remove node').click()
@@ -4374,20 +4413,54 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved['switchSupport'])
         self.assertEqual(saved['stages'][0][1]['trigger']['children'], [])
 
+    async def test_flow_previous_context_uses_ordered_contributions_without_repeating_inputs(self):
+        task = dict(id='1', request='Review changes')
+        router = dict(id='route', agentName='Areas', switchNode=True, parents=[], status='success', output='Tests matched.')
+        decision = dict(id='check', agentName='Sign-off', humanValidation=True, parents=[], status='success',
+                        output='Legacy copy of earlier results')
+        run = dict(id='review', agentName='Review', taskId='1', sessionId=self.session['id'], anchor='work',
+                   parents=['route'], status='failure', output='Needs tests.', previousContext=['build', 'check', 'route'])
+        state = dict(flows=[], tasks=[task], runs=[router, decision, run], queues=[], contextOutputs={
+            'build': dict(agentName='Builder', status='failure', output='Missing **tests**. <img src=x>'),
+            'check': dict(agentName='Sign-off', status='success', humanValidation=True, output='Looks fine.'),
+        })
+        self.history_records = [dict(id='work', role='user', content=[dict(type='text', text='Internal prompt')]),
+                                dict(id='result', role='assistant', metadata=dict(flow_success=False),
+                                     content=[dict(type='text', text=run['output'])])]
+        await self.emit(dict(type='execution.completed', info=dict(agent_flows=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        history = self.page.get_by_role('region', name='Conversation history')
+        previous = history.get_by_role('button', name='Previous context', exact=True)
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await expect(history).to_contain_text(re.compile(r'Previous context.*SOS · New work.*Review changes.*Failure.*Needs tests\.', re.S))
+        await expect(history).not_to_contain_text(re.compile('Legacy copy|Tests matched|Looks fine|Internal prompt'))
+        await previous.click()
+        await expect(history).to_contain_text(re.compile(
+            r'Builder · Failure.*Missing tests.*Sign-off · Approved.*Looks fine.*Areas · Evaluated.*Tests matched.*SOS · New work', re.S))
+        await expect(history.locator('.flow-input p strong')).to_have_text('tests')
+        await expect(history.locator('.flow-input img')).to_have_count(0)
+        await expect(history.get_by_text('Tests matched.', exact=True)).to_have_count(1)
+        await expect(history).not_to_contain_text(re.compile('Legacy copy|Original task|Model Output'))
+        run['previousContext'] = []
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(previous).to_have_count(0)
+        await expect(history.locator('.flow-input')).to_have_count(0)
+
     async def test_flow_switch_history_shows_frozen_facts_not_the_provider_reply(self):
         page = self.page
         switch = dict(id='s', name='Switch', rules=[], switchNode=True,
                       conditions=[dict(id='x', name='Renamed', criterion='New criterion')])
         task = dict(id='9', flowId='f', request='Classify this task', status='success')
         run = dict(id='r', flowId='f', taskId='9', agentId='s', agentName='Switch', runNumber=42,
-                   sessionId='evaluation', anchor='work', parents=[], status='success', switchNode=True, results=[
+                   sessionId='evaluation', anchor='work', parents=[], previousContext=['deleted'], status='success', switchNode=True, results=[
                        dict(id='x', name='Tests', satisfied=True, reason='The request specifies unit tests.'),
                        dict(id='z', name='Code', satisfied=True, reason='The task requires code.'),
                        dict(id='y', name='Docs', satisfied=False, reason='No documentation was requested.')])
         child = dict(id='child', flowId='f', taskId='9', agentId='agent', agentName='Review', runNumber=3,
                      sessionId='review', anchor='review-input', parents=['r'], status='success',
                      conditionSources=[dict(runId='r', conditionId='x', name='Tests')])
-        state = dict(flows=[dict(id='f', name='Delivery', stages=[[switch]])], runs=[run, child], tasks=[task], queues=[])
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[switch]])], runs=[run, child], tasks=[task], queues=[],
+                     contextOutputs=dict(deleted=dict(agentName='Plan', status='success', output='Review all areas.')))
         records = [dict(id='work', role='user', content=[dict(type='text', text='Internal instructions')]),
                    dict(id='reply', role='assistant', content=[dict(type='text', text='Raw provider reply')])]
         self.histories['evaluation'] = (dict(self.session, id='evaluation'), records)
@@ -4401,13 +4474,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(discussion).to_contain_text('Docs · Not satisfied')
         await expect(discussion).to_contain_text('No documentation was requested.')
         await expect(discussion).not_to_contain_text(re.compile('Raw provider reply|Internal instructions|Renamed|Success'))
+        previous = page.get_by_role('button', name='Previous context')
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await previous.click()
+        await expect(page.get_by_text('Review all areas.', exact=True)).to_be_visible()
+        await self.send_history('job', *self.histories['evaluation'],
+                                info=dict(agent_flows=True, flow_switch=True, discussion_id='evaluation',
+                                          provider='openai', model='router', reasoning='high'))
+        label = page.get_by_role('group', name='Job model and thinking')
+        await expect(label).to_contain_text('router')
+        await expect(label.locator('.level')).to_have_text('high')
         triggers = page.get_by_role('button', name='Triggers', exact=True)
         await triggers.click()
         await page.get_by_role('menuitem', name='Review #3 / Tests · success', exact=True).click()
         await expect(discussion.locator('.flow-input > strong')).to_have_text('Switch #42 / Tests')
+        await expect(previous).to_have_count(0)
         await triggers.click()
         await page.get_by_role('menuitem', name='Switch #42 / Tests · Evaluated', exact=True).click()
         await expect(discussion).to_contain_text('Switch · Evaluated')
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
         for revision, status, message in [(2, 'cancelled', 'Switch evaluation cancelled.'),
                                           (3, 'error', 'Invalid or incomplete Switch evaluation.')]:
             run.update(status=status, output=message, results=[])
@@ -6011,7 +6096,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         task = dict(id='1', request='Review changes')
         parent = dict(id='input', agentName='Builder', taskId='1', status='success', output='Patch ready', parents=[])
         run = dict(id='run', agentName='Reviewer', taskId='1', sessionId=session, anchor='work',
-                   parents=['input'], status='failure', output='Need context')
+                   parents=['input'], previousContext=['input'], status='failure', output='Need context')
         state = dict(flows=[], tasks=[task], runs=[parent, run], queues=[])
 
         def message(key, role, text):
@@ -6051,7 +6136,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='execution.completed'))
         await expect(self.page.locator('[data-message-id="passed"]')).to_contain_text('Success')
         await expect(self.page.locator('[data-message-id="resume"]')).to_contain_text(text)
-        await expect(self.page.locator('.flow-input')).to_have_count(1)
+        previous = self.page.get_by_role('button', name='Previous context', exact=True)
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await previous.click()
+        await expect(self.page.locator('.flow-input')).to_contain_text('Patch ready')
         await expect(draft).to_have_count(0)
         self.assertEqual([r['type'] for r in self.requests if r['type'] in ('message.send', 'flow.resume')], ['flow.resume'] * 2)
 
@@ -6065,6 +6153,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.send_history(fork['requestId'], dict(self.session, id='b' * 32), records)
         await expect(self.page.get_by_label('Discussion draft', exact=True)).to_be_visible()
         await expect(draft).to_have_count(0)
+        await expect(previous).to_have_attribute('aria-expanded', 'false')
+        await previous.click()
+        await expect(self.page.locator('.flow-input')).to_contain_text('Patch ready')
         await expect(self.page.locator('[data-message-id="failed"] strong.failure')).to_have_text('Failure')
         await expect(self.page.locator('[data-message-id="echo"] strong.failure')).to_have_count(0)
         await expect(self.page.locator('[data-message-id="tagged"] strong.failure')).to_have_count(0)
