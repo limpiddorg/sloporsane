@@ -25,8 +25,10 @@
   import type { Mode } from './protocol';
   import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
   import JobOutput from './flows/JobOutput.svelte';
+  import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, onresume }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, validationContext, onresume }: {
+    validationContext?: FlowRun['validationContext'];
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
     onresume?: () => void;
     child?: { id: string; summary?: Payload };
@@ -221,6 +223,17 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
 <div class="conversation" bind:this={conversation} onclick={viewFile}>
+  {#if validationContext}
+    {#key sessionId}
+      <FlowContext validation={validationContext}>
+        {#snippet children(item)}
+          <!-- Outputs without an override belong to the flow's launch workspace. -->
+          {@const source = item.sourceWorkspace ?? info.configuration_workspace ?? root}
+          <SafeContent {posters} html={renderMarkdown(item.output, root && source === root ? workspace : undefined)} />
+        {/snippet}
+      </FlowContext>
+    {/key}
+  {/if}
   {#each discussion.rows as row (row.activity && row.sources.every(source => source.inline) ? row.activityKey : `${sessionId}/${recordKey(row.record)}`)}
     {@const record = row.record}
     {@const work = flowWork && !flowWork.run.validationContext && record.id === flowWork.run.anchor}

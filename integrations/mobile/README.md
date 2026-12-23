@@ -61,20 +61,22 @@ starts a fresh job each time it matches, without a limit.
 Each active agent shows a gray buoy regardless of the selected
 node or notification settings. Enable **Running** to show it on the flow and
 in the drawer too. Each finished job keeps its green success flag or red
-torn flag for a failure or error, even after its anchor clears.
+torn flag for a failure or error, even after its notification is cleared.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it
-as for an agent. Under **Conditions**, add one to four outputs, each with a
-**Name** and **Satisfied when**. Tap a named port on the diamond node and a
-destination to connect or disconnect them. Every matching output fires, not
-just the first. In **Jobs**, open the evaluation to read the result and reason
-for every condition. No matches is a completed evaluation, not a failure.
+as for an agent. When you select a model, use **Thinking** to choose a supported
+level or keep **Inherit from task**. Under **Conditions**, add one to four outputs,
+each with a **Name** and **Satisfied when**. Tap a named port on the right or bottom edge of
+the square Switch, then a destination to connect or disconnect them. Every
+matching output fires, not just the first. In **Jobs**, open the evaluation to
+read the result and reason for every condition. No matches is a completed
+evaluation, not a failure.
 
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result
 creates a separate job. Connect **Approved** and **Rejected** to downstream agents.
 **Notify me when a job arrives** is off by default. A waving hand marks pending
-decisions, independently of the unread anchor. Reading the job clears only the anchor.
+decisions, independently of arrival notifications. Reading is not a decision.
 
 Select the validation node and open a job to read the latest **Model Output**.
 Expand **Previous context** for the **Original task**, earlier agent outputs and
@@ -90,21 +92,23 @@ follows the upstream model unless you override it. Reasoning still defaults to
 **Inherit from task**. Editing an agent does not change chat or global defaults.
 
 Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
-mark unread jobs with a yellow anchor and notify Android phones with notifications
-enabled. **Failure** includes execution errors. The agent, flow list and **Flows**
-menu keep their anchors until their last unread job is read.
+send matching results to **Inbox** and notify Android phones with notifications
+enabled. **Failure** includes execution errors.
 
-When any flow has unread results, **Inbox** appears above **New chat** in the
-drawer. Tap it to see unread jobs grouped by flow, newest first in each group.
-Opening the inbox does not mark anything as read. Tap a job here, under **Input**
-or on its node to read it, even if an error left it without a session.
+Open **Inbox** in the drawer to see unread results and pending decisions by
+flow. Tap a row to open its session when available. Choose **Reject** or
+**Approve** directly in a waiting validation row to decide without switching
+conversations. Pending decisions stay in the Inbox even after reading.
+
 From an Inbox job, **Back to Inbox** returns without deciding. **Approve** or
 **Reject** returns there automatically once the daemon confirms the decision.
 If the decision fails, the job stays open for retry. The Inbox shows the remaining
 notifications or **No notifications.** after the last one. Tap **Back** again to
 return to the screen or conversation you were viewing before opening Inbox.
-**Clear all notifications** marks only the currently unread jobs in that flow
-as read. Other flows and later results stay in the inbox.
+
+Swipe a result or tap **Clear** to acknowledge just that result. **Clear all**
+acknowledges current results across all flows, never pending decisions or later
+arrivals. Clearing does not delete jobs or history.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
 node's **When to trigger** settings. Each connected agent contributes one
@@ -150,6 +154,10 @@ or **Output** to read its verdict. **Trigger now** asks for confirmation before
 sending every result in that batch, even when its conditions are incomplete.
 The resulting job is marked **Manual**. Both automatic and manual launches send
 even uncounted verdicts and reset the counters for that batch.
+
+In an agent or **Switch** job, expand **Previous context** above **SOS · New work**
+to read upstream outputs and human decisions in completion order. Shared results
+appear once. Collapsing the section leaves the task and current result visible.
 
 Trigger links appear only in the job's session. Tap a job, then **Triggers** to open a session under
 **Triggered by** (inputs) or **Triggered** (outputs). **Fork to chat**

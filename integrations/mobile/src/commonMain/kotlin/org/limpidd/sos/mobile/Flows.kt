@@ -16,10 +16,22 @@ internal data class SwitchCondition(val id: String, val name: String = "", val c
 
 internal data class SwitchResult(val id: String, val name: String, val satisfied: Boolean, val reason: String)
 internal data class ConditionSource(val runId: String, val conditionId: String, val name: String)
-internal data class ValidationOutput(val agentName: String, val output: String, val status: String, val humanValidation: Boolean = false) {
-    val statusLabel get() = if (humanValidation) verdictLabels(true)[status] ?: status else status
+internal data class FlowContextOutput(
+    val agentName: String, val output: String, val status: String,
+    val humanValidation: Boolean = false, val switchNode: Boolean = false,
+    val sourceWorkspace: String? = null,
+) {
+    val statusLabel get() = flowStatusLabel(status, humanValidation, switchNode)
 }
-internal data class ValidationContext(val task: String, val previous: List<ValidationOutput>, val latest: ValidationOutput)
+internal data class ValidationContext(val task: String, val previous: List<FlowContextOutput>, val latest: FlowContextOutput)
+
+private fun flowStatusLabel(status: String, humanValidation: Boolean, switchNode: Boolean, awaitingDecision: Boolean = false) = when {
+    switchNode && status == "success" -> "Evaluated"
+    switchNode -> status.replaceFirstChar { it.uppercase() }
+    !humanValidation -> status
+    awaitingDecision -> "Awaiting decision"
+    else -> verdictLabels(true)[status] ?: status.replaceFirstChar { it.uppercase() }
+}
 
 internal fun Record.withCondition(id: String) = if (id.isEmpty()) this else Record(this + obj("conditionId" to id))
 
@@ -107,19 +119,15 @@ internal data class FlowRun(
     val switchNode: Boolean = false, val results: List<SwitchResult> = emptyList(),
     val conditionSources: List<ConditionSource> = emptyList(),
     val validationContext: ValidationContext? = null,
+    val previousContext: List<String>? = null,
 ) {
     val legacyValidation get() = humanValidation && validationContext == null
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
-    val statusLabel get() = when {
-        switchNode && status == "success" -> "Evaluated"
-        switchNode -> status.replaceFirstChar { it.uppercase() }
-        !humanValidation -> status
-        awaitingDecision -> "Awaiting decision"
-        else -> verdictLabels(humanValidation)[status] ?: status.replaceFirstChar { it.uppercase() }
-    }
+    val statusLabel get() = flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
     val unreadResult get() = unread && (humanValidation || status == "success" || status == "failure" || status == "error")
+    val clearable get() = unreadResult && !awaitingDecision
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
 
@@ -135,10 +143,14 @@ internal data class FlowState(
     val flows: List<Flow> = emptyList(), val tasks: List<FlowTask> = emptyList(),
     val runs: List<FlowRun> = emptyList(), val queues: List<FlowQueue> = emptyList(),
     val batches: List<FlowBatch> = emptyList(),
+    val contextOutputs: Map<String, FlowContextOutput> = emptyMap(),
 ) {
     val inbox by lazy {
-        val unread = runs.asReversed().filter { it.unreadResult }.groupBy { it.flowId }
-        flows.mapNotNull { flow -> unread[flow.id]?.let { flow to it } }
+        val entries = runs.asReversed().filter { it.unreadResult || it.awaitingDecision }.groupBy { it.flowId }
+        flows.mapNotNull { flow -> entries[flow.id]?.let { flow to it } }
+    }
+    val clearableNotifications by lazy {
+        inbox.flatMap { (_, jobs) -> jobs.filter { it.clearable } }
     }
 }
 
@@ -162,12 +174,13 @@ private fun Record.flowAgent() = FlowAgent(
 private fun Record.flowVersion(key: String) =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
 
+private fun Record.contextOutput() = FlowContextOutput(str("agentName"), str("output"), str("status"),
+    flag("humanValidation"), flag("switchNode"), if ("sourceWorkspace" in this) str("sourceWorkspace") else null)
+
 private fun Record.validationContext(): ValidationContext? {
     if (this["humanValidation"] != JsonPrimitive(true)) return null
     val context = obj("validationContext")
-    val outputs = context.items("outputs").map {
-        ValidationOutput(it.str("agentName"), it.str("output"), it.str("status"), it.flag("humanValidation"))
-    }
+    val outputs = context.items("outputs").map { it.contextOutput() }
     val latest = outputs.lastOrNull() ?: return null
     return ValidationContext(context.str("task"), outputs.dropLast(1), latest)
 }
@@ -192,12 +205,13 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
                 SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
             }, it.items("conditionSources").map { source ->
                 ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
-            }, it.validationContext()) },
+            }, it.validationContext(), if ("previousContext" in it) it.words("previousContext") else null) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),
                 it.str("provider"), it.str("taskId"), it.words("runIds"), it.obj("trigger").triggerGroup(received),
                 it.str("hint"), it.flag("canTrigger"))
         },
+        contextOutputs = obj("contextOutputs").mapValues { it.value.jsonObject.contextOutput() },
     )
 }

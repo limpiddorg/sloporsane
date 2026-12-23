@@ -295,6 +295,14 @@ private fun MobileContent(controller: MobileController) {
                             } else if (screen != Screen.HOME) TextButton(onClick = ::home) { Text(if (screen == Screen.FOLDERS) "Cancel" else "Back") }
                             else ConversationMenu(::openDrawer)
                         },
+                        actions = {
+                            if (screen == Screen.INBOX) {
+                                val jobs = state.flowState.clearableNotifications
+                                ClearButton("Clear all", !state.flowUnavailable && jobs.isNotEmpty(), Modifier.padding(end = 10.dp)) {
+                                    controller.clearFlowNotifications(jobs)
+                                }
+                            }
+                        },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     )
                 },

@@ -406,17 +406,13 @@ internal class MobileController(
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
     fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
-    fun clearFlowNotifications(flowId: String) {
-        if (s.flowBusy) return
-        // Each read returns a fresh snapshot. Don't include jobs that finish after the tap.
-        val ids = s.flowState.runs.asReversed().mapNotNull {
-            if (it.flowId == flowId && it.unreadResult) it.id else null
-        }
-        if (ids.isEmpty()) return
+    fun clearFlowNotifications(jobs: List<FlowRun>) {
+        if (s.flowBusy || jobs.isEmpty()) return
         flowOperation("flow.read") { source ->
-            for (id in ids) {
-                if (s.flowState.runs.none { it.flowId == flowId && it.id == id && it.unreadResult }) continue
-                if (requestFlowState(source, "flow.read", "runId" to id) == null) break
+            // Recheck each displayed result against the latest reply without adding newer arrivals.
+            for (job in jobs) {
+                if (job !in s.flowState.clearableNotifications) continue
+                if (requestFlowState(source, "flow.read", "runId" to job.id) == null) break
             }
         }
     }
@@ -449,13 +445,19 @@ internal class MobileController(
         changeQueue(s.queued?.followedBy(draft) ?: draft)
     }
 
-    fun decideFlow(run: FlowRun, approved: Boolean, onDecided: () -> Unit = {}) {
-        if (s.flowBusy || s.waitingValidation != run) return
+    fun decideFlow(run: FlowRun, approved: Boolean, fromInbox: Boolean = false, onDecided: () -> Unit = {}) {
+        fun eligible() = if (fromInbox) s.canDecideFromInbox(run) && run in s.flowState.runs else s.waitingValidation == run
+        if (s.flowBusy || !eligible()) return
         flowOperation("flow.decide") { source ->
-            if (s.waitingValidation != run) return@flowOperation
-            clearError()
-            requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId, "approved" to approved)
-                ?: return@flowOperation
+            if (!eligible()) return@flowOperation
+            if (!fromInbox) clearError()
+            val scope = if (fromInbox) arrayOf("inbox" to true) else emptyArray()
+            val reply = requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId,
+                "approved" to approved, *scope)
+            val expected = if (approved) "success" else "failure"
+            check(reply != null && s.flowState.runs.any {
+                it.id == run.id && it.sessionId == run.sessionId && !it.awaitingDecision && it.status == expected
+            }) { "The daemon did not confirm the decision." }
             if (s.sessionReady && s.sessionId == run.sessionId) onDecided()
         }
     }
@@ -496,7 +498,10 @@ internal class MobileController(
                 perform(source)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (source === connection) update { it.copy(flowError = e.message ?: "Could not load flows.") }
+                if (source !== connection) return@task
+                update { it.copy(flowError = e.message ?: "Could not load flows.") }
+                // Another viewer may have decided first. Refresh without replaying the human action or hiding its error.
+                if (kind == "flow.decide") requestFlowState(source, "flow.list")
             } finally {
                 if (source === connection) {
                     update { it.copy(flowOperation = "") }
@@ -651,6 +656,7 @@ internal class MobileController(
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
+                flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
                 if (info.flag("session_watch")) {
@@ -1451,7 +1457,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
-            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch,
+            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

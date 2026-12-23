@@ -365,7 +365,7 @@ internal fun FlowModelSettings(controller: MobileController, selection: ModelSel
     val inheritLabel = "Same as input node"
     var choosing by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Muted(if (modelOnly) "Model" else "Model & reasoning", Modifier.weight(1f))
+        Muted("Model & reasoning", Modifier.weight(1f))
         if (!canInherit) Muted("Model required")
         else if (selection != null) TextButton(onClick = { change(null) }, enabled = enabled) { Text(inheritLabel) }
     }
@@ -379,7 +379,7 @@ internal fun FlowModelSettings(controller: MobileController, selection: ModelSel
         SettingsRow(selection?.model ?: if (canInherit) inheritLabel else "Select model", detail,
             Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Change model") { choosing = true })
     }
-    if (!modelOnly && selection != null) ReasoningPicker(controller, selection, online = true, editable = enabled, forFlow = true) {
+    if (selection != null) ReasoningPicker(controller, selection, online = true, editable = enabled, forFlow = true) {
         change(selection.copy(reasoning = it.ifBlank { null }))
     }
     if (choosing) ModelPicker(controller, selection, enabled, back = { choosing = false }, close = { choosing = false }, modelOnly = modelOnly) { model, tokens ->

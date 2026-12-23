@@ -23,6 +23,7 @@ internal data class FlowRunDiscussion(
     val request: String?,
     val inputs: List<FlowRun>,
     val workInputs: List<FlowRun>,
+    val previousContext: List<FlowContextOutput>,
     val outputs: List<FlowRun>,
     val results: Map<String, FlowResult>,
 ) {
@@ -67,13 +68,18 @@ internal fun MobileState.runDiscussion(rows: List<TimelineRow>): FlowRunDiscussi
     val byId = runs.associateBy { it.id }
     val request = flowState.tasks.find { it.id == source.taskId }?.request
     val inputs = source.parents.mapNotNull(byId::get)
-    // Only legacy validations copied the work message and its inputs into their journal.
+    // The daemon supplies completion order and frozen contributions for removed or legacy jobs.
+    val previous = source.previousContext.takeUnless { source.humanValidation }?.mapNotNull { id ->
+        flowState.contextOutputs[id] ?: byId[id]?.let {
+            FlowContextOutput(it.agentName, it.output, it.status, it.humanValidation, it.switchNode)
+        }
+    }
     val workInputs = when {
-        source.validationContext != null -> emptyList()
+        source.validationContext != null || previous != null -> emptyList()
         source.legacyValidation -> inputs.singleOrNull()?.parents.orEmpty().mapNotNull(byId::get)
         else -> inputs
     }
-    return FlowRunDiscussion(source, attached != null, request, inputs, workInputs,
+    return FlowRunDiscussion(source, attached != null, request, inputs, workInputs, previous.orEmpty(),
         if (attached != null) runs.filter { source.id in it.parents } else emptyList(),
         if (source.switchNode || source.validationContext != null) emptyMap() else source.results(messages, attached != null))
 }
@@ -161,20 +167,48 @@ internal fun ValidationSummary(discussion: FlowRunDiscussion) {
     }
 }
 
+internal fun MobileState.canPreviewOutput(entry: FlowContextOutput): Boolean {
+    val target = workspaceTarget ?: return false
+    // Omitted sourceWorkspace denotes the flow's launch directory, not necessarily this validation's checkout.
+    val source = entry.sourceWorkspace ?: flowWorkspace
+    val current = target.workspace.ifEmpty { target.sessionWorkspace }
+    return source.isNotBlank() && source == current && (target.sessionWorkspace.isEmpty() || target.sessionWorkspace == current)
+}
+
 @Composable
-internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache) {
-    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Folding("Previous context") {
-            Text("Original task", style = MaterialTheme.typography.titleMedium)
-            SelectionContainer { Text(context.task, style = MaterialTheme.typography.bodyLarge) }
-            for (entry in context.previous) {
-                FlowVerdict(entry.statusLabel, entry.agentName)
-                Markdown(entry.output, markdown)
-            }
+private fun ContextResult(entry: FlowContextOutput, markdown: MarkdownCache?, files: ConversationFiles?) {
+    FlowVerdict(entry.statusLabel, entry.agentName)
+    val links = if (files == null || markdown == null) null else key(files, entry) {
+        val open = fileViewer()
+        remember(markdown, open) {
+            WorkspaceLinks { link -> files.outputSelection(entry.output, link, markdown)?.let(open) }
         }
+    }
+    CompositionLocalProvider(LocalConversationFiles provides files) {
+        Markdown(entry.output, markdown, links)
+    }
+}
+
+@Composable
+internal fun PreviousContext(
+    previous: List<FlowContextOutput>, markdown: MarkdownCache?, task: String? = null,
+    filesFor: (FlowContextOutput) -> ConversationFiles? = { null },
+) {
+    Folding("Previous context") {
+        if (task != null) {
+            Text("Original task", style = MaterialTheme.typography.titleMedium)
+            SelectionContainer { Text(task, style = MaterialTheme.typography.bodyLarge) }
+        }
+        for (entry in previous) ContextResult(entry, markdown, filesFor(entry))
+    }
+}
+
+@Composable
+internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCache, filesFor: (FlowContextOutput) -> ConversationFiles?) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        PreviousContext(context.previous, markdown, context.task, filesFor)
         Text("Model Output", style = MaterialTheme.typography.titleMedium)
-        FlowVerdict(context.latest.statusLabel, context.latest.agentName)
-        Markdown(context.latest.output, markdown)
+        ContextResult(context.latest, markdown, filesFor(context.latest))
     }
 }
 
@@ -185,18 +219,24 @@ internal val FlowRun.validationColor get() = when (status) {
 }
 
 @Composable
+internal fun ValidationButtons(enabled: Boolean, decide: (Boolean) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val button = Modifier.weight(1f).heightIn(min = 48.dp)
+        Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = button,
+            colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) { Text("Reject") }
+        Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = button,
+            colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) { Text("Approve") }
+    }
+}
+
+@Composable
 internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean) -> Unit, back: () -> Unit, onInboxBack: (() -> Unit)?) {
     if (!run.awaitingDecision && run.status != "success" && run.status != "failure") return
     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (run.awaitingDecision) {
             Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium, color = run.validationColor)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) { Text("Reject") }
-                Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) { Text("Approve") }
-            }
+            ValidationButtons(enabled, decide)
         } else Row(verticalAlignment = Alignment.CenterVertically) {
             Text(run.statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = run.validationColor)
             TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }

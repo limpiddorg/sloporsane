@@ -214,7 +214,7 @@
             </div>
           {/if}
           {#if modelSelection}
-            <div class="model-settings" role="group" aria-label={agent.switchNode ? 'Model' : 'Model and thinking'}>
+            <div class="model-settings" role="group" aria-label="Model and thinking">
               <div class="field">
                 <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
                 <div class="row">
@@ -225,7 +225,7 @@
                 </div>
                 {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
               </div>
-              {#if selection && !agent.switchNode}
+              {#if selection}
                 {#key JSON.stringify([selection.provider, selection.model])}
                   <div class="thinking">
                     <ReasoningPicker {connection} info={selection} ready ondraft={reasoning => selection!.reasoning = reasoning} />
@@ -272,7 +272,7 @@
               <Choice label="Success" bind:checked={agent.notifySuccess} />
               <Choice label="Failure" bind:checked={agent.notifyFailure} />
             </div>
-            <p class="secondary">Success and Failure show an anchor and notify your phone if enabled. Running only shows activity.</p>
+            <p class="secondary">Success and Failure add results to Inbox and notify your phone if enabled. Running only shows activity.</p>
           </div>
           {#if draft.id}<p class="secondary">Saving updates notifications and rechecks pending results. New jobs use the saved settings.</p>{/if}
           {#if triggers}

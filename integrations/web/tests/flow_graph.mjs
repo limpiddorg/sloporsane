@@ -131,6 +131,24 @@ test('approved and rejected outputs feed ordinary downstream triggers in both gr
   }
 });
 
+test('Switch routes start at evenly spaced ports on the square edge opposite the input', () => {
+  const input = newNode(true), source = newSwitch(), receiver = newNode();
+  connect(input, source, 'input');
+  for (let count = 1; count <= 4; count++) {
+    if (count > 1) source.conditions.push(newCondition());
+    toggleConnection(receiver, outputs(source).at(-1));
+    for (const vertical of [false, true]) {
+      const { nodes, lines } = layout([input, source, receiver], 320, { vertical });
+      const { x, y, w, h } = nodes[1];
+      assert.equal(w, h);
+      assert.equal(w, Math.max(192, count * (vertical ? 68 : 48)));
+      assert.ok(lines[0].d.endsWith(` ${x - 15} ${y + h / 2} m-5 -4 5 4 -5 4`));
+      assert.deepEqual(lines.slice(1).map(line => line.d.split(' C')[0]),
+        source.conditions.map((_, i) => `M${x + w + 11} ${y + h * (i + .5) / count}`));
+    }
+  }
+});
+
 test('Switch conditions route independently by ID, including multiple links into the same trigger', () => {
   const source = newSwitch(), receiver = newNode(), other = newNode(), validation = newHumanValidation();
   assert.equal(source.switchNode, true);

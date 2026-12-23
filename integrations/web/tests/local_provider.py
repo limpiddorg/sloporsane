@@ -57,7 +57,7 @@ class LocalProvider:
                 tool('write', {'filePath': 'flow-test.txt', 'content': 'Tests agent fixture.\n'})
             if role[1] == 'Handoff':
                 prompt = '\n'.join(str(message['content']) for message in messages if message['role'] == 'user')
-                assert 'Tests result.' in prompt and 'Review result.' in prompt and 'Implement result.' not in prompt
+                assert re.findall(r'(Implement|Review|Tests) result\.', prompt) == ['Implement', 'Review', 'Tests']
             content = json.dumps({'success': True, 'output': f'{role[1]} result.'})
         elif 'Continue in the fork only.' in str(messages[-1].get('content')):
             # A fork must retain history but drop the agent's run-only instructions.

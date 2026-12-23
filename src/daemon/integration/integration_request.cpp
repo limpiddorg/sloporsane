@@ -15,6 +15,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("runId").get_to(request.flowRunId);
         json.at("sessionId").get_to(request.sessionId);
         json.at("approved").get_to(request.flowApproved);
+        request.inboxDecision = json.value("inbox", false);
     } else if (request.type == "flow.resume" || request.type == "flow.chat") {
         // Use the ordinary send path (including cancellation and cooldown), but
         // never accept client overrides for a flow's workspace, model or mode.

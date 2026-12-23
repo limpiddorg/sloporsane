@@ -297,7 +297,11 @@ internal fun DiscussionScreen(
                         Text("Auto-deletes after 30 seconds with no one connected, no work in progress and no unread notifications.",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (!older && validationContext != null) key(state.sessionId) { ValidationHistory(validationContext, markdown) }
+                    if (!older && validationContext != null) key(state.endpoint, state.sessionId) {
+                        ValidationHistory(validationContext, markdown) { entry ->
+                            files.takeIf { chatVisible && state.canPreviewOutput(entry) }
+                        }
+                    }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
                     TimelineGap(rows.getOrNull(index - 1), row)
@@ -502,7 +506,7 @@ internal fun DiscussionScreen(
                 })
                 if (run != null && !validation && state.info.str("model").isNotBlank()) {
                     Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
-                        AgentContext(state.info, showUsage = false, showReasoning = !run.switchNode && state.info.str("reasoning").isNotBlank())
+                        AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
                     }
                 }
                 if (run == null && prompt == null && state.unavailableSession.isEmpty()) {

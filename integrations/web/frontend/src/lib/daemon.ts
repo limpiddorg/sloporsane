@@ -487,6 +487,7 @@ export class DaemonConnection {
     if (type === 'daemon.ready') {
       if (event.protocolVersion !== 7) throw new Error('Unsupported daemon protocol.');
       this.state.fileKey = event.fileKey;
+      this.state.flowRevision = undefined; // Revisions restart with the daemon.
       clearTimeout(this.attemptTimer);
       this.state.connected = true; this.state.connecting = false;
       this.resumeId = event.session ? '' : this.state.session?.id || this.resumeId;
@@ -613,6 +614,8 @@ export class DaemonConnection {
       }
       this.settle(event);
     } else if (type === 'flow.state') {
+      // An older refresh must not resurrect acknowledged results or decision actions.
+      if (event.flowRevision < (this.state.flowRevision ?? 0)) { this.settle(event); return; }
       this.state.flows = { ...event.state, receivedAt: performance.now() };
       this.state.flowRevision = event.flowRevision;
     } else if (type === 'session.listed' || type === 'sessions.changed') {
