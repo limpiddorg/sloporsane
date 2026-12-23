@@ -703,7 +703,8 @@ class MobileUiTest {
             compose.onNodeWithText("Add to message").performClick()
             compose.waitUntil(5_000) { controller.state.value.draft.images.size == 1 }
             compose.onNodeWithContentDescription("Close file viewer").assertDoesNotExist()
-            compose.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Look here")
+            val composer = compose.onNode(hasSetTextAction() and hasText("Look here"))
+            composer.assertIsFocused().assertTextEquals("Look here")
             compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Attached image thumbnail").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("two-annotated.png").performClick()
             compose.onNodeWithText("Edit annotation").performClick()
@@ -712,7 +713,7 @@ class MobileUiTest {
             compose.onNodeWithText("Save changes").performClick()
             compose.waitUntil(5_000) { controller.state.value.draft.images.single().annotation?.previous?.strokes?.isEmpty() == true }
             compose.onNodeWithText("two-annotated.png").assertIsDisplayed()
-            compose.onNode(hasSetTextAction()).assertIsFocused().assertTextEquals("Look here")
+            composer.assertIsFocused().assertTextEquals("Look here")
             compose.runOnIdle { assertEquals(1, paths.count { it == "two.png" }) }
         } finally {
             compose.runOnIdle { controller.close() }
@@ -2234,7 +2235,7 @@ class MobileUiTest {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent { SosTheme { Box(Modifier.requiredWidth(320.dp)) { FlowsScreen(state.value, controller, "f", {}) { opened = it } } } }
         }
-        compose.onNodeWithText("2 pending").performClick()
+        compose.onNodeWithText("2 pending").performScrollTo().performClick().assertIsSelected()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(2)
         compose.onNodeWithText("Across tasks · Version 2 · codex").assertIsDisplayed()
         compose.onNodeWithText("2/1 · Satisfied").assertIsDisplayed()
