@@ -232,6 +232,11 @@ export class DaemonConnection {
     clearTimeout(this.stableTimer);
     if (this.socket) this.stableTimer = setTimeout(() => { this.failures = 0; }, 10000);
   }
+  private resetSession() {
+    if (this.restoringConnection) this.restored();
+    const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision } = this.state;
+    this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision };
+  }
   close() {
     this.autoReconnect = false; this.clearTimers(); this.detach();
     this.state.connected = this.state.connecting = this.state.reconnecting = this.state.restoring = false;
@@ -249,15 +254,23 @@ export class DaemonConnection {
     this.close();
     return reconnect;
   }
-  resumeSession() {
+  resumeSession(savedSession?: string): boolean {
     const state = this.state;
-    if (!state.connected || !this.resumeId || this.restoreRequest) return;
+    if (savedSession !== undefined) {
+      if (!state.connected || state.session || state.restoring || !/^[0-9a-f]{32}$/.test(savedSession)) return false;
+      this.resumeId = savedSession;
+      state.restoring = this.restoringConnection = true;
+      state.recovery = 'restoring'; this.publish();
+    }
+    if (!state.connected || !this.resumeId || this.restoreRequest) return false;
     if (state.sessionLost) { state.sessionLost = false; state.recovery = 'connecting'; state.error = ''; this.publish(); }
-    void this.request('session.attach', { sessionId: this.resumeId }).catch(error => {
-      if (this.state !== state || !state.connected) return;
+    const sessionId = this.resumeId;
+    void this.request('session.attach', { sessionId }).catch(error => {
+      if (this.state !== state || !state.connected || this.resumeId !== sessionId) return;
       this.restoreRequest = '';
       state.sessionLost = true; state.recovery = 'failed'; state.error = error.message; this.publish();
     });
+    return true;
   }
   private rejectPending() {
     for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error('Connection lost. Request outcome may be unknown; inspect before retrying.')); }
@@ -267,7 +280,8 @@ export class DaemonConnection {
     if (!this.state.connected || !this.socket || this.socket.readyState !== WebSocket.OPEN)
       return Promise.reject(new Error('Not connected to sosd.'));
     const resuming = type === 'session.attach' && this.resumeId && fields.sessionId === this.resumeId && !this.restoreRequest;
-    if (this.restoringConnection && !resuming && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list'].includes(type))
+    const resettingBridge = blockingHistory && type === 'session.new';
+    if (this.restoringConnection && !resuming && !resettingBridge && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list'].includes(type))
       return Promise.reject(new Error('Wait for the session to be restored before making changes.'));
     if (this.pending.size >= 64) return Promise.reject(new Error('Too many pending requests.'));
     if (typeof fields.text === 'string' && new TextEncoder().encode(fields.text).length > 100000)
@@ -637,8 +651,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
     } else if (type === 'session.reset' || type === 'provider.selected') {
-      const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision } = this.state;
-      this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision };
+      if (event.requestId === this.blockingHistory) this.blockingHistory = '';
+      this.resetSession();
     } else if (type === 'message.accepted' || type === 'execution.preparing') {
       if (type === 'message.accepted' && 'turnRequestId' in event) {
         this.executionRequest = event.turnRequestId;
@@ -683,15 +697,33 @@ export class DaemonConnection {
     }
     else if (type === 'implementation.history') this.state.versions = event.implementations ?? [];
     else if (type === 'request.failed') {
+      const { requestId } = event;
+      const pending = this.pending.get(requestId);
       if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'workspace.video', 'changes.explain',
-           'message.image', 'desktop.image', 'desktop.view'].includes(this.pending.get(event.requestId)?.type ?? '')) {
+           'message.image', 'desktop.image', 'desktop.view'].includes(pending?.type ?? '')) {
         this.settle(event); return;
       }
-      this.state.error = event.error || 'Request failed.';
-      if ((this.blockingHistory && event.requestId === this.blockingHistory) || this.transfers.has(event.requestId)) {
-        this.settle(event); this.failHistory(event.requestId, this.state.error); return;
+      const bridgeRestore = typeof requestId === 'string' && requestId.startsWith('bridge:restore:');
+      if (bridgeRestore && (!this.restoringConnection || this.resumeId || (this.restoreRequest && this.restoreRequest !== requestId))) return;
+      // Protocol 7 reports a missing session before any history header, without an error code.
+      if (event.error === 'Session not found' && !this.transfers.has(requestId)) {
+        if (!bridgeRestore && !pending) return; // Late reply to an earlier attempt.
+        if (pending?.type === 'session.attach' && this.resumeId && this.restoreRequest === requestId &&
+            (!this.state.session || this.state.session.id === this.resumeId)) {
+          // A fresh integration is already unattached. Drop only the previous local snapshot.
+          this.settle(event); this.resetSession(); this.publish(); return;
+        }
+        if (bridgeRestore && !this.restoreRequest && this.state.session) {
+          // A retained integration must forget its attachment too, before accepting input.
+          this.restoreRequest = requestId;
+          this.background('session.new', {}, true); return;
+        }
       }
-      if (typeof event.requestId === 'string' && event.requestId.startsWith('bridge:restore:')) {
+      this.state.error = event.error || 'Request failed.';
+      if ((this.blockingHistory && requestId === this.blockingHistory) || this.transfers.has(requestId)) {
+        this.settle(event); this.failHistory(requestId, this.state.error); return;
+      }
+      if (bridgeRestore) {
         this.disconnected(`History could not be restored: ${this.state.error} Reconnect to retry.`, false);
         return;
       }

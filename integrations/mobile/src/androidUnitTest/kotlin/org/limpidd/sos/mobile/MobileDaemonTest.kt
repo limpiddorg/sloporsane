@@ -77,6 +77,22 @@ class MobileDaemonTest {
                     await("connect") { it.connected }
                     val provider = controller.ask("provider.create", "name" to "Fixture", "base_url" to providerUrl)
                     controller.ask("provider.select", "provider" to provider.str("created_provider"))
+                    turn("Delete this conversation while offline")
+                    val deleted = current().sessionId
+                    controller.editDraft("Only for the deleted conversation")
+                    val peer = openWire(http, url, token)
+                    try {
+                        assertEquals("daemon.ready", peer.receive().kind)
+                        controller.disconnect().join()
+                        peer.send(obj("type" to "session.delete", "sessionId" to deleted, "requestId" to "delete", "stopRunning" to true))
+                        assertEquals("session.deleted", withTimeout(5_000) { peer.receive().kind })
+                    } finally { peer.close(true) }
+                    controller.retry()
+                    val fresh = await("New chat after remote deletion") { it.connected && it.canCompose }
+                    assertTrue(fresh.sessionId.isEmpty() && fresh.records.isEmpty() && fresh.draft.blank)
+                    assertTrue(fresh.connectionError.isEmpty())
+                    assertEquals("", Endpoints.load(storage).saved.single().lastSession)
+
                     repeat(11) { turn("History fixture ${it + 1}") }
                     val live = current()
                     assertFalse(live.records.any { it.text() == "History fixture 1" })
