@@ -3807,6 +3807,76 @@ TEST_F(SessionTest, SteeringUsesLatestRevisionAfterAllResultsAndSharesUndoRedoAn
     EXPECT_TRUE(messages[messages.size() - 2].id.starts_with("steer_"));
 }
 
+TEST_F(SessionTest, RemoteSteeringTokenIsPrivateAndExpiresEvenWithReusedRequestId) {
+    std::promise<void> first, second;
+    provider->respond = [one = first.get_future().share(), two = second.get_future().share()](const json&, std::size_t call) {
+        // Each attempt runs a tool, finishes the original turn, then answers the observer separately.
+        if (call != 1 && call != 4) return reply("done-" + std::to_string(call), "Done");
+        if ((call == 1 ? one : two).wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+            throw std::runtime_error("Missing observer input");
+        return delegateCall("missing_" + std::to_string(call), json::object());
+    };
+    SessionRegistry registry(directory / "sessions", factory());
+    asio::io_context io;
+    auto connect = [&] {
+        asio::local::stream_protocol::socket server(io), client(io);
+        asio::local::connect_pair(server, client);
+        auto channel = std::make_unique<RemoteSessionChannel>(ConnectionSocket(std::move(server)));
+        auto integration = std::make_shared<Integration>(io, std::move(channel), registry,
+            [](const std::string&, const std::string&, core::CancellationCheck) { return "Steering test"; },
+            Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, nullptr, CompactionService::ProviderFactory{},
+            Integration::BtwProviderFactory{}, nullptr, directory);
+        asio::co_spawn(io, integration->run(), [integration](std::exception_ptr error) { if (error) std::rethrow_exception(error); });
+        return ConnectionSocket(std::move(client));
+    };
+    auto sender = connect(), observer = connect();
+    auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        std::string previous;
+        for (auto* release : {&first, &second}) {
+            co_await sender.send({{"type", "message.send"}, {"requestId", "same"}, {"text", "Start"}});
+            const auto sent = co_await discussionEvent(sender, previous.empty() ? "session.created" : "message.accepted");
+            const auto id = sent.at("session").at("id").get<std::string>();
+            const auto token = sent.at("steeringToken").get<std::string>();
+            EXPECT_EQ(token.size(), 64u);
+            EXPECT_EQ(token.find_first_not_of("0123456789abcdef"), std::string::npos);
+            EXPECT_NE(token, previous);
+            EXPECT_NE(sent.at("replyWatchId"), token);
+            json attach{{"type", "session.attach"}, {"sessionId", id}};
+            if (!previous.empty()) {
+                const auto observed = co_await discussionEvent(observer, "message.accepted");
+                EXPECT_EQ(observed.at("turnRequestId"), "same");
+                EXPECT_FALSE(observed.contains("steeringToken"));
+                attach["steeringToken"] = previous;
+            }
+            co_await observer.send(attach);
+            const auto attached = co_await discussionEvent(observer, "session.attached");
+            EXPECT_EQ(attached.at("live").at("turnRequestId"), "same");
+            EXPECT_FALSE(attached.at("live").contains("steeringToken"));
+            EXPECT_FALSE(attached.dump().contains(token));
+            registry.recordSend(id, {}, SessionRegistry::Clock::now() - daemon_config::SESSION_SEND_WINDOW);
+            co_await observer.send({{"type", "message.queue"}, {"sessionId", id}, {"requestId", "follow"},
+                {"afterRequestId", "same"}, {"text", "Observer input"}});
+            co_await discussionEvent(observer, "message.queued");
+            release->set_value();
+            const auto readTurns = [](ConnectionSocket& client) -> asio::awaitable<void> {
+                EXPECT_EQ((co_await discussionEvent(client, "execution.completed")).at("continued"), "follow");
+                co_await discussionEvent(client, "execution.completed");
+            };
+            using asio::experimental::awaitable_operators::operator&&;
+            co_await (readTurns(sender) && readTurns(observer));
+            EXPECT_FALSE(json(provider->inputs).dump().contains(token));
+            EXPECT_FALSE(json(SessionJournal(directory / "sessions" / id).readAll()).dump().contains(token));
+            registry.recordSend(id, {}, SessionRegistry::Clock::now() - daemon_config::SESSION_SEND_WINDOW);
+            previous = token;
+        }
+        for (auto* client : {&sender, &observer}) co_await client->send({{"type", "integration.close"}});
+    }, asio::use_future);
+    io.run_for(std::chrono::seconds(6));
+    ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    interaction.get();
+    EXPECT_EQ(provider->inputs.size(), 6u);
+}
+
 TEST_F(SessionTest, RemoteReplyPushFollowsEachTurnWithoutEnteringHistory) {
     const std::string secret(64, 'a'), first(64, '1'), second(64, '2');
     std::promise<void> release;
@@ -4117,6 +4187,7 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
                     accepted = true;
                     EXPECT_EQ(event.at("session").at("mode"), "sane");
                     EXPECT_EQ(event.contains("requestId"), client == &local);
+                    EXPECT_FALSE(event.contains("steeringToken"));
                     watchId = event.at("replyWatchId");
                     if (client == &remote) {
                         EXPECT_EQ(event.at("turnRequestId"), "1");

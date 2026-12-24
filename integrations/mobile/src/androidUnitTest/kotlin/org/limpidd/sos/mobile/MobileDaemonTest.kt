@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -16,6 +17,166 @@ import java.util.concurrent.Executors
 import kotlin.test.*
 
 class MobileDaemonTest {
+    @Test
+    fun waitSteeringRequiresTheOriginalSenderAndMode() = runBlocking {
+        val directory = System.getenv("SOS_MOBILE_LIVE_ROOT")
+        assumeTrue("Run tests/verify_daemon.py for the isolated daemon fixture", directory != null)
+        val root = Path.of(requireNotNull(directory))
+        val url = requireNotNull(System.getenv("SOS_MOBILE_LIVE_URL"))
+        val providerUrl = requireNotNull(System.getenv("SOS_MOBILE_LIVE_PROVIDER"))
+        val token = root.resolve("token").toFile().readText().trim()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            withContext(dispatcher) {
+                val storage = MemoryStorage()
+                val http = daemonHttpClient()
+                var dials = 0
+                var trace: MutableList<Record>? = null
+                val controller = MobileController(storage, http, dispatcher) { endpoint, credential ->
+                    val wire = openWire(http, endpoint, credential)
+                    dials++
+                    object : WireConnection by wire {
+                        override suspend fun receive() = wire.receive().also { trace?.add(it) }
+                    }
+                }
+                fun current() = controller.state.value
+                suspend fun await(phase: String, matches: (MobileState) -> Boolean): MobileState = try {
+                    withTimeout(12_000) {
+                        controller.state.first { check(it.failure.isEmpty()) { "$phase: ${it.failure}" }; matches(it) }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    fail("$phase timed out: events=${trace?.map { it.kind }}, queue=${current().queueId}")
+                }
+                val started = root.resolve("workspace/wait-started")
+                val release = root.resolve("workspace/wait-release")
+                suspend fun startWait(): MobileState {
+                    controller.freshSession()
+                    controller.awaitMode("slop")
+                    Files.deleteIfExists(started)
+                    Files.deleteIfExists(release)
+                    controller.editDraft("Exercise wait steering")
+                    controller.submit()
+                    val initial = await("wait permission") { it.permission.isNotEmpty() }
+                    assertEquals("wait", initial.permission.str("tool"))
+                    controller.replyPermission(initial.permission.str("permissionId"), "always").join()
+                    withTimeout(5_000) { while (!Files.exists(started)) delay(25) }
+                    return initial
+                }
+                suspend fun requireSeparateApproval(initial: MobileState) {
+                    val next = await("separate approval") { it.permission.isNotEmpty() }
+                    assertNotEquals(initial.permission.str("permissionId"), next.permission.str("permissionId"))
+                    assertEquals("wait", next.permission.str("tool"))
+                    controller.cancel().join()
+                    withTimeout(5_000) { controller.state.first { !it.busy } }
+                    controller.clearError()
+                }
+                suspend fun waitSteering(drop: Boolean) {
+                    val initial = startWait()
+                    if (drop) {
+                        // Expire the per-connection send reservation before changing transports.
+                        delay(10_100)
+                        val before = dials
+                        Files.createFile(root.resolve("drop-connection"))
+                        val restored = await("restore during wait") { dials > before && it.sessionReady && it.busy }
+                        assertEquals(initial.sessionId, restored.sessionId)
+                        assertEquals(initial.turnRequestId, restored.turnRequestId)
+                        assertEquals(initial.mode, restored.mode)
+                    }
+                    val events = mutableListOf<Record>()
+                    trace = events
+                    controller.editDraft("Intervene during wait")
+                    controller.submit()
+                    try {
+                        await("steering (drop=$drop)") { state -> state.records.any { it.text() == "Received while waiting." } }
+                        assertNull(current().queued)
+                        assertEquals(initial.turnRequestId, current().turnRequestId)
+                        assertTrue(current().busy)
+                    } finally {
+                        Files.createFile(release)
+                    }
+                    await("wait completion") { !it.busy }
+                    trace = null
+                    val messages = events.flatMap { it.items("messages") }
+                    val provisional = messages.flatMap { it.items("content") }.single { it.obj("metadata").str("background_job").isNotEmpty() }
+                    val job = provisional.obj("metadata").str("background_job")
+                    val steer = messages.single { it.str("role") == "user" }
+                    assertTrue(steer.str("id").startsWith("steer_"))
+                    assertEquals("Intervene during wait", steer.text())
+                    val result = messages.single { it.obj("background_result").isNotEmpty() }
+                    assertEquals("background_$job", result.str("id"))
+                    assertTrue(result.obj("background_result").obj("metadata").flag("background_result"))
+                    assertEquals(0, result.obj("background_result").obj("metadata").int("exit"))
+                    assertContains(result.text(), "finished")
+                    val order = events.mapNotNull { event -> when {
+                        event.kind == "message.queued" -> "accepted"
+                        event.items("messages").any { provisional in it.items("content") } -> "background"
+                        event.kind == "message.queue_changed" && "queued" !in event -> "clear"
+                        steer in event.items("messages") -> "steer"
+                        result in event.items("messages") -> "result"
+                        event.kind == "execution.completed" -> "complete"
+                        else -> null
+                    } }
+                    assertEquals(listOf("accepted", "background", "clear", "steer", "result", "complete"), order)
+                    assertEquals(listOf("started"), Files.readAllLines(started))
+                    if (drop) {
+                        // Resuming steering did not transfer Always yes to the new socket.
+                        controller.editDraft("Exercise wait steering again")
+                        controller.submit()
+                        requireSeparateApproval(initial)
+                        assertEquals(listOf("started"), Files.readAllLines(started))
+                    }
+                }
+                suspend fun isolatedWait(otherClient: Boolean) {
+                    val initial = startWait()
+                    val sender = if (otherClient) {
+                        delay(10_100)
+                        MobileController(storage, dispatcher = dispatcher).also { client ->
+                            client.start()
+                            withTimeout(12_000) { client.state.first { it.sessionReady && it.sessionId == initial.sessionId } }
+                        }
+                    } else controller.also { it.awaitMode("sane") }
+                    try {
+                        // Repeat the exact command: the other client must get its own approval,
+                        // and the same client in Sane cannot use the original Slop authorization.
+                        val events = mutableListOf<Record>()
+                        trace = events
+                        sender.editDraft("Exercise wait steering again")
+                        sender.submit()
+                        val revision = await("ineligible queue") { it.queueId.isNotBlank() }.queueId
+                        delay(500)
+                        assertEquals(revision, current().queueId)
+                        Files.createFile(release)
+                        if (otherClient) requireSeparateApproval(initial)
+                        else await("Sane follow-up") { !it.busy }
+                        assertEquals(revision, events.first { it.kind == "execution.completed" }.str("continued"))
+                        val messages = events.flatMap { it.items("messages") }
+                        assertFalse(messages.any { it.str("id").startsWith("steer_") })
+                        assertFalse(messages.flatMap { it.items("content") }.any { "background_job" in it.obj("metadata") })
+                        assertEquals(listOf("started"), Files.readAllLines(started))
+                    } finally {
+                        trace = null
+                        if (otherClient) {
+                            sender.disconnect().join()
+                            sender.close()
+                        }
+                    }
+                }
+                try {
+                    controller.connect("Fixture", url, token)
+                    await("connect") { it.connected }
+                    val provider = controller.ask("provider.create", "name" to "Wait fixture", "base_url" to providerUrl)
+                    controller.ask("provider.select", "provider" to provider.str("created_provider"))
+                    waitSteering(drop = false)
+                    isolatedWait(otherClient = false)
+                    isolatedWait(otherClient = true)
+                    waitSteering(drop = true)
+                } finally {
+                    controller.disconnect().join()
+                    controller.close()
+                }
+            }
+        }
+    }
+
     @Test
     fun exercisesHistoryAndBothImplementationPaces() = runBlocking {
         val directory = System.getenv("SOS_MOBILE_LIVE_ROOT")

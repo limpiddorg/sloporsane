@@ -97,6 +97,13 @@ class ModelFixture:
                     'inputs': {'NEEDLE': {'hidden': False}}})
             elif last_call == 'bash_prompt':
                 tool('write', {'filePath': 'remembered-second.txt', 'content': 'Two\n'})
+        elif 'Exercise wait steering' in content and not last_call:
+            tool('wait', {'command': 'echo started >> wait-started; while ! test -f wait-release; do sleep .05; done; echo finished',
+                          'mainCommand': 'test', 'status': 'Waiting for fixture release', 'timeout': 45000})
+        elif 'Intervene during wait' in content:
+            assert sum('Intervene during wait' in str(m.get('content')) for m in messages if m['role'] == 'user') == 1
+            assert any(m['role'] == 'tool' and 'Job ID:' in str(m.get('content')) for m in messages[:last_user])
+            response['content'] = 'Received while waiting.'
         elif 'Exercise queued draft' in content and 'write' in tools and not last_call:
             tool('write', {'filePath': 'queued-fixture.txt', 'content': 'Not approved\n'})
         elif 'propose_step_rework' in tools or 'propose_implementation_revision' in tools:
@@ -222,12 +229,13 @@ async def main():
 
         async def drop_on_request():
             marker = root / 'drop-connection'
-            while not marker.exists():
-                await asyncio.sleep(.025)
-            for pair in list(sockets):
-                for stream in pair:
-                    stream.transport.abort()
-            marker.unlink()
+            while True:
+                while not marker.exists():
+                    await asyncio.sleep(.025)
+                for pair in list(sockets):
+                    for stream in pair:
+                        stream.transport.abort()
+                marker.unlink()
 
         async def redirect(reader, writer):
             try:

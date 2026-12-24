@@ -39,6 +39,7 @@ struct IntegrationRequest {
     std::string previousQueueId;
     std::string afterRequestId;
     std::string replyWatchId;
+    std::string steeringToken;
     std::optional<ReplyPush> replyPush;
     std::optional<FlowPush> flowPush;
     bool interpretCommands = true;
@@ -232,6 +233,11 @@ private:
     asio::awaitable<nlohmann::json> retractMessage(const IntegrationRequest& request);
     std::function<void(ReplyPush)> notifyReply;
     ReplyWatch replyWatch;
+    // This turn's sender may reconnect without becoming the permission owner.
+    struct SteeringResume {
+        std::string token;
+        std::weak_ptr<IntegrationPeer> sender;
+    } steeringResume;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);

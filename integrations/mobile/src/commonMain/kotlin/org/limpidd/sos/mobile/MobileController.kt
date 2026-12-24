@@ -47,6 +47,9 @@ internal class MobileController(
     private val laterMessages = mutableListOf<Record>()
     private var sendId: String? = null
     private var sentReference = ""
+    // Private to this connection worker, including its automatic reconnects. Never part of UI or saved state.
+    private class Steering(val endpoint: String, val session: String, val turn: String, val token: String)
+    private var steering: Steering? = null
     val notificationTap = MutableStateFlow<ReplyTarget?>(null)
 
     fun viewing(target: ReplyTarget) = foreground && discussionVisible && s.sessionReady && s.latest &&
@@ -279,7 +282,10 @@ internal class MobileController(
                         mutable.value = MobileState(config, endpoint = id, draft = input.draft, uncertainSend = input.uncertain)
                     } else update { it.copy(endpoints = config) }
                     accepted = true
-                    worker = scope.launch { runConnection(target, candidate, info) }
+                    worker = scope.launch {
+                        try { runConnection(target, candidate, info) }
+                        finally { steering = null }
+                    }
                     if (previous == null) storage.push?.profileAdded()
                     if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
                     onConnected()
@@ -336,6 +342,7 @@ internal class MobileController(
     // Persist only confirmed view changes, never an in-flight attach or a draft.
     private fun updateSession(change: (MobileState) -> MobileState) {
         val next = change(s)
+        if (next.sessionId != steering?.session) steering = null
         val profile = next.endpoints.saved.find { it.id == next.endpoint }
         if (profile == null || next.unavailableSession.isNotEmpty() || profile.lastSession == next.sessionId) {
             mutable.value = next
@@ -980,12 +987,18 @@ internal class MobileController(
                 }
                 sentReference = ""
                 val undo = if (id == sendId && !s.implementationView) acceptedUndo(id, event) else null
+                val token = event["steeringToken"] as? JsonPrimitive
+                steering = if (id == sendId && s.unconfirmed != null && !s.implementationView && s.flowRun == null &&
+                    token?.isString == true && validToken(token.content)) {
+                    Steering(s.endpoint, event.obj("session").str("id"), id, token.content)
+                } else null
                 sendId = null
                 preparingSession = ""
                 updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING,
                     turnRequestId = id, retractable = undo, replyWatchId = "", requestingWatch = false) }
             } else if (kind == "message.accepted" && (event.str("turnRequestId").isNotEmpty() || event.str("replyWatchId").isNotEmpty())) {
                 // An observer's event must not acknowledge or clear this device's draft.
+                steering = null
                 update { it.copy(work = Work.RUNNING, turnRequestId = event.str("turnRequestId"), retractable = null,
                     replyWatchId = event.str("replyWatchId"), requestingWatch = false) }
             }
@@ -1181,6 +1194,7 @@ internal class MobileController(
         if (session != s.sessionId || session.isEmpty() || message.isEmpty()) return
         val id = event.str("requestId")
         val undo = if (id.isEmpty()) null else s.retractable?.takeIf { it.undoId == id && it.messageId == message } ?: return
+        steering = null
         val before = HistoryWindow(s.records, s.page).beforeTurn(message)
         val reload = before == null && s.latest || before?.let { it.records.isEmpty() && it.page.flag("hasOlder") } == true
         val draft = if (undo == null) s.draft else listOfNotNull(undo.draft, s.pending, s.draft).reduce(Draft::followedBy)
@@ -1244,6 +1258,7 @@ internal class MobileController(
     }
 
     private fun continueTurn(id: String) = update {
+        steering = null
         it.copy(work = Work.RUNNING, turnRequestId = id, queued = null, queueId = "", retractable = null,
             queueEdit = it.queueEdit?.takeUnless { edit -> edit.requestId == id })
     }
@@ -1404,6 +1419,7 @@ internal class MobileController(
     }
 
     private fun finishWork(event: Record, success: Boolean) {
+        steering = null
         append(event.items("messages"))
         if (sendId != null) restoreUnconfirmed()
         auxiliaryId = null
@@ -1465,6 +1481,7 @@ internal class MobileController(
 
     private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true)) {
         val live = result.terminal.obj("live")
+        if (!s.restoring || !live.flag("executing") || live.str("turnRequestId") != steering?.turn) steering = null
         val pending = live.obj("queued")
         val recovered = live.obj("draft")
         val info = result.terminal.obj("info")
@@ -1501,7 +1518,9 @@ internal class MobileController(
         val previous = currentDraftTarget()
         update { it.copy(historyBusy = true) }
         try {
-            history("session.attach", id, install = { installAttachment(it, previous) })
+            steering = steering?.takeIf { alreadyLoading && s.restoring && it.endpoint == s.endpoint && it.session == id }
+            val fields = steering?.let { arrayOf("steeringToken" to it.token) } ?: emptyArray()
+            history("session.attach", id, *fields, install = { installAttachment(it, previous) })
         } finally { update { it.copy(historyBusy = false) } }
         refreshAttached()
     }
