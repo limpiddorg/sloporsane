@@ -263,6 +263,8 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Do not mark unread results on the Flows menu, flows, graph, nodes or jobs.
   Keep execution statuses. Ordinary agents select **Running**, **Success** and
   **Failure** separately under **Push notifications** and **Receive in Inbox**.
+  For new ordinary agents only, preselect **Failure** in both groups. Preserve
+  each channel's saved choices when editing or reopening a flow.
   On Android, tapping a push-only event opens that job's session. If the event
   also went to Inbox, including every human validation push, open Inbox without
   acknowledging or deciding. Inbox-only events never send a push.

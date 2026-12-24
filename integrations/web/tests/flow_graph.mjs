@@ -79,8 +79,13 @@ test('new nodes have distinct defaults and return to the same isolated state aft
   assert.deepEqual([input.name, input.icon, outputs(input).map(port => port.event)], ['Input', 'list-checks', ['input']]);
   assert.deepEqual([agent.name, agent.icon, outputs(agent).map(port => port.event)], ['New agent', 'bot', ['success', 'failure']]);
   assert.equal(agent.scope, 'flow');
-  for (const key of ['notify', 'notifyRunning', 'notifySuccess', 'notifyFailure', 'inboxRunning', 'inboxSuccess', 'inboxFailure']) {
+  for (const key of ['notify', 'notifyRunning', 'notifySuccess', 'inboxRunning', 'inboxSuccess']) {
     assert.equal(agent[key], false);
+  }
+  const [discussion] = discussionAgents([{ id: 'job', name: 'Job', dependsOn: [] }]);
+  for (const key of ['notifyFailure', 'inboxFailure']) {
+    assert.equal(agent[key], true);
+    for (const node of [input, newHumanValidation(), newSwitch(), discussion]) assert.equal(node[key], false);
   }
   const nodes = [input, agent];
   const original = structuredClone(nodes);

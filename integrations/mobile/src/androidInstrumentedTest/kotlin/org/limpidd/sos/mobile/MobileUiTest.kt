@@ -1615,6 +1615,7 @@ class MobileUiTest {
         compose.onNodeWithText("Input node").assertDoesNotExist()
         compose.onNode(hasSetTextAction() and hasText("New agent")).assertIsFocused()
         compose.onNodeWithText("Slop").assertIsSelected()
+        assertFailureDefaults()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("Save flow").performClick()
         compose.onNodeWithText("Enter instructions for New agent.").assertIsDisplayed()
@@ -1735,6 +1736,13 @@ class MobileUiTest {
         }
     }
 
+    private fun assertFailureDefaults() {
+        val checks = compose.onAllNodes(hasText("Failure") and SemanticsMatcher.keyIsDefined(SemanticsProperties.ToggleableState))
+        checks.assertCountEquals(2)
+        checks[0].assertIsOn()
+        checks[1].assertIsOn()
+    }
+
     @Test
     fun newFlowRequiresManualWiringAndSettingsNeverOfferTypeConversion() {
         val initial = mutableStateOf(Flow(name = "Delivery"))
@@ -1751,7 +1759,10 @@ class MobileUiTest {
             compose.onNodeWithText("Disconnect this node to change its type.").assertDoesNotExist()
             compose.onNodeWithContentDescription("Choose icon and color").assertIsEnabled()
             if (input) compose.onNodeWithText("Mode").assertDoesNotExist()
-            else compose.onNodeWithText("Slop").assertIsSelected()
+            else {
+                compose.onNodeWithText("Slop").assertIsSelected()
+                assertFailureDefaults()
+            }
             compose.onNodeWithText("Done").performClick()
         }
         fun toggleLink() {

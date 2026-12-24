@@ -2087,7 +2087,7 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
         {"agents", json::array({
             {{"id", "build"}, {"name", "Build"}, {"mode", "slop"}, {"instructions", "Build the change"},
                 {"criterion", "Build passes"}, {"onSuccess", "Report changes"}, {"onFailure", "Report blockers"},
-                {"notifyFailure", true}, {"inboxRunning", true}, {"inboxSuccess", true},
+                {"inboxFailure", false}, {"inboxRunning", true}, {"inboxSuccess", true},
                 {"selection", {{"provider", "openai"}, {"model", "gpt-5.4"}}},
                 {"rules", json::array({{{"agentId", "brief"}, {"event", "input"}}})}},
             {{"id", "review"}, {"name", "Review"}, {"mode", "sane"}, {"instructions", "Review the changes"},
@@ -2144,6 +2144,10 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
     EXPECT_EQ(nodes[1].at("rules").at(0).at("agentId"), "brief");
     EXPECT_EQ(nodes[1].at("rules").at(0).at("event"), "input");
     EXPECT_EQ(nodes[2].at("mode"), "sane");
+    EXPECT_TRUE(nodes[2].at("notifyFailure"));
+    EXPECT_TRUE(nodes[2].at("inboxFailure"));
+    EXPECT_FALSE(nodes[2].at("inboxRunning"));
+    EXPECT_FALSE(nodes[2].at("inboxSuccess"));
     EXPECT_EQ(nodes[2].at("rules").at(0).at("agentId"), "build");
     EXPECT_EQ(nodes[2].at("rules").at(0).at("event"), "success");
 }
@@ -2157,6 +2161,7 @@ TEST_F(SessionTest, CreateFlowToolKeepsSwitchCriteriaAndConditionLinks) {
              "rules":[{"agentId":"in","event":"input"}]},
             {"id":"qa", "name":"Desktop QA", "mode":"slop", "instructions":"Test the UI",
              "criterion":"Checks pass", "onSuccess":"Share screenshots", "onFailure":"Report issues",
+             "notifyFailure":false,
              "rules":[{"agentId":"route","event":"condition","conditionId":"ui"}]}
         ]})");
     provider->respond = [&](const json& input, std::size_t call) {
@@ -2177,6 +2182,10 @@ TEST_F(SessionTest, CreateFlowToolKeepsSwitchCriteriaAndConditionLinks) {
     EXPECT_TRUE(state.at("runs").empty());
     const auto& nodes = state.at("flows").at(0).at("stages").at(0);
     EXPECT_EQ(nodes.at(1).at("conditions"), definition.at("agents").at(0).at("conditions"));
+    EXPECT_FALSE(nodes.at(0).at("notifyFailure"));
+    EXPECT_FALSE(nodes.at(1).at("notifyFailure"));
+    EXPECT_FALSE(nodes.at(2).at("notifyFailure"));
+    EXPECT_TRUE(nodes.at(2).at("inboxFailure"));
     EXPECT_EQ(nodes.at(2).at("rules").at(0).at("conditionId"), "ui");
     EXPECT_EQ(store.catalog(directory.string()).at("flows").at(0).at("inputs").at(0).at("connected"), true);
 }
@@ -3409,6 +3418,7 @@ TEST_F(SessionTest, FlowHumanValidationSurvivesRestartAndOnlyOneViewerCanReject)
 
 TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
     const std::string delivery(64, 'a'), reference(64, 'b'), firstStart(64, 'c'), secondStart(64, 'd');
+    const std::string bothChannels(64, '1');
     provider->respond = [](const json&, std::size_t call) {
         return reply("result-" + std::to_string(call), call == 1 ? R"({"success":true,"output":"Done"})"
                                                                : R"({"success":false,"output":"Blocked"})");
@@ -3418,7 +3428,7 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
         co_await client.send({{"type", "session.list"}, {"watch", true}});
         co_await discussionEvent(client, "session.listed");
         co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", delivery},
-            {"references", json::array({reference, secondStart, firstStart})}}}});
+            {"references", json::array({bothChannels, reference, secondStart, firstStart})}}}});
         EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).dump().contains(delivery));
         auto flow = buildFlow("Verify the build");
         flow["stages"][0][0].update({{"notifyRunning", true}, {"notifySuccess", false},
@@ -3426,9 +3436,15 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
         co_await client.send({{"type", "flow.save"}, {"flow", flow}});
         const auto id = (co_await discussionEvent(client, "flow.state")).at("flowId");
         flow["id"] = id;
-        for (int i = 0; i < 2; ++i) {
-            if (i == 1) {
-                flow["stages"][0][0]["inboxRunning"] = true;
+        const std::size_t expectedPushes[] = {1, 3, 4};
+        for (int i = 0; i < 3; ++i) {
+            if (i == 1) flow["stages"][0][0]["inboxRunning"] = true;
+            if (i == 2) {
+                // Only Failure is selected on both channels for a new agent.
+                flow["stages"][0][0].update({{"notifyRunning", false}, {"inboxRunning", false},
+                    {"inboxFailure", true}, {"inboxSuccess", false}});
+            }
+            if (i > 0) {
                 co_await client.send({{"type", "flow.save"}, {"flow", flow}});
                 co_await discussionEvent(client, "flow.state");
             }
@@ -3442,8 +3458,8 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
             EXPECT_FALSE(state.dump().contains(delivery));
             const auto& run = state.at("state").at("runs").at(i);
             EXPECT_EQ(run.at("status"), i == 0 ? "success" : "failure");
-            EXPECT_EQ(run.at("unread"), i == 0);
-            EXPECT_EQ(notifications.size(), i == 0 ? 1u : 3u);
+            EXPECT_EQ(run.at("unread"), i != 1);
+            EXPECT_EQ(notifications.size(), expectedPushes[i]);
             EXPECT_FALSE(state.contains("flowPushRunId"));
         }
         const auto runs = co_await listFlowRuns(client);
@@ -3452,8 +3468,8 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
         const auto direct = co_await discussionEvent(client, "flow.state");
         EXPECT_EQ(direct.at("flowPushRunId"), runs[0].at("id"));
         EXPECT_FALSE(direct.dump().contains(firstStart));
-        // The second start went to both channels, even though its outcome was push-only.
-        for (const auto& token : {secondStart, std::string(64, 'f')}) {
+        // The second start and the last failure went to both channels, so neither opens a job directly.
+        for (const auto& token : {secondStart, bothChannels, std::string(64, 'f')}) {
             co_await client.send({{"type", "flow.list"}, {"flowPushReference", token}});
             EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).contains("flowPushRunId"));
         }
@@ -3470,11 +3486,12 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
         EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).contains("flowPushRunId"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, {}, true);
-    ASSERT_EQ(notifications.size(), 3u);
+    ASSERT_EQ(notifications.size(), 4u);
     EXPECT_EQ(notifications.front().delivery, delivery);
     EXPECT_EQ(notifications.front().reference, firstStart);
     EXPECT_EQ(notifications[1].reference, secondStart);
-    EXPECT_EQ(notifications.back().reference, reference);
+    EXPECT_EQ(notifications[2].reference, reference);
+    EXPECT_EQ(notifications.back().reference, bothChannels);
     EXPECT_FALSE(json(provider->inputs).dump().contains(delivery));
 }
 

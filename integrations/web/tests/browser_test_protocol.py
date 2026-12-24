@@ -4735,6 +4735,61 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(page.get_by_text(message, exact=True)).to_be_visible()
             await expect(discussion).not_to_contain_text('Raw provider reply')
 
+    async def test_flow_editor_defaults_failure_only_for_new_agents_and_keeps_each_opt_out(self):
+        page = self.page
+        state = dict(flows=[], runs=[], tasks=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        graph = page.get_by_role('group', name='Flow nodes')
+        settings = page.get_by_role('dialog', name='Node settings')
+        done = settings.get_by_role('button', name='Done')
+        push = settings.get_by_role('group', name='Push notifications')
+        inbox = settings.get_by_role('group', name='Receive in Inbox')
+
+        async def save_and_reopen(revision):
+            await page.get_by_role('button', name='Save flow').click()
+            request = await self.next_request('flow.save')
+            state['flows'] = [dict(request['flow'], id='f')]
+            await self.emit(dict(type='flow.state', requestId=request['requestId'], flowId='f',
+                                 flowRevision=revision, state=state))
+            await page.get_by_role('button', name='Edit flow').click()
+
+        await page.get_by_role('button', name='New flow').click()
+        await page.get_by_label('Flow name', exact=True).fill('Delivery')
+        await graph.get_by_role('button', name='New agent', exact=True).click()
+        for channel in (push, inbox):
+            await expect(channel.get_by_label('Running')).not_to_be_checked()
+            await expect(channel.get_by_label('Success')).not_to_be_checked()
+            await expect(channel.get_by_label('Failure')).to_be_checked()
+        await settings.get_by_label('Name', exact=True).fill('Build')
+        await settings.get_by_label('Instructions', exact=True).fill('Build the app')
+        await done.click()
+        await graph.get_by_role('button', name='Output from Input').click()
+        await graph.get_by_role('button', name='Input of Build').click()
+        await save_and_reopen(2)
+
+        await graph.get_by_role('button', name='Build', exact=True).click()
+        await expect(push.get_by_label('Failure')).to_be_checked()
+        await expect(inbox.get_by_label('Failure')).to_be_checked()
+        await push.get_by_label('Failure').uncheck()
+        await done.click()
+        await page.get_by_role('button', name='Add node').click()
+        await page.get_by_role('menuitem', name='Agent', exact=True).click()
+        await expect(push.get_by_label('Failure')).to_be_checked()
+        await expect(inbox.get_by_label('Failure')).to_be_checked()
+        await inbox.get_by_label('Failure').uncheck()
+        await settings.get_by_label('Name', exact=True).fill('Review')
+        await settings.get_by_label('Instructions', exact=True).fill('Review the build')
+        await done.click()
+        await graph.get_by_role('button', name='Success from Build').click()
+        await graph.get_by_role('button', name='Input of Review').click()
+        await save_and_reopen(3)
+
+        for name, enabled, disabled in [('Build', inbox, push), ('Review', push, inbox)]:
+            await graph.get_by_role('button', name=name, exact=True).click()
+            await expect(enabled.get_by_label('Failure')).to_be_checked()
+            await expect(disabled.get_by_label('Failure')).not_to_be_checked()
+            await done.click()
+
     async def test_flow_editor_separates_push_inbox_and_activity_for_legacy_and_saved_agents(self):
         page = self.page
         legacy = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',

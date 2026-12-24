@@ -189,6 +189,7 @@ public:
             "Otherwise omit selection to use the same model as the upstream agents. Omit reasoning to use the task effort. "
             "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
             "notify shows running activity. Set notifyRunning/Success/Failure for push, inboxRunning/Success/Failure for Inbox. "
+            "Only notifyFailure and inboxFailure default to true for ordinary agents. "
             "Give each ordinary agent a success criterion and describe both outputs. For read-only AI routing, add a "
             "switchNode:true with 1-4 conditions (unique id, name and criterion). All satisfied outputs fire together. "
             "Use event condition with the source Switch agentId and conditionId on each destination. Omit secrets. Returns flowId.",

@@ -34,6 +34,25 @@ class FlowEditorTest {
     }
 
     @Test
+    fun newAgentsKeepIndependentFailureOptOutsAfterSaveAndReopen() {
+        val draft = FlowDraft(Flow(name = "Delivery"))
+        val (input, first) = draft.flow.stages.single()
+        draft.toggle(FlowOutput(input.id, "input"), first.id)
+        draft.update(draft.agent.copy(name = "Build", instructions = "Build the app.", selection = model, notifyFailure = false))
+        draft.insert(FlowNodeKind.AGENT)
+        draft.update(draft.agent.copy(name = "Test", instructions = "Run tests.", selection = model, inboxFailure = false))
+        val saved = assertNotNull(draft.prepareSave())
+        val snapshot = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+        val reopened = FlowDraft(snapshot.flowState().flows.single())
+        val (_, build, test) = reopened.flow.stages.single()
+        assertFalse(build.notifyFailure)
+        assertTrue(build.inboxFailure)
+        assertTrue(test.notifyFailure)
+        assertFalse(test.inboxFailure)
+    }
+
+    @Test
     fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToInputInheritance() {
         val review = agent("Review").copy(rules = listOf(FlowRule("Build")), selection = null)
         val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), review))))
@@ -167,7 +186,7 @@ class FlowEditorTest {
         val draft = FlowDraft(Flow())
         val (input, agent) = draft.flow.stages.single()
         assertEquals(listOf(FlowAgent(input.id, "Input", "list-checks", policy = "any", input = true),
-            FlowAgent(agent.id, policy = "any")), draft.flow.stages.single())
+            FlowAgent(agent.id, policy = "any", notifyFailure = true, inboxFailure = true)), draft.flow.stages.single())
         assertNull(draft.prepareSave())
         assertEquals("Flow name", draft.focus?.field)
         draft.rename("  Browser delivery  ")
@@ -282,7 +301,7 @@ class FlowEditorTest {
         assertEquals("Name", draft.focus?.field)
         draft.insert(FlowNodeKind.AGENT)
         val agent = draft.agent
-        assertEquals(FlowAgent(agent.id, policy = "any"), agent)
+        assertEquals(FlowAgent(agent.id, policy = "any", notifyFailure = true, inboxFailure = true), agent)
         assertEquals(existing + input + agent, draft.flow.stages.single())
         assertEquals("Name", draft.focus?.field)
         draft.update(agent.copy(name = "Tests", instructions = "Run tests", notify = true, selection = model))
@@ -310,6 +329,7 @@ class FlowEditorTest {
         draft.insert(FlowNodeKind.SWITCH)
         val node = draft.agent
         assertTrue(node.switchNode)
+        assertFalse(node.notifyFailure || node.inboxFailure)
         assertEquals("sane", node.mode)
         assertEquals("Switch", node.name)
         val first = node.conditions.single()
@@ -411,6 +431,7 @@ class FlowEditorTest {
         assertEquals("Human validation", validation.name)
         assertEquals("user-round-check", validation.icon)
         assertFalse(validation.notifyArrival)
+        assertFalse(validation.notifyFailure || validation.inboxFailure)
         assertNull(validation.selection)
         assertTrue(validation.rules.isEmpty())
         draft.update(validation.copy(humanValidation = false))
