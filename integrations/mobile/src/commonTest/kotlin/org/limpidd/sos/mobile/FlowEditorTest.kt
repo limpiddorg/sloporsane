@@ -15,6 +15,24 @@ class FlowEditorTest {
     private fun agent(name: String) = FlowAgent(id = name, name = name, instructions = "Report the $name verdict.", selection = model)
 
     @Test
+    fun notificationChannelsMigrateOnceAndRoundTripIndependently() {
+        fun decode(agent: Record) = obj("flows" to listOf(obj("stages" to listOf(listOf(agent)))),
+            "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            .flowState().flows.single().stages.single().single()
+        val legacy = obj("mode" to "sane", "notify" to true, "notifySuccess" to true, "notifyFailure" to true)
+        val migrated = decode(legacy)
+        assertTrue(migrated.notify && migrated.inboxSuccess && migrated.inboxFailure)
+        assertFalse(migrated.notifyRunning || migrated.inboxRunning)
+        assertFalse(decode(Record(legacy - "notifySuccess")).inboxSuccess)
+        assertFalse(decode(Record(legacy - "notifyFailure")).inboxFailure)
+        val edited = migrated.copy(notifyRunning = true, inboxSuccess = false, notifyFailure = false)
+        assertEquals(edited, decode(edited.payload()))
+        val inverse = edited.copy(notifyRunning = false, inboxRunning = true, notifySuccess = false,
+            inboxSuccess = true, notifyFailure = true, inboxFailure = false, notify = false)
+        assertEquals(inverse, decode(inverse.payload()))
+    }
+
+    @Test
     fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToInputInheritance() {
         val review = agent("Review").copy(rules = listOf(FlowRule("Build")), selection = null)
         val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), review))))
@@ -412,6 +430,8 @@ class FlowEditorTest {
         assertEquals(listOf(FlowRule("Implement", "finished"), FlowRule("Test", "failure")), node.rules)
         assertTrue(node.payload().flag("humanValidation"))
         assertTrue(node.payload().flag("notifyArrival"))
+        assertFalse("inboxRunning" in node.payload())
+        assertFalse("notifyRunning" in node.payload())
         assertFalse("trigger" in node.payload())
         assertFalse("selection" in node.payload())
         val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),

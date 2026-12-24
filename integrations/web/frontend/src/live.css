@@ -6,7 +6,8 @@
 .sidebar-portal-status.portal-connected .ds-icon { color: var(--color-success); }
 .live-shell .sidebar-action { justify-content: flex-start; background: transparent; border-color: transparent; font-weight: var(--font-weight-regular); }
 .live-shell .sidebar-action[aria-current='page'] { background: var(--color-selected); }
-.sidebar-action .session-signal { width: var(--icon-md); }
+.sidebar-action .flow-signals { margin-inline-start: auto; }
+.sidebar-action .session-signal { width: 30px; }
 .new-chat-actions { display: flex; align-items: center; gap: var(--space-2); }
 .new-chat-actions .sidebar-action { flex: 1; }
 .temporary-chat { color: var(--color-text-secondary); margin-inline-end: var(--space-3); }
@@ -463,6 +464,10 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
   .is-collapsed .new-chat-actions { flex-direction: column; }
   .is-collapsed .temporary-chat { margin-inline-end: 0; }
   .live-shell .is-collapsed .sidebar-action { align-self: center; flex: none; justify-content: center; width: var(--control-height); height: var(--control-height); padding: var(--space-2); }
+  .live-shell .is-collapsed .sidebar-action:has(.flow-signals) { flex-direction: column; height: auto; }
+  .is-collapsed .sidebar-action .flow-signals { margin-inline-start: 0; }
+  .is-collapsed .sidebar-action .session-signal { width: 20px; }
+  .is-collapsed .sidebar-action .session-sprite { width: 22px; height: 22px; }
 }
 @media (max-width: 700px) {
   .desktop-sidebar-toggle { display: none; }

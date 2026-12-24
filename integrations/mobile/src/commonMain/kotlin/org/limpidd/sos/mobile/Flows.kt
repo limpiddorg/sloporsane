@@ -61,7 +61,9 @@ internal data class FlowAgent(
     val instructions: String = "", val criterion: String = "The task meets all requirements in my instructions.",
     val onSuccess: String = "Summarize the result and supporting evidence.",
     val onFailure: String = "Explain the blocker and what is needed next.",
-    val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
+    val notify: Boolean = false,
+    val notifyRunning: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
+    val inboxRunning: Boolean = false, val inboxSuccess: Boolean = false, val inboxFailure: Boolean = false,
     val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
     val input: Boolean = false,
     val trigger: TriggerGroup? = null,
@@ -88,7 +90,13 @@ internal data class FlowAgent(
                     if (switchNode) {
                         put("switchNode", true)
                         put("conditions", JsonArray(conditions.map { it.payload() }))
-                    } else trigger?.let { put("trigger", it.payload()) }
+                    } else if (!input) {
+                        put("notifyRunning", notifyRunning)
+                        put("inboxRunning", inboxRunning)
+                        put("inboxSuccess", inboxSuccess)
+                        put("inboxFailure", inboxFailure)
+                        trigger?.let { put("trigger", it.payload()) }
+                    }
                     if (!input) selection?.let { put("selection", it.payload()) }
                 }
             }
@@ -126,7 +134,7 @@ internal data class FlowRun(
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
     val statusLabel get() = flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
-    val unreadResult get() = unread && (humanValidation || status == "success" || status == "failure" || status == "error")
+    val unreadResult get() = unread && (humanValidation || status == "running" || status == "success" || status == "failure" || status == "error")
     val clearable get() = unreadResult && !awaitingDecision
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
@@ -158,8 +166,12 @@ private fun Record.flowAgent() = FlowAgent(
     str("id"), str("name"), str("icon"), str("color"),
     str("mode").also { require(it == "slop" || it == "sane") { "Invalid flow agent mode." } },
     str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
-    flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("policy"), int("minimum") ?: 1,
-    items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required"),
+    notify = flag("notify"), notifyRunning = flag("notifyRunning"), notifySuccess = flag("notifySuccess"), notifyFailure = flag("notifyFailure"),
+    inboxRunning = flag("inboxRunning"),
+    inboxSuccess = flag(if ("inboxSuccess" in this) "inboxSuccess" else "notifySuccess"),
+    inboxFailure = flag(if ("inboxFailure" in this) "inboxFailure" else "notifyFailure"),
+    policy = str("policy"), minimum = int("minimum") ?: 1,
+    rules = items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required"),
         it.str("conditionId")) },
     input = flag("input"),
     trigger = get("trigger")?.jsonObject?.triggerGroup(),

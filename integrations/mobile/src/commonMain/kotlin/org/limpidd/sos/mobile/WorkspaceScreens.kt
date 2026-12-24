@@ -322,11 +322,12 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
         val showFlows = !selecting && state.connected && state.agentFlows
-        if (showFlows && visible && state.flowState.inbox.isNotEmpty()) {
+        if (showFlows && visible) {
             TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
                 ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
                 Text("Inbox", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                InboxSignals(state.flowState)
             }
         }
         if (selecting) {

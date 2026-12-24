@@ -51,8 +51,12 @@ export interface Agent {
   onSuccess: string;
   onFailure: string;
   notify: boolean;
+  notifyRunning?: boolean;
   notifySuccess: boolean;
   notifyFailure: boolean;
+  inboxRunning?: boolean;
+  inboxSuccess?: boolean;
+  inboxFailure?: boolean;
   scope?: 'task' | 'flow'; // Wire compatibility only. Saves always use 'flow'.
   policy: 'all' | 'any' | 'minimum';
   minimum: number;
@@ -162,7 +166,8 @@ export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'hum
 }
 
 export function isUnreadResult(run: FlowRun) {
-  return run.unread && (run.humanValidation === true || run.status === 'success' || run.status === 'failure' || run.status === 'error');
+  return run.unread && (run.humanValidation === true || run.status === 'running' ||
+    run.status === 'success' || run.status === 'failure' || run.status === 'error');
 }
 
 export interface FlowTask { id: string; flowId: string; request: string; status: string }

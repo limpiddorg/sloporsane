@@ -27,11 +27,28 @@
   ] as const;
   const modes = [{ value: 'slop', label: 'Slop' }, { value: 'sane', label: 'Sane' }];
 
+  function draftNodes(flow: Flow | null) {
+    if (!flow) return [newNode(true), newNode()];
+    const nodes = withInput($state.snapshot(flow.stages).flat());
+    // Capture legacy preferences once, before either channel can be edited.
+    for (const node of nodes) {
+      if (node.input || node.humanValidation || node.switchNode) continue;
+      node.notifyRunning ??= false;
+      node.notifySuccess ??= false;
+      node.notifyFailure ??= false;
+      node.notify ??= false;
+      node.inboxRunning ??= false;
+      node.inboxSuccess ??= node.notifySuccess;
+      node.inboxFailure ??= node.notifyFailure;
+    }
+    return nodes;
+  }
+
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
     id: flow?.id ?? '', name: flow?.name ?? '', graph: true,
     switchSupport: flow?.stages.flat().some(node => node.switchNode) || undefined,
-    stages: [flow ? withInput($state.snapshot(flow.stages).flat()) : [newNode(true), newNode()]],
+    stages: [draftNodes(flow)],
   })));
   const agents = $derived(draft.stages[0]);
   const byId = $derived(new Map(agents.map(node => [node.id, node])));
@@ -204,7 +221,10 @@
             {/each}
             <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
           </section>
-          <Choice label="Notify me when a job arrives" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
+          <div class="field">
+            <Choice label="Push notifications" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
+            <p class="secondary">Pending decisions always appear in Inbox.</p>
+          </div>
         {:else if !agent.input}
           {#if !agent.switchNode}
             <div class="row mode">
@@ -265,16 +285,25 @@
                 placeholder={field === 'instructions' ? 'What should this agent do for each task?' : undefined}></textarea>
             </label>
           {/each}
-          <div role="group" aria-label="Notify me">
-            <div class="caption">Notify me</div>
+          <div role="group" aria-labelledby="flow-push">
+            <h3 class="type-subsection" id="flow-push">Push notifications</h3>
             <div class="checks">
-              <Choice label="Running" bind:checked={agent.notify} />
+              <Choice label="Running" bind:checked={agent.notifyRunning} />
               <Choice label="Success" bind:checked={agent.notifySuccess} />
               <Choice label="Failure" bind:checked={agent.notifyFailure} />
             </div>
-            <p class="secondary">Success and Failure add results to Inbox and notify your phone if enabled. Running only shows activity.</p>
           </div>
-          {#if draft.id}<p class="secondary">Saving updates notifications and rechecks pending results. New jobs use the saved settings.</p>{/if}
+          <div role="group" aria-labelledby="flow-inbox">
+            <h3 class="type-subsection" id="flow-inbox">Receive in Inbox</h3>
+            <div class="checks">
+              <Choice label="Running" bind:checked={agent.inboxRunning} />
+              <Choice label="Success" bind:checked={agent.inboxSuccess} />
+              <Choice label="Failure" bind:checked={agent.inboxFailure} />
+            </div>
+          </div>
+          <div class="activity-setting">
+            <Choice label="Show activity while running" bind:checked={agent.notify} />
+          </div>
           {#if triggers}
             <section class="conditions" aria-label="When to trigger">
               <span class="caption">When to trigger</span>
@@ -339,7 +368,8 @@
 <style>
   .flow-editor { max-width: 970px; margin-inline: auto; padding: 0 var(--space-7) var(--space-8); }
   .row, .checks { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
-  .checks { flex-wrap: wrap; column-gap: var(--space-7); }
+  .checks { flex-wrap: wrap; column-gap: var(--space-7); margin-top: var(--space-3); }
+  .activity-setting { border-top: var(--border-width) solid var(--border-subtle); padding-top: var(--space-5); }
   header { padding-block: var(--space-5); }
   header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; }
   .flow-editor .title, #flow-agent-name { min-width: 0; flex: 1; padding-block: var(--space-3); font-size: var(--text-subsection); font-weight: var(--font-weight-medium); }

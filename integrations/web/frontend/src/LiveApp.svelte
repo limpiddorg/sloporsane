@@ -202,9 +202,11 @@
     const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
     const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
     const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
-    return { flow, running, alerts, pending: alerts.some(run => run.awaitingDecision) };
+    return { flow, running, alerts };
   }));
   const inbox = $derived(flowMenu.filter(item => item.alerts.length));
+  const inboxPending = $derived(inbox.some(group => group.alerts.some(run => run.awaitingDecision)));
+  const inboxUnread = $derived(inbox.some(group => group.alerts.some(run => !run.awaitingDecision)));
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
   const fromInbox = $derived(!!inboxVisit && inboxVisit.runId === run?.id);
@@ -287,10 +289,11 @@
     const decided = await flowRequest('flow.decide', { runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }) });
     if (decided && visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
   }
-  // This includes results arriving while their session is already on screen.
+  // A Running notification and its result share a run ID but need separate acknowledgements.
   const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
+  const unreadStatus = $derived(run?.status);
   $effect(() => {
-    if (unreadRun) void connection.request('flow.read', { runId: unreadRun }).catch(failure => error = failure.message);
+    if (unreadRun) void connection.request('flow.read', { runId: unreadRun, status: unreadStatus }).catch(failure => error = failure.message);
   });
   let sessionQuery = $state('');
   let renameDialog: HTMLDialogElement;
@@ -1481,11 +1484,12 @@
       </div>
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
     {:else}
-      {#if live.info.agent_flows && inbox.length}
+      {#if live.info.agent_flows}
         <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
           disabled={!ready} onclick={openInbox}>
           <Icon name="inbox" />
           <span class="sidebar-label">Inbox</span>
+          <FlowSignals pending={inboxPending} unread={inboxUnread} />
         </Button>
       {/if}
       <div class="new-chat-actions">
@@ -1573,19 +1577,19 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} pending={flowMenu.some(item => item.pending)} />
+            Flows <FlowSignals running={flowMenu.some(item => item.running)} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, pending } (flow.id)}
+            {#each flowMenu as { flow, running } (flow.id)}
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
                 <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxParent && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
                   <Icon name="workflow" />
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                  <FlowSignals {running} {pending} />
+                  <FlowSignals {running} />
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}

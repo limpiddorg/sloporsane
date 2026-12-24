@@ -61,7 +61,7 @@ internal class MobileController(
 
     private fun acknowledgeVisibleRun() {
         if (s.restoring || !viewing(ReplyTarget(s.endpoint, s.sessionId))) return
-        s.flowRun?.takeIf { it.unreadResult }?.let { readFlow(it.id) }
+        s.flowRun?.takeIf { it.unreadResult }?.let(::readFlow)
     }
 
     fun canWatchReply(target: ReplyTarget, turn: String) = storage.push?.canWatch(target, turn) == true
@@ -405,14 +405,14 @@ internal class MobileController(
     }
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
-    fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
+    fun readFlow(job: FlowRun) = flowRequest("flow.read", "runId" to job.id, "status" to job.status)
     fun clearFlowNotifications(jobs: List<FlowRun>) {
         if (s.flowBusy || jobs.isEmpty()) return
         flowOperation("flow.read") { source ->
             // Recheck each displayed result against the latest reply without adding newer arrivals.
             for (job in jobs) {
                 if (job !in s.flowState.clearableNotifications) continue
-                if (requestFlowState(source, "flow.read", "runId" to job.id) == null) break
+                if (requestFlowState(source, "flow.read", "runId" to job.id, "status" to job.status) == null) break
             }
         }
     }

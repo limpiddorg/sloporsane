@@ -21,26 +21,37 @@ import androidx.compose.ui.unit.dp
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.job_success
 import org.limpidd.sos.mobile.resources.job_torn
+import org.limpidd.sos.mobile.resources.session_anchor
 import org.limpidd.sos.mobile.resources.session_hand
 
 internal data class FlowIndicators(val running: Int, val awaitingDecision: Boolean)
 
 // A waiting job still needs attention if the daemon omitted the action flag.
-private val FlowRun.showHand get() = awaitingDecision || status == "waiting"
+private val FlowRun.needsDecision get() = awaitingDecision || status == "waiting"
 
-// Only running activity depends on notify. A decision is needed even after the job is read.
+// Only graph nodes show decisions. Elsewhere in Flows, propagate opted-in activity only.
 internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null): FlowIndicators {
     val enabled = notifyFlows?.associate { flow ->
         flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet()
     }
     val running = runs.count { !it.humanValidation && it.status == "running" && (enabled == null || enabled[it.flowId]?.contains(it.agentId) == true) }
-    val awaitingDecision = runs.any { it.showHand && (enabled == null || it.flowId in enabled) }
+    val awaitingDecision = notifyFlows == null && runs.any { it.needsDecision }
     return FlowIndicators(running, awaitingDecision)
 }
 
 @Composable
-private fun ValidationHand(modifier: Modifier) {
+internal fun ValidationHand(modifier: Modifier) {
     AnimatedSignal(Res.drawable.session_hand, Coral, modifier.semantics { contentDescription = "Awaiting decision" }, true)
+}
+
+@Composable
+internal fun InboxSignals(state: FlowState) {
+    val icon = Modifier.size(28.dp)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.inbox.any { (_, jobs) -> jobs.any { it.awaitingDecision } }) ValidationHand(icon)
+        if (state.clearableNotifications.isNotEmpty()) AnimatedSignal(Res.drawable.session_anchor, Sand,
+            icon.semantics { contentDescription = "Unread results" }, active = true)
+    }
 }
 
 @Composable
@@ -80,7 +91,6 @@ internal fun JobStatusSignal(status: String, label: String) {
 internal fun JobSignal(run: FlowRun) {
     val icon = Modifier.size(24.dp)
     when {
-        run.showHand -> ValidationHand(icon)
         run.status == "queued" && run.humanValidation -> Unit
         run.switchNode && run.status == "success" -> Box(icon.semantics { stateDescription = run.statusLabel }, contentAlignment = Alignment.Center) {
             FlowAgentIcon(FlowAgent(icon = "diamond"))
@@ -116,7 +126,7 @@ private fun FlowHeader(index: FlowActivityIndex?, onSessions: () -> Unit, back: 
 internal val MobileState.flowUnavailable get() = flowBusy || !connected || !agentFlows
 
 private fun MobileController.openJob(run: FlowRun, open: (String) -> Unit) {
-    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run.id)
+    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run)
 }
 
 @Composable
@@ -159,7 +169,7 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleMedium)
                         if (!item.canDelete) Muted(when {
-                            runs.any { it.showHand } -> "Deletion locked: awaiting human validation."
+                            runs.any { it.needsDecision } -> "Deletion locked: awaiting human validation."
                             runs.any { it.status == "running" || it.status == "queued" } -> "Deletion locked: jobs running or queued."
                             else -> "Update the daemon to delete flows."
                         })

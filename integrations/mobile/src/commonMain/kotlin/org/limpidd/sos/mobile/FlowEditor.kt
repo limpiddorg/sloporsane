@@ -363,7 +363,8 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
             }
         }
         Muted("Each matching result creates a separate job for you to approve or reject.")
-        AgentCheck("Notify me when a job arrives", agent.notifyArrival, enabled) { draft.update(agent.copy(notifyArrival = it)) }
+        AgentCheck("Push notifications", agent.notifyArrival, enabled) { draft.update(agent.copy(notifyArrival = it)) }
+        Muted("Pending decisions always appear in Inbox.")
         return
     }
     Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -386,13 +387,20 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
     draft.Input("What counts as success?", agent.criterion, enabled, 2) { draft.update(agent.copy(criterion = it)) }
     draft.Input("Output on success", agent.onSuccess, enabled, 2) { draft.update(agent.copy(onSuccess = it)) }
     draft.Input("Output on failure", agent.onFailure, enabled, 2) { draft.update(agent.copy(onFailure = it)) }
-    Muted("Notify me")
+    Text("Push notifications", style = MaterialTheme.typography.titleMedium)
     FlowActions {
-        AgentCheck("Running", agent.notify, enabled) { draft.update(agent.copy(notify = it)) }
+        AgentCheck("Running", agent.notifyRunning, enabled) { draft.update(agent.copy(notifyRunning = it)) }
         AgentCheck("Success", agent.notifySuccess, enabled) { draft.update(agent.copy(notifySuccess = it)) }
         AgentCheck("Failure", agent.notifyFailure, enabled) { draft.update(agent.copy(notifyFailure = it)) }
     }
-    Muted("Success and Failure show an anchor and notify your phone if enabled. Running only shows activity.")
+    Text("Receive in Inbox", style = MaterialTheme.typography.titleMedium)
+    FlowActions {
+        AgentCheck("Running", agent.inboxRunning, enabled) { draft.update(agent.copy(inboxRunning = it)) }
+        AgentCheck("Success", agent.inboxSuccess, enabled) { draft.update(agent.copy(inboxSuccess = it)) }
+        AgentCheck("Failure", agent.inboxFailure, enabled) { draft.update(agent.copy(inboxFailure = it)) }
+    }
+    HorizontalDivider()
+    AgentCheck("Show activity while running", agent.notify, enabled) { draft.update(agent.copy(notify = it)) }
 }
 
 @Composable
