@@ -38,6 +38,7 @@ export interface Agent {
   id: string;
   input?: boolean;
   humanValidation?: boolean;
+  humanValidationEnabled?: boolean;
   switchNode?: boolean;
   conditions?: SwitchCondition[];
   notifyArrival?: boolean;
@@ -119,6 +120,7 @@ export interface FlowRun {
   agentId: string;
   agentName: string;
   humanValidation?: boolean;
+  humanValidationEnabled?: boolean;
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   sourceName?: string;
@@ -128,6 +130,7 @@ export interface FlowRun {
     outputs: FlowContextOutput[];
   };
   awaitingDecision?: boolean;
+  decisionText?: string;
   sessionId: string;
   anchor: string;
   parents: string[];
@@ -155,14 +158,38 @@ export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: 
   return names?.length ? ` / ${names.join(', ')}` : '';
 }
 
-export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'awaitingDecision'>) {
+export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'humanValidationEnabled' | 'awaitingDecision'>) {
   if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
     if (run.awaitingDecision) return 'Awaiting decision';
-    if (run.status === 'success') return 'Approved';
+    if (run.status === 'success') return run.humanValidationEnabled === false ? 'Automatic success' : 'Approved';
     if (run.status === 'failure') return 'Rejected';
   }
   return statusLabel(run.status);
+}
+
+export function jobTabs(agent: Agent, runs: FlowRun[]) {
+  function tab(id: string, name: string, jobs: FlowRun[]) {
+    return { id, label: `${name} ${jobs.length}`, runs: jobs };
+  }
+  const { humanValidation } = agent;
+  const current = humanValidation
+    ? tab('current', 'Awaiting decision', runs.filter(run => run.awaitingDecision))
+    : tab('current', 'Running', runs.filter(run => run.status === 'running'));
+  const tabs = [current];
+  if (agent.switchNode) {
+    for (const { id, name } of agent.conditions ?? []) {
+      const matches = runs.filter(run => run.status === 'success' && run.results?.some(result => result.id === id && result.satisfied));
+      tabs.push(tab(`condition-${id}`, name, matches));
+    }
+  } else {
+    for (const status of ['success', 'failure'] as const) {
+      const verdicts = runs.filter(run => run.status === status && !run.awaitingDecision);
+      tabs.push(tab(status, runStatusLabel({ status, humanValidation }), verdicts));
+    }
+  }
+  tabs.push(tab('all', 'All', runs));
+  return tabs;
 }
 
 export function isUnreadResult(run: FlowRun) {

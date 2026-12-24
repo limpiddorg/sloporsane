@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
@@ -551,10 +552,14 @@ class MobileDaemonTest {
             assertTrue(controller.state.value.draft.blank)
             assertFalse(controller.state.value.flowState.runs.any { it.agentId == ship.id })
         }
+        val note = "Verify the retry on reconnect."
+        controller.editDraft(note, commands = false)
         controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), true)
         val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
         assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
         assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(note, approved.runs.single { it.humanValidation }.decisionText)
+        assertTrue(controller.state.value.draft.blank)
         assertEquals(arrival.validationContext, approved.runs.single { it.humanValidation }.validationContext)
         assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
             controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
@@ -562,6 +567,24 @@ class MobileDaemonTest {
         controller.attach(approved.runs.single { it.agentId == ship.id }.sessionId)
         assertEquals(listOf("Implement", "Human validation"), discussion().previousContext.map { it.agentName })
         assertEquals("Approved", discussion().previousContext.last().statusLabel)
+        assertTrue(note in discussion().previousContext.last().output)
         assertEquals(listOf(arrival.id), discussion().inputs.map { it.id })
+        controller.attach(arrival.sessionId)
+        assertEquals(note, assertIs<MessageRow>(discussion().visibleRows(project(controller.state.value.records)).last()).text)
+
+        assertTrue(controller.state.value.flowSharing)
+        val before = snapshot { it.flows.size == 2 }
+        val exported = CompletableDeferred<String>()
+        controller.exportFlow(drafts.id, { fail(it) }) { exported.complete(it) }
+        val blueprint = withTimeout(5_000) { exported.await() }
+        assertTrue(blueprint.startsWith("SOSF1:"))
+        val imported = CompletableDeferred<String>()
+        controller.importFlow("\n$blueprint ", { fail(it) }) { imported.complete(it) }
+        val copy = withTimeout(5_000) { imported.await() }
+        val after = snapshot { it.flows.size == 3 }
+        assertNotEquals(drafts.id, copy)
+        assertEquals(drafts.copy(id = copy), after.flows.single { it.id == copy })
+        assertEquals(before.tasks, after.tasks)
+        assertEquals(before.runs, after.runs)
     }
 }

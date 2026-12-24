@@ -73,6 +73,7 @@ available. HTML conversion for `webfetch` uses libxml2
 `nlohmann/json` (3.12.0 minimum). CMake uses a compatible installed version
 or downloads version 3.12.0 through `FetchContent`.
 OpenSSL Crypto is required for cryptographic randomness and OpenAI OAuth PKCE.
+The daemon uses zlib 1.2.9 or later for flow blueprints (`zlib1g-dev` on Ubuntu).
 The Codex WebSocket transport uses IXWebSocket 11.4.6 (downloaded by CMake)
 with OpenSSL SSL, TLS verification enabled, and HTTP fallback if the handshake fails.
 Skill frontmatter uses `yaml-cpp` 0.8, found on the system or downloaded by CMake.

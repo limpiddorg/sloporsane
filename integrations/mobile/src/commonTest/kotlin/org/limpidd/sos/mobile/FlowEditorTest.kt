@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -406,6 +407,7 @@ class FlowEditorTest {
         draft.insert(FlowNodeKind.HUMAN_VALIDATION)
         val validation = draft.agent
         assertTrue(validation.humanValidation)
+        assertTrue(validation.humanValidationEnabled)
         assertEquals("Human validation", validation.name)
         assertEquals("user-round-check", validation.icon)
         assertFalse(validation.notifyArrival)
@@ -429,6 +431,7 @@ class FlowEditorTest {
         assertNull(node.trigger)
         assertEquals(listOf(FlowRule("Implement", "finished"), FlowRule("Test", "failure")), node.rules)
         assertTrue(node.payload().flag("humanValidation"))
+        assertTrue(node.payload().flag("humanValidationEnabled"))
         assertTrue(node.payload().flag("notifyArrival"))
         assertFalse("inboxRunning" in node.payload())
         assertFalse("notifyRunning" in node.payload())
@@ -444,6 +447,51 @@ class FlowEditorTest {
         draft.toggle(FlowOutput("Test", "failure"), validation.id)
         assertEquals(validation.copy(name = "Sign-off", notifyArrival = true), draft.agent)
         assertNull(draft.prepareSave())
+    }
+
+    @Test
+    fun disablingValidationPreservesItsLinksAndArrivalPreferenceAcrossSaves() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Implement"), agent("Ship")))))
+        draft.insert(FlowNodeKind.HUMAN_VALIDATION)
+        val gate = draft.agent.id
+        draft.toggle(FlowOutput("Implement", "success"), gate)
+        draft.toggle(FlowOutput(gate, "success"), "Ship")
+        draft.select(gate)
+        draft.update(draft.agent.copy(notifyArrival = true))
+        val enabled = assertNotNull(draft.prepareSave())
+        draft.update(draft.agent.copy(humanValidationEnabled = false))
+        val disabled = assertNotNull(draft.prepareSave())
+        val nodes = disabled.stages.single().map { it.payload() }
+        assertTrue(nodes.dropLast(1).none { "humanValidationEnabled" in it })
+        assertTrue(nodes.last().flag("humanValidation"))
+        assertEquals(JsonPrimitive(false), nodes.last()["humanValidationEnabled"])
+        assertTrue(nodes.last().flag("notifyArrival"))
+
+        fun reopen(flow: Record) = FlowDraft(obj("flows" to listOf(flow), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState().flows.single())
+        val reopened = reopen(disabled.payload())
+        assertEquals(disabled, reopened.prepareSave())
+        reopened.select(gate)
+        reopened.update(reopened.agent.copy(humanValidationEnabled = true))
+        assertEquals(enabled, reopened.prepareSave())
+
+        val legacy = nodes.map { Record(it - "humanValidationEnabled") }
+        assertEquals(enabled, reopen(Record(disabled.payload() + obj("stages" to listOf(legacy)))).prepareSave())
+    }
+
+    @Test
+    fun validationResultUsesTheSettingSavedWithTheJob() {
+        val node = FlowAgent(id = "gate", humanValidation = true, humanValidationEnabled = false)
+        val flow = Flow(id = "delivery", stages = listOf(listOf(node)), graph = true)
+        val gate = obj("flowId" to flow.id, "agentId" to node.id, "humanValidation" to true, "status" to "success")
+        val human = Record(gate + obj("sessionId" to "chat"))
+        val automatic = Record(gate + obj("humanValidationEnabled" to false))
+        val state = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
+            "runs" to listOf(human, automatic), "queues" to emptyList<Record>()).flowState()
+        assertEquals(listOf("Approved", "Automatic success"), state.runs.map { it.statusLabel })
+        assertFalse(state.runs.last().legacyValidation)
+        assertFalse(state.runs.last().canOpenOrRead)
+        assertTrue(state.inbox.isEmpty())
     }
 
     @Test

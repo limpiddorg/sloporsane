@@ -94,6 +94,7 @@ test('new nodes have distinct defaults and return to the same isolated state aft
 test('human validation accepts individual agent verdicts only, even when flow triggers are available', () => {
   const validation = newHumanValidation(), implement = newNode(), review = newNode();
   assert.equal(validation.humanValidation, true);
+  assert.equal(validation.humanValidationEnabled, true);
   assert.equal(validation.name, 'Human validation');
   assert.equal(validation.icon, 'user-round-check');
   assert.equal(validation.notifyArrival, false);

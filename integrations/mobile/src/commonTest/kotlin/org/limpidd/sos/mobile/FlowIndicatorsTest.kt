@@ -72,7 +72,21 @@ class FlowIndicatorsTest {
     }
 
     @Test
-    fun onlyMatchingNotifiedAgentsPropagateActivity() {
+    fun menuTracksWorkingFlowsRegardlessOfNotificationsOrPendingDecisions() {
+        val quiet = flow.copy(id = "other", stages = listOf(listOf(agent.copy(notify = false))))
+        val other = running.copy(id = "second", flowId = quiet.id)
+        val waiting = running.copy(id = "decision", humanValidation = true, status = "waiting", awaitingDecision = true)
+        val state = FlowState(flows = listOf(flow, quiet))
+        fun menu(vararg jobs: FlowRun) = state.copy(runs = jobs.toList()).menuIndicators()
+        assertEquals(FlowIndicators(2, true), menu(running, other, waiting))
+        assertEquals(FlowIndicators(1, true), menu(success, other, waiting))
+        assertEquals(FlowIndicators(0, true), menu(success, queued, waiting))
+        assertEquals(FlowIndicators(1, true), menu(waiting.copy(status = "running")))
+        assertEquals(FlowIndicators(0, false), menu(queued, failure, running.copy(flowId = "missing")))
+    }
+
+    @Test
+    fun onlyMatchingNotifiedAgentsPropagateActivityToTheOpenFlowHeader() {
         val quiet = flow.copy(id = "other", stages = listOf(listOf(agent.copy(notify = false, notifyRunning = true, inboxRunning = true))))
         val quietJobs = listOf(running.copy(flowId = quiet.id), failure.copy(flowId = quiet.id))
         assertEquals(FlowIndicators(1, false), flowIndicators(quietJobs))

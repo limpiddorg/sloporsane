@@ -37,6 +37,8 @@ public:
     nlohmann::json catalog(const std::string& workspace) const;
     bool ownsSession(const std::string& sessionId) const;
     std::string save(const std::string& workspace, const nlohmann::json& flow);
+    std::string exportBlueprint(const std::string& workspace, const std::string& flowId) const;
+    std::string importBlueprint(const std::string& workspace, const std::string& blueprint);
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     std::optional<std::int64_t> nextDeadline() const;
@@ -60,7 +62,7 @@ public:
         FollowUp kind = FollowUp::RESUME);
     void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        bool approved, const std::string& discussion);
+        bool approved, const std::string& discussion, const std::string& decisionText = {});
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
     bool finish(const std::string& runId, std::optional<bool> success, const std::string& output,

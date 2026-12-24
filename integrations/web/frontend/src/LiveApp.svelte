@@ -42,6 +42,7 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
@@ -194,13 +195,14 @@
   let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
   let inboxVisit = $state.raw<{ runId: string; sessionId: string }>();
   const inboxOpen = $derived(!!inboxParent && !inboxVisit);
+  const canShareFlows = $derived(live.info.agent_flows && live.info.flow_sharing === true);
+  let sharingFlowId = $state<string | null>(null); // Empty for import, like creation.
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
   const inChat = $derived(!!inboxVisit || (flowId === null && !inboxParent));
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
-    const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
-    const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
+    const running = runs.some(run => run.status === 'running');
     const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
     return { flow, running, alerts };
   }));
@@ -247,6 +249,7 @@
   }
   // Both local removals and changes from another client arrive as full snapshots.
   $effect.pre(() => {
+    if (!canShareFlows) sharingFlowId = null;
     if (removingFlowId && !removingFlow) removingFlowId = '';
     if (flowId && !live.flows.flows.some(flow => flow.id === flowId)) {
       flowId = live.flows.flows[0]?.id ?? null;
@@ -283,11 +286,16 @@
       !!item.sessionId && item.status === 'waiting' &&
       (item.sessionId !== live.session?.id || (!working && !live.question && !live.permission));
   }
+  const decisionDraft = $derived(live.info.flow_decision_text === true && composer.text.trim() ? composer.text : undefined);
   async function decide(approved: boolean, item = run) {
     if (!ready || !item || runsById.get(item.id) !== item || !canDecide(item)) return;
-    const visit = inboxVisit;
-    const decided = await flowRequest('flow.decide', { runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }) });
-    if (decided && visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
+    const visit = inboxVisit, source = composer, text = inboxOpen ? undefined : decisionDraft;
+    const decided = await flowRequest('flow.decide', {
+      runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }), ...(text && { text })
+    });
+    if (!decided) return;
+    if (text && source.text === text) source.text = '';
+    if (visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
   }
   // A Running notification and its result share a run ID but need separate acknowledgements.
   const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
@@ -448,7 +456,9 @@
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
-  let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
+    ? run.decisionText : undefined);
+  let home = $derived(!run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
   $effect(() => {
@@ -858,9 +868,10 @@
     connection.clearError();
     try {
       const reply = await connection.request(type, fields);
-      if (type === 'flow.decide' && fields.inbox) {
+      if (type === 'flow.decide') {
         const job = runsById.get(fields.runId);
-        if (!job || job.sessionId !== fields.sessionId || job.awaitingDecision || job.status !== (fields.approved ? 'success' : 'failure'))
+        if (reply.type !== 'flow.state' || !job || job.sessionId !== fields.sessionId || job.awaitingDecision ||
+            job.status !== (fields.approved ? 'success' : 'failure') || (fields.text && job.decisionText !== fields.text))
           throw new Error('The daemon did not confirm the decision.');
       }
       return reply;
@@ -1302,6 +1313,9 @@
 <main class="native-shell live-shell" class:switching-session={switchingSession}
   class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if sharingFlowId !== null}
+    <FlowSharingDialog flowId={sharingFlowId} {connection} {ready} onclose={() => sharingFlowId = null} onImported={selectFlow} />
+  {/if}
   {#if removingFlow}
     <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
       <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
@@ -1577,8 +1591,12 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} />
+            <FlowSignals running={flowMenu.some(item => item.running)} />
+            <span class="recent-session-title">Flows</span>
           </h2>
+          {#if canShareFlows}
+            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => sharingFlowId = ''}>Import</Button>
+          {/if}
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
@@ -1587,9 +1605,12 @@
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
                 <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxParent && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
-                  <Icon name="workflow" />
+                  {#if running}
+                    <FlowSignals running />
+                  {:else}
+                    <span class="session-signal"><Icon name="workflow" /></span>
+                  {/if}
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                  <FlowSignals {running} />
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
@@ -1651,6 +1672,7 @@
     {#if (inboxParent || flowId !== null) && live.info.agent_flows}
       <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!inboxVisit} {connection}
         {ready} {canDecide} onDecide={(item, approved) => decide(approved, item)}
+        onExport={canShareFlows ? id => sharingFlowId = id : undefined}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
@@ -1686,7 +1708,7 @@
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
-            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0)}
+            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0 || !!decisionText)}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              {#if live.info.ephemeral && !page.hasOlder}
@@ -1699,7 +1721,7 @@
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               validationContext={page.hasOlder ? undefined : run?.validationContext}
+               validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
@@ -1736,7 +1758,7 @@
               {/if}
               {#if canQueueRun}{@render pendingMessage()}{/if}
               {#if run.humanValidation}
-                <ValidationBar {run} {fromInbox} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
+                <ValidationBar {run} {fromInbox} withText={!!decisionDraft} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
               {/if}
               {#if canQueueRun || canResumeRun || run.awaitingDecision}
                 {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}

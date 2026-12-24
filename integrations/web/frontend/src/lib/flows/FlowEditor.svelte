@@ -143,6 +143,7 @@
         continue;
       }
       if (node.humanValidation) {
+        node.humanValidationEnabled ??= true;
         if (!node.rules.length) {
           selected = node.id;
           error = `Connect an agent’s Success or Failure output to ${node.name}.`;
@@ -195,6 +196,12 @@
     {#if settings}
       <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
+        {#if agent.humanValidation}
+          <div>
+            <Choice label="Enable" checked={agent.humanValidationEnabled !== false} onchange={checked => agent.humanValidationEnabled = checked} />
+            <p class="secondary">When disabled, this node succeeds immediately without human validation or notification.</p>
+          </div>
+        {/if}
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
@@ -219,7 +226,9 @@
             {:else}
               <p class="secondary">Connect an agent’s Success or Failure output to this node.</p>
             {/each}
-            <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
+            {#if agent.humanValidationEnabled !== false}
+              <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
+            {/if}
           </section>
           <div class="field">
             <Choice label="Push notifications" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
