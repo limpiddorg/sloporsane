@@ -32,7 +32,7 @@ internal data class FlowIndicators(val running: Int, val awaitingDecision: Boole
 // A waiting job still needs attention if the daemon omitted the action flag.
 private val FlowRun.showHand get() = awaitingDecision || status == "waiting"
 
-// Only running activity depends on notify. A decision is needed even after the job is read.
+// Only the open flow's detail header filters activity by the agents' Running preference.
 internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null): FlowIndicators {
     val enabled = notifyFlows?.associate { flow ->
         flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet()
@@ -42,8 +42,27 @@ internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null
     return FlowIndicators(running, awaitingDecision)
 }
 
+// A validator answering a follow-up is running while its decision is still pending.
+private fun List<FlowRun>.menuIndicators() = FlowIndicators(count { it.status == "running" }, any { it.showHand })
+
+internal fun FlowState.menuIndicators(): FlowIndicators {
+    val visible = flows.mapTo(mutableSetOf()) { it.id }
+    return runs.filter { it.flowId in visible }.menuIndicators()
+}
+
 @Composable
-private fun ValidationHand(modifier: Modifier) {
+private fun FlowBuoy(modifier: Modifier, label: String = "Running") {
+    LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, modifier.semantics { contentDescription = label })
+}
+
+@Composable
+internal fun FlowMenuIcon(running: Boolean) {
+    val icon = Modifier.size(28.dp)
+    if (running) FlowBuoy(icon) else ChatIcon.Flows.Draw(LocalContentColor.current, icon.padding(4.dp))
+}
+
+@Composable
+internal fun ValidationHand(modifier: Modifier) {
     AnimatedSignal(Res.drawable.session_hand, Coral, modifier.semantics { contentDescription = "Awaiting decision" }, true)
 }
 
@@ -53,9 +72,7 @@ internal fun FlowSignals(runs: List<FlowRun>, notifyFlows: List<Flow>? = null) {
     if (running == 0 && !awaitingDecision) return
     val icon = Modifier.size(if (notifyFlows == null) 24.dp else 28.dp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (running > 0) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, icon.semantics {
-            contentDescription = if (notifyFlows == null) "$running running" else "Running"
-        })
+        if (running > 0) FlowBuoy(icon, if (notifyFlows == null) "$running running" else "Running")
         if (awaitingDecision) ValidationHand(icon)
     }
 }
@@ -101,16 +118,20 @@ private fun FlowBack(back: () -> Unit) {
 }
 
 @Composable
-private fun FlowHeader(index: FlowActivityIndex?, onSessions: () -> Unit, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+private fun FlowHeader(live: FlowState, index: FlowActivityIndex?, onSessions: () -> Unit, back: () -> Unit,
+    actions: @Composable RowScope.() -> Unit) {
     val flow = index?.flow
+    val menu = if (index == null) remember(live) { live.menuIndicators() } else null
     Row(Modifier.fillMaxWidth().padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (flow == null) ConversationMenu(onSessions) else FlowBack(back)
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (menu != null && menu.running > 0) FlowBuoy(Modifier.size(28.dp))
             Text(flow?.name ?: "Flows", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             flow?.version?.let { Muted("v$it") }
+            if (menu?.awaitingDecision == true) ValidationHand(Modifier.size(28.dp))
             if (index != null) FlowSignals(index.runs, listOf(index.flow))
         }
         actions()
@@ -156,19 +177,18 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
         if (live.flows.isEmpty()) item { if (state.flowUnavailable) Progress("Loading flows…") else Muted("No flows yet.") }
         items(live.flows, key = { it.id }) { item ->
             val runs = grouped[item.id].orEmpty()
+            val indicators = remember(runs) { runs.menuIndicators() }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clickable { select(item.id) }.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ChatIcon.Flows.Draw(LocalContentColor.current)
+                    FlowMenuIcon(indicators.running > 0)
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleMedium)
-                        if (!item.canDelete) Muted(when {
-                            runs.any { it.showHand } -> "Deletion locked: awaiting human validation."
-                            runs.any { it.status == "running" || it.status == "queued" } -> "Deletion locked: jobs running or queued."
-                            else -> "Update the daemon to delete flows."
-                        })
+                        if (!item.canDelete && !indicators.awaitingDecision && indicators.running == 0 && runs.none { it.status == "queued" }) {
+                            Muted("Update the daemon to delete flows.")
+                        }
                     }
-                    FlowSignals(runs, listOf(item))
+                    if (indicators.awaitingDecision) ValidationHand(Modifier.size(28.dp))
                     ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DeleteButton("Delete flow ${item.name}", item.canDelete && !state.flowUnavailable) { removing = item }
@@ -230,7 +250,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     if (selection != jobs) SideEffect { jobs = selection }
     val deleting = if (selection.confirming) selection.ids.orEmpty() else emptySet()
     Column(Modifier.fillMaxSize()) {
-        FlowHeader(index, onSessions, ::back) {
+        FlowHeader(live, index, onSessions, ::back) {
             if (index == null) {
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             }

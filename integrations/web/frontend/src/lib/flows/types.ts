@@ -38,6 +38,7 @@ export interface Agent {
   id: string;
   input?: boolean;
   humanValidation?: boolean;
+  humanValidationEnabled?: boolean;
   switchNode?: boolean;
   conditions?: SwitchCondition[];
   notifyArrival?: boolean;
@@ -115,6 +116,7 @@ export interface FlowRun {
   agentId: string;
   agentName: string;
   humanValidation?: boolean;
+  humanValidationEnabled?: boolean;
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   sourceName?: string;
@@ -124,6 +126,7 @@ export interface FlowRun {
     outputs: FlowContextOutput[];
   };
   awaitingDecision?: boolean;
+  decisionText?: string;
   sessionId: string;
   anchor: string;
   parents: string[];
@@ -151,11 +154,11 @@ export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: 
   return names?.length ? ` / ${names.join(', ')}` : '';
 }
 
-export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'awaitingDecision'>) {
+export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'humanValidationEnabled' | 'awaitingDecision'>) {
   if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
     if (run.awaitingDecision) return 'Awaiting decision';
-    if (run.status === 'success') return 'Approved';
+    if (run.status === 'success') return run.humanValidationEnabled === false ? 'Automatic success' : 'Approved';
     if (run.status === 'failure') return 'Rejected';
   }
   return statusLabel(run.status);

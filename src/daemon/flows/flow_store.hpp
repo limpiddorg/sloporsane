@@ -60,7 +60,7 @@ public:
         FollowUp kind = FollowUp::RESUME);
     void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        bool approved, const std::string& discussion);
+        bool approved, const std::string& discussion, const std::string& decisionText = {});
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
     // Returns whether the committed result has an unread notification.

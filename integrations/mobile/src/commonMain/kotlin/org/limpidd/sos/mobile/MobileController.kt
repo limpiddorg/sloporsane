@@ -450,16 +450,28 @@ internal class MobileController(
     fun decideFlow(run: FlowRun, approved: Boolean, fromInbox: Boolean = false, onDecided: () -> Unit = {}) {
         fun eligible() = if (fromInbox) s.canDecideFromInbox(run) && run in s.flowState.runs else s.waitingValidation == run
         if (s.flowBusy || !eligible()) return
+        val draft = if (fromInbox) null else s.decisionDraft()
+        val target = currentDraftTarget()
         flowOperation("flow.decide") { source ->
             if (!eligible()) return@flowOperation
             if (!fromInbox) clearError()
-            val scope = if (fromInbox) arrayOf("inbox" to true) else emptyArray()
+            val extra: Array<Pair<String, Any?>> = when {
+                fromInbox -> arrayOf("inbox" to true)
+                draft != null -> arrayOf("text" to draft.text)
+                else -> emptyArray()
+            }
             val reply = requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId,
-                "approved" to approved, *scope)
+                "approved" to approved, *extra)
             val expected = if (approved) "success" else "failure"
             check(reply != null && s.flowState.runs.any {
                 it.id == run.id && it.sessionId == run.sessionId && !it.awaitingDecision && it.status == expected
+                    && (draft == null || it.decisionText == draft.text)
             }) { "The daemon did not confirm the decision." }
+            if (draft != null) {
+                // The composer may have changed or been parked while awaiting the decision.
+                if (currentDraftTarget() == target && s.draft == draft) update { it.copy(draft = Draft(), uncertainSend = false) }
+                else if (parkedInput[target]?.draft == draft) parkedInput.remove(target)
+            }
             if (s.sessionReady && s.sessionId == run.sessionId) onDecided()
         }
     }
@@ -657,6 +669,7 @@ internal class MobileController(
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
+                flowDecisionText = info.flag("agent_flows") && info["flow_decision_text"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
                 flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
@@ -758,7 +771,7 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowHumanValidation = false, flowSwitch = false, flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowHumanValidation = false, flowDecisionText = false, flowSwitch = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1459,7 +1472,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
-            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowWorkspace = it.flowWorkspace,
+            flowHumanValidation = it.flowHumanValidation, flowDecisionText = it.flowDecisionText, flowSwitch = it.flowSwitch, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

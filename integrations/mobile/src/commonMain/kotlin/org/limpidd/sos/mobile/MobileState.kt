@@ -253,6 +253,7 @@ internal data class MobileState(
     val flowTimers: Boolean = false,
     val flowModelSelection: Boolean = false,
     val flowHumanValidation: Boolean = false,
+    val flowDecisionText: Boolean = false,
     val flowSwitch: Boolean = false,
     val flowWorkspace: String = "",
     val flowState: FlowState = FlowState(),
@@ -322,6 +323,7 @@ internal data class MobileState(
             sessionReady && !restoring && !archive && !busy && !sendingChange &&
             question.isEmpty() && permission.isEmpty() && !answering
     }
+    fun decisionDraft(input: Draft = draft) = input.takeIf { flowDecisionText && it.text.isNotBlank() && it.attachments.isEmpty() }
     fun canDecideFromInbox(run: FlowRun) = connected && !restoring && !historyBusy && flowHumanValidation &&
         run.id.isNotBlank() && run.humanValidation && run.awaitingDecision && run.status == "waiting" && run.sessionId.isNotBlank() &&
         (run.sessionId != sessionId || waitingValidation == run)

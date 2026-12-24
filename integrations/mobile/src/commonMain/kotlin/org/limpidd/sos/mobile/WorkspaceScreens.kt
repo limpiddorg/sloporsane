@@ -348,9 +348,10 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         if (showFlows) {
             TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                ChatIcon.Flows.Draw(LocalContentColor.current, Modifier.size(20.dp))
+                val indicators = remember(visible, state.flowState) { if (visible) state.flowState.menuIndicators() else null }
+                FlowMenuIcon(indicators != null && indicators.running > 0)
                 Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                if (visible) FlowSignals(state.flowState.runs, state.flowState.flows)
+                if (indicators?.awaitingDecision == true) ValidationHand(Modifier.size(28.dp))
             }
         }
         if (open) Failure(state.failure, controller::clearError)
