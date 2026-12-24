@@ -5,6 +5,7 @@
   import type { DaemonConnection } from '../daemon';
   import Disclosure from '../ui/Disclosure.svelte';
   import Icon from '../ui/Icon.svelte';
+  import Tabs from '../ui/Tabs.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowEditor from './FlowEditor.svelte';
   import FlowGraph from './FlowGraph.svelte';
@@ -12,7 +13,7 @@
   import FlowSignals from './FlowSignals.svelte';
   import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
-  import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
+  import { flowVersionLabel, isUnreadResult, jobTabs, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
@@ -27,6 +28,7 @@
 
   let editing = $state(false), adding = $state(false);
   let agentId = $state(''), request = $state(''), busy = $state(false);
+  let jobTab = $state('current');
   let selecting = $state(false), deleting = $state(false);
   let marked = $state<string[]>([]);
   let selectionError = $state('');
@@ -41,6 +43,9 @@
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
+  const tabs = $derived(selected ? jobTabs(selected, agentRuns) : []);
+  const activeTab = $derived(tabs.find(tab => tab.id === jobTab));
+  const visibleRuns = $derived(activeTab?.runs ?? []);
   const activity = $derived(selected ? agentRuns : tasks);
   const clearable = $derived(inbox?.flatMap(group => group.alerts.filter(canClear)) ?? []);
   const running = $derived(activity.filter(item => item.status === 'running').length);
@@ -83,8 +88,11 @@
   });
   const requests = $derived(new Map(live.tasks.map(task => [task.id, task.request])));
   const byId = $derived(new Map(live.runs.map(run => [run.id, run])));
-  const chosen = $derived(marked.map(id => byId.get(id)).filter((run): run is FlowRun =>
-    !!run?.canDelete && run.agentId === selectedAgentId));
+  const chosen = $derived.by(() => {
+    if (!marked.length) return [];
+    const ids = new Set(marked);
+    return visibleRuns.filter(run => run.canDelete && ids.has(run.id));
+  });
   const runsByTask = $derived.by(() => {
     const byTask = new Map<string, FlowRun[]>();
     for (const run of runs) {
@@ -95,7 +103,9 @@
   });
 
   $effect.pre(() => { flowId; editing = adding = false; agentId = initialAgentId; request = ''; confirming = undefined; });
-  $effect.pre(() => { selectedAgentId; editing; cancelSelection(); });
+  $effect.pre(() => { flowId; selectedAgentId; jobTab = 'current'; });
+  $effect.pre(() => { if (!activeTab) jobTab = 'current'; });
+  $effect.pre(() => { flowId; selectedAgentId; jobTab; editing; cancelSelection(); });
   $effect.pre(() => {
     if (chosen.length !== marked.length) marked = chosen.map(run => run.id);
     if (!chosen.length) deleting = false;
@@ -140,7 +150,7 @@
     // Each reply refreshes the flow. Keep only the remaining jobs on failure.
     selectionError = '';
     for (const { id } of chosen) {
-      if (!byId.get(id)?.canDelete) {
+      if (!chosen.some(run => run.id === id)) {
         selectionError = 'The selected jobs changed. Review the remaining selection.';
         return;
       }
@@ -249,7 +259,7 @@
               <button type="button" class="icon-control trash" aria-label="Delete selected jobs" title="Delete selected jobs"
                 aria-haspopup="dialog" disabled={busy || !chosen.length} onclick={() => deleting = true}><Icon name="trash" /></button>
             {:else}
-              <Button class="select-jobs" disabled={busy || !agentRuns.some(run => run.canDelete)} onclick={() => selecting = true}>Select</Button>
+              <Button class="select-jobs" disabled={busy || !visibleRuns.some(run => run.canDelete)} onclick={() => selecting = true}>Select</Button>
             {/if}
           {/if}
         </div>
@@ -327,45 +337,47 @@
               {/each}
             </section>
           {/if}
-          <div class="row heading secondary"><span>{selected.humanValidation || selected.switchNode ? `${selected.name} / Task` : 'Agent / Task'}</span></div>
-          {#each agentRuns as run (run.id)}
-            <div class="row">
-              {#snippet content()}
-                <FlowSignals {run} reserve />
-                {#if run.humanValidation}
-                  <span class="summary">
-                    <span class="clip">{requests.get(run.taskId) || `Task #${run.taskId}`}</span>
-                    <span class="clip sub">{runNumberLabel(run)} · {run.sourceName}</span>
-                  </span>
-                  <span class="decision" class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</span>
-                {:else}
-                  <span class="summary">
-                    <span class="name"><span class="clip">{run.agentName}</span>
-                      {#if run.switchNode}<span class="sub">{runStatusLabel(run)}</span>
-                      {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+          <Tabs label="Jobs" items={tabs} bind:value={jobTab}>
+            <div class="row heading secondary"><span>{selected.humanValidation || selected.switchNode ? `${selected.name} / Task` : 'Agent / Task'}</span></div>
+            {#each visibleRuns as run (run.id)}
+              <div class="row">
+                {#snippet content()}
+                  <FlowSignals {run} reserve />
+                  {#if run.humanValidation}
+                    <span class="summary">
+                      <span class="clip">{requests.get(run.taskId) || `Task #${run.taskId}`}</span>
+                      <span class="clip sub">{runNumberLabel(run)} · {run.sourceName}</span>
                     </span>
-                    <span class="clip sub">{runSummary(run)}</span>
-                  </span>
+                    <span class="decision" class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</span>
+                  {:else}
+                    <span class="summary">
+                      <span class="name"><span class="clip">{run.agentName}</span>
+                        {#if run.switchNode}<span class="sub">{runStatusLabel(run)}</span>
+                        {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
+                      </span>
+                      <span class="clip sub">{runSummary(run)}</span>
+                    </span>
+                  {/if}
+                {/snippet}
+                {#if selecting}
+                  <label class="control ghost run" title={runLabel(run)}>
+                    <input type="checkbox" aria-label={`Select ${runLabel(run)}`}
+                      disabled={busy || !run.canDelete} value={run.id} bind:group={marked} />
+                    {@render content()}
+                  </label>
+                {:else}
+                  <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)}
+                    disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
+                    {@render content()}
+                  </Button>
                 {/if}
-              {/snippet}
-              {#if selecting}
-                <label class="control ghost run" title={runLabel(run)}>
-                  <input type="checkbox" aria-label={`Select ${runLabel(run)}`}
-                    disabled={busy || !run.canDelete} value={run.id} bind:group={marked} />
-                  {@render content()}
-                </label>
-              {:else}
-                <Button variant="ghost" class="run" title={runLabel(run)} aria-label={runLabel(run)}
-                  disabled={!canOpenJob(run)} onclick={() => openJob(run)}>
-                  {@render content()}
-                </Button>
+              </div>
+              {#if !run.sessionId}
+                {#if run.switchNode && run.results?.length}<JobOutput {run} />
+                {:else if run.output}<Notice tone="error" title={run.output} />{/if}
               {/if}
-            </div>
-            {#if !run.sessionId}
-              {#if run.switchNode && run.results?.length}<JobOutput {run} />
-              {:else if run.output}<Notice tone="error" title={run.output} />{/if}
-            {/if}
-          {:else}<p class="empty-list">No jobs yet.</p>{/each}
+            {:else}<p class="empty-list" role="status">No jobs in this tab.</p>{/each}
+          </Tabs>
         {/if}
       </div>
       {#if confirming}
@@ -432,6 +444,8 @@
   .failure { color: var(--color-error); }
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .count { margin-left: auto; flex: none; }
+  .activity :global(.ds-tabbar) { flex-wrap: wrap; row-gap: var(--space-1); }
+  .activity :global([role='tab']) { max-width: 100%; overflow-wrap: anywhere; }
   .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
   .activity-heading :global(.select-jobs), .row label.run:has(:checked) { background: var(--color-selected); }
   .row label.run { cursor: pointer; }

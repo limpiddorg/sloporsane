@@ -452,14 +452,16 @@ internal class MobileController(
 
     fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
 
-    fun deleteFlowRuns(runIds: Set<String>, onDeleted: () -> Unit = {}) {
+    fun deleteFlowRuns(runIds: Set<String>, visible: (FlowState) -> List<FlowRun> = { it.runs }, onDeleted: () -> Unit = {}) {
         if (s.flowBusy || runIds.isEmpty()) return
-        fun eligible(id: String) = s.flowState.runs.any { it.id == id && it.canDelete }
-        if (!runIds.all(::eligible)) return
+        val eligible = visible(s.flowState).filter { it.canDelete }.mapTo(mutableSetOf()) { it.id }
+        if (!eligible.containsAll(runIds)) return
         flowOperation("flow.delete") { source ->
             // Each reply replaces the dashboard, including eligibility for the next job.
             for (id in runIds) {
-                check(eligible(id)) { "The selected jobs changed. Review the remaining selection." }
+                check(visible(s.flowState).any { it.id == id && it.canDelete }) {
+                    "The selected jobs changed. Review the remaining selection."
+                }
                 requestFlowState(source, "flow.delete", "runId" to id) ?: return@flowOperation
             }
             onDeleted()
