@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -65,7 +66,8 @@ internal fun FlowGraphViewport(flowId: String, vertical: MutableState<Boolean> =
         content(vertical.value)
         val action = if (vertical.value) "Switch to horizontal layout" else "Switch to vertical layout"
         IconButton(onClick = { vertical.value = !vertical.value }, modifier = Modifier.semantics { contentDescription = action }) {
-            ChatIcon.Up.Draw(LocalContentColor.current, Modifier.size(22.dp).rotate(if (vertical.value) 90f else 180f))
+            val icon = Modifier.size(22.dp)
+            ChatIcon.RotateLayout.Draw(LocalContentColor.current, if (vertical.value) icon.rotate(90f).scale(1f, -1f) else icon)
         }
     }
 }

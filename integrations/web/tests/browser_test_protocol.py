@@ -1333,8 +1333,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(r['type'] == 'session.subsession' for r in self.requests))
         vertical = graph.get_by_role('button', name='Switch to vertical layout')
         horizontal = graph.get_by_role('button', name='Switch to horizontal layout')
+        landscape = await vertical.locator('svg rect').bounding_box()
+        self.assertGreater(landscape['width'], landscape['height'])
         await vertical.press('Enter')
         await expect(graph.locator('.diagram.vertical')).to_have_count(1)
+        portrait = await horizontal.locator('svg rect').bounding_box()
+        self.assertGreater(portrait['height'], portrait['width'])
 
         await self.emit(dict(type='provider.message_arrived', messages=[progress]))
         anchored = page.locator('[data-message-id="progress"] .discussion-flow')
