@@ -4359,6 +4359,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         async def check_ports(axis):
             vertical = axis == 'top'
             await expect(graph.locator('.diagram.vertical')).to_have_count(int(vertical))
+            # Measure resting ports, not a dot still scaling after the last click.
+            await page.mouse.move(0, 0)
+            await page.wait_for_function('''() => [...document.querySelectorAll('.switch-node .dot')]
+                .every(dot => getComputedStyle(dot).transform === 'none')''')
             size, inlet, ports = await switch_card.evaluate('''card => {
                 const node = card.querySelector('.node').getBoundingClientRect();
                 const center = dot => {
