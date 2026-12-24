@@ -268,6 +268,8 @@ private fun MobileContent(controller: MobileController) {
             val background = MaterialTheme.colorScheme.background
             val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing) ||
                 screen == Screen.PARENT && reading.active != null
+            val implementationWorkspace = screen == Screen.HOME && state.implementationView && state.constructing &&
+                !state.info.flag("auto_plan_pending") && state.implementation.isNotEmpty()
             val settingsPage = screen == Screen.MCPS || screen == Screen.PERMISSIONS || screen == Screen.PROVIDERS
             Scaffold(
                 // Material's closed drawer can snap back on a slow rightward drag. Handle opening
@@ -285,7 +287,7 @@ private fun MobileContent(controller: MobileController) {
                 contentWindowInsets = if (discussion) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                     else WindowInsets.safeDrawing,
                 topBar = {
-                    if (!discussion && screen != Screen.WORKTREES && screen != Screen.FLOWS) TopAppBar(
+                    if (!discussion && !implementationWorkspace && screen != Screen.WORKTREES && screen != Screen.FLOWS) TopAppBar(
                         title = {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
@@ -316,7 +318,7 @@ private fun MobileContent(controller: MobileController) {
                         when (screen) {
                             Screen.HOME -> if (state.implementationView && state.constructing) {
                                 saveableScreenState.SaveableStateProvider("implement:${state.endpoint}:${state.sessionId}") {
-                                    ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go)
+                                    ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go, onSessions = ::openDrawer)
                                 }
                             } else {
                                 // The font and glyph order are independent of the selected conversation.

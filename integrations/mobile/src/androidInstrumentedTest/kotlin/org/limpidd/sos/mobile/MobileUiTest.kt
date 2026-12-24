@@ -3833,20 +3833,58 @@ class MobileUiTest {
     fun opensReviewFromTheSelectedHunkAndReturnsToIt() {
         val activity = compose.activity
         val diff = obj("path" to "fixture.txt", "patch" to "@@ -0,0 +1 @@\n+one\n@@ -1,0 +3 @@\n+three", "after" to "one\ntwo\nthree\n")
-        val step = obj("identity" to "step-1", "whole" to obj("complete" to true, "diffs" to listOf(diff)))
-        val state = MobileState(Endpoints(), session = obj("id" to "fixture-implementation"),
+        val part = obj("complete" to true, "diffs" to listOf(diff), "explanation" to "Two additions")
+        val step = obj("identity" to "step-1", "whole" to part, "substeps" to listOf(part))
+        val plan = obj("title" to "Add fixture", "substeps" to listOf(obj("title" to "Add two lines")))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "fixture-implementation"),
             info = obj("implementation_execution" to true, "implementation_view" to true),
-            implementation = obj("status" to "completed", "steps" to listOf(step), "plan" to obj("steps" to listOf(obj("title" to "Add fixture")))))
+            implementation = obj("status" to "completed", "steps" to listOf(step), "plan" to obj("steps" to listOf(plan))))
         compose.runOnIdle {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent { MaterialTheme(colorScheme = SosColors) { ImplementationScreen(state, controller, {}, {}) } }
         }
-        compose.onNodeWithText("Next hunk").performScrollTo().performClick()
-        compose.onNodeWithText("Ask about this hunk").performScrollTo().performClick()
+        val review = compose.onNodeWithContentDescription("Open review")
+        val header = review.assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.onNodeWithText("Inspect changes").performScrollTo().performClick()
+        compose.onNodeWithText("Mark reviewed").assertIsDisplayed()
+        compose.onNodeWithText("Validate step").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Next hunk").performClick()
+        assertEquals(header, review.getUnclippedBoundsInRoot())
+        review.performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
         compose.onNodeWithText("fixture.txt · hunk 2").assertIsDisplayed()
-        compose.onNodeWithText("Back to changes").performClick()
-        compose.onNodeWithText("Read-only step review").assertDoesNotExist()
-        compose.onNodeWithText("Change 2 of 2 · Frozen evidence").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Expand review").performClick()
+        compose.onNodeWithContentDescription("Show code").performClick()
+        compose.onNodeWithContentDescription("Close review").performClick()
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        compose.onNodeWithText("Steps").performClick()
+        compose.onNodeWithText("Human validation").performScrollTo().performClick()
+        assertEquals(header, review.getUnclippedBoundsInRoot())
+        compose.onNodeWithText("Mark reviewed").assertDoesNotExist()
+        compose.onNodeWithText("Validate step").performScrollTo().performClick()
+        compose.onNodeWithText("Validate all substeps?").assertIsDisplayed()
+    }
+
+    @Test
+    fun correctionDecisionLivesInReviewAndDoesNotAuthorizeValidation() {
+        val step = obj("identity" to "s", "whole" to obj("complete" to true))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "correction"),
+            info = obj("implementation_execution" to true, "implementation_view" to true),
+            implementation = obj("proposed_rework" to "Handle negative inputs", "revision" to 4, "steps" to listOf(step),
+                "plan" to obj("steps" to listOf(obj("title" to "Limit results")))))
+        compose.runOnIdle {
+            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
+            compose.activity.setContent { SosTheme { ImplementationScreen(state, controller, {}, {}) } }
+        }
+        compose.onNodeWithText("Review chat").assertIsDisplayed()
+        compose.onNodeWithText("Accept").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Decline").assertIsEnabled()
+        compose.onNodeWithText("Validate step").assertDoesNotExist()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Close review").performClick()
+        compose.onNodeWithText("Decline").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Open review").performClick()
+        compose.onNodeWithText("Handle negative inputs").assertExists()
     }
 
     @Test
@@ -3858,8 +3896,8 @@ class MobileUiTest {
                 MaterialTheme(colorScheme = SosColors) { DiffInspection(diffHunks(diff).single(), 0, 1, false, {}, select = {}) }
             }
         }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Full file").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Full file").assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Show patch").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Show patch").assertIsDisplayed()
         val horizontal = SemanticsProperties.HorizontalScrollAxisRange
         val viewport = compose.onNode(SemanticsMatcher.keyIsDefined(horizontal), useUnmergedTree = true).fetchSemanticsNode()
         assertTrue(viewport.config[horizontal].maxValue() > 0f)

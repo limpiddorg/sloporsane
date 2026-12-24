@@ -1695,6 +1695,10 @@
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!ready}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}
         onselect={value => { if (value === 'discussion') void discussion(); else tab = 'implement'; }} />
+      {#if tab === 'implement' && inspection}
+        {@const review = inspection.reviewToggle()}
+        {#if review}<button type="button" class="icon-control step-review-toggle" aria-label="Toggle review" title={review['aria-expanded'] ? 'Close review (Tab)' : 'Open review (Tab)'} {...review}><Icon name="review" size="lg" /></button>{/if}
+      {/if}
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}

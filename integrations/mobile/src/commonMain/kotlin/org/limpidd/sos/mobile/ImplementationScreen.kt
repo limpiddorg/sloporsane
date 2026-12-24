@@ -1,5 +1,8 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -9,26 +12,38 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.launch
 
-private const val StepSummary = -1
-private const val TechnicalValidation = -2
+internal fun Record.reviewableStep(archived: Boolean): Int? {
+    if (archived || str("status") == "revising") return null
+    val steps = items("steps")
+    val index = steps.indexOfFirst { !it.obj("whole").flag("reviewed") }
+    return index.takeIf { it >= 0 && it == (int("review_step") ?: 0) && steps[it].obj("whole").flag("complete") }
+}
+
+internal fun Record.canFinishImplementation(archived: Boolean) = !archived && str("status") == "completed" &&
+    items("steps").let { steps -> steps.isNotEmpty() && steps.all { it.obj("whole").let { whole -> whole.flag("reviewed") && whole.flag("complete") } } }
 
 @Composable
-internal fun ImplementationScreen(state: MobileState, controller: MobileController, onParent: () -> Unit, onSettings: (Screen) -> Unit) {
-    key(state.sessionId) { ImplementationWorkspace(state, controller, onParent, onSettings) }
+internal fun ImplementationScreen(state: MobileState, controller: MobileController, onParent: () -> Unit, onSettings: (Screen) -> Unit,
+                                  onSessions: () -> Unit = {}) {
+    key(state.endpoint, state.sessionId) { ImplementationWorkspace(state, controller, onParent, onSettings, onSessions) }
 }
 
 @Composable
-private fun ImplementationWorkspace(state: MobileState, controller: MobileController, onParent: () -> Unit, onSettings: (Screen) -> Unit) {
+private fun ImplementationWorkspace(state: MobileState, controller: MobileController, onParent: () -> Unit, onSettings: (Screen) -> Unit,
+                                    onSessions: () -> Unit) {
     val live = state.implementation
     val versionCount = live.int("version_count")?.coerceAtLeast(1) ?: 1
     val history = remember(state.sessionId) { LoadState<List<Record>>() }
@@ -36,11 +51,13 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
     val scope = rememberCoroutineScope()
     var pastVersion by rememberSaveable { mutableStateOf<Int?>(null) }
     val version = pastVersion ?: versionCount
-    var page by rememberSaveable { mutableStateOf("step") }
+    var page by rememberSaveable { mutableStateOf(ImplementPage.Step) }
     var step by rememberSaveable { mutableIntStateOf(-1) }
-    var item by rememberSaveable { mutableIntStateOf(StepSummary) }
+    var item by rememberSaveable { mutableIntStateOf(-1) }
     var reviewing by rememberSaveable { mutableStateOf(false) }
-    var showRevision by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val menuVisible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
     var explain by rememberSaveable { mutableStateOf(true) }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var preparingCorrection by remember { mutableStateOf(false) }
@@ -51,18 +68,19 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
     val shown = if (version == versionCount) live else history.value?.getOrNull(version - 1) ?: emptyRecord
     val built = shown.items("steps")
     val definitions = shown.obj("plan").items("steps")
-    val defaultStep = if (shown.str("status") in setOf("interrupted", "failed")) shown.int("work_step") ?: 0 else 0
+    val defaultStep = when {
+        shown.str("status") in setOf("interrupted", "failed") -> shown.int("work_step") ?: 0
+        archived -> 0
+        else -> shown.reviewableStep(false) ?: shown.int("work_step") ?: 0
+    }
     val actualIndex = (if (step < 0) defaultStep else step).coerceIn(0, (built.size - 1).coerceAtLeast(0))
     val current = built.getOrNull(actualIndex) ?: emptyRecord
     val definition = definitions.getOrNull(actualIndex) ?: emptyRecord
     val parts = current.items("substeps")
-    val selectedItem = when (item) {
-        StepSummary -> current.obj("whole")
-        TechnicalValidation -> current.obj("validation")
-        else -> parts.getOrNull(item) ?: emptyRecord
-    }
+    val whole = current.obj("whole")
+    val selectedItem = parts.getOrNull(item) ?: whole
     val conclusion = built.isNotEmpty() && built.all { it.obj("whole").flag("complete") }
-    val allReviewed = live.str("status") == "completed" && live.items("steps").let { it.isNotEmpty() && it.all { row -> row.obj("whole").flag("reviewed") } }
+    val allReviewed = live.canFinishImplementation(archived)
     val proposal = live.str("proposed_rework")
     val revisedPlan = live.str("proposed_plan_markdown")
     val revision = live.long("revision") ?: 0L
@@ -70,14 +88,19 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
     val stage = live.str("status")
     val workStep = live.int("work_step") ?: 0
     val activeStep = !archived && actualIndex == workStep && stage == "running"
-    val revising = preparingCorrection || stage == "revising"
-    val base = if (current.str("repository_tree").isNotEmpty()) current else built.firstOrNull { it.str("repository_tree").isNotEmpty() } ?: emptyRecord
-    val zones = remember(selectedItem) { selectedItem.items("diffs").flatMap(::diffHunks).sortedWith(compareBy({ it.order == null }, { it.order ?: 0 })) }
-    val positions = remember(state.sessionId) { mutableStateMapOf<Triple<Int, Int, Int>, Int>() }
+    val revising = !archived && (preparingCorrection || stage == "revising")
+    val paused = !archived && actualIndex == workStep && stage in setOf("interrupted", "failed") && proposal.isBlank()
+    val inspecting = page == ImplementPage.Diff && whole.flag("complete") && !revising
+    val zones = remember(selectedItem, inspecting) { if (inspecting) selectedItem.orderedHunks() else emptyList() }
+    val positions = remember { mutableStateMapOf<Triple<Int, Int, Int>, Int>() }
     val position = Triple(version, actualIndex, item)
     val zoneIndex = (positions[position] ?: 0).coerceIn(0, (zones.size - 1).coerceAtLeast(0))
     val zone = zones.getOrNull(zoneIndex)
-    val canReview = !archived && !revising && actualIndex == reviewStep && current.obj("whole").flag("complete") && !current.obj("whole").flag("reviewed") && item != TechnicalValidation
+    val eligible = live.reviewableStep(archived || revising)
+    val canReview = actualIndex == eligible && page != ImplementPage.Plan && page != ImplementPage.Conclusion
+    val chat = reviewing && canReview
+    val revisionPlanning = live.flag("revision_planning")
+    val available = online && !action.busy && !revising
     val reviewId = current.str("review_branch")
     val revisionId = live.str("revision_branch")
     val review = state.threads[reviewId]
@@ -87,6 +110,9 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
     val reviewRunning = running(state.threads[liveReviewId], liveReviewId) || pendingReview.isNotEmpty()
     val revisionRunning = running(revisionThread, revisionId) || pendingReview.isNotEmpty()
     val evidence = if (archived) state.copy(groupDetails = emptyMap(), itemDetails = emptyMap(), decisions = emptyMap(), manualApprovals = emptyMap()) else state
+    val title = state.session.str("title").ifBlank { "Implementation" }
+    val label = "Step ${actualIndex + 1} of ${definitions.size}"
+    val displayVersion = if (revising) versionCount + 1 else version
 
     LaunchedEffect(state.threads, online) {
         if (!online) pendingReview.clear()
@@ -95,28 +121,39 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
             if (incoming.messages != previous || incoming.branch.str("status") == "running") pendingReview.remove(id)
         }
     }
-    LaunchedEffect(versionCount) {
-        if (preparingCorrection) preparingCorrection = false
+    LaunchedEffect(shown.isNotEmpty(), version) {
+        if (shown.isNotEmpty() && (step < 0 || step >= built.size)) step = actualIndex
     }
-    LaunchedEffect(stage, workStep, shown.isNotEmpty()) {
-        if (shown.isNotEmpty() && !archived && stage in setOf("interrupted", "failed") && page == "step" && step >= built.size) step = workStep
+    LaunchedEffect(revising) {
+        if (revising) { step = reviewStep; item = -1; page = ImplementPage.Step }
+    }
+    LaunchedEffect(canReview) {
+        if (!canReview) {
+            reviewing = false; expanded = false
+            if (page == ImplementPage.Human) page = ImplementPage.Step
+        }
+    }
+    LaunchedEffect(proposal, revisionPlanning, canReview) {
+        if (proposal.isNotBlank() && canReview) reviewing = true
     }
     LaunchedEffect(version, versionCount, online) {
         if (version < versionCount && online && history.value?.getOrNull(version - 1) == null)
             history.run { fetchVersions(controller, state.sessionId, versionCount) }
     }
-    var elapsed by remember(state.sessionId) { mutableLongStateOf(0) }
-    LaunchedEffect(state.implementationObservedAt, online) {
-        val clock = state.implementationObservedAt
-        val duration = live.long("active_duration_ms") ?: 0
-        elapsed = duration
-        if (clock != null && stage == "running" && online) while (true) {
-            elapsed = duration + clock.elapsedNow().inWholeMilliseconds
-            delay(1_000)
-        }
+    fun closeDrawer() { scope.launch { drawer.close() } }
+    fun select(destination: ImplementPage, index: Int, which: Int = -1) {
+        if (index != actualIndex || destination == ImplementPage.Plan || destination == ImplementPage.Conclusion) reviewing = false
+        step = index; item = which; page = destination; expanded = false
+        closeDrawer()
     }
-
-    fun select(index: Int, which: Int = StepSummary) { step = index; item = which; page = "step" }
+    fun inspect(which: Int, path: String? = null) {
+        if (path != null) {
+            val target = (parts.getOrNull(which) ?: whole).orderedHunks().indexOfFirst { it.path == path }
+            if (target < 0) return
+            positions[Triple(version, actualIndex, which)] = target
+        }
+        select(ImplementPage.Diff, actualIndex, which)
+    }
     fun request(type: String, vararg fields: Pair<String, Any?>, confirmed: (Record) -> Unit = {}) {
         controller.task { action.run {
             require(controller.state.value.canUseImplementation(state)) { "This implementation is no longer attached." }
@@ -127,7 +164,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
         when {
             !online -> onParent()
             state.archive && state.info.str("active_implementation_id").isEmpty() -> controller.task { controller.switchImplementation() }
-            allReviewed && !state.archive && !state.busy -> controller.task { controller.switchImplementation("implementation.close") }
+            allReviewed && !state.busy -> controller.task { controller.switchImplementation("implementation.close") }
             else -> onParent()
         }
     }
@@ -139,13 +176,13 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
             val next = reply.obj("implementation").items("steps")
             if (final && next.getOrNull(actualIndex)?.obj("whole")?.flag("reviewed") == true) {
                 reviewing = false
-                if (next.all { it.obj("whole").flag("reviewed") }) page = "conclusion"
-                else select(actualIndex + 1)
+                if (next.all { it.obj("whole").flag("reviewed") }) page = ImplementPage.Conclusion
+                else select(ImplementPage.Step, actualIndex + 1)
             }
         })
     }
     fun rework() {
-        reviewing = false; showRevision = false; select(reviewStep)
+        reviewing = false; select(ImplementPage.Step, reviewStep)
         preparingCorrection = true
         controller.task {
             action.run {
@@ -153,7 +190,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                     require(controller.state.value.canUseImplementation(state)) { "This implementation is no longer attached." }
                     controller.implementation("implementation.rework", "revision" to revision)
                 }
-                catch (e: Exception) { showRevision = live.flag("revision_planning"); reviewing = !showRevision; throw e }
+                catch (e: Exception) { reviewing = true; throw e }
                 finally { preparingCorrection = false }
             }
         }
@@ -171,7 +208,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
         } finally { pendingReview.remove(pending) }
     }
 
-    ScreenColumn {
+    if (autoPlan || live.isEmpty()) ScreenColumn {
         Panel(color = Ink) {
             Section("Implement", when { archived -> "Archived version · Read only"; autoPlan -> "Automatic planning in Sane"; else -> if (live.str("pace") == "everything") "Everything" else "Step by step" })
             FlowActions {
@@ -180,7 +217,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                     confirm = ActionConfirmation("Stop ${if (autoPlan) "planning" else "construction"}?", "Completed evidence is kept. Continue explicitly when you are ready.", "Stop") { controller.cancel() }
                 }, enabled = online && state.work != Work.CANCELLING) { Text("Stop", color = Rose) }
                 if (!archived && stage in setOf("interrupted", "failed") && proposal.isBlank()) Button(onClick = {
-                    select(workStep); request("implementation.resume")
+                    select(ImplementPage.Step, workStep); request("implementation.resume")
                 }, enabled = online && !action.busy) { Text("Continue") }
             }
             AgentContext(state.info)
@@ -207,137 +244,151 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                     TextButton(onClick = { request("implementation.state") }, enabled = online) { Text("Load implementation") }
                 }
             }
-            else -> {
-                Panel {
-                    Folding("Steps and versions", when (page) {
-                        "plan" -> "Implementation plan"
-                        "conclusion" -> "Conclusion"
-                        else -> definition.str("title")
-                    }, initial = true) {
-                    if (versionCount > 1 || revising) FlowActions {
-                        OutlinedButton(onClick = { pastVersion = version - 1; page = "plan"; item = StepSummary; reviewing = false; showRevision = false }, enabled = version > 1 && !action.busy && !history.busy && !revising) { Text("Previous version") }
-                        Text("Version ${if (revising && version == versionCount) version + 1 else version}", color = Sky, modifier = Modifier.padding(vertical = 12.dp))
-                        OutlinedButton(onClick = { pastVersion = (version + 1).takeIf { it < versionCount }; page = "plan"; item = StepSummary; reviewing = false; showRevision = false }, enabled = version < versionCount && !action.busy && !history.busy) { Text("Next version") }
-                    }
-                    FilterChip(page == "plan", onClick = { page = "plan"; showRevision = false }, label = { Text("Implementation plan") })
-                    for ((index, plan) in definitions.withIndex()) {
-                        val builtStep = built.getOrNull(index) ?: emptyRecord
-                        val whole = builtStep.obj("whole")
-                        val inspected = page == "step" && index == actualIndex
-                        val active = !archived && index == workStep && stage == "running"
-                        FilterChip(inspected, onClick = { select(index); showRevision = false }, enabled = !action.busy,
-                            label = { Text("${index + 1}. ${plan.str("title")}", color = when { whole.flag("reviewed") -> SaneModeColor; inspected || whole.flag("complete") || active -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant }) },
-                            modifier = Modifier.fillMaxWidth())
-                        if (whole.flag("complete")) Muted(performance(whole), Modifier.padding(start = 16.dp))
-                        if (active) Muted(if (builtStep.flag("preparing")) "Preparing" else "${builtStep.items("substeps").count { it.flag("finalized") }}/${plan.items("substeps").size} finalized · ${duration(elapsed)}",
-                            Modifier.padding(start = 16.dp))
-                        if (inspected && whole.flag("complete")) FlowActions {
-                            for ((sub, def) in plan.items("substeps").withIndex()) {
-                                val part = parts.getOrNull(sub) ?: emptyRecord
-                                FilterChip(item == sub, onClick = { item = sub }, enabled = part.flag("complete") && !action.busy,
-                                    label = { Text("${sub + 1}. ${def.str("title")}", textDecoration = if (part.flag("unnecessary")) TextDecoration.LineThrough else null) })
-                            }
-                            if (builtStep.obj("validation").flag("started")) FilterChip(item == TechnicalValidation,
-                                onClick = { item = TechnicalValidation }, label = { Text("Technical validation") })
-                        }
-                    }
-                    if (conclusion) FilterChip(page == "conclusion", onClick = { page = "conclusion"; showRevision = false }, label = { Text("Conclusion") })
-                    if (history.busy) Progress("Loading version…")
+        }
+    }
+
+    fun closeReview() { reviewing = false; expanded = false }
+    PlatformBack(menuVisible || chat) {
+        when { menuVisible -> closeDrawer(); expanded -> expanded = false; else -> closeReview() }
+    }
+    if (!autoPlan && live.isNotEmpty()) ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = menuVisible, drawerContent = {
+        ModalDrawerSheet(Modifier.widthIn(max = 396.dp).fillMaxWidth(.87f), drawerContainerColor = ImplementationSide,
+            drawerShape = SosShapes.extraSmall, windowInsets = WindowInsets(0)) {
+            ImplementationDrawer(state, shown, displayVersion, versionCount, archived, page, actualIndex, item,
+                eligible.takeIf { proposal.isBlank() }, conclusion, !action.busy && !history.busy && !revising,
+                ::closeDrawer, changeVersion = { number ->
+                    pastVersion = number.takeIf { it < versionCount }
+                    select(ImplementPage.Plan, -1)
+                }, select = ::select) {
+                SnapshotChanges(state, controller, actualIndex, version, current, selectedItem.items("diffs"), zone?.path, menuVisible) { path ->
+                    if (whole.flag("complete") && !action.busy && !revising) inspect(if (inspecting) item else current.inspectablePart(path), path)
+                }
+            }
+        }
+    }) {
+        Column(Modifier.fillMaxSize()) {
+            val header = when (page) {
+                ImplementPage.Diff -> definition.items("substeps").getOrNull(item)?.str("title") ?: definition.str("title")
+                ImplementPage.Human -> definition.str("title")
+                else -> title
+            }
+            ImplementationHeader(header, displayVersion, action.busy || state.historyBusy, onSessions, ::navigateDiscussion,
+                menu = { scope.launch { drawer.open() } }, reviewing = chat, proposal = proposal.isNotBlank(),
+                review = if (!canReview) null else ({ if (chat) closeReview() else reviewing = true }))
+            Column(Modifier.fillMaxWidth().heightIn(max = 145.dp).verticalScrollCompat().padding(horizontal = 12.dp)) {
+                if (archived) Muted("Version $version · Read-only")
+                if (!online) Muted("Waiting for the daemon. The workspace below is read only until reattached.")
+                Failure(action.error)
+                if (!archived) Failure(live.str("error"))
+                if (!archived && state.retry.isNotEmpty()) RetryNotice(state.retry)
+                if (history.busy) Progress("Loading version…")
+                if (version < versionCount && history.error.isNotEmpty()) {
                     Failure(history.error)
-                    if (history.error.isNotEmpty() && version < versionCount) TextButton(onClick = {
-                        scope.launch { history.run { fetchVersions(controller, state.sessionId, versionCount) } }
-                    }, enabled = online && !history.busy) { Text("Retry version load") }
-                    }
+                    TextButton(onClick = { scope.launch { history.run { fetchVersions(controller, state.sessionId, versionCount) } } },
+                        enabled = online && !history.busy) { Text("Retry version load") }
                 }
-                if (!archived && proposal.isNotBlank()) Panel(color = MaterialTheme.colorScheme.primaryContainer) {
-                    Section(if (revisedPlan.isBlank()) "Correction proposal" else "Revised plan proposal", "Read-only review proposes changes. Only accepting starts new construction.")
-                    Markdown(proposal)
-                    if (revisedPlan.isNotBlank() && !showRevision) Folding("Read proposed plan") { Markdown(revisedPlan) }
-                    FlowActions {
-                        val enabled = online && !action.busy && !reviewRunning && !revisionRunning && !revising
-                        Button(onClick = {
-                            if (revisedPlan.isBlank()) rework()
-                            else if (live.flag("revision_planning")) showRevision = true
-                            else request("implementation.revision.open", "revision" to revision, confirmed = { showRevision = true; reviewing = false })
-                        }, enabled = enabled, colors = if (revisedPlan.isBlank()) decisionButtonColors(approved = true) else ButtonDefaults.buttonColors()) {
-                            Text(if (revisedPlan.isBlank()) "Accept correction" else "Discuss revised plan")
-                        }
-                        if (showRevision && live.flag("revision_planning")) Button(onClick = { rework() }, enabled = enabled,
-                            colors = decisionButtonColors(approved = true)) { Text("Accept revised plan & correct") }
-                        OutlinedButton(onClick = { request("implementation.rework.reject", "revision" to revision, confirmed = { showRevision = false }) },
-                            enabled = enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = SlopModeColor)) { Text("Decline") }
-                    }
-                }
-                if (!archived && showRevision && live.flag("revision_planning")) {
-                    ReviewConversation(state, controller, "Revise the candidate plan", revisionId, revisionRunning, online && !action.busy,
-                        target = ReviewDraftTarget(state.endpoint, state.sessionId, version, "revision-plan"), onSettings = onSettings,
-                        skills = false, close = { showRevision = false }, candidate = revisedPlan, acceptRevision = ::rework,
-                        onAccepted = { text, _ -> sendReview("pending-revision", "implementation.revision.review", "text" to text) })
-                }
-                if (shown.isNotEmpty()) when (page) {
-                    "plan" -> Panel { Section("Accepted implementation plan"); Markdown(shown.str("accepted_plan_markdown")) }
-                    "conclusion" -> if (conclusion) Panel {
-                        Section("Conclusion")
-                        Markdown(shown.str("conclusion").ifBlank { definitions.zip(built).joinToString("\n\n") { (plan, step) -> "## ${plan.str("title")}\n\n${step.obj("whole").str("explanation")}" } })
-                        if (allReviewed && !archived) Button(onClick = ::navigateDiscussion, enabled = online && !action.busy && !state.busy) { Text("Close implementation") }
-                    }
-                    else -> if (current.isNotEmpty()) {
-                        StepContent(definition, current, item, activeStep, revising && actualIndex == reviewStep, evidence, controller)
-                        SnapshotChanges(state, controller, actualIndex, version, base, selectedItem.items("diffs"), zone?.path) { path ->
-                            val target = zones.indexOfFirst { it.path == path }
-                            if (target >= 0) positions[position] = target
-                        }
-                        if (zone != null) DiffInspection(zone, zoneIndex, zones.size, explain, { explain = !explain },
-                            ask = if (canReview) ({ reviewing = true }) else null) { positions[position] = it }
-                        if (canReview) Panel(color = Ink) {
-                            Section("Human validation", "Review is read only. Validating imports the preserved step into the original workspace.")
-                            val available = online && !action.busy && proposal.isBlank()
-                            if (item in parts.indices && !parts[item].skipped()) {
-                                val reviewed = parts[item].flag("reviewed")
-                                TextButton(onClick = { validate(item) }, enabled = available,
-                                    colors = ButtonDefaults.textButtonColors(contentColor = decisionColor(!reviewed))) {
-                                    Text(if (reviewed) "Unmark substep" else "Mark substep reviewed")
+            }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val compact = chat && (expanded || maxHeight < 385.dp)
+                Column(Modifier.fillMaxSize()) {
+                    if (shown.isNotEmpty() && !compact) key(version, page, actualIndex, item) {
+                        Box(Modifier.fillMaxWidth().weight(if (chat) .32f else 1f)) {
+                            if (zone != null) {
+                                val reviewed = selectedItem.flag("reviewed")
+                                val mark: (@Composable () -> Unit)? = if (!canReview || item !in parts.indices || selectedItem.skipped()) null else ({
+                                    val enabled = available && proposal.isBlank()
+                                    val text = if (reviewed) "Unmark reviewed" else "Mark reviewed"
+                                    if (chat) ImplementIcon(ChatIcon.Check, text, enabled, color = if (reviewed) SaneModeColor else SosColors.onSurface) { validate(item) }
+                                    else ImplementAction(text, enabled, icon = ChatIcon.Check, neutral = true) { validate(item) }
+                                })
+                                DiffInspection(zone, zoneIndex, zones.size, explain, { explain = !explain }, chat, mark,
+                                    selectLocal = { local ->
+                                        val target = zones.indexOfFirst { it.path == zone.path && it.index == local }
+                                        if (target >= 0) positions[position] = target
+                                    }) { positions[position] = it }
+                            } else Column(Modifier.fillMaxSize().verticalScrollCompat().padding(horizontal = 20.dp, vertical = 24.dp)) {
+                                when {
+                                    page == ImplementPage.Plan -> {
+                                        ImplementationHeading("Version $version", "Implementation plan", title)
+                                        Markdown(shown.str("accepted_plan_markdown"))
+                                    }
+                                    page == ImplementPage.Conclusion && conclusion -> {
+                                        ImplementationHeading("Conclusion", when {
+                                            archived -> "Read-only"; allReviewed -> "All steps validated"; else -> "Awaiting validation"
+                                        }, title)
+                                        Markdown(shown.str("conclusion").ifBlank { definitions.zip(built).joinToString("\n\n") { (plan, step) -> "## ${plan.str("title")}\n\n${step.obj("whole").str("explanation")}" } })
+                                        if (allReviewed) {
+                                            ActionDivider(); ActionHint("Return to Discussion")
+                                            ImplementAction("Finish implementation", available && !state.busy, approval = true, click = ::navigateDiscussion)
+                                        } else if (eligible != null && proposal.isBlank()) {
+                                            ActionDivider(); ImplementAction("Human validation") { select(ImplementPage.Human, eligible) }
+                                        }
+                                    }
+                                    page == ImplementPage.Human && canReview && proposal.isBlank() -> {
+                                        HumanValidation(label, definition, parts, available && !reviewRunning, action.busy, ::inspect) {
+                                            if (parts.any { !it.flag("reviewed") && !it.skipped() }) confirm = ActionConfirmation("Validate all substeps?",
+                                                "Some substeps are still unchecked. Validate them and import this step into the original workspace?", "Validate & import", approval = true) { validate(parts.size) }
+                                            else validate(parts.size)
+                                        }
+                                    }
+                                    else -> {
+                                        StepContent(label, definition, current, activeStep, paused, revising && actualIndex == reviewStep, archived, evidence, controller)
+                                        if (reviewId.isNotBlank() && !canReview && !revising) {
+                                            SavedReview(evidence, controller, reviewId, review, current, version < versionCount)
+                                        }
+                                        when {
+                                            revising && !action.busy && proposal.isNotBlank() -> {
+                                                ActionDivider()
+                                                ImplementAction("Retry accepting corrections", online && !reviewRunning && !revisionRunning,
+                                                    approval = true, click = ::rework)
+                                            }
+                                            activeStep && !revising -> {
+                                                ActionDivider(); ActionHint(if (shown.str("pace") == "everything") "Everything" else "Step by step")
+                                                ImplementAction("Cancel", available && state.work != Work.CANCELLING, icon = ChatIcon.Stop) {
+                                                    confirm = ActionConfirmation("Cancel construction?", "Completed evidence is kept. Continue explicitly when you are ready.", "Cancel construction") { controller.cancel() }
+                                                }
+                                            }
+                                            paused -> {
+                                                ActionDivider(); ActionHint("Construction paused.")
+                                                ImplementAction("Continue", available) { request("implementation.resume") }
+                                            }
+                                            whole.flag("complete") && !revising && !chat -> {
+                                                val first = current.inspectablePart()
+                                                if (first >= 0 || whole.items("diffs").isNotEmpty()) {
+                                                    ActionDivider(); ImplementAction("Inspect changes", icon = ChatIcon.Code, neutral = true) { inspect(first) }
+                                                } else if (canReview && proposal.isBlank()) {
+                                                    ActionDivider(); ImplementAction("Human validation") { select(ImplementPage.Human, actualIndex) }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Folding("Substep recap") {
-                                definition.items("substeps").forEachIndexed { index, plan ->
-                                    val part = parts.getOrNull(index) ?: emptyRecord
-                                    Text("${index + 1}. ${plan.str("title")}", color = if (part.flag("reviewed")) SaneModeColor else MaterialTheme.colorScheme.onSurface)
-                                    Markdown(part.str("explanation").ifBlank { if (part.skipped()) "No remaining change to validate." else plan.str("intention") })
-                                }
-                            }
-                            FlowActions {
-                                OutlinedButton(onClick = { reviewing = true }) { Text(if (reviewRunning) "Review in progress" else "Open review") }
-                                Button(onClick = {
-                                    if (parts.any { !it.flag("reviewed") && !it.skipped() }) confirm = ActionConfirmation("Validate all substeps?", "Some substeps are still unchecked. Validate them and import this step into the original workspace?", "Validate & import", approval = true) { validate(parts.size) }
-                                    else validate(parts.size)
-                                }, enabled = available && !reviewRunning, colors = decisionButtonColors(approved = true)) {
-                                    Text(if (action.busy) "Validating…" else "Validate step")
-                                }
-                            }
                         }
-                        if (reviewing && canReview) key(actualIndex) {
-                            ReviewConversation(state, controller, "Read-only step review", reviewId, reviewRunning, online && !action.busy,
-                                target = ReviewDraftTarget(state.endpoint, state.sessionId, version, current.str("identity")),
-                                onSettings = onSettings, skills = true, close = { reviewing = false },
-                                selection = zone?.let { "${it.path} · hunk ${it.index + 1}" }.orEmpty(), onAccepted = { text, invocations ->
-                                    val fields = mutableListOf<Pair<String, Any?>>("step" to actualIndex, "substep" to if (item == StepSummary) parts.size else item, "text" to text)
+                    }
+                    if (chat) key(actualIndex, revisionPlanning) {
+                        val running = if (revisionPlanning) revisionRunning else reviewRunning
+                        val substep = item.takeIf { it in parts.indices } ?: parts.size
+                        val context = if (revisionPlanning) "revision-plan" else current.str("identity").ifBlank { "step-$actualIndex" }
+                        Box(Modifier.fillMaxWidth().weight(.68f)) {
+                            ReviewConversation(state, controller, if (revisionPlanning) "Revised plan" else "Review chat",
+                                if (revisionPlanning) revisionId else reviewId, running, available, onSettings, !revisionPlanning,
+                                ReviewDraftTarget(state.endpoint, state.sessionId, version, context), ::closeReview,
+                                selection = when {
+                                    revisionPlanning -> "Candidate plan"
+                                    zone != null -> "${zone.path} · hunk ${zone.index + 1}"
+                                    else -> "Step ${actualIndex + 1} · ${definition.str("title")}"
+                                }, expanded = expanded, toggle = { expanded = !expanded },
+                                accept = {
+                                    if (revisedPlan.isBlank() || revisionPlanning) rework()
+                                    else request("implementation.revision.open", "revision" to revision)
+                                }, decline = { request("implementation.rework.reject", "revision" to revision) }) { text, invocations ->
+                                if (revisionPlanning) sendReview("pending-revision", "implementation.revision.review", "text" to text)
+                                else {
+                                    val fields = mutableListOf<Pair<String, Any?>>("step" to actualIndex, "substep" to substep, "text" to text)
                                     if (zone != null) fields += listOf("path" to zone.path, "hunk" to zone.index)
                                     if (invocations.isNotEmpty()) fields += "skills" to invocations
                                     sendReview("pending-step", "implementation.review", *fields.toTypedArray())
-                                })
-                        } else if (reviewId.isNotEmpty() && !canReview) key(version, actualIndex, reviewId) {
-                            Panel {
-                                Folding("Saved step review", "Read only") {
-                                    val historical = version < versionCount
-                                    if (historical && current.str("review_end").isEmpty() && !current.obj("whole").flag("reviewed")) {
-                                        Muted("This version has no saved review boundary.")
-                                    } else {
-                                        LoadReviewThread(state, controller, reviewId)
-                                        val saved = if (historical) review?.frozenReview(current) else review
-                                        if (saved != null) ReadReviewThread(saved, evidence, controller)
-                                        else if (review != null) Muted("The saved review boundary is unavailable.")
-                                    }
                                 }
                             }
                         }
@@ -359,60 +410,22 @@ private suspend fun fetchVersions(controller: MobileController, session: String,
     return versions
 }
 
-private fun Record.skipped() = flag("unnecessary") || (flag("complete") && items("diffs").isEmpty())
-private fun performance(item: Record) = listOf(duration(item.long("duration_ms")), throughput(item.obj("model_statistics"))).filter(String::isNotBlank).joinToString(" · ")
-
-@Composable
-private fun StepContent(plan: Record, built: Record, selected: Int, active: Boolean, revising: Boolean, state: MobileState, controller: MobileController) {
-    val whole = built.obj("whole")
-    val validation = built.obj("validation")
-    val parts = built.items("substeps")
-    val definitions = plan.items("substeps")
-    val sub = parts.getOrNull(selected)
-    val def = definitions.getOrNull(selected)
-    Panel {
-        Section(def?.str("title") ?: if (selected == TechnicalValidation) "Validating the step" else plan.str("title"))
-        if ((revising || built.flag("preparing")) && state.retry.isEmpty()) Progress("Preparing…", Lagoon)
-        if (selected == StepSummary) {
-            val correction = built.str("correction_request")
-            Markdown(correction.ifBlank { whole.str("explanation").ifBlank { plan.str("objective") } })
-            val count = parts.count { it.flag("finalized") || it.flag("complete") }
-            Muted("$count / ${definitions.size} finalized")
-            if (definitions.isNotEmpty()) LinearProgressIndicator(progress = { (count.toFloat() / definitions.size).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-            for ((index, definition) in definitions.withIndex()) {
-                val part = parts.getOrNull(index) ?: emptyRecord
-                Text("${index + 1}. ${definition.str("title")}", textDecoration = if (part.flag("unnecessary")) TextDecoration.LineThrough else null)
-                if (part.flag("unnecessary")) Muted("Previous changes make this substep unnecessary.")
-                else if (part.str("explanation").isNotBlank()) Markdown(part.str("explanation"))
-                else if (part.flag("started")) Markdown(definition.str("intention"))
-                EvidenceActivity(part, active && state.implementation.int("work_substep") == index && !built.flag("preparing"), state, controller)
-            }
-            if (validation.flag("started")) {
-                Muted("Validating the step")
-                EvidenceActivity(validation, active && !validation.flag("complete"), state, controller)
-            }
-        } else if (selected == TechnicalValidation) EvidenceActivity(validation, active && !validation.flag("complete"), state, controller)
-        else if (sub != null) {
-            Markdown(sub.str("explanation").ifBlank { def?.str("intention").orEmpty() })
-            EvidenceActivity(sub, false, state, controller)
-        }
-    }
-}
-
 private val TimelineRow?.showsProgress get() = this is ActivityRow || compactionStarted || checkpoint
 
 @Composable
-private fun EvidenceActivity(item: Record, active: Boolean, state: MobileState, controller: MobileController) {
+internal fun EvidenceActivity(item: Record, active: Boolean, state: MobileState, controller: MobileController) {
     val rows = remember(item) { project(item.items("activity")) }
     val last = rows.lastOrNull()
     val working = active && state.retry.isEmpty()
+    val clock = if (working && state.sessionReady) state.implementationObservedAt?.minus(
+        (state.implementation.long("active_duration_ms") ?: 0).milliseconds) else null
     Column {
         for ((index, row) in rows.withIndex()) key(row.key) {
             TimelineGap(rows.getOrNull(index - 1), row)
-            EvidenceRow(row, working && row === last, state, controller, state.compactionAttempt)
+            EvidenceRow(row, working && row === last, state, controller, state.compactionAttempt, clock)
         }
     }
-    if (working && !last.showsProgress) Progress("Working…", Lagoon)
+    if (working && !last.showsProgress) EvidenceRow(ActivityRow("pending:activity"), true, state, controller, clock = clock)
 }
 
 @Composable
@@ -434,7 +447,8 @@ private fun LoadReviewThread(state: MobileState, controller: MobileController, b
 @Composable
 private fun ReviewConversation(state: MobileState, controller: MobileController, title: String, branch: String, running: Boolean,
                                enabled: Boolean, onSettings: (Screen) -> Unit, skills: Boolean, target: ReviewDraftTarget,
-                               close: () -> Unit, selection: String = "", candidate: String = "", acceptRevision: (() -> Unit)? = null,
+                               close: () -> Unit, selection: String, expanded: Boolean, toggle: () -> Unit,
+                               accept: () -> Unit, decline: () -> Unit,
                                onAccepted: suspend (String, List<Record>) -> Unit) {
     val drafts by controller.reviewDrafts.collectAsState()
     val current = drafts[target] ?: Draft()
@@ -452,66 +466,124 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
     val rows = remember(thread?.messages) { project(thread?.messages.orEmpty()) }
     val live = thread?.branch?.str("status") == "running" && thread.retry.isEmpty()
     val list = rememberLazyListState()
-    FollowLatest(list, true, rows.lastOrNull()?.key, rows.size)
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(0.96f).widthIn(max = 720.dp).fillMaxHeight(0.94f), shape = MaterialTheme.shapes.large) {
-            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Section(title, selection) }
-                    TextButton(onClick = close) { Text("Back to changes") }
-                }
-                HorizontalDivider()
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list) {
-                    item(key = "review-context") {
-                        if (candidate.isNotBlank()) Folding("Candidate plan") { Markdown(candidate) }
-                        else if (state.implementation.str("proposed_rework").isNotBlank()) Muted("A correction proposal is available in Implement.")
-                        LoadReviewThread(state, controller, branch)
-                        if (rows.isEmpty() && branch.isEmpty()) Muted("Review does not edit files. Ask about the selected result or request a correction.")
+    val proposal = state.implementation.str("proposed_rework")
+    val candidate = state.implementation.str("proposed_plan_markdown")
+    val revision = state.implementation.flag("revision_planning")
+    val decision = proposal.isNotBlank()
+    FollowLatest(list, true, rows.lastOrNull()?.key, rows.size + if (decision) 1 else 0)
+    fun submit() {
+        val trimmed = draft.trim()
+        val command = if (current.commands) trimmed.takeWhile { !it.isWhitespace() } else ""
+        val invocations = if (current.commands && skills) skillChain(draft, state.info.items("skills")) else emptyList()
+        if (command in reviewSettings && command == trimmed) { edit(""); onSettings(reviewSettings.getValue(command)) }
+        else if (command.startsWith('/') && (command in nativeCommands || invocations.isEmpty())) {
+            send.error = "This command is not available in read-only review."
+        } else controller.task { send.run {
+            require(controller.state.value.canUseImplementation(state)) { "This implementation is no longer attached." }
+            onAccepted(draft, invocations)
+            if (controller.reviewDrafts.value[target] == current) edit("")
+        } }
+    }
+    val dictation = if (enabled) rememberDictation(state, controller, current, input, target) { value, commands ->
+        input = value
+        controller.editReviewDraft(target, Draft(value.text, commands = commands))
+    } else null
+    Column(Modifier.fillMaxSize().background(ImplementationSide)) {
+        HorizontalDivider(color = ImplementationGutter)
+        Row(Modifier.fillMaxWidth().background(Slate).padding(start = 14.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            ChatIcon.Review.Draw(Lagoon)
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ChatIcon.Lock.Draw(SosColors.onSurfaceVariant, Modifier.size(14.dp))
+            Muted("Read-only")
+            ImplementIcon(ChatIcon.Right, if (expanded) "Show code" else "Expand review", rotation = if (expanded) 90f else -90f, click = toggle)
+            ImplementIcon(ChatIcon.Close, "Close review", click = close)
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(13.dp)) {
+            item(key = "review-context") {
+                LoadReviewThread(state, controller, branch)
+                if (rows.isEmpty() && branch.isEmpty() && !decision) Muted("Ask about the selected result or request a correction. Your question includes the current selection.")
+            }
+            itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                TimelineGap(rows.getOrNull(index - 1), row)
+                EvidenceRow(row, live && index == rows.lastIndex, state, controller)
+            }
+            if (decision) item(key = "review-decision") {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp).clip(CompactShape).background(Slate)
+                    .border(1.dp, ImplementationGutter, CompactShape).leadingRule(Sand).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(when {
+                        revision -> "Accept revised plan?"
+                        candidate.isNotBlank() -> "Discuss revised plan?"
+                        else -> "Accept step corrections?"
+                    }, color = Sand, style = MaterialTheme.typography.titleMedium)
+                    Markdown(proposal)
+                    if (candidate.isNotBlank()) Folding("Candidate plan", initial = revision) { Markdown(candidate) }
+                    Muted(if (!revision && candidate.isNotBlank()) "Discussion does not start construction."
+                        else "Accept starts corrections; human validation is still required.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val discuss = !revision && candidate.isNotBlank()
+                        ImplementAction(if (discuss) "Discuss revised plan" else "Accept", ready, Modifier.weight(1f),
+                            ChatIcon.Check, approval = if (discuss) null else true, click = accept)
+                        ImplementAction("Decline", ready, Modifier.weight(1f), ChatIcon.Close, approval = false, click = decline)
                     }
-                    itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
-                        TimelineGap(rows.getOrNull(index - 1), row)
-                        EvidenceRow(row, live && index == rows.lastIndex, state, controller)
-                    }
-                }
-                if (thread?.retry?.isNotEmpty() == true) RetryNotice(thread.retry)
-                else if (running && !(live && rows.lastOrNull().showsProgress)) Progress("Reviewing…", Lagoon)
-                Failure(thread?.branch?.str("error").orEmpty())
-                Failure(send.error)
-                val dictation = if (enabled) rememberDictation(state, controller, current, input, target) { value, commands ->
-                    input = value
-                    controller.editReviewDraft(target, Draft(value.text, commands = commands))
-                } else null
-                if (dictation?.recording != null) dictation.LiveDraft(input)
-                else Box {
-                    if (focused && catalog != null) CommandSuggestions(input, catalog) { input = it; edit(it.text) }
-                    TextField(input, { input = it; edit(it.text) }, Modifier.fillMaxWidth().heightIn(max = 132.dp).onFocusChanged { focused = it.isFocused },
-                        visualTransformation = catalog.draftColors(input, focused),
-                        label = { Text("Review question or request") }, minLines = 2, colors = fieldColors(),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                }
-                if (!current.commands) Muted("Literal text · slash actions disabled")
-                if (dictation?.recording == null) FlowActions {
-                    dictation?.Button()
-                    Button(onClick = {
-                        val trimmed = draft.trim()
-                        val command = if (current.commands) trimmed.takeWhile { !it.isWhitespace() } else ""
-                        val invocations = if (current.commands && skills) skillChain(draft, state.info.items("skills")) else emptyList()
-                        if (command in reviewSettings && command == trimmed) { edit(""); onSettings(reviewSettings.getValue(command)) }
-                        else if (command.startsWith('/') && (command in nativeCommands || invocations.isEmpty())) {
-                            send.error = "This command is not available in read-only review."
-                        } else controller.task { send.run {
-                            require(controller.state.value.canUseImplementation(state)) { "This implementation is no longer attached." }
-                            onAccepted(draft, invocations)
-                            if (controller.reviewDrafts.value[target] == current) edit("")
-                        } }
-                    }, enabled = ready && draft.isNotBlank()) { Text("Send to review") }
-                    if (running) TextButton(onClick = {
-                        controller.task { if (controller.state.value.canUseImplementation(state)) controller.implementation("implementation.review.cancel") }
-                    }, enabled = state.sessionReady) { Text("Stop review", color = Rose) }
-                    if (acceptRevision != null) OutlinedButton(onClick = acceptRevision, enabled = ready,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SaneModeColor)) { Text("Accept revised plan & correct") }
                 }
             }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (thread?.retry?.isNotEmpty() == true) RetryNotice(thread.retry)
+            else if (running && !(live && rows.lastOrNull().showsProgress)) Progress("Reviewing…", Lagoon)
+            Failure(thread?.branch?.str("error").orEmpty())
+            Failure(send.error)
+            if (!current.commands) Muted("Literal text · slash actions disabled")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ChatIcon.Code.Draw(Lagoon, Modifier.size(15.dp))
+                Text(selection, color = SosColors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            }
+            if (dictation?.recording != null) dictation.LiveDraft(input)
+            else Column(Modifier.fillMaxWidth().clip(CompactShape).background(Control).leadingRule(SaneModeColor)
+                .padding(start = 13.dp, end = 6.dp, top = 7.dp, bottom = 4.dp)) {
+                Box {
+                    if (focused && catalog != null) CommandSuggestions(input, catalog) { input = it; edit(it.text) }
+                    BasicTextField(input, { input = it; edit(it.text) }, Modifier.fillMaxWidth().heightIn(min = 32.dp, max = 96.dp)
+                        .onFocusChanged { focused = it.isFocused }.semantics { contentDescription = "Review message" },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = SosColors.onSurface), cursorBrush = SolidColor(Lagoon),
+                        visualTransformation = catalog.draftColors(input, focused), decorationBox = { inner ->
+                            if (input.text.isEmpty()) Text("Write a message", color = SosColors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                            inner()
+                        })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (running) Button(onClick = {
+                        controller.task { if (controller.state.value.canUseImplementation(state)) controller.implementation("implementation.review.cancel") }
+                    }, enabled = state.sessionReady, colors = decisionButtonColors(true), shape = CompactShape,
+                        modifier = Modifier.semantics { contentDescription = "Stop review" }) { Text("Cancel") }
+                    else Text("Sane", Modifier.background(SaneModeColor, CompactShape).padding(horizontal = 11.dp, vertical = 5.dp),
+                        color = Ink, style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.weight(1f))
+                    dictation?.Button()
+                    FilledIconButton(onClick = ::submit, enabled = ready && draft.isNotBlank() && (!decision || revision),
+                        modifier = Modifier.size(40.dp).semantics { contentDescription = "Send to review" }) {
+                        ChatIcon.Up.Draw(LocalContentColor.current)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedReview(evidence: MobileState, controller: MobileController, id: String, review: SideThread?,
+                        step: Record, historical: Boolean) {
+    Folding("Saved step review", "Read only") {
+        if (historical && step.str("review_end").isEmpty() && !step.obj("whole").flag("reviewed")) {
+            Muted("This version has no saved review boundary.")
+        } else {
+            LoadReviewThread(evidence, controller, id)
+            val saved = if (historical) review?.frozenReview(step) else review
+            if (saved != null) ReadReviewThread(saved, evidence, controller)
+            else if (review != null) Muted("The saved review boundary is unavailable.")
         }
     }
 }
@@ -531,12 +603,13 @@ private fun ReadReviewThread(thread: SideThread, state: MobileState, controller:
 }
 
 @Composable
-private fun EvidenceRow(row: TimelineRow, active: Boolean, state: MobileState, controller: MobileController, attempt: String = "") {
+private fun EvidenceRow(row: TimelineRow, active: Boolean, state: MobileState, controller: MobileController, attempt: String = "",
+                        clock: kotlin.time.TimeMark? = null) {
     when (row) {
         is MessageRow -> if (active && row.compactionStarted) CompactionDrawer(row.mode, attempt = attempt) else {
             MessageCard(row)
             if (active && row.checkpoint) ActivityCard(ActivityRow("pending:activity", mode = row.mode), state, controller, mutable = false, active = true)
         }
-        is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = active)
+        is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = active, turnStart = clock)
     }
 }
