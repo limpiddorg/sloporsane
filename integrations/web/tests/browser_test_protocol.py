@@ -1632,7 +1632,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         mode = page.locator('.chat-composer .mode-pill').first
         await expect(mode).to_be_enabled()
         send = page.get_by_role('button', name='Send', exact=True)
-        disabled_opacity = await send.evaluate('node => getComputedStyle(node).opacity')
+        await expect(send).to_be_disabled()
+        await expect(send).to_have_css('opacity', '1')
         self.history_ready.clear()
         try:
             await page.locator('.recent-session').filter(has_text=other['title']).click()
@@ -1647,7 +1648,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(page.locator('.conversation-actions')).to_have_css('opacity', '1')
             await expect(mode).to_be_disabled()
             await expect(mode).to_have_css('opacity', '1')
-            await expect(send).to_have_css('opacity', disabled_opacity)
+            await expect(send).to_be_disabled()
+            await expect(send).to_have_css('opacity', '1')
             await expect(page.locator('[data-message-id="old"]')).to_be_visible()
             await expect(page.get_by_text('Restoring history', exact=True)).to_have_count(0)
             await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
@@ -1661,7 +1663,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'sessions.changed', 'activity': {
             self.session['id']: {'openedBy': 'tui', 'working': False}}, 'info': {'shared_sessions': False}})
         await expect(previous).to_be_disabled()
-        await expect(previous).to_have_css('opacity', disabled_opacity)
+        await expect(previous).to_have_css('opacity', '0.38')
 
     async def file_reply(self, path, data):
         await self.file_replies({path: data})
