@@ -28,7 +28,8 @@ private fun TriggerGroup.depthOf(leaf: TriggerLeaf): Int? = children.firstNotNul
 
 @Composable
 internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent> = emptyMap(),
-                             rules: List<FlowRule> = emptyList(), enabled: Boolean = true, change: ((TriggerGroup) -> Unit)? = null) {
+                             rules: List<FlowRule> = emptyList(), enabled: Boolean = true, flowTimers: Boolean = false,
+                             change: ((TriggerGroup) -> Unit)? = null) {
     fun name(node: FlowTrigger, first: Boolean): String = when (node) {
         is TriggerCondition -> {
             val source = sources[node.agentId]
@@ -41,7 +42,8 @@ internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent
         is TriggerTimer -> "Timer"
         is TriggerGroup -> name(if (first) node.children.first() else node.children.last(), first)
     }
-    val drag = remember(group, enabled) { if (change != null) TriggerDrag(group) else null }
+    val order = remember(group, change != null) { if (change != null) TriggerOrder(group) else null }
+    val drag = remember(order, enabled) { order?.let(::TriggerDrag) }
     val commit by rememberUpdatedState(change)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val indent = minOf(12.dp, maxWidth / 4 / (group.levels() - 1).coerceAtLeast(1))
@@ -52,7 +54,8 @@ internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent
         fun row(leaf: TriggerLeaf, depth: Int, update: (TriggerLeaf) -> Unit) {
             TriggerRow(leaf, name(leaf, true), (leaf as? TriggerCondition)?.let { sources[it.agentId] },
                 rules, enabled, handle = { drag?.Handle(leaf, name(leaf, true), depth, if (enabled) change else null) },
-                change = if (change == null) null else update, remove = { change?.invoke(group.relocate(leaf)) })
+                change = if (change == null) null else update,
+                remove = if (change != null && order?.canRemove == true) ({ change(group.relocate(leaf)) }) else null)
         }
         @Composable
         fun level(current: TriggerGroup, depth: Int, update: (TriggerGroup) -> Unit, ungroup: (() -> Unit)? = null) {
@@ -99,6 +102,32 @@ internal fun FlowTriggerTree(group: TriggerGroup, sources: Map<String, FlowAgent
             }
         }
     }
+    if (change != null && order != null && rules.isNotEmpty()) {
+        AddConditionMenu(group, sources, order.missingRules(rules), flowTimers, enabled, change)
+    }
+}
+
+@Composable
+private fun AddConditionMenu(group: TriggerGroup, sources: Map<String, FlowAgent>, missing: List<FlowRule>,
+                             flowTimers: Boolean, enabled: Boolean, change: (TriggerGroup) -> Unit) {
+    if (!flowTimers && missing.isEmpty()) return
+    var expanded by remember(enabled) { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled, shape = CompactShape,
+            modifier = Modifier.semantics { contentDescription = "Add condition" }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            ChatIcon.Plus.Draw(LocalContentColor.current)
+        }
+        DropdownMenu(expanded, { expanded = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+            if (flowTimers) DropdownMenuItem({ Text("Timer") }, { expanded = false; change(group.addTimer()) },
+                trailingIcon = { ChatIcon.Clock.Draw(SosColors.onSurfaceVariant) })
+            for (rule in missing) {
+                val source = sources.getValue(rule.agentId)
+                val output = source.outputLabel(FlowOutput(source.id, rule.event, rule.conditionId))
+                DropdownMenuItem({ Text("${source.label} / $output") }, { expanded = false; change(group.addCondition(rule)) },
+                    trailingIcon = { FlowAgentIcon(source) })
+            }
+        }
+    }
 }
 
 private fun Modifier.bracket(indent: Dp) = drawBehind {
@@ -118,7 +147,7 @@ private fun Modifier.bracket(indent: Dp) = drawBehind {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rules: List<FlowRule>, enabled: Boolean,
-                       handle: @Composable () -> Unit, change: ((TriggerLeaf) -> Unit)?, remove: () -> Unit) {
+                       handle: @Composable () -> Unit, change: ((TriggerLeaf) -> Unit)?, remove: (() -> Unit)?) {
     val verdicts = verdictLabels(source?.humanValidation ?: ((leaf as? TriggerCondition)?.humanValidation == true))
     val condition = leaf is TriggerCondition && leaf.event == "condition"
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, itemVerticalAlignment = Alignment.CenterVertically) {
@@ -142,15 +171,19 @@ private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rule
                         style = MaterialTheme.typography.bodySmall, color = if (leaf.satisfied) Mint else SosColors.onSurfaceVariant)
                 }
             }
-        } else Row(Modifier.width(if (condition) 98.dp else 174.dp), verticalAlignment = Alignment.CenterVertically) {
+        } else Row(Modifier.width((if (condition) 98.dp else 174.dp) + if (remove != null) 48.dp else 0.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             when (leaf) {
                 is TriggerTimer -> {
                     TimerMenu(leaf, enabled, change)
                     Spacer(Modifier.weight(1f))
-                    DeleteButton("Remove timer: ${leaf.label}", enabled, remove)
                 }
                 is TriggerCondition -> ConditionControls(leaf, name, verdicts,
                     rules.find { it.agentId == leaf.agentId && it.conditionId == leaf.conditionId }, enabled, change)
+            }
+            if (remove != null) {
+                val label = if (leaf is TriggerTimer) "Remove timer: ${leaf.label}" else "Remove condition: $name"
+                DeleteButton(label, enabled, remove)
             }
         }
     }

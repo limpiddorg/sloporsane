@@ -1589,7 +1589,8 @@ class MobileUiTest {
         compose.onNodeWithText("Node settings").assertDoesNotExist()
         compose.onNodeWithText("Review").performScrollTo().performClick()
         assertNoTriggerScope()
-        compose.onNodeWithContentDescription("Add timer").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Add condition").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Remove condition: Review").assertDoesNotExist()
         compose.onNodeWithContentDescription("Verdict for Review: Failure").performScrollTo().assertIsNotEnabled()
         compose.onNodeWithContentDescription("Decrease required results for Review").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Increase required results for Review").performClick()
@@ -1616,7 +1617,10 @@ class MobileUiTest {
         }
         compose.onNodeWithText("Ship").performScrollTo().performClick()
         assertNoTriggerScope()
-        compose.onNodeWithContentDescription("Add timer").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Remove condition: Build").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Add condition").performScrollTo().performClick()
+        compose.onNodeWithText("Build / Success").assertDoesNotExist()
+        compose.onNodeWithText("Timer").performClick()
         compose.onNodeWithContentDescription("Timer duration: 1 min").performScrollTo().performClick()
         compose.onNodeWithText("5 min").performClick()
         compose.onNodeWithContentDescription("Timer duration: 5 min").performClick()
@@ -1625,17 +1629,55 @@ class MobileUiTest {
         compose.onNodeWithText("Apply").assertIsNotEnabled()
         compose.onNodeWithText("Duration in seconds").performTextReplacement("45")
         compose.onNodeWithText("Apply").performClick()
+        compose.onNodeWithContentDescription("Operator between Build and Timer: OR").performScrollTo().performClick()
+        compose.onNodeWithText("Group both").performClick()
+        compose.onNodeWithContentDescription("Remove timer: 45 sec").assertExists()
+        compose.onNodeWithContentDescription("Remove condition: Build").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Remove timer: 45 sec").assertDoesNotExist()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("Ship").performClick()
         compose.onNodeWithContentDescription("Timer duration: 45 sec").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Add condition").performScrollTo().performClick()
+        compose.onNodeWithText("Build / Success").performClick()
+        compose.onNodeWithContentDescription("Remove timer: 45 sec").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove condition: Build").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Done").performClick()
         compose.onNodeWithText("Save flow").performClick()
         compose.runOnIdle {
             val edited = saved!!.stages.single().last()
             assertEquals("flow", edited.payload().str("scope"))
-            assertEquals(45, (edited.trigger!!.children.last() as TriggerTimer).durationSeconds)
+            val (timer, condition) = edited.trigger!!.children
+            assertEquals(45, (timer as TriggerTimer).durationSeconds)
+            assertEquals(TriggerCondition("a", "success"), condition)
             assertEquals(ship.rules, edited.rules)
         }
+    }
+
+    @Test
+    fun triggerMenuWithoutTimersRestoresMissingSwitchAndHumanOutputs() {
+        val areas = FlowAgent("s", "Areas", switchNode = true, conditions = listOf(
+            SwitchCondition("ui", "Frontend"), SwitchCondition("api", "Backend")))
+        val review = FlowAgent("r", "Review", humanValidation = true)
+        val rules = areas.conditions.map { FlowRule("s", "condition", conditionId = it.id) } + FlowRule("r", "failure")
+        val tree = mutableStateOf(TriggerGroup().addCondition(rules.first()))
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    Column(Modifier.requiredWidth(320.dp).verticalScrollCompat()) {
+                        FlowTriggerTree(tree.value, listOf(areas, review).associateBy { it.id }, rules) { tree.value = it }
+                    }
+                }
+            }
+        }
+        val add = compose.onNodeWithContentDescription("Add condition")
+        add.performScrollTo().performClick()
+        compose.onNodeWithText("Timer").assertDoesNotExist()
+        compose.onAllNodesWithText("Areas / Frontend").assertCountEquals(1)
+        compose.onNodeWithText("Areas / Backend").performClick()
+        add.performScrollTo().performClick()
+        compose.onNodeWithText("Review / Rejected").performClick()
+        add.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(rules.map { it.triggerCondition() }, tree.value.children) }
     }
 
     @Test
@@ -1995,7 +2037,8 @@ class MobileUiTest {
         compose.onNodeWithText("Add node").performClick()
         compose.onNodeWithText("Human validation").performClick()
         compose.onNode(hasSetTextAction() and hasText("Human validation")).assertIsFocused()
-        for (setting in listOf("Mode", "Model", "Instructions", "What counts as success?", "Receive in Inbox", "Show activity while running", "Add timer")) {
+        compose.onNodeWithContentDescription("Add condition").assertDoesNotExist()
+        for (setting in listOf("Mode", "Model", "Instructions", "What counts as success?", "Receive in Inbox", "Show activity while running")) {
             compose.onNodeWithText(setting).assertDoesNotExist()
         }
         compose.onNodeWithText("Pending decisions always appear in Inbox.").performScrollTo().assertIsDisplayed()
@@ -2748,6 +2791,8 @@ class MobileUiTest {
         assertEquals(verdict.left, compose.onNodeWithText("05:00").getUnclippedBoundsInRoot().left)
         compose.onNodeWithText("5 min").assertIsDisplayed()
         compose.onNodeWithContentDescription("Remove timer: 5 min").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Remove condition: Build").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Add condition").assertDoesNotExist()
         compose.runOnIdle { clock += 300.seconds }
         compose.mainClock.advanceTimeBy(1100)
         compose.onNodeWithText("00:00").assertIsDisplayed()

@@ -64,13 +64,16 @@ private fun FlowAgent.withoutSource(id: String, conditionId: String? = null): Fl
     val removed = rules.find(::matches) ?: return this
     val remaining = rules.filterNot(::matches)
     if (removed.event == "input") return copy(rules = remaining)
-    val count = remaining.count { it.event != "input" }
-    val updated = trigger?.changePort(id, null, conditionId)
-    val empty = count == 0 && updated?.hasTimers != true
+    val verdicts = remaining.filterNot { it.event == "input" }
+    val count = verdicts.size
+    val updated = trigger?.changePort(id, null, conditionId)?.let {
+        // Disconnecting the last counted port can leave other routed results without a trigger.
+        if (it.children.isEmpty()) TriggerGroup(children = verdicts.map { rule -> rule.triggerCondition() }) else it
+    }
     return copy(rules = if (count < 2) remaining.map { it.copy(required = false) } else remaining,
         policy = if (count < 2) "any" else policy,
         minimum = minimum.coerceAtMost(count.coerceAtLeast(1)),
-        trigger = updated?.let { if (empty) TriggerGroup() else it })
+        trigger = updated)
 }
 
 internal fun FlowAgent.replacePolicy(): FlowAgent {
@@ -184,8 +187,7 @@ internal class FlowDraft(initial: Flow) {
                 val linked = node.copy(rules = node.rules + link)
                 when {
                     output.event == "input" || node.humanValidation || node.switchNode -> linked
-                    node.trigger != null -> linked.copy(trigger = node.trigger.copy(
-                        children = node.trigger.children + TriggerCondition(output.source, output.event, conditionId = output.conditionId)))
+                    node.trigger != null -> linked.copy(trigger = node.trigger.addCondition(link))
                     node.verdictRules.isNotEmpty() -> linked
                     flowTriggers -> linked.replacePolicy()
                     else -> linked.copy(policy = "any")
@@ -449,14 +451,7 @@ private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Bool
     }
     if (group != null) {
         val sources = draft.flow.stages.single().associateBy { it.id }
-        FlowTriggerTree(group, sources, rules, enabled) { draft.update(agent.copy(trigger = it)) }
-        if (flowTimers && rules.isNotEmpty()) OutlinedButton(onClick = { draft.update(agent.copy(trigger = group.addTimer())) },
-            modifier = Modifier.semantics { contentDescription = "Add timer" }, enabled = enabled,
-            shape = CompactShape, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            ChatIcon.Plus.Draw(LocalContentColor.current)
-            Spacer(Modifier.width(4.dp))
-            ChatIcon.Clock.Draw(LocalContentColor.current)
-        }
+        FlowTriggerTree(group, sources, rules, enabled, flowTimers) { draft.update(agent.copy(trigger = it)) }
     } else if (rules.isNotEmpty()) {
         for (rule in rules.filter { it.event == "condition" }) {
             val source = draft.flow.stages.single().first { it.id == rule.agentId }

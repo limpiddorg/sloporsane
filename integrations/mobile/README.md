@@ -134,20 +134,23 @@ acknowledges current results across all flows, never pending decisions or later
 arrivals. Clearing does not delete jobs or history.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
-node's **When to trigger** settings. Each connected agent contributes one
-condition, initially OR with a count of one. Connect both outputs to choose
-**Success**, **Failure** or **Either**.
+node's **When to trigger** settings. Each connected agent or Switch output starts
+with one condition, initially OR with a count of one. Connect both verdicts to
+choose **Success**, **Failure** or **Either**.
 Results count across tasks at every threshold. Adjust the counts and tap the
 operator between two conditions to change that level, **Group both** or **Ungroup**.
 Existing policies stay in use unless you choose **Replace policy**.
 Drag a row by its six-dot handle to reorder conditions without changing the
 graph links. At a bracket edge, move sideways to choose whether the insertion
 line sits inside or outside the group. Swipe anywhere else to scroll.
-With `flow_timers`, tap **Add timer** (plus and clock) below the conditions.
-A timer starts at **1 min**. Choose **5 min**, **15 min**, **1 hour** or
-**Custom…** for a positive whole number of seconds. The red trash button removes
-just that timer, including inside a group. **Done** keeps the draft until you
-choose **Save flow**.
+When there are at least two conditions, the red trash button removes one without
+disconnecting its output. Its results still reach the node. Tap **+** (**Add
+condition**) to restore a connected output at the end of the root group with a
+count of one and the current link's verdict.
+With `flow_timers`, choose **+ → Timer** to add a **1 min** timer. Choose **5 min**,
+**15 min**, **1 hour** or **Custom…** for a positive whole number of seconds.
+A timer can be the only condition. It starts when a routed result arrives.
+**Done** keeps the draft until you choose **Save flow**.
 
 Opening or switching flows selects the first **Input**. **Tasks** counts tasks
 and shows their associated jobs. Tap an agent to see its **Jobs** count and
