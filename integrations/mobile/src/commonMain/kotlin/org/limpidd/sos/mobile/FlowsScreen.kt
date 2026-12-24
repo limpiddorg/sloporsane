@@ -407,6 +407,14 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val tasks = live.tasks.asReversed().filter { it.flowId == flow.id }
     val requests = tasks.associate { it.id to it.request }
     val byId = runs.associateBy { it.id }
+    // Keep the job ID for navigation, but display the exact result waiting in the batch.
+    val pendingById = buildMap {
+        for (run in runs) {
+            put(run.switchActivation.ifBlank { run.id }, run)
+            for (previous in run.switchHistory) put(previous.id, run.copy(
+                status = previous.status, output = previous.output, results = previous.results))
+        }
+    }
     val byTask = runs.groupBy { it.taskId }
     val byAgent = runs.groupBy { it.agentId }
     val batches = live.batches.filter { flowTriggers && it.flowId == flow.id }.groupBy { it.agentId }
@@ -479,7 +487,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
         val pending = if (agent == null) index.previousBatches else index.batches[agent.id].orEmpty()
         for (batch in pending) {
             item { PendingBatch(batch, busy, confirm) }
-            items(batch.runIds, key = { "pending:${batch.agentId}:$it" }) { id -> index.byId[id]?.let { PendingJob(it, open) } }
+            items(batch.runIds, key = { "pending:${batch.agentId}:$it" }) { id -> index.pendingById[id]?.let { PendingJob(it, open) } }
         }
         if (agent == null) {
             if (index.tasks.isEmpty()) item { Muted("No tasks yet.") }
@@ -617,10 +625,10 @@ private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (Fl
         Muted("Oldest first")
         for (source in agent.rules.filterNot { it.event == "input" }.map { it.agentId }.toSet() + pending.keys) {
             val ids = pending[source].orEmpty()
-            val name = index.agents[source]?.name ?: index.byId[ids.firstOrNull()]?.agentName ?: source
+            val name = index.agents[source]?.name ?: index.pendingById[ids.firstOrNull()]?.agentName ?: source
             Muted("$name · ${ids.size} waiting")
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                ids.mapNotNull { index.byId[it] }.forEach { run ->
+                ids.mapNotNull { index.pendingById[it] }.forEach { run ->
                     TextButton(enabled = run.sessionId.isNotBlank(), onClick = { open(run) }) {
                         JobSignal(run)
                         Text(run.numberLabel, Modifier.padding(start = 4.dp))

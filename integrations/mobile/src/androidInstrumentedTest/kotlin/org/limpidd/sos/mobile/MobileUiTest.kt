@@ -2201,6 +2201,94 @@ class MobileUiTest {
     }
 
     @Test
+    fun evaluatedSwitchOpensFromAllAndReevaluatesInTheSameJob() {
+        val input = FlowAgent(id = "start", name = "Input", input = true)
+        val router = FlowAgent(id = "route", name = "Switch", switchNode = true, mode = "sane",
+            conditions = listOf(SwitchCondition("web", "Web")), rules = listOf(FlowRule(input.id, "input")))
+        val flow = Flow("f", "Delivery", listOf(listOf(input, router)), graph = true)
+        val info = obj("agent_flows" to true, "flow_switch" to true, "model" to "router", "reasoning" to "high")
+        val wire = FixtureWire(info)
+        val controller = wire.controller
+        val message = "Restore drafts on web."
+        val initial = listOf(obj("id" to "web", "name" to "Web", "satisfied" to false, "reason" to "No web changes."))
+        val matched = listOf(obj("id" to "web", "name" to "Web", "satisfied" to true, "reason" to "Restore web drafts."))
+        val session = obj("id" to "s")
+        var revision = 1
+        fun snapshot(): Record {
+            val job = obj("id" to "r", "flowId" to "f", "agentId" to "route", "agentName" to "Switch", "taskId" to "1",
+                "sessionId" to "s", "anchor" to "work", "runNumber" to 1, "switchNode" to true,
+                "status" to if (revision == 2) "running" else "success", "canReevaluate" to (revision != 2),
+                "switchActivation" to if (revision == 1) "a1" else "a2", "switchMessage" to if (revision == 1) "" else message,
+                "results" to when (revision) { 1 -> initial; 2 -> emptyList(); else -> matched },
+                "switchHistory" to if (revision == 1) emptyList() else listOf(obj("id" to "a1", "status" to "success", "results" to initial)))
+            return obj("flows" to listOf(flow.payload()), "tasks" to listOf(obj("id" to "1", "flowId" to "f", "request" to "Restore drafts.")),
+                "runs" to listOf(job), "queues" to emptyList<Record>())
+        }
+        wire.respond = { request ->
+            fun reply(type: String, vararg fields: Pair<String, Any?>) {
+                wire.replies.trySend(obj("type" to type, "requestId" to request.str("requestId"), *fields))
+            }
+            when (request.kind) {
+                "flow.list" -> reply("flow.state", "state" to snapshot(), "flowRevision" to revision)
+                "session.attach" -> {
+                    reply("session.attach_started", "sessionId" to "s", "session" to session, "purpose" to "page", "messageCount" to 0)
+                    reply("session.attached", "sessionId" to "s", "info" to info, "messageCount" to 0)
+                }
+                "btw.list" -> reply("btw.listed")
+                "flow.resume" -> {
+                    assertEquals(message, request.str("text"))
+                    assertEquals("a1", request.str("switchActivation"))
+                    reply("message.accepted", "session" to session)
+                    revision = 2
+                    controller.listFlows()
+                }
+            }
+        }
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            compose.waitUntil(5_000) { controller.state.value.flowState.runs.isNotEmpty() }
+            compose.runOnIdle {
+                compose.activity.setContent {
+                    val state = controller.state.collectAsState().value
+                    SosTheme {
+                        if (state.sessionId.isBlank()) FlowsScreen(state, controller, flow.id, {}) { controller.task { controller.attach(it) } }
+                        else DiscussionScreen(state, controller, command = { false }, onParent = {}, onSide = {},
+                            onConnect = {}, onSessions = {}, locate = null, consumeLocate = {})
+                    }
+                }
+            }
+            flowNode("Switch").performScrollTo().performClick()
+            compose.onNodeWithText("Web 0").assertExists()
+            compose.onNodeWithText("All 1").performScrollTo().performClick()
+            compose.onNodeWithText("Evaluated").performScrollTo().performClick()
+            compose.onNodeWithText("Web · Not satisfied").assertIsDisplayed()
+            compose.onNodeWithText("Same job").assertIsDisplayed()
+            compose.onNodeWithText("router").assertHasNoClickAction()
+            val send = compose.onNodeWithContentDescription("Re-evaluate Switch")
+            send.assertIsNotEnabled()
+            compose.onNode(hasSetTextAction()).performTextInput(message)
+            send.assertIsEnabled().performClick()
+            compose.waitUntil(5_000) { controller.state.value.flowRun?.status == "running" }
+            send.assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            compose.onNodeWithText("Evaluating conditions…").assertIsDisplayed()
+            compose.onNodeWithText("Cancel execution").assertIsEnabled()
+            compose.runOnIdle {
+                revision = 3
+                wire.replies.trySend(obj("type" to "execution.completed"))
+                controller.listFlows()
+            }
+            compose.waitUntil(5_000) { controller.state.value.resumableFlowRun != null }
+            compose.onNodeWithText(message).assertIsDisplayed()
+            compose.onNodeWithText("Restore web drafts.").assertIsDisplayed()
+            compose.onNodeWithText("No web changes.").performScrollTo().assertIsDisplayed()
+            send.assertIsNotEnabled()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun switchHistoryShowsFactsWithoutAssistantOrSuccessFlag() {
         val source = FlowRun(id = "source", agentName = "Implement", status = "success", output = "Updated files.")
         val run = FlowRun(id = "check", agentName = "Route", sessionId = "s", anchor = "work", status = "success", switchNode = true,
@@ -2221,6 +2309,7 @@ class MobileUiTest {
         compose.onNodeWithText("Provider response").assertDoesNotExist()
         compose.onNodeWithText("Success").assertDoesNotExist()
         compose.onNode(withStatus("Success")).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Re-evaluate Switch").assertDoesNotExist()
         compose.onNodeWithText("Review this.").assertIsDisplayed()
         compose.onNodeWithText(source.output).assertDoesNotExist()
         compose.onNodeWithText("Previous context").performClick()

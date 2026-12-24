@@ -538,18 +538,23 @@ internal class MobileController(
     fun chatFlow(run: FlowRun) = sendFlowTurn(run, chat = true, quick = false)
     fun resumeFlow(run: FlowRun, quick: Boolean = false) = sendFlowTurn(run, chat = false, quick = quick)
 
-    // Both follow-ups use message.accepted, not a dashboard snapshot.
+    // Follow-ups use message.accepted, not a dashboard snapshot.
     private fun sendFlowTurn(run: FlowRun, chat: Boolean, quick: Boolean) = task {
         val attached = (if (chat) s.waitingValidation?.takeUnless { s.flowBusy } else s.resumableFlowRun) ?: return@task
         if (attached.id != run.id || attached.sessionId != run.sessionId ||
             !s.sessionReady || s.restoring || s.sendingChange || s.sendDeadline?.hasNotPassedNow() == true) return@task
-        if (quick && (attached.status != "error" || s.uncertainSend)) return@task
+        if (attached.switchNode && attached.switchActivation != run.switchActivation) return@task
+        if (quick && (attached.switchNode || attached.status != "error" || s.uncertainSend)) return@task
         // The shortcut never consumes a draft or restores its own label on rejection.
         val draft = s.draft.takeUnless { quick }
         if (draft != null && (draft.text.isBlank() || draft.attachments.isNotEmpty())) return@task
+        val fields = mutableListOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume"))
+        if (attached.switchNode) {
+            fields += "switchActivation" to attached.switchActivation
+            update { it.copy(submittedSwitch = attached.id to attached.switchActivation) }
+        }
         sendTurn(draft, consumeDraft = !quick) { request ->
-            transmit(request, if (chat) "flow.chat" else "flow.resume",
-                arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume")))
+            transmit(request, if (chat) "flow.chat" else "flow.resume", fields.toTypedArray())
         }
     }
 
@@ -835,7 +840,7 @@ internal class MobileController(
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
             flowHumanValidation = false, flowDecisionText = false, flowSwitch = false, flowSharing = false,
-            flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowState = FlowState(), flowOperation = "", flowError = null, submittedSwitch = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1533,6 +1538,7 @@ internal class MobileController(
         val reconcile = disconnected && s.unconfirmed == null && s.sessionId.isNotEmpty() && s.queueEdit?.addition != null
         val input = if (reconcile) UnsentInput(s.draft, s.uncertainSend) else unsentInput(uncertain = disconnected)
         update { it.copy(draft = input.draft, unconfirmed = null, queued = null, queueId = "", queueEdit = it.queueEdit.takeIf { reconcile },
+            submittedSwitch = it.submittedSwitch.takeUnless { _ -> it.unconfirmed != null && it.flowRun?.switchNode == true },
             turnRequestId = "", retractable = it.retractable.takeUnless { disconnected },
             liveShells = if (disconnected) emptyMap() else it.liveShells, uncertainSend = input.uncertain) }
         sendId = null; auxiliaryId = null
@@ -1547,7 +1553,7 @@ internal class MobileController(
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
             flowHumanValidation = it.flowHumanValidation, flowDecisionText = it.flowDecisionText, flowSwitch = it.flowSwitch,
             flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
-            flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
+            flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError, submittedSwitch = it.submittedSwitch,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }
     }

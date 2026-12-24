@@ -50,6 +50,19 @@ class FlowBatchTest {
     }
 
     @Test
+    fun pendingSwitchResultsKeepTheirOwnOutputAndOpenTheSameJob() {
+        val first = SwitchEvaluation("r1", "success", "First", listOf(SwitchResult("ui", "UI", true, "New form")))
+        val job = FlowRun("r1", "f", switchNode = true, status = "success", output = "Second",
+            switchActivation = "r2", switchHistory = listOf(first))
+        val index = FlowActivityIndex(FlowState(runs = listOf(job), batches = listOf(batch)), flow)
+        assertEquals(job, index.byId.getValue("r1"))
+        val pending = batch.runIds.map { index.pendingById.getValue(it) }
+        assertEquals(listOf("Second", "First"), pending.map { it.output })
+        assertEquals(first.results, pending.last().results)
+        assertTrue(pending.all { it.id == job.id })
+    }
+
+    @Test
     fun removesMirroredQueuesAndClearsPendingCountsOnRefresh() {
         val state = FlowState(batches = listOf(batch), queues = listOf(queue))
         val index = FlowActivityIndex(state, flow)

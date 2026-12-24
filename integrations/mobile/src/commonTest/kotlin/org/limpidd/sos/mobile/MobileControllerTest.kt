@@ -1306,6 +1306,96 @@ class MobileControllerTest {
     }
 
     @Test
+    fun switchFollowUpsKeepOneJobAndWaitForTheNewActivationEvenAfterCompletion() = runTest {
+        withController(info = Record(flowInfo + obj("flow_switch" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val text = "  /new is literal here\nRestore drafts on web and mobile.  "
+            val correction = "Correction: mobile only."
+            fun result(name: String, matched: Boolean, reason: String) = obj("id" to name, "name" to name,
+                "satisfied" to matched, "reason" to reason)
+            val none = listOf(result("Web", false, "No web."), result("Mobile", false, "No mobile."))
+            val both = listOf(result("Web", true, "Browser."), result("Mobile", true, "App."))
+            val mobile = listOf(result("Web", false, "Excluded."), result("Mobile", true, "App only."))
+            val history = mutableListOf<Record>()
+            fun refresh(revision: Int, activation: String, message: String, results: List<Record>) {
+                if (revision > 1) {
+                    wire.emit("sessions.changed", "flowRevision" to revision)
+                    runCurrent()
+                }
+                val job = obj("id" to "run", "sessionId" to "s1", "anchor" to "work", "taskId" to "1", "switchNode" to true,
+                    "switchActivation" to activation, "switchMessage" to message, "switchHistory" to history,
+                    "status" to if (results.isEmpty()) "running" else "success", "canReevaluate" to results.isNotEmpty(), "results" to results)
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to Record(flowSnapshot + obj("runs" to listOf(job))),
+                    "flowRevision" to revision)
+                runCurrent()
+            }
+            refresh(1, "start", "", none)
+            val work = textRecord("work", "user", "Implement")
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), listOf(work), info = obj("flow_message_queue" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val run = assertNotNull(controller.state.value.resumableFlowRun)
+            controller.editDraft(" \n ", commands = false)
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.editDraft(text, commands = false)
+            controller.resumeFlow(run)
+            controller.resumeFlow(run)
+            runCurrent()
+            val send = wire.take("flow.resume")
+            assertEquals(obj("type" to "flow.resume", "requestId" to send.str("requestId"), "runId" to "run",
+                "sessionId" to "s1", "text" to text, "switchActivation" to "start"), send)
+            wire.assertNoRequest()
+            wire.reply(send, "request.failed", "error" to "Try again.")
+            runCurrent()
+            assertEquals(Draft(text, commands = false), controller.state.value.draft)
+            assertEquals("Try again.", controller.state.value.failure)
+            controller.resumeFlow(run)
+            runCurrent()
+            val retry = wire.take("flow.resume")
+            wire.reply(retry, "message.accepted", "session" to session("s1"))
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("again", "user", text)))
+            history += obj("id" to "start", "status" to "success", "results" to none)
+            refresh(2, "second", text, emptyList())
+            assertTrue(controller.state.value.draft.blank)
+            assertNull(controller.state.value.resumableFlowRun)
+            assertFalse(controller.state.value.canQueue)
+            wire.reply(retry, "execution.completed")
+            refresh(3, "second", text, both)
+            val second = assertNotNull(controller.state.value.resumableFlowRun)
+            controller.editDraft(correction, commands = false)
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.resumeFlow(second)
+            runCurrent()
+            val next = wire.take("flow.resume")
+            assertEquals("second", next.str("switchActivation"))
+            assertEquals(correction, next.str("text"))
+            wire.reply(next, "message.accepted", "session" to session("s1"))
+            wire.reply(next, "execution.completed", "messages" to listOf(textRecord("fix", "user", correction)))
+            runCurrent()
+            assertEquals(Work.IDLE, controller.state.value.work)
+            assertNull(controller.state.value.resumableFlowRun)
+            history += obj("id" to "second", "status" to "success", "message" to text, "results" to both)
+            refresh(4, "third", correction, mobile)
+            val done = controller.state.value
+            assertEquals("third", done.resumableFlowRun?.switchActivation)
+            assertEquals("run", done.flowState.runs.single().id)
+            val rows = project(done.records)
+            val discussion = assertNotNull(done.runDiscussion(rows))
+            assertEquals("work", discussion.visibleRows(rows).single().key)
+            assertEquals(listOf("", text, correction), discussion.evaluations.map { it.message })
+            assertEquals(listOf(emptyList(), listOf("Web", "Mobile"), listOf("Mobile")),
+                discussion.evaluations.map { turn -> turn.results.filter { it.satisfied }.map { it.name } })
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun errorResumeSendsLiteralDraft() = runTest { resumeErroredJob(quick = false) }
 
     @Test

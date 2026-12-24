@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -29,6 +30,8 @@ internal data class FlowRunDiscussion(
     val outputs: List<FlowRun>,
     val results: Map<String, FlowResult>,
 ) {
+    val evaluations = if (attached && source.switchNode) source.switchHistory + source.switchEvaluation else emptyList()
+
     fun workInputLabel(input: FlowRun): String {
         val work = if (source.humanValidation) inputs.singleOrNull() else source
         return input.label + work?.conditionSuffix(input.id).orEmpty()
@@ -51,13 +54,17 @@ internal fun FlowRunDiscussion.visibleRows(rows: List<TimelineRow>, latest: Bool
         (source.status == "success" || source.status == "failure") && source.decisionText.isNotBlank()) {
         return rows + MessageRow("decision:${source.id}", source.decisionText, obj("role" to "user"))
     }
-    // Show only the daemon's validated results, never a provider reply or reasoning.
-    // In a fork, subsequent turns remain ordinary conversation.
     if (!source.switchNode) return rows
-    var evaluating = attached
+    // The full validated timeline comes from flow.state, not the paged provider journal.
+    if (attached) {
+        val work = rows.firstOrNull { it.key == source.anchor && it is MessageRow && it.record.startsTurn }
+        return listOfNotNull(work ?: request?.let { MessageRow(source.anchor, it, obj("role" to "user")) })
+    }
+    // In a fork, subsequent turns remain ordinary conversation.
+    var evaluating = false
     return rows.filter { row ->
         val user = row is MessageRow && row.record.str("role") == "user"
-        if (user) evaluating = attached || row.key == source.anchor
+        if (user) evaluating = row.key == source.anchor
         user || !evaluating
     }
 }
@@ -317,10 +324,9 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
                 FlowJobOutput(input)
             }
             val run = discussion.source
-            if (run.switchNode) {
-                FlowVerdict(run.statusLabel, run.agentName, run.verdictColor)
-                // Attached errors already appear in FlowRunStatus below the conversation.
-                if (run.status != "error" || !discussion.attached) FlowJobOutput(run)
+            if (run.switchNode && !discussion.attached) {
+                // Fork to chat copies only the original work turn.
+                SwitchResultBody(run.agentName, run.switchHistory.firstOrNull() ?: run.switchEvaluation)
             }
         }
     }
@@ -328,17 +334,36 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
 
 @Composable
 internal fun FlowJobOutput(run: FlowRun) {
-    if (!run.switchNode || run.status == "cancelled") {
-        Text(run.output, style = MaterialTheme.typography.bodyLarge)
-        return
+    if (run.switchNode) SwitchOutput(run.switchEvaluation)
+    else Text(run.output, style = MaterialTheme.typography.bodyLarge)
+}
+
+@Composable
+internal fun SwitchTurn(name: String, evaluation: SwitchEvaluation) {
+    SelectionContainer {
+        Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (evaluation.message.isNotBlank()) Text(evaluation.message, Modifier.fillMaxWidth().background(Slate, CompactShape).padding(12.dp),
+                style = MaterialTheme.typography.bodyLarge)
+            Column { SwitchResultBody(name, evaluation) }
+        }
     }
-    if (run.status != "success") {
-        if (run.status == "error") Failure(run.output)
-        return
-    }
-    for (result in run.results) Column(Modifier.padding(vertical = 4.dp)) {
-        Text("${result.name} · ${if (result.satisfied) "Satisfied" else "Not satisfied"}", style = MaterialTheme.typography.titleSmall)
-        Text(result.reason, style = MaterialTheme.typography.bodyLarge)
+}
+
+@Composable
+private fun SwitchResultBody(name: String, evaluation: SwitchEvaluation) {
+    FlowVerdict(evaluation.statusLabel, name, flowVerdictColor(evaluation.status, switchNode = true))
+    SwitchOutput(evaluation)
+}
+
+@Composable
+private fun SwitchOutput(evaluation: SwitchEvaluation) {
+    when (evaluation.status) {
+        "cancelled" -> Text(evaluation.output, style = MaterialTheme.typography.bodyLarge)
+        "error" -> Failure(evaluation.output)
+        "success" -> for (result in evaluation.results) Column(Modifier.padding(vertical = 4.dp)) {
+            Text("${result.name} · ${if (result.satisfied) "Satisfied" else "Not satisfied"}", style = MaterialTheme.typography.titleSmall)
+            Text(result.reason, style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 
@@ -365,7 +390,11 @@ internal fun FlowComposerHeading(run: FlowRun, action: String) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth().padding(start = 9.dp, end = 12.dp, top = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowAgentIcon(FlowAgent(icon = if (run.humanValidation) "user-round" else "bot"))
+        FlowAgentIcon(FlowAgent(icon = when {
+            run.switchNode -> "diamond"
+            run.humanValidation -> "user-round"
+            else -> "bot"
+        }))
         Text(recipient, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold,
             color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(action, style = MaterialTheme.typography.bodySmall, color = muted)
@@ -397,7 +426,7 @@ internal fun FlowComposerStatus(run: FlowRun, state: MobileState, resume: Boolea
 
 @Composable
 internal fun FlowRunStatus(run: FlowRun, state: MobileState, composer: Boolean, onCancel: () -> Unit) {
-    if (run.status == "error") {
+    if (run.status == "error" && !run.switchNode) {
         Box(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).heightIn(max = 144.dp).verticalScrollCompat()) { Failure(run.output) }
     } else if (state.busy && state.permission.isEmpty() && state.question.isEmpty()) {
         if (composer) {
@@ -405,8 +434,10 @@ internal fun FlowRunStatus(run: FlowRun, state: MobileState, composer: Boolean, 
             return
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                if (state.retry.isNotEmpty()) RetryNotice(state.retry) else Muted(state.work.label)
+            if (run.switchNode) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp))
+            Box(Modifier.weight(1f).padding(start = if (run.switchNode) 8.dp else 0.dp)) {
+                if (state.retry.isNotEmpty()) RetryNotice(state.retry)
+                else Muted(if (run.switchNode && state.work == Work.RUNNING) "Evaluating conditions…" else state.work.label)
             }
             TextButton(onClick = onCancel, enabled = state.sessionReady && state.work != Work.CANCELLING) {
                 Text("Cancel execution")

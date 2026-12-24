@@ -219,12 +219,21 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - In a running agent's flow session, use the same Pending slot for literal text.
   The first verdict ends the run: restore any undelivered input as a draft
   instead of starting another turn. Resuming a run always requires explicit input.
-- In the original flow session, offer the message field for a `failure` verdict
+- In the original flow session of an ordinary agent, offer the message field for a `failure` verdict
   or technical `error` only when the daemon grants `canResume`. Keep the error
   visible. For an eligible `error`, show one **Resume** action immediately above
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
+- On web and mobile, a finished persistent **Switch** with `canReevaluate`
+  and a current `switchActivation` offers **Re-evaluate Switch** in its own
+  job, including after **Evaluated** with zero or several matches. Send a
+  nonblank correction once. Keep model and thinking fixed, block sending until
+  the new state arrives and allow cancellation during evaluation. No Pending,
+  quick Resume or fallback to ordinary chat. Show each correction and all its
+  results and reasons in order. Never replay upstream work. Route all matches
+  together once per activation, none on error, cancellation or incomplete
+  results. Keep earlier trigger links and consumed context intact.
 - In persistent flow agent and Switch jobs, show **Previous context** collapsed
   above **SOS · New work** when earlier outputs exist. Include every consumed
   upstream result once in completion order, including decisions and discussions

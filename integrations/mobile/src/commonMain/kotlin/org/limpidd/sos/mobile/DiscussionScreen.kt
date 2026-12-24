@@ -134,9 +134,10 @@ internal fun DiscussionScreen(
     val validation = run?.humanValidation == true
     val validationContext = run?.validationContext
     val flow = remember(state.flowState, state.sessionId, projectedHistory) { state.runDiscussion(projectedHistory) }
+    val evaluations = flow?.evaluations.orEmpty()
     val projected = remember(flow, projectedHistory, state.latest) { flow?.visibleRows(projectedHistory, state.latest) ?: projectedHistory }
     val resumeRun = state.resumableFlowRun
-    val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
+    val resumeActivity = if (resumeRun?.status == "error" && !resumeRun.switchNode) projected.lastVisibleActivityIndex() else -1
     val planning = state.implementationView && !state.constructing
     val plan = if (planning) state.info.obj("implementation_plan") else emptyRecord
     // The journal gives the plan its position; info owns the current version and readiness.
@@ -178,12 +179,13 @@ internal fun DiscussionScreen(
     val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.active, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
-        !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
-    val endIndex = 1 + rows.size + extras + (parentDesktop?.rowCount ?: 0) + (if (appendPlan) 1 else 0) + if (liveCompaction) 1 else 0
+        !state.historyBusy && rows.isEmpty() && evaluations.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
+    val endIndex = 1 + rows.size + evaluations.size + extras + (parentDesktop?.rowCount ?: 0) + (if (appendPlan) 1 else 0) + if (liveCompaction) 1 else 0
     // A fresh validation starts at the top of the output, even when it spans several screens.
     val followLatest = state.latest && (validationContext == null || rows.isNotEmpty())
     val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (followLatest) endIndex else 0) }
-    FollowLatest(list, followLatest, if (liveCompaction) "pending:compaction" else rows.lastOrNull()?.key, endIndex, forceJump)
+    val lastKey = evaluations.lastOrNull()?.let { "switch:${it.id}:${it.status}" } ?: rows.lastOrNull()?.key
+    FollowLatest(list, followLatest, if (liveCompaction) "pending:compaction" else lastKey, endIndex, forceJump)
 
     LaunchedEffect(markdown, state.detailsEpoch) {
         // Let the first viewport draw before preparing the rest of this history page for scrolling.
@@ -277,7 +279,7 @@ internal fun DiscussionScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = menuHeight, bottom = if (state.latest) 36.dp else 56.dp)) {
                 item(key = "header") {
                     val reconnect = !state.connected && !state.connecting
-                    val older = state.page.flag("hasOlder")
+                    val older = evaluations.isEmpty() && state.page.flag("hasOlder")
                     val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
                     if (emptyChat && !temporary) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -390,6 +392,9 @@ internal fun DiscussionScreen(
                             TextButton(onClick = { onSide(thread.branch.str("id")) }) { Text("Side conversation · ${thread.branch.str("id")}") }
                         }
                     }
+                }
+                if (run != null) itemsIndexed(evaluations, key = { _, evaluation -> "switch:${evaluation.id}" }) { _, evaluation ->
+                    SwitchTurn(run.agentName, evaluation)
                 }
                 if (appendPlan) item(key = "implementation-plan:${plan.str("id")}") {
                     Spacer(Modifier.height(12.dp))
@@ -514,7 +519,7 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
-                if (run != null && !validation && (!runComposer || prompt != null) && state.info.str("model").isNotBlank()) {
+                if (run != null && !validation && (!runComposer || prompt != null) && !(run.switchNode && state.busy) && state.info.str("model").isNotBlank()) {
                     Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
                         AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
                     }
@@ -735,15 +740,18 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, controller: Mobile
     val label = when {
         run.validationContext != null -> "Message validator…"
         run.humanValidation -> "Message ${run.sourceName}…"
+        run.switchNode -> "Message ${run.agentName} to re-evaluate all conditions"
         resume -> "Message ${run.agentName} to resume this job"
         else -> "Message ${run.agentName}"
     }
     val action = when {
         run.humanValidation -> "Send message"
+        run.switchNode -> "Re-evaluate Switch"
         resume -> "Resume job"
         else -> "Queue message"
     }
     val hint = when {
+        run.switchNode && waitSeconds > 0 -> "Re-evaluate in ${waitSeconds}s"
         waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
         run.humanValidation -> "Ask a question"
         else -> action
@@ -772,7 +780,11 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, controller: Mobile
             }
         }
     }
-    val retry = if (resume) " Sending now resumes this job." else ""
+    val retry = when {
+        run.switchNode -> " Sending now re-evaluates this Switch."
+        resume -> " Sending now resumes this job."
+        else -> ""
+    }
     if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history.$retry",
         action, { confirm = false }) { confirm = false; send() }
 }

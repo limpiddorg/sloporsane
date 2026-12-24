@@ -79,7 +79,10 @@ each with a **Name** and **Satisfied when**. Tap a named port on the right or bo
 the square Switch, then a destination to connect or disconnect them. Every
 matching output fires, not just the first. In **Jobs**, open the evaluation to
 read the result and reason for every condition. No matches is a completed
-evaluation, not a failure.
+evaluation, not a failure. Send a correction with **Re-evaluate Switch** in
+the same job to check all original conditions again. Earlier results and links
+stay visible. Only the new matches trigger work; upstream jobs do not restart.
+Older daemons show results only.
 
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result
@@ -199,7 +202,7 @@ that misses the job's end stays a draft and never starts another turn.
 After a failure or technical error, open the original job and send a message
 to continue in the same session. For a technical error, **Resume** above the
 last Activity sends `Resume` for you. The message field works even without an
-Activity. Results already used or queued downstream
+Activity. Agent results already used or queued downstream
 cannot be resumed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.

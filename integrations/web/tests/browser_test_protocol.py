@@ -4680,6 +4680,127 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         # No match (#3), deleted-only matches (#1 and #4) and multiple matches (#2) each occur once.
         await expect(jobs).to_have_text([re.compile(f'#{n}') for n in (4, 3, 2, 1)])
 
+    async def test_flow_switch_reevaluates_all_conditions_in_the_same_job(self):
+        page = self.page
+        initial = [dict(id='web', name='Web', satisfied=False, reason='No browser changes.'),
+                   dict(id='app', name='Mobile', satisfied=False, reason='No mobile changes.')]
+        switch = dict(id='s', name='Switch', rules=[], switchNode=True,
+                      conditions=[dict(id=r['id'], name=r['name']) for r in initial])
+        task = dict(id='9', flowId='f', request='Update draft recovery.', status='success')
+        run = dict(id='r', flowId='f', taskId='9', agentId='s', agentName='Switch', runNumber=1, flowVersion=3,
+                   sessionId='evaluation', anchor='work', parents=[], status='success', switchNode=True, results=initial,
+                   output='No matches', canReevaluate=True, switchActivation='first:opaque')
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[switch]])], runs=[run], tasks=[task], queues=[])
+        records = [dict(id='work', role='user', content=[dict(type='text', text='Internal instructions')]),
+                   dict(id='reply', role='assistant', content=[dict(type='text', text='Raw reply')])]
+        self.histories['evaluation'] = (dict(self.session, id='evaluation'), records)
+        self.attach_info = dict(agent_flows=True, flow_switch=True, flow_message_queue=True, model='router', reasoning='high')
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=self.attach_info))
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Switch jobs').click()
+        await page.get_by_role('tab', name='All 1', exact=True).click()
+        await page.get_by_role('button', name=re.compile('Switch .*Evaluated')).click()
+        discussion = page.locator('.conversation')
+        messages = discussion.locator('.plain-message')
+        history = [task['request'], 'Web · Not satisfied No browser changes.', 'Mobile · Not satisfied No mobile changes.']
+        await expect(messages).to_have_text(history, use_inner_text=True)
+        await expect(page.locator('.run-target')).to_contain_text('Switch #1')
+        await expect(page.locator('.run-composer')).to_contain_text('Same job')
+        await expect(page.get_by_role('group', name='Job model and thinking')).to_contain_text('router')
+        draft = page.get_by_placeholder('Message Switch to re-evaluate all conditions')
+        send = page.get_by_role('button', name='Re-evaluate Switch', exact=True)
+        await draft.fill('  ')
+        await expect(send).to_be_disabled()
+        text = 'Restore drafts on web and mobile.'
+        await draft.fill(text)
+        await send.evaluate('button => { button.click(); button.click(); }')
+        request = await self.next_request('flow.resume')
+        self.assertEqual(request, dict(type='flow.resume', requestId=request['requestId'], runId='r',
+                                       sessionId='evaluation', text=text, switchActivation='first:opaque'))
+        await expect(draft).to_have_count(0)
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Retry this Switch.'))
+        await expect(page.get_by_role('alert').filter(has_text='Retry this Switch.')).to_be_visible()
+        await expect(draft).to_have_value(text)
+        await draft.press('Enter')
+        retry = await self.next_request('flow.resume')
+        self.assertEqual(retry, dict(request, requestId=retry['requestId']))
+        await self.emit(dict(type='message.accepted', requestId=retry['requestId'], sessionId='evaluation'))
+        records.append(dict(id='followup', role='user', content=[dict(type='text', text=text)]))
+        await self.emit(dict(type='harness.message_arrived', sessionId='evaluation', messages=records[-1:]))
+        past = [dict(id='first:opaque', status='success', output=run['output'], results=initial)]
+        run.update(status='running', switchActivation='second', switchMessage=text, switchHistory=past, results=[], output='')
+        del run['canReevaluate']
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(discussion).to_contain_text('Switch · Running')
+        await expect(messages).to_have_text(history + [text], use_inner_text=True)
+        await expect(page.get_by_text('Evaluating conditions…')).to_be_visible()
+        await expect(page.get_by_role('button', name='Cancel execution')).to_be_enabled()
+        await expect(page.locator('.run-composer')).to_have_count(0)
+        matched = [dict(initial[0], satisfied=True, reason='Restore drafts in the browser.'),
+                   dict(initial[1], satisfied=True, reason='Restore drafts in the mobile app.')]
+        run.update(status='success', canReevaluate=True, output='Both matched', results=matched)
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
+        await self.emit(dict(type='execution.completed', sessionId='evaluation'))
+        history += [text, 'Web · Satisfied Restore drafts in the browser.', 'Mobile · Satisfied Restore drafts in the mobile app.']
+        await expect(messages).to_have_text(history, use_inner_text=True)
+        await expect(draft).to_have_value('')
+        correction = '  /new is literal\nCorrection: mobile only.  '
+        await draft.fill(correction)
+        await send.click()
+        followup = await self.next_request('flow.resume')
+        self.assertEqual(followup, dict(request, requestId=followup['requestId'], text=correction, switchActivation='second'))
+        await self.emit(dict(type='message.accepted', requestId=followup['requestId'], sessionId='evaluation'))
+        records.append(dict(id='correction', role='user', content=[dict(type='text', text=correction)]))
+        # A fast execution can finish before any refresh updates the accepted activation.
+        await self.emit(dict(type='execution.completed', sessionId='evaluation'))
+        await expect(page.get_by_role('button', name='Cancel execution')).to_have_count(0)
+        await expect(draft).to_have_count(0)
+        past.append(dict(id='second', message=text, status='success', output=run['output'], results=matched))
+        run.update(switchActivation='third', switchMessage=correction, output='Mobile only',
+                   results=[dict(initial[0], reason='Web excluded.'), dict(matched[1], reason='Mobile in scope.')])
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        history += [correction, 'Web · Not satisfied Web excluded.', 'Mobile · Satisfied Mobile in scope.']
+        await expect(messages).to_have_text(history, use_inner_text=True)
+        await expect(draft).to_have_value('')
+        await expect(discussion.get_by_text('Switch · Evaluated', exact=True)).to_have_count(3)
+        await expect(discussion).not_to_contain_text(re.compile('Raw reply|Internal instructions|Both matched'))
+        await page.get_by_role('button', name='Back to flow').click()
+        await page.get_by_role('button', name='Show Switch jobs').click()
+        await expect(page.get_by_role('tab', name='Web 0', exact=True)).to_be_visible()
+        await expect(page.get_by_role('tab', name='Mobile 1', exact=True)).to_be_visible()
+        await page.get_by_role('tab', name='All 1', exact=True).click()
+        await page.get_by_role('button', name=re.compile('Switch .*Evaluated')).click()
+        await expect(messages).to_have_text(history, use_inner_text=True)
+        self.assertEqual([r for r in self.requests if r['type'] in ('message.send', 'message.queue', 'flow.resume', 'session.new')],
+                         [request, retry, followup])
+
+    async def test_flow_switch_pending_results_resolve_each_activation_of_one_job(self):
+        page = self.page
+        switch = dict(id='s', name='Switch', rules=[], switchNode=True, conditions=[dict(id='app', name='Mobile')])
+        ship = dict(id='ship', name='Ship', rules=[dict(agentId='s', event='condition', conditionId='app')])
+        result = dict(id='app', name='Mobile', satisfied=True, reason='Earlier match.')
+        prior = dict(id='job', status='success', output='First', results=[result])
+        run = dict(id='job', flowId='f', taskId='9', agentId='s', agentName='Switch', runNumber=1, parents=[],
+                   sessionId='evaluation', anchor='work', status='success', switchNode=True, switchActivation='next',
+                   switchMessage='Clarification.', switchHistory=[prior], output='Second', results=[dict(result, reason='Latest match.')])
+        trigger = dict(op='and', satisfied=False, children=[dict(ship['rules'][0], name='Switch', conditionName='Mobile',
+                                                               count=3, received=2, satisfied=False)])
+        batch = dict(flowId='f', agentId='ship', agentName='Ship', provider='local', version=1, taskId='',
+                     runIds=['job', 'next'], trigger=trigger, canTrigger=True)
+        state = dict(flows=[dict(id='f', name='Delivery', stages=[[switch, ship]])], runs=[run], tasks=[], queues=[], batches=[batch])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state,
+                             info=dict(agent_flows=True, flow_switch=True, flow_triggers=True)))
+        await page.get_by_role('button', name='Delivery').click()
+        await page.get_by_role('button', name='Show Ship jobs').click()
+        outputs = page.locator('.pending-job .ds-disclosure-toggle')
+        await expect(outputs).to_have_count(2)
+        await outputs.first.click()
+        await outputs.last.click()
+        await expect(page.locator('.pending-job .plain-message')).to_contain_text(['Earlier match.', 'Latest match.'])
+        await page.get_by_role('button', name='Trigger now with 2 results').click()
+        await page.get_by_role('button', name='Trigger now', exact=True).click()
+        self.assertEqual((await self.next_request('flow.trigger'))['runIds'], ['job', 'next'])
+
     async def test_flow_switch_history_shows_frozen_facts_not_the_provider_reply(self):
         page = self.page
         switch = dict(id='s', name='Switch', rules=[], switchNode=True,
@@ -4706,6 +4827,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name=re.compile('Switch .*Evaluated')).click()
         discussion = page.locator('.conversation')
         await expect(discussion).to_contain_text('Tests · Satisfied')
+        await expect(page.locator('.run-composer')).to_have_count(0)
         await expect(discussion).to_contain_text('Docs · Not satisfied')
         await expect(discussion).to_contain_text('No documentation was requested.')
         await expect(discussion).not_to_contain_text(re.compile('Raw provider reply|Internal instructions|Renamed|Success'))
@@ -4734,6 +4856,18 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='flow.state', flowRevision=revision, state=state))
             await expect(page.get_by_text(message, exact=True)).to_be_visible()
             await expect(discussion).not_to_contain_text('Raw provider reply')
+            await expect(page.locator('.run-composer')).to_have_count(0)
+        run.update(canReevaluate=True, canResume=True)
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        await expect(page.locator('.run-composer')).to_have_count(0)
+        run.update(switchActivation='opaque', status='cancelled')
+        await self.emit(dict(type='flow.state', flowRevision=5, state=state))
+        await expect(page.get_by_role('button', name='Re-evaluate Switch')).to_be_visible()
+        run.update(status='error')
+        await self.emit(dict(type='flow.state', flowRevision=6, state=state))
+        await expect(discussion).to_contain_text('Switch · Error')
+        await expect(page.get_by_role('button', name='Re-evaluate Switch')).to_be_visible()
+        await expect(page.get_by_role('button', name='Resume', exact=True)).to_have_count(0)
 
     async def test_flow_editor_defaults_failure_only_for_new_agents_and_keeps_each_opt_out(self):
         page = self.page

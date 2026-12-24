@@ -730,7 +730,7 @@ No task is created for missing or disconnected inputs.
 | `flow.read` | `runId`, optional observed `status` (acknowledge only that notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
-| `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
+| `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run), `switchActivation` (required for Switch jobs only) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
 | `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `text` (final user message), optional `inbox: true` for a scoped attachment |
 
@@ -765,10 +765,10 @@ Neither case reopens a verdict, starts a chat or sends to a downstream agent.
 
 `flow.resume` uses the ordinary turn acknowledgement (`message.accepted`) and
 execution events, not `flow.state`. Only the attached original session can
-resume, and only when the daemon reports `canResume: true`. This requires a
+resume. For ordinary agents the daemon must report `canResume: true`. This requires a
 `failure` verdict or technical `error`, a bound session and
 work anchor, and no result consumed by a child or waiting in a trigger queue.
-Clients treat an absent flag as false. Forks and successful runs cannot resume.
+Clients treat an absent flag as false. Forks and successful ordinary agents cannot resume.
 The daemon rechecks eligibility after preparation, before starting the turn.
 
 Send the user's literal nonblank follow-up as `text`. For a technical error,
@@ -809,10 +809,10 @@ or trigger leaf uses `event: "condition"`, the Switch `agentId` and a
 can link to one receiver and one output can feed several receivers. Human
 validation requires an ordinary agent's final result, not a routing decision.
 
-Each activation creates one job. A single read-only turn evaluates **all**
+Each graph arrival creates one job. A single read-only turn evaluates **all**
 conditions together, with the original task and untrusted upstream results. It
 can inspect files and tracked Git changes, not edit, start a desktop, delegate,
-execute arbitrary commands or accept follow-ups. A source workspace is context,
+execute arbitrary commands or accept queued input. A source workspace is context,
 not an access grant. The tool-free reply must contain exactly one entry per
 frozen ID, in any order, with a boolean and a short nonblank factual reason:
 
@@ -828,15 +828,38 @@ not private reasoning or `metadata.flow_success`. `status: "success"` means
 **Evaluated**, not a routable verdict. All satisfied outputs fire together.
 No matches is normal completion with no emission. An ordinary condition named
 Other has no special treatment. Invalid or interrupted evaluations are `error`;
-user cancellation is `cancelled`. Neither routes. Switch jobs cannot resume.
+user cancellation is `cancelled`. Neither routes.
 Recipients get the original task, source results and evaluation as untrusted
 context, with one parent ID per contributing job even if several ports match.
 Each such child also reports `conditionSources: [{runId, conditionId, name}]`.
 Use the parent job ID and these frozen output names for both directions of
 trigger navigation, not the current graph or every true result on the parent.
 
+**Re-evaluate Switch.** In persistent Jobs, require both `canReevaluate: true`
+and a nonempty `switchActivation` string. Older daemons omit them: keep the
+job read-only. This is separate from `canResume`, which stays false. Send
+`flow.resume` with the original `runId`, `sessionId`, literal nonblank `text`
+and the observed `switchActivation`. The daemon checks the workspace, job,
+bound session, work anchor, terminal state and current activation again after
+preparation. Already routed or pending results do not block a correction.
+Only one send can consume an activation, even across clients and restarts.
+Do not queue, auto-retry, offer quick Resume or allow model or mode changes.
+
+An accepted message starts one read-only evaluation in the same journal with
+the frozen conditions, settings, original task and upstream context. The same
+job reports a fresh `switchActivation`, `switchMessage` and `running` with
+empty results until completion. `switchHistory` lists prior activations oldest
+first as `{id, status, output, results, message?}`. The first activation uses
+the job ID and has no follow-up message. Keep messages and results in order;
+do not repeat their journal copies. Only this activation's complete decision
+routes, once per receiver under the normal trigger rules. Opening history or
+restoring a session never submits an evaluation. `parents` and `conditionSources`
+link the original job, while `previousContext`, queue and batch `runIds` refer
+to the exact activation. Resolve pending Switch outputs by current activation
+or history ID. Return batch IDs unchanged when confirming a manual trigger.
+
 At a convergence of paths from one Switch, batches distinguish its activation
-by job ID. An input reachable only via unselected outputs is excluded from that
+by activation ID. An input reachable only via unselected outputs is excluded from that
 join, not counted as a verdict. Trigger progress marks it `skipped: true`,
 `received: 0`, `satisfied: false`. Ignore skipped operands (including entirely
 skipped subgroups); retain actual counts, verdicts and timers on other paths.
@@ -986,8 +1009,8 @@ decisions. A shared ancestor occurs once; separate executions of the same node
 are distinct. Never infer this list from task membership or the current graph.
 Resolve each ID from `state.contextOutputs[id]` if present, otherwise from
 `state.runs`. The optional map contains only contributions unavailable verbatim
-in `runs` (removed jobs or legacy validations with copied output). Entries use
-`agentName`, `status`, `output` and optional `humanValidation` or `switchNode`.
+in `runs` (removed jobs, legacy validations with copied output or individual
+Switch activations). Entries use `agentName`, `status`, `output` and optional `humanValidation` or `switchNode`.
 These are historical results, not additional jobs or trigger links.
 
 Show nonempty lists in a collapsed **Previous context** above **SOS · New work**,
@@ -1219,7 +1242,10 @@ again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
 does not publish consumption or enqueue a job. Schema 1 through 6 `flows.json`
-stores are written as schema 7 on the next commit. Once a removed flow leaves
+stores are written as schema 7 on the next commit. Schema 9 is used when a
+Switch has been re-evaluated. It preserves activation links and messages, and
+prevents older writers from splitting a job into independent sessions.
+Once a removed flow leaves
 bound session IDs, schema 8 keeps those IDs in `retiredSessions` so older
 writers cannot silently discard their ownership. Schema 7 persists
 each run's own `version`, inferred from its task for earlier stores. Older daemons

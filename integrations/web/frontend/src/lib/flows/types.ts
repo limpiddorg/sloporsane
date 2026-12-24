@@ -123,6 +123,10 @@ export interface FlowRun {
   humanValidationEnabled?: boolean;
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
+  canReevaluate?: boolean;
+  switchActivation?: string;
+  switchMessage?: string;
+  switchHistory?: (Pick<FlowRun, 'id' | 'status' | 'output' | 'results'> & { message?: string })[];
   sourceName?: string;
   previousContext?: string[];
   validationContext?: {

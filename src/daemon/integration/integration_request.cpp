@@ -29,6 +29,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("text").get_to(request.text);
         if (request.flowRunId.empty()) throw std::invalid_argument("Missing flow job ID");
         request.validationChat = request.type == "flow.chat";
+        if (!request.validationChat) request.switchActivation = json.value("switchActivation", "");
         request.type = "message.send";
         request.model.clear();
         request.interpretCommands = false;
