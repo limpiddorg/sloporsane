@@ -176,7 +176,8 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         val route = route(reference, System.currentTimeMillis()) ?: return null
         val endpoint = route.str("endpoint")
         if (keys(endpoint) == null || Endpoints.load(storage).saved.none { it.id == endpoint }) return null
-        return ReplyTarget(endpoint, route.str("session"), route.flag("flows"))
+        return if (route.flag("flows")) ReplyTarget(endpoint, "", flows = true, flowReference = reference)
+            else ReplyTarget(endpoint, route.str("session"))
     }
 
     private fun request(bearer: String, body: Record? = null): Int {

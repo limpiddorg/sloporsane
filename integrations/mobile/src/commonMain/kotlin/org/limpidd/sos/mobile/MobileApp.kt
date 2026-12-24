@@ -216,8 +216,7 @@ private fun MobileContent(controller: MobileController) {
                     controller.notificationTap.value = null
                     switchConversation {
                         closeDrawer()
-                        home()
-                        controller.openReply(target) { go(Screen.FLOWS) }
+                        controller.openReply(target, openDiscussion = ::home, openInbox = { go(Screen.INBOX) })
                     }
                 }
             }

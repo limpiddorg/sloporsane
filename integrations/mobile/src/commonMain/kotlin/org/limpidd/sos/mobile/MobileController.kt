@@ -53,6 +53,7 @@ internal class MobileController(
     private class Steering(val endpoint: String, val session: String, val turn: String, val token: String)
     private var steering: Steering? = null
     val notificationTap = MutableStateFlow<ReplyTarget?>(null)
+    private var openingFlow: Job? = null
 
     fun viewing(target: ReplyTarget) = foreground && discussionVisible && s.sessionReady && s.latest &&
         target.session.isNotBlank() && s.endpoint == target.endpoint && s.sessionId == target.session
@@ -65,6 +66,8 @@ internal class MobileController(
     }
 
     private fun acknowledgeVisibleRun() {
+        // Android can restore the notified job before we know the tap should open Inbox.
+        if (notificationTap.value?.flows == true || openingFlow?.isActive == true) return
         if (s.restoring || !viewing(ReplyTarget(s.endpoint, s.sessionId))) return
         s.flowRun?.takeIf { it.unreadResult }?.let(::readFlow)
     }
@@ -89,19 +92,40 @@ internal class MobileController(
         }
     }
 
-    fun openReply(target: ReplyTarget, openFlows: () -> Unit = {}) = task {
+    fun openReply(target: ReplyTarget, openDiscussion: () -> Unit = {}, openInbox: () -> Unit = {}) = task {
         // A cold start may already be restoring a different saved profile.
         connectionCandidate?.join()
         val profile = s.endpoints.saved.find { it.id == target.endpoint } ?: return@task
+        fun inbox() {
+            discussionVisible(false)
+            openInbox()
+        }
+        suspend fun discussion(id: String) {
+            require(id.isNotBlank()) { "The connection closed before the conversation was identified. Open it from the drawer." }
+            if (s.sessionId != id) attach(id)
+            else if (!s.latest) loadPage("latest", clean = true)
+            openDiscussion()
+        }
         fun navigate() = task {
+            if (target.flows) openingFlow = currentCoroutineContext().job
             val ready = withTimeoutOrNull(30_000) {
                 state.first { it.endpoint == target.endpoint && it.connected && !it.historyBusy && !it.restoring }
             }
             require(ready != null) { "Could not open the reply. Try reconnecting." }
-            if (target.flows) openFlows()
-            else if (target.session.isBlank()) error("The connection closed before the conversation was identified. Open it from the drawer.")
-            else if (s.sessionId != target.session) attach(target.session)
-            else if (!s.latest) loadPage("latest", clean = true)
+            if (!target.flows) discussion(target.session)
+            else if (!s.agentFlows || !flowPushEnabled || target.flowReference.isEmpty()) inbox()
+            else flowOperation("flow.list", waitIfBusy = true, onFailure = { message ->
+                inbox()
+                update { it.copy(flowError = message) }
+            }) { source ->
+                // Resolve the event, not the latest unread job or the agent's current settings.
+                val reply = requestFlowState(source, "flow.list", "flowPushReference" to target.flowReference)
+                    ?: return@flowOperation
+                val runId = reply.str("flowPushRunId")
+                val run = s.flowState.runs.find { it.id == runId && !it.humanValidation }
+                if (runId.isBlank() || run == null || run.sessionId.isBlank()) inbox()
+                else discussion(run.sessionId)
+            }?.join()
         }
         if (s.endpoint == target.endpoint && (s.connected || s.connecting)) navigate()
         else select(profile) { navigate() }
@@ -529,16 +553,17 @@ internal class MobileController(
         }
     }
 
-    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) =
+    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) {
         flowOperation(kind, waitIfBusy = kind == "flow.read") { source ->
             requestFlowState(source, kind, *fields)?.let { onSuccess(it.str("flowId")) }
         }
+    }
 
     private fun flowOperation(kind: String, waitIfBusy: Boolean = false, onFailure: ((String) -> Unit)? = null,
-                              perform: suspend (WireConnection) -> Unit) {
-        val source = connection ?: return
-        if (!s.agentFlows) return
-        task {
+                              perform: suspend (WireConnection) -> Unit): Job? {
+        val source = connection ?: return null
+        if (!s.agentFlows) return null
+        return task {
             // Opening an unread result may coincide with a background refresh. Never queue a second submission.
             if (waitIfBusy && s.flowBusy) state.first { !it.flowBusy }
             if (source !== connection || s.flowBusy) return@task
@@ -572,7 +597,7 @@ internal class MobileController(
         val transfer = FlowTransfer()
         val push = if (kind == "flow.list") flowPush() else null
         val reply = if (push == null) ask(kind, *fields, flow = transfer)
-            else ask(kind, "flowPush" to push, flow = transfer)
+            else ask(kind, *fields, "flowPush" to push, flow = transfer)
         val revision = requireNotNull(reply.long("flowRevision")) { "Missing flow revision." }
         val snapshot = transfer.finish(reply)
         if (source !== connection) return null

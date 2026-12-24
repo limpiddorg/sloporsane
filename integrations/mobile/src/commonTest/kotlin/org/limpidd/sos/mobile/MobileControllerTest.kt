@@ -235,7 +235,7 @@ class MobileControllerTest {
     }
 
     @Test
-    fun flowPushUsesOnlySupportedProfilesAndOpensFlowsWithoutReadingAJob() = runTest {
+    fun flowPushRenewsSupportedProfilesAndOpensInboxWithoutReadingAJob() = runTest {
         val storage = MemoryStorage()
         val endpoint = "wss://daemon.test/sos"
         val payload = obj("delivery" to "a".repeat(64), "references" to listOf("b".repeat(64)))
@@ -270,20 +270,107 @@ class MobileControllerTest {
             assertFalse("flowPush" in refresh)
             wire.reply(refresh, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
             runCurrent()
-            controller.listFlows()
+            var opened = false
+            val tap = ReplyTarget(endpoint, "", flows = true, flowReference = "b".repeat(64))
+            controller.openReply(tap, openInbox = { opened = true })
             runCurrent()
             val renewal = wire.take("flow.list")
             assertEquals(payload, renewal.obj("flowPush"))
-            wire.reply(renewal, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
-            var opened = false
-            controller.openReply(ReplyTarget(endpoint, "", flows = true)) { opened = true }
+            assertEquals(tap.flowReference, renewal.str("flowPushReference"))
+            val result = obj("id" to "run", "sessionId" to "s1", "status" to "success", "unread" to true)
+            val validation = obj("id" to "v", "sessionId" to "s2", "status" to "waiting", "humanValidation" to true,
+                "awaitingDecision" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to listOf(result, validation)))
+            wire.reply(renewal, "flow.state", "state" to snapshot, "flowRevision" to 17)
             runCurrent()
             assertTrue(opened)
+            assertTrue(controller.state.value.flowState.runs.first().unread)
+            assertTrue(controller.state.value.flowState.runs.last().awaitingDecision)
             wire.assertNoRequest()
         }
         withController(storage = storage, info = flowInfo) { _, (wire) ->
             wire.take("session.list")
             assertFalse("flowPush" in wire.take("flow.list"))
+        }
+    }
+
+    @Test
+    fun pushOnlyOpensTheExactSessionAfterAnInFlightRefresh() = runTest {
+        val tap = ReplyTarget("wss://daemon.test/sos", "", flows = true, flowReference = "c".repeat(64))
+        withController(info = Record(flowInfo + obj("flow_push" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val initial = wire.take("flow.list")
+            var opened = false
+            controller.openReply(tap, openDiscussion = { opened = true }, openInbox = { fail("Unexpected Inbox") })
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(initial, "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val lookup = wire.take("flow.list")
+            assertEquals(tap.flowReference, lookup.str("flowPushReference"))
+            val other = obj("id" to "newer", "sessionId" to "s2", "status" to "success", "unread" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to flowSnapshot.items("runs") + other))
+            wire.reply(lookup, "flow.chunk", "partIndex" to 0, "data" to snapshot.toString())
+            wire.reply(lookup, "flow.state", "parts" to 1, "flowRevision" to 2, "flowPushRunId" to "run")
+            runCurrent()
+            val attach = wire.take("session.attach")
+            assertEquals("s1", attach.str("sessionId"))
+            wire.history(attach, session("s1"), emptyList())
+            runCurrent()
+            wire.finishBtwList()
+            assertTrue(opened)
+            assertEquals("run", controller.state.value.flowRun?.id)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun tappingDualDeliveryWhileRestoringTheJobDoesNotAcknowledgeIt() = runTest {
+        val tap = ReplyTarget("wss://daemon.test/sos", "", flows = true, flowReference = "e".repeat(64))
+        withController(info = Record(flowInfo + obj("flow_push" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val initial = wire.take("flow.list")
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val attach = wire.take("session.attach")
+            var opened = false
+            controller.openReply(tap, openInbox = { opened = true })
+            runCurrent()
+            val result = obj("id" to "run", "sessionId" to "s1", "status" to "success", "unread" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to listOf(result)))
+            wire.reply(initial, "flow.state", "state" to snapshot, "flowRevision" to 1)
+            wire.history(attach, session("s1"), emptyList())
+            runCurrent()
+            val requests = wire.drain()
+            assertEquals(listOf("btw.list", "flow.list"), requests.map { it.kind }.sorted())
+            wire.reply(requests.single { it.kind == "flow.list" }, "flow.state", "state" to snapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(opened)
+            wire.assertNoRequest()
+            controller.discussionVisible(true)
+            runCurrent()
+            assertEquals("run", wire.take("flow.read").str("runId"))
+        }
+    }
+
+    @Test
+    fun validationOrMissingFlowTargetsAlwaysOpenInbox() = runTest {
+        val tap = ReplyTarget("wss://daemon.test/sos", "", flows = true, flowReference = "d".repeat(64))
+        withController(info = Record(flowInfo + obj("flow_push" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val validation = obj("id" to "v", "sessionId" to "s2", "humanValidation" to true, "awaitingDecision" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to listOf(validation)))
+            for (id in listOf("v", "deleted")) {
+                var opened = false
+                controller.openReply(tap, openInbox = { opened = true })
+                runCurrent()
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot, "flowRevision" to 2, "flowPushRunId" to id)
+                runCurrent()
+                assertTrue(opened)
+                wire.assertNoRequest()
+            }
         }
     }
 

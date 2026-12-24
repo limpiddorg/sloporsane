@@ -1305,16 +1305,27 @@ TEST(ReplyPushTest, FlowRoutesAreOneUseWorkspaceScopedAndExpire) {
     const auto now = FlowPushSubscriptions::Clock::now();
     routes.subscribe("workspace", *push, now);
     routes.subscribe("workspace", *push, now);
-    EXPECT_TRUE(routes.take("other", now).empty());
-    auto one = routes.take("workspace", now);
-    auto two = routes.take("workspace", now);
+    EXPECT_TRUE(routes.take("other", "job", now).empty());
+    auto one = routes.take("workspace", "job", now);
+    auto two = routes.take("workspace", {}, now);
     ASSERT_EQ(one.size(), 1u);
     ASSERT_EQ(two.size(), 1u);
     EXPECT_EQ(one.front().delivery, delivery);
     EXPECT_NE(one.front().reference, two.front().reference);
-    EXPECT_TRUE(routes.take("workspace", now).empty());
-    routes.subscribe("workspace", *push, now);
-    EXPECT_TRUE(routes.take("workspace", now + std::chrono::hours(24)).empty());
+    EXPECT_TRUE(routes.take("workspace", {}, now).empty());
+    routes.subscribe("workspace", {delivery, {std::string(64, '3')}}, now);
+    EXPECT_EQ(routes.resolve("workspace", one.front().reference, now), "job");
+    EXPECT_TRUE(routes.resolve("other", one.front().reference, now).empty());
+    EXPECT_TRUE(routes.resolve("workspace", two.front().reference, now).empty());
+    const auto expired = now + std::chrono::hours(24);
+    EXPECT_TRUE(routes.resolve("workspace", one.front().reference, expired).empty());
+    EXPECT_TRUE(routes.take("workspace", {}, expired).empty());
+    request["flowPushReference"] = first;
+    EXPECT_EQ(request.get<IntegrationRequest>().flowPushReference, first);
+    for (const auto& invalid : json::array({nullptr, 42, "short", std::string(64, 'A'), first + "a"})) {
+        request["flowPushReference"] = invalid;
+        EXPECT_TRUE(request.get<IntegrationRequest>().flowPushReference.empty());
+    }
     for (const auto& invalid : json::array({nullptr, 42, first, json::array(), json::array({first, first}),
                                             json::array({delivery}), json::array({first, "bad"})})) {
         request["flowPush"]["references"] = invalid;
@@ -3140,6 +3151,8 @@ TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApproval
         EXPECT_FALSE(runs.at(0).at("unread"));
         EXPECT_TRUE(job.at("unread"));
         EXPECT_EQ(notifications.size(), 1u);
+        co_await client.send({{"type", "flow.list"}, {"flowPushReference", reference}});
+        EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).contains("flowPushRunId"));
         co_await client.send({{"type", "session.attach"}, {"sessionId", job.at("sessionId")}});
         co_await discussionEvent(client, "session.attached");
         EXPECT_EQ(provider->inputs.size(), 1u);
@@ -3412,7 +3425,13 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
             {"inboxRunning", false}, {"inboxSuccess", true}, {"inboxFailure", false}});
         co_await client.send({{"type", "flow.save"}, {"flow", flow}});
         const auto id = (co_await discussionEvent(client, "flow.state")).at("flowId");
+        flow["id"] = id;
         for (int i = 0; i < 2; ++i) {
+            if (i == 1) {
+                flow["stages"][0][0]["inboxRunning"] = true;
+                co_await client.send({{"type", "flow.save"}, {"flow", flow}});
+                co_await discussionEvent(client, "flow.state");
+            }
             co_await client.send({{"type", "flow.submit"}, {"flowId", id}, {"request", "Build"}});
             auto state = co_await discussionEvent(client, "flow.state");
             while (state.at("state").at("runs").at(i).at("status") == "running") {
@@ -3425,7 +3444,30 @@ TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
             EXPECT_EQ(run.at("status"), i == 0 ? "success" : "failure");
             EXPECT_EQ(run.at("unread"), i == 0);
             EXPECT_EQ(notifications.size(), i == 0 ? 1u : 3u);
+            EXPECT_FALSE(state.contains("flowPushRunId"));
         }
+        const auto runs = co_await listFlowRuns(client);
+        co_await client.send({{"type", "flow.list"}, {"flowPushReference", firstStart},
+            {"flowPush", {{"delivery", delivery}, {"references", json::array({std::string(64, 'e')})}}}});
+        const auto direct = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(direct.at("flowPushRunId"), runs[0].at("id"));
+        EXPECT_FALSE(direct.dump().contains(firstStart));
+        // The second start went to both channels, even though its outcome was push-only.
+        for (const auto& token : {secondStart, std::string(64, 'f')}) {
+            co_await client.send({{"type", "flow.list"}, {"flowPushReference", token}});
+            EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).contains("flowPushRunId"));
+        }
+        flow["stages"][0][0].update({{"inboxFailure", true}, {"instructions", std::string(HistoryChunks::MAX_FRAME_BYTES, 'x')}});
+        co_await client.send({{"type", "flow.save"}, {"flow", flow}});
+        co_await discussionEvent(client, "flow.state");
+        co_await client.send({{"type", "flow.list"}, {"flowPushReference", reference}});
+        const auto chunked = co_await discussionEvent(client, "flow.state");
+        EXPECT_TRUE(chunked.contains("parts"));
+        EXPECT_EQ(chunked.at("flowPushRunId"), runs[1].at("id"));
+        co_await client.send({{"type", "flow.delete"}, {"runId", runs[1].at("id")}});
+        co_await discussionEvent(client, "flow.state");
+        co_await client.send({{"type", "flow.list"}, {"flowPushReference", reference}});
+        EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).contains("flowPushRunId"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, {}, true);
     ASSERT_EQ(notifications.size(), 3u);

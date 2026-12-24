@@ -1621,8 +1621,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         // Recheck after asynchronous preparation, before any worker can run.
         if (!peer) throw std::logic_error("Flow session disconnected");
         flowWorkspace = peer->launchWorkspace.string();
-        if (registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId, followUp))
-            pushFlowEvent(flowWorkspace);
+        pushFlowEvent(flowWorkspace, request.flowRunId,
+            registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId, followUp));
         flowRunId = request.flowRunId;
         flowPrompt = request.text;
     }

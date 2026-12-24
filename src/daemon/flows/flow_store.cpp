@@ -783,8 +783,7 @@ struct Record {
         return std::ranges::all_of(runs, [](const Run& run) { return run.status == Status::DELETED || run.finished(); });
     }
     bool validation(const Run& run) const { return revision(run).find(run.agentId)->humanValidation; }
-    struct Delivery { bool push = false, inbox = false; };
-    Delivery delivery(const Run& run) const {
+    FlowDelivery delivery(const Run& run) const {
         const auto* agent = revisions.back().find(run.agentId);
         if (validation(run)) {
             const bool arrival = run.status == Status::WAITING;
@@ -800,12 +799,12 @@ struct Record {
             default: return {};
         }
     }
-    bool updateNotification(Run& run) const {
+    FlowDelivery updateNotification(Run& run) const {
         const auto channels = delivery(run);
         run.unread = channels.inbox;
-        return channels.push;
+        return channels;
     }
-    bool complete(Run& run, Status status, const std::string& output) {
+    FlowDelivery complete(Run& run, Status status, const std::string& output) {
         run.status = status;
         run.output = output;
         return updateNotification(run);
@@ -1654,7 +1653,7 @@ std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
     return launches;
 }
 
-bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
+FlowDelivery FlowStore::start(const std::string& runId, const std::string& sessionId) {
     if (blank(sessionId)) throw std::invalid_argument("Missing flow session ID");
     auto next = *state;
     auto [record, index] = next.locate(runId);
@@ -1668,7 +1667,7 @@ bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
         run.resultWorkspace = parent.resultWorkspace;
         run.status = Status::WAITING;
     } else run.status = Status::RUNNING;
-    const bool notify = record.updateNotification(run);
+    const auto notify = record.updateNotification(run);
     commit(std::move(next));
     return notify;
 }
@@ -1682,12 +1681,12 @@ FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace
     return record.tasks.at(run.task).settings(flow, *flow.find(source.agentId));
 }
 
-bool FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {
+FlowDelivery FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {
     auto next = *state;
     auto [record, index] = next.resumable(workspace, runId, sessionId, kind);
     auto& run = record.runs.at(index);
     run.status = Status::RUNNING;
-    bool notify = false;
+    FlowDelivery notify;
     if (kind == FollowUp::RESUME) {
         run.output.clear();
         notify = record.updateNotification(run);
@@ -1728,7 +1727,7 @@ void FlowStore::setAnchor(const std::string& runId, const std::string& userId) {
     commit(std::move(next));
 }
 
-bool FlowStore::finish(const std::string& runId, std::optional<bool> success, const std::string& output,
+FlowDelivery FlowStore::finish(const std::string& runId, std::optional<bool> success, const std::string& output,
         const std::string& resultWorkspace) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
@@ -1739,12 +1738,12 @@ bool FlowStore::finish(const std::string& runId, std::optional<bool> success, co
     if (run.status == Status::RUNNING && record.validation(run)) {
         run.status = Status::WAITING;
         commit(std::move(next));
-        return false;
+        return {};
     }
     if (success && record.revision(run).find(run.agentId)->isSwitch())
         throw std::logic_error("A Switch cannot return an agent verdict");
     run.resultWorkspace = resultWorkspace;
-    bool notify;
+    FlowDelivery notify;
     if (!success || blank(output)) {
         notify = record.complete(run, Status::ERROR, blank(output) ? "Agent returned no output." : output);
     } else {

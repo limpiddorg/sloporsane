@@ -142,6 +142,7 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     auto& store = registry.flows();
     std::string flowId = request.flowId;
     std::string blueprint;
+    std::string pushRunId;
     if (request.type == "flow.save") {
         registry.requireWorkspaceAvailable(workspace);
         flowId = store.save(workspace, request.flowDefinition);
@@ -171,7 +172,10 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
         });
         dispatchFlows(workspace);
     } else if (request.type == "flow.list") {
-        if (peer->isRemote() && request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
+        if (peer->isRemote()) {
+            if (request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
+            if (!request.flowPushReference.empty()) pushRunId = registry.flowPushes.resolve(workspace, request.flowPushReference);
+        }
     } else {
         throw std::invalid_argument("Unknown flow request");
     }
@@ -179,6 +183,14 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     nlohmann::json result = {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
     if (!blueprint.empty()) result["blueprint"] = std::move(blueprint);
+    if (!pushRunId.empty()) {
+        for (const auto& run : result.at("state").at("runs")) {
+            if (run.at("id") == pushRunId && run.at("sessionId") != "") {
+                result["flowPushRunId"] = pushRunId;
+                break;
+            }
+        }
+    }
     co_return result;
 }
 
@@ -236,7 +248,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             const auto title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             if (launch.validationSource) {
                 const auto validation = registry.createValidation(*launch.validationSource, title, launch.prompt);
-                if (store.start(launch.runId, validation->getInfo().id)) pushFlowEvent(workspace);
+                pushFlowEvent(workspace, launch.runId, store.start(launch.runId, validation->getInfo().id));
                 continue;
             }
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
@@ -259,7 +271,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             target->flowWorkspace = workspace;
             target->flowRequest = std::move(launch.request);
             target->flowPrompt = std::move(launch.prompt);
-            if (store.start(launch.runId, target->session->getInfo().id)) pushFlowEvent(workspace);
+            pushFlowEvent(workspace, launch.runId, store.start(launch.runId, target->session->getInfo().id));
             registry.retainExecution(target);
             asio::co_spawn(io, target->run(), [target](std::exception_ptr error) {
                 if (error && !target->flowRunId.empty()) target->finishFlowTurn("Agent session stopped unexpectedly");
@@ -291,11 +303,12 @@ asio::awaitable<void> Integration::launchFlowTurn() {
 void Integration::recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict,
                                    const std::string& output) {
     const auto resultWorkspace = verdict && session ? session->getInfo().executionDirectory().string() : std::string{};
-    if (registry.flows().finish(runId, verdict, output, resultWorkspace)) pushFlowEvent(workspace);
+    pushFlowEvent(workspace, runId, registry.flows().finish(runId, verdict, output, resultWorkspace));
 }
 
-void Integration::pushFlowEvent(const std::string& workspace) {
-    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+void Integration::pushFlowEvent(const std::string& workspace, const std::string& runId, FlowDelivery channels) {
+    if (!channels.push) return;
+    for (auto& push : registry.flowPushes.take(workspace, channels.inbox ? std::string{} : runId)) notifyReply(std::move(push));
 }
 
 void Integration::finishFlowTurn(std::string error, bool cancelled) {
