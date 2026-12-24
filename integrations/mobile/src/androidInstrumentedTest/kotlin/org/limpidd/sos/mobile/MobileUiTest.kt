@@ -1024,9 +1024,9 @@ class MobileUiTest {
         parent.assertIsDisplayed()
     }
 
-    private fun checkJobs(total: Int, running: Int) {
-        compose.onNodeWithText("Jobs $total").assert(withStatus("$running running"))
-        compose.onNodeWithText("running", substring = true, ignoreCase = true).assertDoesNotExist()
+    private fun checkActivity(heading: String, running: Int) {
+        compose.onNodeWithText(heading).assert(withStatus("$running running"))
+        compose.onNodeWithText("$running running").assertDoesNotExist()
     }
 
     @Test
@@ -1071,16 +1071,16 @@ class MobileUiTest {
         add.assertIsEnabled()
         compose.onNodeWithText("All Jobs", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Delivery").assertHasNoClickAction()
-        compose.onNodeWithText("Jobs 1").assertIsDisplayed().assertHasNoClickAction()
-        compose.onNodeWithText("Tasks 1").assertDoesNotExist()
+        compose.onNodeWithText("Tasks 1").assertIsDisplayed().assertHasNoClickAction()
+        compose.onNodeWithText("Jobs 1").assertDoesNotExist()
         add.performClick()
         compose.onNodeWithText("Requests · Slop").assertDoesNotExist()
         compose.onNodeWithText("Build · Slop").assertDoesNotExist()
         compose.onNodeWithText("Cancel").performClick()
         input.assertIsSelected()
-        checkJobs(1, 1)
+        checkActivity("Tasks 1", 1)
         compose.onNodeWithText("#1 Check the release").assertIsDisplayed()
-        compose.onNodeWithText("Jobs").assertIsDisplayed()
+        compose.onNodeWithText("Running").assertIsDisplayed()
         compose.onNodeWithText("Build #1").assertExists()
         compose.onNodeWithText("Review #2").assertIsDisplayed().assert(withStatus("Running"))
         compose.onNodeWithText("Review #1").assert(withStatus("Queued"))
@@ -1089,24 +1089,24 @@ class MobileUiTest {
         input.assertIsNotSelected()
         add.assertDoesNotExist()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
-        checkJobs(1, 0)
+        checkActivity("Jobs 1", 0)
         val success = compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Success"))
         success.assertIsDisplayed()
-        compose.onNodeWithText("Success").assertDoesNotExist()
+        compose.onNodeWithText("Success").assertIsDisplayed()
         compose.onNodeWithText("Queued").assertDoesNotExist()
         compose.onNodeWithText("Running").assertDoesNotExist()
 
         flowNode("Review").performClick().assertIsSelected()
         add.assertDoesNotExist()
         compose.onNodeWithText("Jobs 2").assertIsDisplayed()
-        checkJobs(2, 1)
+        checkActivity("Jobs 2", 1)
         compose.onNode(withStatus("Running")).assertIsDisplayed()
         compose.onNodeWithText("Queued").assertIsDisplayed().assert(withStatus("Queued"))
         success.assertDoesNotExist()
         input.performScrollTo().performClick().assertIsSelected()
         add.assertIsEnabled()
-        compose.onNodeWithText("Jobs 1").assertIsDisplayed()
-        checkJobs(1, 1)
+        compose.onNodeWithText("Tasks 1").assertIsDisplayed()
+        checkActivity("Tasks 1", 1)
         compose.onNodeWithText("Build #1").assertExists()
 
         flowNode("Review").performScrollTo().performClick()
@@ -1114,8 +1114,8 @@ class MobileUiTest {
         compose.onNodeWithText("Empty").performClick()
         input.assertIsSelected()
         add.assertIsEnabled()
-        compose.onNodeWithText("Jobs 0").assertIsDisplayed()
-        checkJobs(0, 0)
+        compose.onNodeWithText("Tasks 0").assertIsDisplayed()
+        checkActivity("Tasks 0", 0)
         compose.onNodeWithText("No tasks yet.").assertIsDisplayed()
         compose.onNodeWithText("Build #1").assertDoesNotExist()
     }
@@ -1164,12 +1164,12 @@ class MobileUiTest {
         switchLayout("vertical").performClick()
         flowNode("Build").performClick().assertIsSelected()
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
-        compose.onNodeWithText("Running").assertDoesNotExist()
+        compose.onNodeWithText("Running").assertIsDisplayed()
         compose.onNode(withStatus("Running")).assertIsDisplayed()
         for (result in listOf("Success", "Failure", "Error")) {
             compose.runOnIdle { status.value = result.lowercase() }
             switchLayout("horizontal").assertIsDisplayed()
-            compose.onNodeWithText(result).assertDoesNotExist()
+            compose.onNodeWithText(result).assertIsDisplayed()
             val description = withStatus(result)
             compose.onNode(hasText("Build") and description).assertIsEnabled()
             val flag = compose.onNode(description, useUnmergedTree = true).assertIsDisplayed()
@@ -1179,7 +1179,11 @@ class MobileUiTest {
             val still = flag.captureToImage().asAndroidBitmap()
             val cloth = still.getPixel(still.width / 5, still.height / 3)
             val green = Color.green(cloth) - Color.red(cloth)
-            assertTrue(if (result == "Success") green > 80 else green < -80)
+            assertTrue(when (result) {
+                "Success" -> green > 50
+                "Failure" -> green in -90..-40
+                else -> green < -150
+            })
             compose.mainClock.advanceTimeBy(600)
             assertTrue(still.sameAs(flag.captureToImage().asAndroidBitmap()))
         }
@@ -1213,7 +1217,7 @@ class MobileUiTest {
             runs.add(obj("id" to "r$id", "flowId" to flow.id, "taskId" to id, "agentId" to build.id, "agentName" to build.name, "status" to status))
             reply("flow.submit")
             flowNode("Input").assertIsSelected()
-            compose.onNodeWithText("Jobs $id").assertIsDisplayed()
+            compose.onNodeWithText("Tasks $id").assertIsDisplayed()
             compose.onNodeWithText("#$id $request").assertIsDisplayed()
             compose.onNodeWithText("Build #$id").assertIsDisplayed()
             compose.onNodeWithText("All Jobs", substring = true).assertDoesNotExist()
@@ -1233,12 +1237,12 @@ class MobileUiTest {
             flowNode("Input").assertIsSelected()
             compose.onNodeWithText("No tasks yet.").assertIsDisplayed()
             submit("Build now", "running")
-            checkJobs(1, 1)
+            checkActivity("Tasks 1", 1)
             compose.onNodeWithText("Pause flow").assertDoesNotExist()
             compose.onNodeWithText("Resume flow").assertDoesNotExist()
             submit("Build later", "queued")
             compose.onNodeWithText("Queued").assertIsDisplayed()
-            checkJobs(2, 1)
+            checkActivity("Tasks 2", 1)
         } finally {
             compose.runOnIdle { controller.close() }
         }
@@ -1318,7 +1322,7 @@ class MobileUiTest {
         compose.onNodeWithText("Cancel").performClick()
         val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
         list.performScrollToIndex(1)
-        compose.onNodeWithText("Jobs 1").assertIsDisplayed()
+        compose.onNodeWithText("Tasks 1").assertIsDisplayed()
         compose.onNodeWithText("Build #1 · Flow v1").assertIsDisplayed().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals("s1", opened); opened = "" }
         list.performScrollToIndex(0)
@@ -1380,9 +1384,10 @@ class MobileUiTest {
                     "provider" to "custom-fixture", "model" to "shared", "levels" to listOf("none", "high")))
             }
             compose.onNodeWithText("Same as input node").assertDoesNotExist()
-            compose.onNodeWithContentDescription("Thinking").assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Inherit from task"))
-            compose.onNodeWithContentDescription("Thinking").performScrollTo().performTouchInput { click(center) }
+            val slider = compose.onNodeWithContentDescription("Thinking")
+            slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Inherit from task"))
+            slider.performScrollTo().performTouchInput { click(center) }
+            slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "No reasoning"))
             compose.onNodeWithText("No reasoning").assertIsDisplayed()
             compose.onNodeWithText("Done").performClick()
             compose.onNodeWithText("Save flow").performClick()
@@ -1777,6 +1782,10 @@ class MobileUiTest {
             slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Inherit from task"))
             slider.performScrollTo().performTouchInput { click(center) }
             slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "High"))
+            slider.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+            slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Inherit from task"))
+            slider.performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+            slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "High"))
             compose.onNodeWithText("Conditions").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("4/4").assertIsDisplayed()
             compose.onNodeWithContentDescription("Increase conditions").assertIsNotEnabled()
@@ -2022,7 +2031,7 @@ class MobileUiTest {
         compose.onNode(hasText("Review") and withStatus("Success")).assert(!unread)
         node.performClick()
         clear.assertDoesNotExist()
-        checkJobs(4, 1)
+        checkActivity("Jobs 4", 1)
         val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
         list.performScrollToIndex(1)
         compose.onNode(withStatus("Queued")).assertIsDisplayed()
@@ -2506,16 +2515,16 @@ class MobileUiTest {
         val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
         list.performScrollToIndex(1)
         compose.onNodeWithText("Jobs 1").assertIsDisplayed()
-        checkJobs(1, 0)
+        checkActivity("Jobs 1", 0)
         compose.onNodeWithText("Triggered").assertDoesNotExist()
         compose.onNodeWithText("Review #1").assertDoesNotExist()
         compose.onNodeWithText("#1 Check the release").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("s1", opened) }
         list.performScrollToIndex(0)
         flowNode("Build").performClick().performClick().assertIsSelected()
-        checkJobs(1, 0)
+        checkActivity("Jobs 1", 0)
         flowNode("Review").performScrollTo().performClick().assertIsSelected()
-        checkJobs(1, 1)
+        checkActivity("Jobs 1", 1)
         compose.onNodeWithText("Build #1 · success").assertDoesNotExist()
         compose.onNodeWithText("Inbox").assertDoesNotExist()
         compose.onNodeWithText("Triggered by").assertDoesNotExist()
@@ -2527,8 +2536,7 @@ class MobileUiTest {
         flowNode("Input").assertIsSelected()
         compose.onNodeWithText("Add task").assertIsEnabled()
         list.performScrollToIndex(1)
-        compose.onNodeWithText("Jobs 1").assertIsDisplayed()
-        compose.onNodeWithText("Jobs").assertIsDisplayed()
+        compose.onNodeWithText("Tasks 1").assertIsDisplayed()
         compose.onNodeWithText("Review #1").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals("s2", opened) }
     }
@@ -2753,7 +2761,7 @@ class MobileUiTest {
         compose.onNodeWithText("Jobs 0").assertIsDisplayed()
         compose.onNodeWithText("No jobs yet.").assertIsDisplayed()
         flowNode("Input").performClick()
-        compose.onNodeWithText("Jobs 1").assertIsDisplayed()
+        compose.onNodeWithText("Tasks 1").assertIsDisplayed()
         compose.onNodeWithText("No jobs").assertIsDisplayed()
     }
 
@@ -2781,7 +2789,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun liveRunShowsPendingAndKeepsCancellationSeparateFromTheComposer() {
+    fun liveRunShowsPendingAboveTheDraftAndKeepsCancellationSeparateFromSend() {
         val run = FlowRun(id = "tests", agentName = "Tests", sessionId = "s2", status = "running")
         val state = MobileState(Endpoints(), connected = true, session = obj("id" to "s2"), agentFlows = true,
             flowState = FlowState(runs = listOf(run)), work = Work.RUNNING,
@@ -2791,12 +2799,14 @@ class MobileUiTest {
         compose.onNode(withStatus("Running")).assertIsDisplayed()
         compose.onNodeWithText("Running", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Pending").assertIsDisplayed()
+        val pending = compose.onNodeWithText("Pending").getUnclippedBoundsInRoot()
+        assertTrue(pending.bottom <= compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot().top)
         compose.onNodeWithContentDescription("Move pending message back to draft").assertIsEnabled()
         compose.onNodeWithContentDescription("Resume job").assertDoesNotExist()
         compose.onNodeWithContentDescription("Queue message").assertIsNotEnabled()
         compose.onNode(hasSetTextAction()).performTextInput("/new is literal")
         compose.onNodeWithContentDescription("Queue message").assertIsEnabled()
-        compose.onNodeWithText("Cancel execution").assertIsEnabled()
+        compose.onNodeWithContentDescription("Cancel execution").assertIsEnabled()
 
         showDiscussion(state.copy(work = Work.IDLE, queued = null, queueId = "",
             flowState = FlowState(runs = listOf(run.copy(status = "success")))))

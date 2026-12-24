@@ -76,6 +76,7 @@ internal val SaneModeColor = Color(0xFF05B07D)
 internal val SlopModeColor = Color(0xFFF51D53)
 internal val WorkspaceBottom = Color(0xFF222626)
 internal val Control = Color(0xFF303A48)
+internal val ButtonSurface = Color(0xFF282F39)
 internal val CompactShape = RoundedCornerShape(10.dp)
 internal val SelectedSurface = Color(0xFF343A41)
 
@@ -84,7 +85,7 @@ internal val SosColors = darkColorScheme(
     secondary = Sky, secondaryContainer = Color(0xFF233952), onSecondaryContainer = Sky,
     tertiary = Sand, background = Color(0xFF181B1B), surface = Color(0xFF181B1B), surfaceVariant = Slate,
     surfaceContainer = Slate, surfaceContainerHigh = Slate, surfaceContainerHighest = Control,
-    onSurface = Color(0xFFE6EDF3), onSurfaceVariant = Color(0xFFB2BFCC), error = Rose,
+    onSurface = Color(0xFFE6EDF3), onSurfaceVariant = Color(0xFFB2BFCC), error = SlopModeColor, onError = Ink,
     errorContainer = Color(0xFF421F2C), onErrorContainer = Color(0xFFFFD8E0), outline = Color(0xFF8595A5),
 )
 
@@ -96,10 +97,23 @@ internal fun Panel(modifier: Modifier = Modifier, color: Color = Slate, content:
 }
 
 @Composable
+internal fun SecondaryButton(label: String, enabled: Boolean, icon: ChatIcon? = null, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = ButtonSurface, contentColor = MaterialTheme.colorScheme.onSurface)) {
+        if (icon != null) {
+            icon.Draw(LocalContentColor.current)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(label)
+    }
+}
+
+@Composable
 internal fun SelectionButton(selecting: Boolean, enabled: Boolean, click: () -> Unit) {
     val color = MaterialTheme.colorScheme.onSurface
-    TextButton(onClick = click, enabled = enabled, shape = CompactShape,
-        colors = ButtonDefaults.textButtonColors(containerColor = color.copy(alpha = .08f), contentColor = color)) {
+    TextButton(onClick = click, enabled = enabled, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp),
+        colors = ButtonDefaults.textButtonColors(containerColor = if (selecting) Color.Transparent else color.copy(alpha = .08f), contentColor = color)) {
         Text(if (selecting) "Cancel" else "Select")
     }
 }
@@ -186,15 +200,15 @@ internal fun Field(label: String, value: String, change: (String) -> Unit, secre
     TextField(value, change, modifier.fillMaxWidth().then(if (search) Modifier.semantics { contentDescription = label } else Modifier),
         label = if (search) null else ({ Text(label) }), placeholder = if (search) ({ Muted(label) }) else null,
         enabled = enabled, isError = isError, singleLine = lines == 1, minLines = lines,
-        shape = if (lines == 1) RoundedCornerShape(50) else RoundedCornerShape(20.dp),
+        shape = CompactShape,
         colors = colors, keyboardActions = keyboardActions,
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboardOptions)
 }
 
 @Composable
-internal fun fieldColors() = TextFieldDefaults.colors(focusedContainerColor = WorkspaceBottom, unfocusedContainerColor = WorkspaceBottom,
-    disabledContainerColor = WorkspaceBottom, errorContainerColor = WorkspaceBottom,
+internal fun fieldColors() = TextFieldDefaults.colors(focusedContainerColor = Control, unfocusedContainerColor = Control,
+    disabledContainerColor = WorkspaceBottom, errorContainerColor = Ink,
     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
     disabledIndicatorColor = Color.Transparent, errorIndicatorColor = Color.Transparent)
 
@@ -230,7 +244,7 @@ internal fun Confirm(title: String, text: String, accept: String, close: () -> U
 @Composable
 internal fun Failure(text: String, close: (() -> Unit)? = null) {
     if (text.isBlank()) return
-    Surface(color = Ink, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = Ink, shape = CompactShape, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             SelectionContainer(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(text, style = MaterialTheme.typography.bodySmall, color = SlopModeColor, fontWeight = FontWeight.Bold)
@@ -254,7 +268,7 @@ internal fun Copy(text: String, label: String = "Copy") {
     IconButton(onClick = { clipboard.setText(AnnotatedString(text)); copied = true }, enabled = text.isNotEmpty(),
         modifier = Modifier.semantics { contentDescription = if (copied) "Copied" else label },
         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
-        if (copied) ChatIcon.Check.Draw(SaneModeColor) else ChatIcon.Copy.Draw(LocalContentColor.current)
+        if (copied) ChatIcon.Check.Draw(Mint) else ChatIcon.Copy.Draw(LocalContentColor.current)
     }
 }
 

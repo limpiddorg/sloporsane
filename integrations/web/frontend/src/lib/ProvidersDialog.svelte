@@ -159,5 +159,5 @@
   .provider-details :is(input, select) { width: 100%; min-width: 0; }
   .provider-key, .actions { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); }
   .provider-key label { flex: 1 1 12rem; }
-  .provider-error { color: var(--color-error); }
+  .provider-error { color: var(--color-error); background: var(--color-on-accent); }
 </style>

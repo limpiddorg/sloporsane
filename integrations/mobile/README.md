@@ -126,10 +126,9 @@ A timer starts at **1 min**. Choose **5 min**, **15 min**, **1 hour** or
 just that timer, including inside a group. **Done** keeps the draft until you
 choose **Save flow**.
 
-Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
-tasks with their associated jobs. Tap an agent to see only its jobs and waiting
-results in consumption order. The **Jobs** total refers to tasks on an
-input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
+Opening or switching flows selects the first **Input**. **Tasks** counts tasks
+and shows their associated jobs. Tap an agent to see its **Jobs** count and
+waiting results in consumption order. Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the job was queued.

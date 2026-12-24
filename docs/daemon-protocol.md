@@ -660,8 +660,8 @@ turn.
 `info.agent_flows` advertises the flow commands. Only web and native mobile
 clients expose flow management. The TUI has no flow editor or dashboard.
 Clients label agent runs as jobs. Opening or switching flows selects the first
-**Input**. **Jobs** lists and counts the flow's tasks with their associated runs
-for an input, or only the selected agent's, Switch's or human validation node's runs.
+**Input**. **Tasks** lists and counts the flow's tasks with their associated runs
+for an input. **Jobs** lists and counts the selected agent's, Switch's or human validation node's runs.
 This selection is local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to

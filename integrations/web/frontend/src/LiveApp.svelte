@@ -45,6 +45,7 @@
   import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
+  import AgentIcon from './lib/flows/AgentIcon.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
   import FlowContext from './lib/flows/FlowContext.svelte';
@@ -445,6 +446,7 @@
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
+  const runAction = $derived(canQueueRun ? 'Queue message' : canResumeRun ? 'Resume job' : run?.awaitingDecision ? 'Send' : '');
   let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -520,6 +522,8 @@
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
+    run ? [['Tab', 'Focus'], ...(ready && (canQueueRun || canResumeRun || canValidate) ?
+      [['Enter', runAction], ['Shift+Enter', 'New line']] as KeyHint[] : []), ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
     [['PgUp/PgDn', 'Scroll'], ...(!frozenDiscussion && !archived && ready ?
       [...(!live.running ? [['Enter', 'Send'], ['Shift+Enter', 'New line']] as KeyHint[] : [['Esc', 'Cancel']] as KeyHint[]),
         ...(!implementing && !live.running && focused?.id === 'live-draft' ? [['Tab', 'Sane / Slop']] as KeyHint[] : [])] : [])]);
@@ -1717,42 +1721,74 @@
               </div>
             {/if}
           {/snippet}
+          {#snippet composerActions(action: string, disabled: boolean, showStop: boolean)}
+            <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
+              {disabled} aria-disabled={!!sendWait || disabled}><Icon name="arrowUp" size="lg" /></button>
+            {#if showStop}
+              <button type="button" class="icon-control stop-run" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
+                <Icon name="stop" size="sm" />
+              </button>
+            {/if}
+          {/snippet}
           {#if run && live.question?.type !== 'bash_prompt.requested'}
-            <div class="composer-notices">
-              {@render status()}
-              {@render recoveryPill()}
-              {#if run.status === 'error'}<Notice tone="error" title={run.output} />
-              {:else if working && !live.permission && !live.question}
-                <StatusBox inline>
-                  {#if live.retry}<RetryStatus retry={live.retry} />
-                  {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
-                  {:else}<AgentStatus active label="Working" />{/if}
-                  {#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/snippet}
-                </StatusBox>
-              {/if}
-              {#if canQueueRun}{@render pendingMessage()}{/if}
-              {#if run.humanValidation}
-                <ValidationBar {run} {fromInbox} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
-              {/if}
-              {#if canQueueRun || canResumeRun || run.awaitingDecision}
-                {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}
-                {@const disabled = !canSend || (run.awaitingDecision && !canValidate)}
-                {@const recipient = run.validationContext ? 'validator' : run.sourceName}
-                <form class="chat-composer run-composer" class:validation={run.awaitingDecision} onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${recipient}` : canQueueRun ? 'Job message' : 'Resume message'}
-                    placeholder={run.awaitingDecision ? `Message ${recipient}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
-                    bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
-                  {@render sendTimer()}
-                  {@render jobModel()}
-                  <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
-                    {disabled} aria-disabled={!!sendWait || disabled}><Icon name="arrowUp" size="lg" /></button>
-                </form>
-              {:else}
-                {#if !working && composer.text.trim()}
+            {@const running = working && !live.permission && !live.question}
+            <div class="composer-host chat-composer-host run-host">
+              <div class="composer-notices">
+                {@render status()}
+                {#if run.status === 'error'}<Notice tone="error" title={run.output} />
+                {:else if running && (!runAction || live.retry || waiting.length)}
+                  <StatusBox inline>
+                    {#if live.retry}<RetryStatus retry={live.retry} />
+                    {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
+                    {:else}<AgentStatus active label="Working" />{/if}
+                    {#snippet actions()}
+                      {#if !runAction}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/if}
+                    {/snippet}
+                  </StatusBox>
+                {/if}
+                {#if canQueueRun}{@render pendingMessage()}{/if}
+                {#if run.humanValidation}
+                  <ValidationBar {run} {fromInbox} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
+                {/if}
+                {#if !runAction && !working && composer.text.trim()}
                   <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
                 {/if}
-                {@render jobModel()}
-              {/if}
+              </div>
+              <div class="composer-input-region">
+                {@render recoveryPill()}
+                {#if runAction}
+                  {@const disabled = !canSend || (!!run.awaitingDecision && !canValidate)}
+                  {@const source = !run.validationContext && run.sourceName}
+                  {@const recipient = source || 'validator'}
+                  {@const number = run.runNumber ?? run.taskId}
+                  <WorkspaceWaves active={running && !live.retry && live.connected} />
+                  <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
+                    <div class="run-target">
+                      <AgentIcon icon={run.awaitingDecision ? 'user-round' : 'bot'} color="mist" />
+                      {#if run.awaitingDecision}<strong>{source || 'Validator'}</strong>
+                      {:else}<strong>{number ? `${run.agentName} #${number}` : run.agentName}</strong>{/if}
+                      {@render sendTimer()}
+                      <span>{run.awaitingDecision ? 'Ask a question' : runAction}</span>
+                    </div>
+                    <textarea rows="3" aria-label={run.awaitingDecision ? `Message ${recipient}` : canQueueRun ? 'Job message' : 'Resume message'}
+                      placeholder={run.awaitingDecision ? `Message ${recipient}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
+                      bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
+                    <div class="chat-composer-toolbar">
+                      <div class="composer-toolbar-start" role="status">
+                        {#if running}<LoadingBuoy />Working
+                        {:else if run.awaitingDecision}<AgentIcon icon="message-square" color="mist" />Message only
+                        {:else}<Icon name="arrowRight" />Same job{/if}
+                      </div>
+                      <div class="composer-toolbar-end">
+                        {@render jobModel()}
+                        {@render composerActions(runAction, disabled, running)}
+                      </div>
+                    </div>
+                  </form>
+                {:else}
+                  {@render jobModel()}
+                {/if}
+              </div>
             </div>
           {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
@@ -1841,11 +1877,7 @@
                         <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
                       {/key}
                     </div>
-                  {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
-                     <Icon name="stop" size="sm" />
-                  </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend} aria-disabled={!!sendWait || !canSend}>
-                    <Icon name="arrowUp" size="lg" />
-                  </button>{/if}
+                    {@render composerActions(working ? 'Queue message' : 'Send', !canSend, working)}
                   </div>
                 </div>
                 {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
@@ -1974,11 +2006,18 @@
   .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
-  .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
-  .run-composer textarea { min-width: 0; }
-  .run-composer .composer-model { flex: none; max-width: 40%; }
-  .run-composer.validation { flex-wrap: wrap; justify-content: flex-end; }
-  .run-composer.validation .composer-model { max-width: 70%; }
+  .run-host .composer-notices { gap: var(--space-3); margin-bottom: var(--space-3); }
+  .run-host :global(.notice.error) {
+    max-height: 20dvh; overflow: auto; padding: var(--space-5); border: 0; border-radius: var(--radius-sm);
+  }
+  .run-target { display: flex; align-items: center; gap: var(--space-3); padding-inline: var(--space-2); color: var(--color-text-secondary); font-size: var(--text-metadata); }
+  .run-target strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: auto; }
+  .run-target > span { flex: none; }
+  .run-composer .composer-toolbar-start { min-height: var(--control-height); color: var(--color-text-secondary); font-size: var(--text-control); }
+  .stop-run { background: var(--color-button); }
+  @container composer (max-width: 260px) {
+    .run-composer .chat-composer-toolbar { grid-template-columns: minmax(0, 1fr); }
+  }
   .composer-model { width: fit-content; margin-left: auto; }
   .run-draft { max-height: 20dvh; overflow: auto; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }

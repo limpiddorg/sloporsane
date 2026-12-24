@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -23,12 +24,12 @@ internal fun FlowInbox(state: MobileState, controller: MobileController, open: (
     val tasks = remember(state.flowState.tasks) { state.flowState.tasks.associate { (it.flowId to it.id) to it.request } }
     Column(Modifier.fillMaxSize()) {
         FlowError(state, controller)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (groups.isEmpty()) item { Muted("No notifications.") }
             for ((flow, jobs) in groups) {
                 item(key = "flow:${flow.id}") {
-                    Text(flow.name, Modifier.padding(top = if (flow == groups.first().first) 4.dp else 20.dp),
+                    Text(flow.name, Modifier.padding(top = if (flow == groups.first().first) 4.dp else 8.dp),
                         style = MaterialTheme.typography.titleMedium)
                 }
                 items(jobs, key = { it.id }) { run ->
@@ -57,24 +58,24 @@ private fun InboxJob(run: FlowRun, request: String, state: MobileState, controll
     val summary = run.output.takeIf { !hasSession && it.isNotBlank() } ?: request.ifBlank { "Task #${run.taskId}" }
     val detail = listOf(run.sourceName, summary).filter { it.isNotBlank() }.joinToString(" · ")
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(Modifier.fillMaxWidth().inboxSwipe(run, canClear, ::clear), shape = CompactShape, color = Slate) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Surface(Modifier.fillMaxWidth().inboxSwipe(run, canClear, ::clear), shape = CompactShape, color = Slate,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .35f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.weight(1f).clickable(enabled = hasSession && !state.flowUnavailable && !state.historyBusy,
                     onClickLabel = "Open conversation") { open(run.sessionId) }.padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     JobSignal(run)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(run.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(run.statusLabel.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge,
-                            color = if (run.awaitingDecision) Coral else run.validationColor)
+                        FlowStatus(if (run.awaitingDecision) "waiting" else run.status, run.statusLabel)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(detail, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
-                                color = muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(detail, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
                             if (!hasSession) Text(" · No session", style = MaterialTheme.typography.bodySmall, color = muted)
                         }
                     }
-                    if (hasSession) ChatIcon.Right.Draw(muted, Modifier.align(Alignment.CenterVertically).size(18.dp))
+                    if (hasSession) ChatIcon.Right.Draw(muted, Modifier.size(20.dp))
                 }
                 if (run.clearable) ClearButton("Clear", canClear, clear = ::clear)
             }

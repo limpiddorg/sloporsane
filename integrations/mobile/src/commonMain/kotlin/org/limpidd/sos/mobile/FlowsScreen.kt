@@ -11,7 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -69,8 +68,8 @@ internal fun JobStatusSignal(status: String, label: String) {
         "queued", "waiting" -> ChatIcon.Clock.Draw(muted, icon.padding(3.dp))
         "running" -> RunningJobBuoy()
         "blocked" -> AnimatedSignal(Res.drawable.session_hand, Coral, icon, active = true)
-        "success" -> AnimatedSignal(Res.drawable.job_success, Color(0xFF64DF9F), icon, active = true)
-        "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, Color(0xFFFF7482), icon, active = true)
+        "success" -> AnimatedSignal(Res.drawable.job_success, Mint, icon, active = true)
+        "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, flowStatusColor(status), icon, active = true)
         "cancelled" -> ChatIcon.Close.Draw(muted, icon.padding(3.dp))
         else -> Muted(status)
     }
@@ -241,10 +240,15 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         FlowGraphViewport(flow.id) { vertical ->
             Column {
                 // Leave the overlay aligned under Back without adding a row above the graph.
-                FlowRow(Modifier.fillMaxWidth().padding(start = 48.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                FlowRow(Modifier.fillMaxWidth().padding(start = 48.dp, end = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     itemVerticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
-                    if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
+                    SecondaryButton("Edit flow", !busy, ChatIcon.Pencil) { editing = flow }
+                    if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape,
+                        modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        ChatIcon.Plus.Draw(LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Add task")
+                    }
                 }
                 FlowActivity(index, node, busy, vertical, jobs, selectJobs = { selectedJobs = it }, confirm = { confirming = it },
                     delete = { deleteIds = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
@@ -261,7 +265,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                     if (currentBatch == null) Failure("This batch changed. Cancel and review the pending results.")
                 }
             }, dismissButton = { TextButton(onClick = ::back) { Text("Cancel") } }, confirmButton = {
-                Button(enabled = !busy && currentBatch != null, onClick = {
+                Button(enabled = !busy && currentBatch != null, shape = CompactShape, onClick = {
                     confirming = null
                     currentBatch?.let(controller::triggerFlow)
                 }) { Text("Trigger now") }
@@ -292,7 +296,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                     state.flowError?.let { Failure(it) }
                 }
             }, dismissButton = { TextButton(onClick = ::back, enabled = !busy) { Text("Cancel") } }, confirmButton = {
-                Button(enabled = !busy && request.isNotBlank(), onClick = {
+                Button(enabled = !busy && request.isNotBlank(), shape = CompactShape, onClick = {
                     controller.submitFlow(flow.id, request) {
                         adding = false
                         nodeId = ""
@@ -336,14 +340,19 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
     val runs = remember(index, agent) {
         agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.awaitingDecision || it.status == "running" }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-        item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts, vertical = vertical) }
+    val divider = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        item {
+            HorizontalDivider(color = divider)
+            FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts, vertical = vertical)
+            HorizontalDivider(color = divider)
+        }
         item {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 Column {
                     val count = if (agent == null) index.tasks.count { it.status == "running" } else runs.count { it.status == "running" }
-                    Text("Jobs ${if (agent == null) index.tasks.size else runs.size}", Modifier.semantics { stateDescription = "$count running" },
+                    Text(if (agent == null) "Tasks ${index.tasks.size}" else "Jobs ${runs.size}", Modifier.semantics { stateDescription = "$count running" },
                         style = MaterialTheme.typography.titleMedium)
                     if (jobs != null) Muted("${jobs.size} selected")
                 }
@@ -368,19 +377,20 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                 val related = index.byTask[task.id].orEmpty()
                 val target = related.firstOrNull { it.status == "running" && it.sessionId.isNotEmpty() }
                     ?: related.firstOrNull { it.sessionId.isNotEmpty() }
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.padding(vertical = 10.dp)) {
+                HorizontalDivider(color = divider)
+                Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (task.status == "running") RunningJobBuoy() else Muted(task.statusLabel)
+                    if (target != null) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TaskRuns(related, open)
+                TaskRuns(task, related, open)
             }
         } else {
             item { WaitingResults(agent, index, open) }
             if (runs.isEmpty()) item { Muted("No jobs yet.") }
             items(runs, key = { it.id }) { run ->
-                HorizontalDivider()
+                HorizontalDivider(color = divider)
                 val checked = jobs?.contains(run.id)
                 FlowRunRow(run, index.requests[run.taskId].orEmpty(), busy, checked) {
                     if (jobs == null) open(run)
@@ -411,11 +421,12 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
                 Text(request.ifBlank { "Task #${run.taskId}" }, style = MaterialTheme.typography.titleMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Muted("${run.numberLabel} · ${run.sourceName}")
-                Text(run.statusLabel, style = MaterialTheme.typography.bodyMedium, color = run.validationColor)
+                FlowStatus(if (run.awaitingDecision) "waiting" else run.status, run.statusLabel)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(run.agentName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
-                    if (run.status == "queued" || run.switchNode) Muted(run.statusLabel.replaceFirstChar { it.uppercase() })
+                    Text(run.agentName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FlowStatus(run.status, run.statusLabel)
                 }
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -425,17 +436,21 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
 }
 
 @Composable
-private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
-    if (runs.isEmpty()) return
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Muted("Jobs", Modifier.width(84.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+private fun TaskRuns(task: FlowTask, runs: List<FlowRun>, open: (FlowRun) -> Unit) {
+    Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.widthIn(min = 108.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (task.status == "running") RunningJobBuoy()
+            FlowStatus(task.status, task.statusLabel)
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             runs.forEach { run ->
-                TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead) {
+                TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead, shape = CompactShape,
+                    colors = ButtonDefaults.textButtonColors(containerColor = ButtonSurface)) {
                     JobSignal(run)
                     Text(run.label.replace('\n', ' ').replace('\r', ' '), Modifier.padding(start = 4.dp), maxLines = 1)
                     if (run.humanValidation || run.switchNode) Text(" · ${run.statusLabel}")
-                    else if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
+                    else if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = flowStatusColor(run.status))
                 }
             }
         }

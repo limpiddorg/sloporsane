@@ -21,7 +21,7 @@
         {:else if run?.switchNode && status === 'success'}<AgentIcon icon="diamond" color="mist" />
         {:else if status === 'cancelled'}<Icon name="close" />
         {:else}
-          <span class="job-flag" class:success={status === 'success'} use:loop={{ kind: 'buoy', active: true }}></span>
+          <span class="job-flag" class:success={status === 'success'} class:error={status === 'error'} use:loop={{ kind: 'buoy', active: true }}></span>
         {/if}
       </span>
     {/if}
@@ -36,6 +36,7 @@
 <style>
   .flow-signals { display: inline-flex; flex: none; align-items: center; vertical-align: middle; color: var(--color-text-secondary); }
   .reserve { width: 32px; }
-  .job-flag { width: 24px; height: 24px; background: #ff7482; mask: url('../../assets/job_torn.png') 0% 0% / 1000% 2000% no-repeat; }
-  .job-flag.success { background: #64df9f; mask-image: url('../../assets/job_success.png'); }
+  .job-flag { width: 24px; height: 24px; background: var(--color-failure); mask: url('../../assets/job_torn.png') 0% 0% / 1000% 2000% no-repeat; }
+  .job-flag.error { background: var(--color-error); }
+  .job-flag.success { background: var(--color-success); mask-image: url('../../assets/job_success.png'); }
 </style>

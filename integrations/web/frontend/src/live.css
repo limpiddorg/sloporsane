@@ -28,7 +28,7 @@
 .selection-actions :is(.selection-tag,.selection-trash):hover:not(:disabled) {
   color: var(--action-color); background: color-mix(in srgb, var(--action-color) 20%, transparent);
 }
-.selection-error { font-size: var(--text-description); color: var(--color-error); overflow-wrap: anywhere; }
+.selection-error { font-size: var(--text-description); color: var(--color-error); background: var(--color-on-accent); overflow-wrap: anywhere; }
 .selection-notice { position: fixed; bottom: var(--space-7); left: 50%; transform: translateX(-50%); z-index: var(--z-toast); overflow-wrap: anywhere; }
 .selection-delete .delete-confirm, .selection-delete .delete-confirm:hover:not(:disabled) { background: var(--color-slop); color: var(--color-code); font-weight: var(--font-weight-semibold); }
 .tag-icon, .tag-suggestions .ds-icon { color: var(--color-tag); }
@@ -49,7 +49,7 @@
 }
 .tag-chips .control:hover:not(:disabled) { background: color-mix(in srgb, var(--color-tag) 35%, var(--color-background)); }
 .tag-chips .control > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.session-search { flex: 1; min-width: 0; padding: var(--space-2) var(--control-padding-x); min-height: var(--control-height-compact); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text-primary); font-size: var(--text-control); }
+input.session-search { flex: 1; min-width: 0; background: var(--color-surface); }
 .session-search-empty { padding: var(--space-2) var(--control-padding-x); font-size: var(--text-description); }
 .sidebar-sessions { display: flex; flex-direction: column; gap: var(--space-2); flex: 1; min-height: 0; overflow-x: hidden; overscroll-behavior-y: contain; position: relative; }
 .session-refresh { position: absolute; top: 0; align-self: center; padding: var(--space-2) var(--space-3); background: var(--color-surface); border-radius: var(--radius-sm); font-size: var(--text-description); pointer-events: none; z-index: 1; }
@@ -60,7 +60,7 @@
 .trash.icon-control { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
 .trash.icon-control:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
 .flow-input { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border-default); overflow-wrap: anywhere; }
-.conversation-message .failure { color: var(--color-error); }
+.conversation-message .failure { color: var(--color-failure); }
 .recent-session { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--menu-item-height); padding: var(--space-2) var(--control-padding-x); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font-size: var(--text-control); text-align: left; white-space: nowrap; }
 .recent-session-row { display: flex; align-items: center; }
 /* Temporary request locks should not dim the sidebar or the outgoing conversation. */
@@ -184,8 +184,8 @@ button.mode-pill:hover:not(:disabled) { filter: brightness(calc(1 + var(--opacit
 button.composer-model:hover, .composer-model[aria-expanded='true'] { background: var(--color-hover); }
 .model-menu-heading, .model-menu-message { padding: var(--space-3) var(--control-padding-x); font-size: var(--text-description); color: var(--color-text-secondary); }
 .model-menu-message { overflow-wrap: anywhere; }
-.model-menu-error { color: var(--color-error); }
-.send-control { color: var(--color-background); background: var(--color-text-primary); }
+.model-menu-error { color: var(--color-error); background: var(--color-on-accent); }
+.send-control { color: var(--color-on-accent); background: var(--color-text-primary); }
 .send-control:disabled, .chat-composer [aria-disabled='true'][type='submit'] { background: var(--color-hover); color: var(--color-text-secondary); }
 .draft-attachments { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: 0 var(--space-2) var(--space-3); max-height: 28dvh; overflow-y: auto; }
 .attachment-chip { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; max-width: 100%; min-height: var(--control-height-compact); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); background: var(--color-background); color: var(--color-text-secondary); font-size: var(--text-description); }

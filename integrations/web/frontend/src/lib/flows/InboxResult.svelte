@@ -49,7 +49,7 @@
     <span class="summary">
       <span class="title">
         <span class="clip">{name}</span>
-        <strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong>
+        <strong class="flow-status" data-status={run.awaitingDecision ? 'waiting' : run.status}>{runStatusLabel(run)}</strong>
       </span>
       <span class="details"><span class="clip">{details}</span>{#if !run.sessionId} · No session{/if}</span>
     </span>
@@ -70,9 +70,7 @@
   .title, .details { display: flex; align-items: center; gap: var(--space-3); white-space: nowrap; }
   .title { flex-wrap: wrap; row-gap: var(--space-1); font-size: var(--text-body); }
   .clip { overflow: hidden; text-overflow: ellipsis; }
-  strong { font-size: var(--text-control); color: var(--color-added); }
-  strong.pending { color: var(--color-tool); }
-  strong.failure { color: var(--color-error); }
+  strong { font-size: var(--text-control); }
   .details { gap: var(--space-1); color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }
   @container workspace (max-width: 570px) {
     .validation { flex-wrap: wrap; justify-content: flex-end; padding-bottom: var(--space-3); }

@@ -181,7 +181,7 @@
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
         {#if item.humanValidation || item.switchNode || item.status === 'failure' || item.status === 'error'}
-          <span class:failure={item.status === 'failure' || item.status === 'error'}>{runStatusLabel(item)}</span>
+          <span class="flow-status" data-status={item.awaitingDecision ? 'waiting' : item.status}>{runStatusLabel(item)}</span>
         {/if}
       </Button>
     {:else}<span class="secondary">–</span>{/each}
@@ -235,7 +235,7 @@
         <FlowGraph {flow} {runs} {pendingCounts} selected={agentId} onInput={selectNode} onSelect={selectNode} />
         <div class="activity-heading" role="group" aria-label="Flow activity">
           <div>
-            <h2 class="type-subsection">Jobs <span class="sub">{activity.length}</span></h2>
+            <h2 class="type-subsection">{selected ? 'Jobs' : 'Tasks'} <span class="sub">{activity.length}</span></h2>
             {#if selecting}<span class="sub" aria-live="polite">{chosen.length} selected</span>{/if}
           </div>
           <span class="sub count" role="status" aria-label={`${running} running`}></span>
@@ -262,7 +262,7 @@
               <div class="batch-actions">
                 <span class="sub">{count} pending · Oldest first</span>
                 {#if triggers && batch.canTrigger && count}
-                  <Button aria-haspopup="dialog" disabled={busy}
+                  <Button variant="primary" aria-haspopup="dialog" disabled={busy}
                     onclick={() => confirming = { ...batch, runIds: [...batch.runIds] }}>Trigger now with {count} {count === 1 ? 'result' : 'results'}</Button>
                 {/if}
               </div>
@@ -272,7 +272,7 @@
                   <Disclosure class="pending-job">
                     {#snippet title()}
                       <FlowSignals {run} />
-                      <strong>{run.agentName} {runNumberLabel(run)}</strong>{run.manual ? ' · Manual' : ''} · <span class:failure={run.status === 'failure'}>{runStatusLabel(run)}</span> · Output
+                      <strong>{run.agentName} {runNumberLabel(run)}</strong>{run.manual ? ' · Manual' : ''} · <span class="flow-status" data-status={run.status}>{runStatusLabel(run)}</span> · Output
                     {/snippet}
                     {#snippet actions()}
                       <Button variant="ghost" title={runLabel(run)} aria-label="Open conversation: {runLabel(run)}"
@@ -294,7 +294,7 @@
               {#if target}
                 <Button variant="ghost" class="task" title={taskLabel(task.id)} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
               {:else}<span class="task clip" title={task.request}>{taskLabel(task.id)}</span>{/if}
-              <span class="sub">{#if task.status === 'running'}<FlowSignals running />{:else}{task.status === 'no runs' ? 'No jobs' : label(task.status)}{/if}</span>
+              <span class="sub task-status"><FlowSignals running={task.status === 'running'} /><span class="flow-status" data-status={task.status}>{task.status === 'no runs' ? 'No jobs' : label(task.status)}</span></span>
               {@render taskRuns(items)}
             </div>
           {:else}<p class="empty-list">No tasks yet.</p>{/each}
@@ -333,15 +333,13 @@
                     <span class="clip">{requests.get(run.taskId) || `Task #${run.taskId}`}</span>
                     <span class="clip sub">{runNumberLabel(run)} · {run.sourceName}</span>
                   </span>
-                  <span class="decision" class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</span>
+                  <span class="decision flow-status" data-status={run.awaitingDecision ? 'waiting' : run.status}>{runStatusLabel(run)}</span>
                 {:else}
                   <span class="summary">
-                    <span class="name"><span class="clip">{run.agentName}</span>
-                      {#if run.switchNode}<span class="sub">{runStatusLabel(run)}</span>
-                      {:else if run.status === 'queued'}<span class="sub">Queued</span>{/if}
-                    </span>
+                    <span class="name clip">{run.agentName}</span>
                     <span class="clip sub">{runSummary(run)}</span>
                   </span>
+                  <span class="decision flow-status" data-status={run.status}>{runStatusLabel(run)}</span>
                 {/if}
               {/snippet}
               {#if selecting}
@@ -371,7 +369,7 @@
           {#if !canConfirm && !busy}<p role="alert">This batch changed. Cancel and review the pending results.</p>{/if}
           {#if error}<Notice title={error} tone="error" />{/if}
           {#snippet actions()}
-            <Button disabled={busy} onclick={() => confirming = undefined}>Cancel</Button>
+            <Button variant="ghost" disabled={busy} onclick={() => confirming = undefined}>Cancel</Button>
             <Button variant="primary" disabled={!canConfirm} loading={busy} onclick={trigger}>Trigger now</Button>
           {/snippet}
         </FeatureDialog>
@@ -386,7 +384,7 @@
           {/if}
           {#if error || selectionError}<Notice title={error || selectionError} tone="error" />{/if}
           {#snippet actions()}
-            <Button disabled={busy} onclick={closeDelete}>Cancel</Button>
+            <Button variant="ghost" disabled={busy} onclick={closeDelete}>Cancel</Button>
             <button type="button" class="icon-control trash" aria-label={action} title={action} disabled={busy}
               onclick={deleteJobs}><Icon name="trash" /></button>
           {/snippet}
@@ -398,7 +396,7 @@
           </form>
           {#if error}<Notice title={error} tone="error" />{/if}
           {#snippet actions()}
-            <Button disabled={busy} onclick={closeTask}>Cancel</Button>
+            <Button variant="ghost" disabled={busy} onclick={closeTask}>Cancel</Button>
             <Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!request.trim()}>Add task</Button>
           {/snippet}
         </FeatureDialog>
@@ -412,32 +410,32 @@
 <style>
   .flow-panel { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
   header, .activity-heading, .related, h1, .name, .queue-title, .batch-actions, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
-  header { padding: var(--space-4) var(--space-6); }
+  header { width: 100%; max-width: 970px; margin-inline: auto; padding: var(--space-5) var(--space-7); }
   h1 { flex: 1; }
   h1 .secondary:not(.clip) { flex: none; }
   .menu { display: none; }
-  .activity { max-width: 970px; margin: var(--space-4) auto var(--space-8); padding-inline: var(--space-7); }
+  .activity { max-width: 970px; margin: 0 auto var(--space-8); padding-inline: var(--space-7); }
   .inbox { display: flex; flex-direction: column; }
   .inbox .activity { width: 100%; margin-block: 0; padding-bottom: var(--space-8); overflow-y: auto; overscroll-behavior: contain; }
   .inbox section + section { margin-top: var(--space-7); }
   .clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
   .sub, .empty-list { color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .empty-list { padding: var(--panel-padding); }
-  .decision { font-size: var(--text-control); max-width: 35%; text-align: right; white-space: normal; color: var(--color-added); }
-  .decision.pending { color: var(--color-tool); }
-  .failure { color: var(--color-error); }
-  .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
+  .decision { font-size: var(--text-control); max-width: 35%; text-align: right; white-space: normal; }
+  .task-status { display: flex; align-items: center; gap: var(--space-2); }
+  .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-3); flex-wrap: wrap; min-height: var(--control-height); }
   .count { margin-left: auto; flex: none; }
   .row { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding-block: var(--space-2); border-bottom: var(--border-width) solid var(--border-default); }
   .activity-heading :global(.select-jobs), .row label.run:has(:checked) { background: var(--color-selected); }
   .row label.run { cursor: pointer; }
   .row label.run:has(:disabled) { cursor: not-allowed; }
   .row input[type=checkbox] { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
-  .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
+  .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(7rem, .4fr) minmax(0, 1.25fr); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
   .row :global(.run), .row :global(.task) { padding: var(--space-2) var(--space-3); justify-content: flex-start; text-align: left; font-size: var(--text-body); line-height: var(--leading-body); min-width: 0; }
-  .summary { min-width: 0; display: grid; gap: var(--space-1); margin-right: auto; }
+  .summary { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); margin-right: auto; }
+  .summary .name { display: block; }
   .related { overflow-x: auto; gap: var(--space-2); }
   .related :global(button) { flex: none; font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
   .relation { display: none; }

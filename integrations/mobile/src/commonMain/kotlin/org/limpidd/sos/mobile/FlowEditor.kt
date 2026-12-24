@@ -255,14 +255,14 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
     var settings by remember(initial.id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (initial.id.isEmpty()) "New flow" else "Edit flow", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
             Button(onClick = {
                 val flow = draft.prepareSave(modelSelection = modelController != null)
                 if (flow != null) onSave(flow) else settings = draft.focus?.onCanvas == false
-            }, enabled = canSave) { Text("Save flow") }
+            }, enabled = canSave, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("Save flow") }
         }
         Failure(draft.focus?.takeIf { it.onCanvas }?.message.orEmpty().ifEmpty { error.orEmpty() })
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -292,7 +292,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (draft.canRemove) DeleteButton("Remove node", !busy) { draft.remove(); settings = false }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { settings = false }) { Text("Done") }
+                Button(onClick = { settings = false }, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
             }
         }
     }
@@ -302,8 +302,8 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
 private fun AddNodeButton(enabled: Boolean, flowHumanValidation: Boolean, flowSwitch: Boolean, insert: (FlowNodeKind) -> Unit) {
     var choosing by remember(enabled) { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { choosing = true }, enabled = enabled) { Text("Add node") }
-        DropdownMenu(choosing, { choosing = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+        SecondaryButton("Add node", enabled, ChatIcon.Plus) { choosing = true }
+        DropdownMenu(choosing, { choosing = false }, containerColor = Slate, shape = CompactShape) {
             for (kind in FlowNodeKind.entries) {
                 if (kind == FlowNodeKind.HUMAN_VALIDATION && !flowHumanValidation) continue
                 if (kind == FlowNodeKind.SWITCH && !flowSwitch) continue
