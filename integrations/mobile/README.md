@@ -64,9 +64,12 @@ to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit.
-Each active agent shows a gray buoy regardless of the selected
-node or notification settings. Enable **Running** to show it on the flow and
-in the drawer too. Each finished job keeps its green success flag or red
+Each active agent shows a gray buoy regardless of the selected node or
+notification settings. In the list, a buoy replaces the icon of each working
+flow. It also appears beside **Flows** in the list and drawer until the last
+working flow stops. A queued job or pending validation alone shows no buoy.
+Enable **Running** to show activity in the open flow’s header too.
+Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its notification is cleared.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it
@@ -84,12 +87,23 @@ creates a separate job. Connect **Approved** and **Rejected** to downstream agen
 **Notify me when a job arrives** is off by default. A waving hand marks pending
 decisions, independently of arrival notifications. Reading is not a decision.
 
+**Enable** is checked by default. Uncheck it to send new matching results through
+**Approved** immediately, without a session or notification. These jobs show
+**Automatic success**. Existing decisions, pending jobs and the arrival notification
+preference stay unchanged.
+
 Select the validation node and open a job to read the latest **Model Output**.
 Expand **Previous context** for the **Original task**, earlier agent outputs and
-prior decisions. Ask follow-up questions in the validator’s own chat. The source
-chat stays separate. Only **Approve** or **Reject** routes a result.
-After the decision, use **Back to jobs** to return to the node. Reopening the job
-shows its history and decision.
+prior decisions. Use the send arrow to ask a follow-up in the validator’s own
+chat without deciding. The source chat stays separate.
+
+With `flow_decision_text`, typing a message changes **Reject** and **Approve**
+to **Send and refuse** and **Send and Accept**. Either action sends the text with
+the decision, without asking the validator for another reply. The draft stays
+until the daemon confirms the decision. On older daemons the buttons send only
+the decision and leave any draft unsent. Use **Back to jobs** to return to the
+node. Reopening the job shows the decision and any accompanying message at the
+end of the discussion.
 
 With `flow_model_selection`, choose a model in **Node settings** for every agent
 linked directly to an **Input**, even if it also has other sources. Choose one

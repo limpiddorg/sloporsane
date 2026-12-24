@@ -129,7 +129,8 @@ asio::awaitable<void> Integration::decideFlow(const IntegrationRequest& request,
         throw std::logic_error("Open the validation session before deciding");
     registry.requireWorkspaceAvailable(workspace);
     registry.requireWorkspaceAvailable(target->getInfo().executionDirectory());
-    store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved, target->validationDiscussion());
+    store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved,
+        target->validationDiscussion(), request.text);
 }
 
 asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest& request) {

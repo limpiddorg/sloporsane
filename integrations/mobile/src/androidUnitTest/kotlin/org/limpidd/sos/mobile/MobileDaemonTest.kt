@@ -550,10 +550,14 @@ class MobileDaemonTest {
             assertTrue(controller.state.value.draft.blank)
             assertFalse(controller.state.value.flowState.runs.any { it.agentId == ship.id })
         }
+        val note = "Verify the retry on reconnect."
+        controller.editDraft(note, commands = false)
         controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), true)
         val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
         assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
         assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(note, approved.runs.single { it.humanValidation }.decisionText)
+        assertTrue(controller.state.value.draft.blank)
         assertEquals(arrival.validationContext, approved.runs.single { it.humanValidation }.validationContext)
         assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
             controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
@@ -561,7 +565,10 @@ class MobileDaemonTest {
         controller.attach(approved.runs.single { it.agentId == ship.id }.sessionId)
         assertEquals(listOf("Implement", "Human validation"), discussion().previousContext.map { it.agentName })
         assertEquals("Approved", discussion().previousContext.last().statusLabel)
+        assertTrue(note in discussion().previousContext.last().output)
         assertEquals(listOf(arrival.id), discussion().inputs.map { it.id })
+        controller.attach(arrival.sessionId)
+        assertEquals(note, assertIs<MessageRow>(discussion().visibleRows(project(controller.state.value.records)).last()).text)
 
         assertTrue(controller.state.value.flowSharing)
         val before = snapshot { it.flows.size == 2 }

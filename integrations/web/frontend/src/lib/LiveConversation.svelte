@@ -27,8 +27,9 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, validationContext, onresume }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, validationContext, decisionText, onresume }: {
     validationContext?: FlowRun['validationContext'];
+    decisionText?: string;
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
     onresume?: () => void;
     child?: { id: string; summary?: Payload };
@@ -383,6 +384,11 @@
       {/each}
     </div>
   {:else}{#if !runSession && !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {#if decisionText}
+    <div class="conversation-record turn-start flow-turn">
+      <article class="conversation-message user-message"><p class="plain-message">{decisionText}</p></article>
+    </div>
+  {/if}
   {#if compaction}
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}

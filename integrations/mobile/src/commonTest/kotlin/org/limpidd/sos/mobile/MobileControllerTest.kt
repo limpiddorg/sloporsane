@@ -877,7 +877,8 @@ class MobileControllerTest {
         val waiting = obj("id" to "job", "flowId" to "f", "sessionId" to "validator", "humanValidation" to true,
             "awaitingDecision" to true, "status" to "waiting", "unread" to true)
         fun snapshot(job: Record) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to listOf(job)))
-        withController(info = Record(flowInfo + obj("flow_human_validation" to true))) { controller, (wire) ->
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "flow_decision_text" to true))
+        withController(info = info) { controller, (wire) ->
             wire.take("session.list")
             fun reply(request: Record, revision: Int, job: Record) {
                 wire.reply(request, "flow.state", "state" to snapshot(job), "flowRevision" to revision)
@@ -1013,6 +1014,7 @@ class MobileControllerTest {
                 assertTrue(controller.state.value.draft.blank)
             }
             var decisions = 0
+            controller.editDraft("Old daemon draft", commands = false)
             controller.decideFlow(run, false) { decisions++ }
             controller.decideFlow(run, true) { decisions++ }
             runCurrent()
@@ -1032,10 +1034,12 @@ class MobileControllerTest {
             runCurrent()
             val approve = wire.take("flow.decide")
             assertTrue(approve.flag("approved"))
+            assertFalse("text" in approve)
             assertEquals(0, decisions)
             wire.reply(approve, "flow.state", "state" to snapshot("success"), "flowRevision" to 2)
             runCurrent()
             assertEquals("Approved", controller.state.value.flowRun?.statusLabel)
+            assertEquals("Old daemon draft", controller.state.value.draft.text)
             assertNull(controller.state.value.waitingValidation)
             assertEquals(1, decisions)
             controller.decideFlow(run, false)
@@ -1046,16 +1050,69 @@ class MobileControllerTest {
     }
 
     @Test
+    fun validationDecisionSendsOnlyNonblankTextAndClearsOnlyTheConfirmedDraft() = runTest {
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "flow_decision_text" to true))
+        val text = "  /check literally\nAdd the year to the date range.  "
+        fun snapshot(status: String, note: String = "") = Record(flowSnapshot + obj("runs" to listOf(
+            obj("id" to "gate", "sessionId" to "s1", "humanValidation" to true, "status" to status,
+                "awaitingDecision" to (status == "waiting"), "decisionText" to note))))
+        for (approved in listOf(false, true)) withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            fun reply(request: Record, status: String = "waiting", note: String = "") {
+                wire.reply(request, "flow.state", "state" to snapshot(status, note), "flowRevision" to 1)
+                runCurrent()
+            }
+            reply(wire.take("flow.list"))
+            connectSession(controller, wire)
+            val run = assertNotNull(controller.state.value.waitingValidation)
+            fun decide(): Record {
+                controller.decideFlow(run, approved)
+                controller.chatFlow(run)
+                runCurrent()
+                val request = wire.take("flow.decide")
+                wire.assertNoRequest()
+                return request
+            }
+            controller.editDraft(" \n ", commands = false)
+            val bare = decide()
+            assertFalse("text" in bare)
+            wire.reply(bare, "request.failed", "error" to "Busy")
+            runCurrent()
+            reply(wire.take("flow.list"))
+            controller.editDraft(text, commands = false)
+            val first = decide()
+            assertEquals(obj("type" to "flow.decide", "requestId" to first.str("requestId"), "runId" to run.id,
+                "sessionId" to run.sessionId, "approved" to approved, "text" to text), first)
+            assertEquals(text, controller.state.value.draft.text)
+            wire.reply(first, "request.failed", "error" to "Not saved")
+            runCurrent()
+            reply(wire.take("flow.list"))
+            assertEquals(text, controller.state.value.draft.text)
+            assertEquals("Not saved", controller.state.value.flowError)
+            val retry = decide()
+            assertEquals(text, retry.str("text"))
+            if (!approved) controller.editDraft("New draft", commands = false)
+            reply(retry, if (approved) "success" else "failure", text)
+            assertNull(controller.state.value.flowError)
+            assertEquals(text, controller.state.value.flowRun?.decisionText)
+            assertEquals(if (approved) "" else "New draft", controller.state.value.draft.text)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun decisionAfterLeavingValidationUpdatesFlowsWithoutNavigating() = runTest {
         val job = obj("id" to "job", "sessionId" to "s1", "humanValidation" to true)
-        fun snapshot(status: String) = Record(flowSnapshot + obj("runs" to listOf(
-            Record(job + obj("status" to status, "awaitingDecision" to (status == "waiting"))))))
-        withController(info = Record(flowInfo + obj("flow_human_validation" to true))) { controller, (wire) ->
+        fun snapshot(status: String) = Record(flowSnapshot + obj("runs" to listOf(Record(job + obj(
+            "status" to status, "awaitingDecision" to (status == "waiting"), "decisionText" to if (status == "failure") "Not ready" else "")))))
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "flow_decision_text" to true))
+        withController(info = info) { controller, (wire) ->
             wire.take("session.list")
             wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("waiting"), "flowRevision" to 1)
             runCurrent()
             controller.editDraft("Unsent draft")
             connectSession(controller, wire)
+            controller.editDraft("Not ready", commands = false)
             var returned = false
             controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), false) { returned = true }
             runCurrent()
@@ -1069,6 +1126,8 @@ class MobileControllerTest {
             assertFalse(returned)
             assertEquals("Unsent draft", controller.state.value.draft.text)
             assertEquals("Rejected", controller.state.value.flowState.runs.single().statusLabel)
+            connectSession(controller, wire)
+            assertTrue(controller.state.value.draft.blank)
             wire.assertNoRequest()
         }
     }

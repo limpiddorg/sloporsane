@@ -49,6 +49,7 @@ class ModelFixture:
             response['content'] = 'Mobile audit fixture'
         elif 'Restore unsent drafts' in content and 'You are Ship in the agent flow' in str(messages):
             assert 'Draft retained.' in content
+            assert 'Verify the retry on reconnect.' in content
             response['content'] = json.dumps({'success': True, 'output': 'Verified.'})
         elif 'Why did sending fail?' in content:
             assert 'Restore unsent drafts' in str(messages) and 'Restored drafts.' in str(messages)
