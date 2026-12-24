@@ -694,6 +694,30 @@ class MobileControllerTest {
     }
 
     @Test
+    fun deletingFailuresStopsIfTheNextJobSucceededElsewhere() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            val agent = FlowAgent(id = "build")
+            val flow = Flow("f", "Delivery", listOf(listOf(agent)))
+            fun job(id: String, status: String) = obj("id" to id, "flowId" to flow.id, "agentId" to agent.id,
+                "status" to status, "canDelete" to true)
+            fun snapshot(vararg jobs: Record) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to jobs.toList()))
+            val initial = snapshot(job("a", "failure"), job("b", "failure"))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val selection = FlowJobSelection(FlowJobTabKey(flow.id, agent.id, "failure"))
+            controller.deleteFlowRuns(setOf("a", "b"), selection::visibleRuns)
+            runCurrent()
+            val first = wire.take("flow.delete")
+            assertEquals("a", first.str("runId"))
+            wire.reply(first, "flow.state", "state" to snapshot(job("b", "success")), "flowRevision" to 2)
+            runCurrent()
+            wire.assertNoRequest()
+            assertNotNull(controller.state.value.flowError)
+        }
+    }
+
+    @Test
     fun watchedFlowRevisionsCoalesceAndIncompleteSnapshotsNeverReplaceState() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
