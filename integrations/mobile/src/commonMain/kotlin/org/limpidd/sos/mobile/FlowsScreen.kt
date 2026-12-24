@@ -7,11 +7,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -202,21 +206,20 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     var nodeId by remember(selected) { mutableStateOf(state.flowRun?.takeIf {
         it.humanValidation && selected == initialFlow && it.flowId == selected
     }?.agentId.orEmpty()) }
-    var selectedJobs by remember(selected, nodeId) { mutableStateOf<Set<String>?>(null) }
-    var deleteIds by remember(selected, nodeId) { mutableStateOf(emptySet<String>()) }
+    var jobs by remember { mutableStateOf(FlowJobSelection()) }
     var confirming by remember(selected) { mutableStateOf<FlowBatch?>(null) }
     val live = state.flowState
     val current = live.flows.find { it.id == selected }
     val busy = state.flowUnavailable
     if (selected.isNotEmpty() && current == null && !busy && state.flowError == null) SideEffect { selected = "" }
     fun back() {
-        if (state.updatingFlow && (editing != null || adding || deleteIds.isNotEmpty())) return
+        if (state.updatingFlow && (editing != null || adding || jobs.confirming)) return
         when {
             confirming != null -> confirming = null
-            deleteIds.isNotEmpty() -> deleteIds = emptySet()
+            jobs.confirming -> jobs = jobs.copy(confirming = false)
             adding -> adding = false
             editing != null -> editing = null
-            selectedJobs != null -> selectedJobs = null
+            jobs.ids != null -> jobs = jobs.copy(ids = null)
             else -> selected = ""
         }
     }
@@ -241,11 +244,11 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     if (confirming != null && index == null) SideEffect { confirming = null }
     val node = index?.nodes?.get(nodeId) ?: index?.firstInput
     if (index != null && nodeId.isNotEmpty() && nodeId !in index.nodes) SideEffect { nodeId = "" }
-    fun eligible(id: String) = index?.byId?.get(id)?.takeIf { it.agentId == node?.id && it.canDelete }
-    val jobs = if (node?.input == false) selectedJobs?.filterTo(mutableSetOf()) { eligible(it) != null } else null
-    val deleting = deleteIds.mapNotNull(::eligible)
-    if (jobs != selectedJobs) SideEffect { selectedJobs = jobs }
-    if (deleting.size != deleteIds.size) SideEffect { deleteIds = deleting.mapTo(mutableSetOf()) { it.id } }
+    val tabs = remember(index, node) { index?.jobTabs(node).orEmpty() }
+    val active = jobs.active(tabs)
+    val selection = jobs.forTab(active)
+    if (selection != jobs) SideEffect { jobs = selection }
+    val deleting = if (selection.confirming) selection.ids.orEmpty() else emptySet()
     Column(Modifier.fillMaxSize()) {
         FlowHeader(live, index, onSessions, ::back) {
             if (index == null) {
@@ -266,8 +269,8 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                     TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
                     if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
                 }
-                FlowActivity(index, node, busy, vertical, jobs, selectJobs = { selectedJobs = it }, confirm = { confirming = it },
-                    delete = { deleteIds = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
+                FlowActivity(index, node, busy, vertical, tabs, active, selection, select = { jobs = it },
+                    confirm = { confirming = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
             }
         }
         confirming?.let { batch ->
@@ -291,16 +294,16 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             val label = if (deleting.size == 1) "Delete job" else "Delete ${deleting.size} jobs"
             AlertDialog(onDismissRequest = ::back, title = { Text("$label?") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    deleting.forEach { Text("${it.label} · ${it.statusLabel}") }
+                    deleting.forEach { id ->
+                        val run = index.byId.getValue(id)
+                        Text("${run.label} · ${run.statusLabel}")
+                    }
                     Muted("This removes the selected jobs and their waiting results from the flow. Tasks and conversation history are kept.")
                     state.flowError?.let { Failure(it) }
                 }
             }, dismissButton = { TextButton(onClick = ::back, enabled = !state.updatingFlow) { Text("Cancel") } }, confirmButton = {
                 DeleteButton(label, !busy) {
-                    controller.deleteFlowRuns(deleteIds) {
-                        deleteIds = emptySet()
-                        selectedJobs = null
-                    }
+                    controller.deleteFlowRuns(deleting, selection::visibleRuns) { jobs = FlowJobSelection(selection.key) }
                 }
             })
         }
@@ -348,31 +351,48 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean, vertical: Boolean,
-                         jobs: Set<String>?, selectJobs: (Set<String>?) -> Unit,
-                         confirm: (FlowBatch) -> Unit, delete: (Set<String>) -> Unit, onSelect: (String) -> Unit,
-                         open: (FlowRun) -> Unit) {
-    val agent = node?.takeUnless { it.input }
-    val runs = remember(index, agent) {
-        agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.awaitingDecision || it.status == "running" }
+private fun JobTabs(tabs: List<FlowJobTab>, selection: FlowJobSelection, select: (FlowJobSelection) -> Unit) {
+    FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (tab in tabs) {
+            val selected = tab.key == selection.key
+            Box(Modifier.clip(CompactShape)
+                .then(if (selected) Modifier.background(SelectedSurface) else Modifier)
+                .selectable(selected, role = Role.Tab) { if (!selected) select(selection.forTab(tab)) }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center) {
+                Text("${tab.label} ${tab.runs.size}", style = MaterialTheme.typography.labelLarge,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean, vertical: Boolean,
+                         tabs: List<FlowJobTab>, active: FlowJobTab?, selection: FlowJobSelection, select: (FlowJobSelection) -> Unit,
+                         confirm: (FlowBatch) -> Unit, onSelect: (String) -> Unit, open: (FlowRun) -> Unit) {
+    val agent = node?.takeUnless { it.input }
+    val all = index.byAgent[agent?.id].orEmpty()
+    val runs = active?.runs.orEmpty()
+    val jobs = selection.ids
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
         item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts, vertical = vertical) }
         item {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    val count = if (agent == null) index.tasks.count { it.status == "running" } else runs.count { it.status == "running" }
-                    Text("Jobs ${if (agent == null) index.tasks.size else runs.size}", Modifier.semantics { stateDescription = "$count running" },
+                    val count = if (agent == null) index.tasks.count { it.status == "running" } else all.count { it.status == "running" }
+                    Text("Jobs ${if (agent == null) index.tasks.size else all.size}", Modifier.semantics { stateDescription = "$count running" },
                         style = MaterialTheme.typography.titleMedium)
                     if (jobs != null) Muted("${jobs.size} selected")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (agent != null) {
                         SelectionButton(jobs != null, !busy && (jobs != null || runs.any { it.canDelete })) {
-                            selectJobs(if (jobs == null) emptySet() else null)
+                            select(selection.copy(ids = if (jobs == null) emptySet() else null))
                         }
-                        if (jobs != null) DeleteButton("Delete selected jobs", !busy && jobs.isNotEmpty()) { delete(jobs) }
+                        if (jobs != null) DeleteButton("Delete selected jobs", !busy && jobs.isNotEmpty()) { select(selection.copy(confirming = true)) }
                     }
                 }
             }
@@ -398,13 +418,14 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
             }
         } else {
             item { WaitingResults(agent, index, open) }
-            if (runs.isEmpty()) item { Muted("No jobs yet.") }
+            item { JobTabs(tabs, selection, select) }
+            if (runs.isEmpty()) item { Muted(if (all.isEmpty()) "No jobs yet." else "No jobs in this tab.") }
             items(runs, key = { it.id }) { run ->
                 HorizontalDivider()
                 val checked = jobs?.contains(run.id)
                 FlowRunRow(run, index.requests[run.taskId].orEmpty(), busy, checked) {
                     if (jobs == null) open(run)
-                    else selectJobs(if (checked == true) jobs - run.id else jobs + run.id)
+                    else select(selection.copy(ids = if (checked == true) jobs - run.id else jobs + run.id))
                 }
                 if (run.sessionId.isEmpty()) {
                     if (run.switchNode) FlowJobOutput(run)

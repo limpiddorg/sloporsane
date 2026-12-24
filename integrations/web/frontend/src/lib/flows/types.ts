@@ -164,6 +164,30 @@ export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'hum
   return statusLabel(run.status);
 }
 
+export function jobTabs(agent: Agent, runs: FlowRun[]) {
+  function tab(id: string, name: string, jobs: FlowRun[]) {
+    return { id, label: `${name} ${jobs.length}`, runs: jobs };
+  }
+  const { humanValidation } = agent;
+  const current = humanValidation
+    ? tab('current', 'Awaiting decision', runs.filter(run => run.awaitingDecision))
+    : tab('current', 'Running', runs.filter(run => run.status === 'running'));
+  const tabs = [current];
+  if (agent.switchNode) {
+    for (const { id, name } of agent.conditions ?? []) {
+      const matches = runs.filter(run => run.status === 'success' && run.results?.some(result => result.id === id && result.satisfied));
+      tabs.push(tab(`condition-${id}`, name, matches));
+    }
+  } else {
+    for (const status of ['success', 'failure'] as const) {
+      const verdicts = runs.filter(run => run.status === status && !run.awaitingDecision);
+      tabs.push(tab(status, runStatusLabel({ status, humanValidation }), verdicts));
+    }
+  }
+  tabs.push(tab('all', 'All', runs));
+  return tabs;
+}
+
 export function isUnreadResult(run: FlowRun) {
   return run.unread && (run.humanValidation === true || run.status === 'success' || run.status === 'failure' || run.status === 'error');
 }
