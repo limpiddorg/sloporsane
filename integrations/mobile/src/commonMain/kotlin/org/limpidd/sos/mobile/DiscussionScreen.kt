@@ -331,6 +331,9 @@ internal fun DiscussionScreen(
                             } else null
                             if (index == planIndex) ImplementationPlanDrawer(plan, state, controller)
                             else if (!planMessage) MessageCard(row, markdown, openFile = openFile, flow = flow,
+                                highlight = state.unseenReply?.takeIf {
+                                    chatVisible && state.sessionReady && !state.busy && run == null && it.matches(state.sessionId, row)
+                                },
                                 files = files.takeIf { chatVisible }, openImage = { number -> open(row.key, number, null) },
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")

@@ -1890,6 +1890,94 @@ class MobileControllerTest {
     }
 
     @Test
+    fun notificationHighlightsOnlyTheFinalBodyAfterACompleteAttach() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val target = ReplyTarget(controller.state.value.endpoint, "away")
+            controller.openReply(target)
+            runCurrent()
+            val request = wire.take("session.attach")
+            assertEquals(target.session, request.str("sessionId"))
+            val unseen = Record(session("away") + obj("unseenCompletion" to true))
+            val records = listOf(textRecord("old", "assistant", "Older reply"), textRecord("u", "user", "Request"),
+                textRecord("progress", "assistant", "Checking"), obj("id" to "group", "role" to "activity", "content" to emptyList<Record>()),
+                textRecord("a", "assistant", "First part"), Record(textRecord("a", "assistant", "**Done**") + obj("textPart" to 2)))
+            wire.historyStart(request, unseen, records.size)
+            records.forEachIndexed { index, record -> wire.historyRecord(request, "away", index, record) }
+            runCurrent()
+            assertEquals("s1", controller.state.value.sessionId)
+            assertNull(controller.state.value.unseenReply)
+            wire.historyEnd(request, "away", records.size)
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to listOf(session("away")))
+            runCurrent()
+            wire.finishBtwList()
+            val highlight = assertNotNull(controller.state.value.unseenReply)
+            assertEquals("**Done**", project(controller.state.value.records).filterIsInstance<MessageRow>().single { highlight.matches("away", it) }.text)
+            assertTrue(highlight.start())
+            wire.emit("session.updated", "session" to session("away"))
+            runCurrent()
+            assertFalse(assertNotNull(controller.state.value.unseenReply).start())
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), unseen, records)
+            runCurrent()
+            assertNull(controller.state.value.unseenReply)
+            connectSession(controller, wire)
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to listOf(unseen))
+            controller.task { controller.attach("away") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("away"), records)
+            runCurrent()
+            assertNull(controller.state.value.unseenReply)
+        }
+    }
+
+    @Test
+    fun switchingBeforeDisplayDoesNotHighlightAnotherSessionOrLiveReply() = runTest {
+        withController { controller, (wire) ->
+            val reply = textRecord("a", "assistant", "Same message ID")
+            fun attach(id: String, running: Boolean) {
+                controller.task { controller.attach(id) }
+                runCurrent()
+                wire.history(wire.take("session.attach"), Record(session(id) + obj("unseenCompletion" to true)),
+                    listOf(reply), live = obj("executing" to running))
+                runCurrent()
+                wire.finishBtwList()
+            }
+            attach("one", running = false)
+            val first = assertNotNull(controller.state.value.unseenReply)
+            attach("two", running = true)
+            assertNull(controller.state.value.unseenReply)
+            assertFalse(first.matches("two", project(controller.state.value.records).single() as MessageRow))
+            wire.emit("execution.completed", "messages" to listOf(textRecord("new", "assistant", "Live reply")))
+            runCurrent()
+            assertNull(controller.state.value.unseenReply)
+        }
+    }
+
+    @Test
+    fun missingFinalBodyDoesNotFallBackToEarlierText() {
+        val unseen = Record(session("s1") + obj("unseenCompletion" to true))
+        val previous = textRecord("previous", "assistant", "Older reply")
+        val user = textRecord("u", "user", "Request")
+        for (last in listOf(user, textRecord("a", "assistant", " "), textRecord("tool", "tool", "result"),
+            Record(previous + obj("recap" to true)), Record(previous + obj("compaction" to emptyRecord)))) {
+            assertNull(HistoryPage(unseen, emptyRecord, listOf(previous, user, last), emptyRecord).unseenReply())
+        }
+        assertNull(HistoryPage(unseen, obj("hasNewer" to true), listOf(previous), emptyRecord).unseenReply())
+    }
+
+    @Test
+    fun onlyAnimatedLightFadesInTheFinal1100Milliseconds() {
+        assertEquals(1f, replyLight(3400))
+        assertEquals(.5f, replyLight(3950))
+        assertEquals(0f, replyLight(4500))
+        assertEquals(.13f, replyLight(0, reduced = true))
+        assertEquals(.13f, replyLight(4499, reduced = true))
+        assertEquals(0f, replyLight(4500, reduced = true))
+    }
+
+    @Test
     fun coldStartReopensOnlyTheLastConfirmedConversationAndNewChatClearsIt() = runTest {
         val storage = MemoryStorage()
         withController(storage = storage) { controller, (wire) ->

@@ -3,6 +3,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
+  import CompletionWaves from './CompletionWaves.svelte';
   import ChangeExplanation from './ChangeExplanation.svelte';
   import DesktopImage from './DesktopImage.svelte';
   import { turnPreview, type TurnPreview } from './turnFiles';
@@ -22,13 +23,14 @@
   import { activityEntries, activityRows, type ActivitySource } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent, workspacePath } from './markdown';
-  import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
+  import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread, type UnseenReply } from './daemon';
   import type { Mode } from './protocol';
   import { conditionSuffix, runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './flows/types';
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, flowWork, validationContext, decisionText, onresume }: {
+    unseenReply, compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, flowWork, validationContext, decisionText, onresume }: {
+    unseenReply?: UnseenReply;
     validationContext?: FlowRun['validationContext'];
     decisionText?: string;
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
@@ -209,6 +211,15 @@
   <p class="message-footer secondary">{metadata.model} · {metadata.reasoning} · {#if live}<ExecutionTiming startedAt={clockStart} />{:else}<span class="statistics">{statistics(metadata.duration_ms, null)}</span>{/if}</p>
 {/snippet}
 
+{#snippet highlight()}
+  {#if unseenReply}
+    {#key unseenReply}
+      {@const target = unseenReply}
+      <CompletionWaves ondone={() => connection.dismissReply(target)} />
+    {/key}
+  {/if}
+{/snippet}
+
 {#snippet compactionDrawer(record?: RecordMessage)}
   <Disclosure class="live-compaction">
     {#snippet title()}
@@ -286,6 +297,7 @@
               </div>
             {/if}
             {#if textContent(record)}
+              {@const backdrop = record.role === 'assistant' && unseenReply?.sessionId === sessionId && unseenReply.key === recordKey(record) ? highlight : undefined}
               {#if flowWork && work}
                 <p class="plain-message">{flowWork.run.humanValidation ? textContent(record) : flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
@@ -295,12 +307,12 @@
                   </div>
                 {/each}
               {:else if verdict}
-                <SafeContent {posters} html={renderMarkdown(verdict.output, workspace, row.shared)} />
+                <SafeContent {posters} {backdrop} html={renderMarkdown(verdict.output, workspace, row.shared)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
                 {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
                 <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
-              {:else}<SafeContent {posters} html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
+              {:else}<SafeContent {posters} {backdrop} html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
             {/if}
             {#if record.role !== 'tool' && record.images?.length}
               <ul class="message-images" aria-label="Image attachments">

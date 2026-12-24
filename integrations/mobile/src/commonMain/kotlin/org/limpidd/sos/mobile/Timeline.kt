@@ -304,6 +304,7 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
                          files: ConversationFiles? = null, openImage: ((Int) -> Unit)? = null,
+                         highlight: UnseenReply? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -376,7 +377,9 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 else -> "Validator"
             }, row.mode)
             CompositionLocalProvider(LocalConversationFiles provides files) {
-                Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+                Box(Modifier.fillMaxWidth().replyHighlight(highlight)) {
+                    Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+                }
             }
             if (row.lastPart && flow?.attached != true && result == null) {
                 MessageFooter(record.obj("metadata"), explanation)

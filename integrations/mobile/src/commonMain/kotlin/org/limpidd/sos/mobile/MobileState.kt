@@ -276,6 +276,7 @@ internal data class MobileState(
     val unavailableSession: String = "",
     val records: List<Record> = emptyList(),
     val page: Record = emptyRecord,
+    val unseenReply: UnseenReply? = null,
     val historyBusy: Boolean = false,
     val groupDetails: Map<String, Record> = emptyMap(),
     val itemDetails: Map<Pair<String, Int>, Record> = emptyMap(),

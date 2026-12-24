@@ -789,6 +789,68 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(row).to_be_enabled()
         self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
 
+    async def test_unseen_completion_highlights_only_the_last_reply_once(self):
+        page = self.page
+        waves = page.locator('.completion-waves')
+        self.history_records = [{'id': 'live', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Ready.'}]}]
+        await self.emit({'type': 'execution.completed', 'messages': self.history_records})
+        await self.next_request('session.history')
+        await expect(page.locator('[data-message-id="live"]')).to_be_visible()
+        await expect(waves).to_have_count(0)
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Check the build')
+        await draft.press('Enter')
+        send = await self.next_request('message.send')
+        await self.emit({'type': 'message.accepted', 'requestId': send['requestId']})
+        other = dict(self.session, id='b' * 32, title='Another conversation')
+        self.histories[other['id']] = (other, [])
+        sessions = [self.session, other]
+        await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': {self.session['id']: {'working': True}}})
+        first = page.locator('.recent-session').filter(has_text=self.session['title'])
+        second = page.locator('.recent-session').filter(has_text=other['title'])
+        await second.click()
+        await expect(second).to_have_attribute('aria-current', 'page')
+        await expect(first).to_have_accessible_description('Working')
+
+        self.history_records.extend([
+            {'id': 'prompt', 'role': 'user', 'content': [{'type': 'text', 'text': send['text']}]},
+            {'id': 'final', 'role': 'assistant', 'textPart': 0, 'content': [{'type': 'text', 'text': 'Checking…'}]},
+            {'id': 'activity', 'role': 'activity', 'count': 1, 'content': [], 'kinds': ['reasoning']},
+            {'id': 'final', 'role': 'assistant', 'textPart': 2, 'content': [{'type': 'text', 'text': '**Passed** with `npm test`.'}]},
+        ])
+        self.session['unseenCompletion'] = True
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': {}})
+        await expect(first).to_have_accessible_description('Finished while away')
+        await expect(waves).to_have_count(0)
+        await page.clock.install()
+        await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        await first.click()
+        final = page.locator('[data-message-id="final"][data-text-part="2"]')
+        await expect(final.locator('code')).to_have_text('npm test')
+        del self.session['unseenCompletion']
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': {}})
+        await expect(waves).to_have_count(1)
+        await expect(final.locator('.completion-waves.visible')).to_have_attribute('aria-hidden', 'true')
+        bounds = await final.bounding_box()
+        animations = 'node => node.getAnimations({subtree: true}).length'
+        self.assertGreater(await waves.evaluate(animations), 0)
+        await page.emulate_media(reduced_motion='reduce')
+        self.assertEqual(await waves.evaluate(animations), 0)
+        await expect(waves).not_to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+        await page.clock.run_for(4499)
+        await expect(waves).to_be_visible()
+        await page.clock.run_for(1)
+        await expect(waves).to_have_count(0)
+        await expect(final.locator('code')).to_have_text('npm test')
+        self.assertEqual(await final.bounding_box(), bounds)
+
+        await second.click()
+        await expect(second).to_have_attribute('aria-current', 'page')
+        await expect(first).not_to_have_accessible_description('Finished while away')
+        await first.click()
+        await expect(final.locator('code')).to_have_text('npm test')
+        await expect(waves).to_have_count(0)
+
     async def test_shared_send_pulses_without_resizing_the_composer(self):
         draft = self.page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')

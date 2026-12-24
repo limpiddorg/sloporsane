@@ -1737,6 +1737,7 @@
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
              <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
+               unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
                info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}

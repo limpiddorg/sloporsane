@@ -123,6 +123,17 @@ function splitReply(record: RecordMessage): RecordMessage[] {
   return parts;
 }
 
+export function finalReply(records: RecordMessage[]) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.role === 'user') break;
+    if (record.role !== 'assistant' || !record.id || record.compaction || record.recap ||
+        record.objective_plan || record.implementation_plan) continue;
+    const reply = splitReply(record).reverse().find(part => part.content.some(item => item.type === 'text' && item.text?.trim()));
+    if (reply) return reply;
+  }
+}
+
 export function activityRows(records: RecordMessage[], bundle = false, flowOffsets?: ReadonlyMap<number, unknown>) {
   const rows: { record: RecordMessage; bundled: boolean; endsFlow?: boolean; flowOffset?: number }[] = [];
   let run: RecordMessage[] = [];
