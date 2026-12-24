@@ -1472,7 +1472,7 @@ internal class MobileController(
             val user = if (undo != null && undo.messageId.isEmpty()) messages.firstOrNull {
                 it.str("role") == "user" && !it.str("id").startsWith("steer_")
             } else null
-            val live = state.copy(liveShells = state.liveShells.withShellEvents(messages), retractable = when {
+            val live = state.copy(unseenReply = null, liveShells = state.liveShells.withShellEvents(messages), retractable = when {
                 undo?.cleared != null && messages.any { it.str("role") == "user" && it.str("id").startsWith("steer_") } ->
                     undo.copy(draft = undo.draft.followedBy(undo.cleared), cleared = null)
                 user != null -> undo?.copy(messageId = user.str("id"))
@@ -1552,7 +1552,8 @@ internal class MobileController(
             uncertainSend = input.uncertain, unavailableSession = unavailable) }
     }
 
-    private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true)) {
+    private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true),
+                               unseenReply: UnseenReply? = null) {
         val live = result.terminal.obj("live")
         if (!s.restoring || !live.flag("executing") || live.str("turnRequestId") != steering?.turn) steering = null
         val pending = live.obj("queued")
@@ -1561,6 +1562,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         preparingSession = ""
         updateSession { it.copy(info = info, session = result.session, records = records, page = result.page,
+            unseenReply = unseenReply,
             replyWatchId = live.str("replyWatchId"), requestingWatch = false,
             explainingTurn = "", changeExplanations = emptyMap(),
             sendDeadline = sendDeadline(info.long("send_wait_ms")),
@@ -1575,13 +1577,13 @@ internal class MobileController(
             decisions = emptyMap(), manualApprovals = emptyMap(), uncertainSend = input.uncertain, unavailableSession = "") }
     }
 
-    private fun installAttachment(page: HistoryPage, previous: DraftTarget) {
+    private fun installAttachment(page: HistoryPage, previous: DraftTarget, unseenReply: UnseenReply? = null) {
         val target = DraftTarget(previous.endpoint, page.session.str("id"), "")
         val input = if (s.unavailableSession.isEmpty() && previous == target) unsentInput(uncertain = true, live = page.terminal.obj("live")) else {
             if (s.unavailableSession.isEmpty()) parkInput(previous)
             parkedInput.remove(target) ?: UnsentInput()
         }
-        installSession(page, input = input)
+        installSession(page, input = input, unseenReply = unseenReply)
         sendId = null; auxiliaryId = null
     }
 
@@ -1593,7 +1595,7 @@ internal class MobileController(
         try {
             steering = steering?.takeIf { alreadyLoading && s.restoring && it.endpoint == s.endpoint && it.session == id }
             val fields = steering?.let { arrayOf("steeringToken" to it.token) } ?: emptyArray()
-            history("session.attach", id, *fields, install = { installAttachment(it, previous) })
+            history("session.attach", id, *fields, install = { installAttachment(it, previous, it.unseenReply()) })
         } finally { update { it.copy(historyBusy = false) } }
         refreshAttached()
     }
@@ -1658,7 +1660,7 @@ internal class MobileController(
                 pageChange = true, install = { page ->
                     val window = HistoryWindow(page.messages, page.page).append(laterMessages)
                     laterMessages.clear()
-                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1) }
+                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1, unseenReply = null) }
                 })
         } finally { update { it.copy(historyBusy = false) } }
     }
