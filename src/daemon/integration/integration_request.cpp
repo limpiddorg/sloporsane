@@ -9,7 +9,9 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {
         json.at("runId").get_to(request.flowRunId);
-    } else if (request.type == "flow.remove") {
+    } else if (request.type == "flow.import") {
+        if (json.contains("blueprint") && json.at("blueprint").is_string()) json.at("blueprint").get_to(request.text);
+    } else if (request.type == "flow.remove" || request.type == "flow.export") {
         if (json.contains("flowId") && json.at("flowId").is_string()) json.at("flowId").get_to(request.flowId);
     } else if (request.type == "flow.decide") {
         json.at("runId").get_to(request.flowRunId);

@@ -134,6 +134,7 @@ state. Never enter real credentials in a fixture.
 
 ## Live workflows
 
+- With `flow_sharing`, open a saved flow and choose **Export** → **Copy**. In **Flows** on web or mobile, choose **Import** and paste the string. Each import creates an independent version 1 without starting tasks. The string contains instructions and settings, not job history or credentials. It is not encrypted. Review instructions before sharing or running a flow.
 - A new flow starts with **Input** and **New agent** disconnected. Choose **Add node**, then **Input** or **Agent** to create a disconnected node and open **Node settings**. Closing the menu without choosing creates nothing. The type is fixed. An input sends tasks through a single **Output** and has no incoming links or jobs.
 - With `flow_model_selection`, choose a model in **Node settings** for every agent linked directly to an **Input** or receiving results from agents with different providers or models. Otherwise **Same as input node** follows the upstream model. You can override it or use **Reset** to inherit again. Thinking still defaults to **Inherit from task**. **Save flow** applies model changes to new jobs, without changing your chat or defaults. A job shows its own session's model and thinking level below the messages, even after the flow is edited.
 - In **Switch** settings, select a model to choose a supported **Thinking** level or keep **Inherit from task**. The level applies only to the Switch evaluation, not to the jobs it triggers.

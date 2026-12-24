@@ -721,6 +721,8 @@ No task is created for missing or disconnected inputs.
 | --- | --- |
 | `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
 | `flow.save` | `flow` with `id` (empty for creation), `name`, `stages`, optional `graph` |
+| `flow.export` | `flowId` of an existing flow (requires `info.flow_sharing`) |
+| `flow.import` | `blueprint` text (requires `info.flow_sharing`) |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
 | `flow.read` | `runId` (acknowledge a result notification) |
@@ -729,6 +731,22 @@ No task is created for missing or disconnected inputs.
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
 | `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `inbox: true` for a scoped attachment |
+
+With `info.flow_sharing`, **Export** returns a `flow.state` with an additional
+top-level `blueprint` string. It reads only the current definition in the launch
+workspace and does not advance `flowRevision`. **Import** validates that string
+and creates a fresh flow in the launch workspace as for `flow.save` with empty
+`id`. The returned `flowId` identifies the new flow. Even repeated imports start
+at version 1 without jobs, pending triggers, sessions, permissions or credentials.
+An invalid string returns `request.failed` without publishing a revision.
+
+Clients copy the whole string verbatim. `SOSF1:` precedes padded standard Base64
+of one zlib stream containing compact UTF-8 JSON (sorted keys, daemon `dump()`
+format). The payload is the typed definition (`name`, `stages`, and `graph` when
+true), without its persistent ID. Stage and node order and internal IDs are kept.
+The limit is 512 KiB for the string and 1 MiB after decompression. Encoding does
+not encrypt instructions or model names. Review them before sharing or running
+an imported flow. This format does not apply to one-off Discussion graphs.
 
 With `info.flow_message_queue`, viewers attached to a `running` agent in its
 launch workspace and mode can use `message.queue` and `message.unqueue` while

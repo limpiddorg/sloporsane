@@ -15,6 +15,8 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+private const val MaxFlowStringBytes = 512 * 1024
+
 internal class MobileController(
     private val storage: MobileStorage,
     private val client: HttpClient = daemonHttpClient(),
@@ -399,6 +401,32 @@ internal class MobileController(
         }
         flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
     }
+
+    fun exportFlow(flowId: String, onFailure: (String) -> Unit, onExported: (String) -> Unit) {
+        if (!s.flowSharing || flowId.isBlank()) return
+        flowOperation("flow.export", onFailure = onFailure) { source ->
+            val reply = requestFlowState(source, "flow.export", "flowId" to flowId) ?: return@flowOperation
+            val blueprint = reply["blueprint"] as? JsonPrimitive
+            check(blueprint != null && blueprint.isString && blueprint.content.isNotBlank()) { "Missing flow string." }
+            onExported(blueprint.content)
+        }
+    }
+
+    fun importFlow(text: String, onFailure: (String) -> Unit, onImported: (String) -> Unit) {
+        if (!s.flowSharing) return
+        flowOperation("flow.import", onFailure = onFailure) { source ->
+            val blueprint = text.trim()
+            require(blueprint.isNotEmpty()) { "Paste a flow string." }
+            require(blueprint.length <= MaxFlowStringBytes && blueprint.encodeToByteArray().size <= MaxFlowStringBytes) {
+                "The flow string exceeds 512 KiB."
+            }
+            val reply = requestFlowState(source, "flow.import", "blueprint" to blueprint) ?: return@flowOperation
+            val id = reply.str("flowId")
+            check(id.isNotBlank() && s.flowState.flows.any { it.id == id }) { "The daemon did not confirm the imported flow." }
+            onImported(id)
+        }
+    }
+
     fun triggerFlow(batch: FlowBatch) {
         if (!s.flowTriggers || s.flowBusy || !batch.canTrigger || batch.runIds.isEmpty() || batch !in s.flowState.batches) return
         flowRequest("flow.trigger", "flowId" to batch.flowId, "agentId" to batch.agentId, "runIds" to batch.runIds)
@@ -482,10 +510,11 @@ internal class MobileController(
 
     private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) =
         flowOperation(kind, waitIfBusy = kind == "flow.read") { source ->
-            requestFlowState(source, kind, *fields)?.let(onSuccess)
+            requestFlowState(source, kind, *fields)?.let { onSuccess(it.str("flowId")) }
         }
 
-    private fun flowOperation(kind: String, waitIfBusy: Boolean = false, perform: suspend (WireConnection) -> Unit) {
+    private fun flowOperation(kind: String, waitIfBusy: Boolean = false, onFailure: ((String) -> Unit)? = null,
+                              perform: suspend (WireConnection) -> Unit) {
         val source = connection ?: return
         if (!s.agentFlows) return
         task {
@@ -499,7 +528,8 @@ internal class MobileController(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (source !== connection) return@task
-                update { it.copy(flowError = e.message ?: "Could not load flows.") }
+                val message = e.message ?: "Could not load flows."
+                if (onFailure != null) onFailure(message) else update { it.copy(flowError = message) }
                 // Another viewer may have decided first. Refresh without replaying the human action or hiding its error.
                 if (kind == "flow.decide") requestFlowState(source, "flow.list")
             } finally {
@@ -516,7 +546,7 @@ internal class MobileController(
         }
     }
 
-    private suspend fun requestFlowState(source: WireConnection, kind: String, vararg fields: Pair<String, Any?>): String? {
+    private suspend fun requestFlowState(source: WireConnection, kind: String, vararg fields: Pair<String, Any?>): Record? {
         if (source !== connection) return null
         val transfer = FlowTransfer()
         val push = if (kind == "flow.list") flowPush() else null
@@ -532,7 +562,7 @@ internal class MobileController(
         if (revision < flowRevision) return null
         flowRevision = revision
         update { it.copy(flowState = snapshot) }
-        return reply.str("flowId")
+        return reply
     }
 
     fun cancelConnect() {
@@ -656,6 +686,7 @@ internal class MobileController(
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
+                flowSharing = info.flag("agent_flows") && info["flow_sharing"] == JsonPrimitive(true),
                 flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
@@ -756,7 +787,7 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowHumanValidation = false, flowSwitch = false, flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowHumanValidation = false, flowSwitch = false, flowSharing = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1457,7 +1488,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
-            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowWorkspace = it.flowWorkspace,
+            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

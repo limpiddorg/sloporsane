@@ -703,7 +703,7 @@ export class DaemonConnection {
       const { requestId } = event;
       const pending = this.pending.get(requestId);
       if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'workspace.video', 'changes.explain',
-           'message.image', 'desktop.image', 'desktop.view'].includes(pending?.type ?? '')) {
+           'message.image', 'desktop.image', 'desktop.view', 'flow.export', 'flow.import'].includes(pending?.type ?? '')) {
         this.settle(event); return;
       }
       const bridgeRestore = typeof requestId === 'string' && requestId.startsWith('bridge:restore:');

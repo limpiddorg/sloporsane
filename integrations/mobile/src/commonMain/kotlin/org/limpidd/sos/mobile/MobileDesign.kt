@@ -71,8 +71,8 @@ private fun sosTypography(): Typography {
 }
 
 internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f) {
-    // Match the web client's Lucide Workflow icon.
-    Flows(
+    Flows("M2 6Q7 2 12 6T22 6 M2 12Q7 8 12 12T22 12 M2 18Q7 14 12 18T22 18", strokeWidth = 1.5f),
+    Triggers(
         "M5 3H9A2 2 0 0 1 11 5V9A2 2 0 0 1 9 11H5A2 2 0 0 1 3 9V5A2 2 0 0 1 5 3Z " +
             "M7 11V15A2 2 0 0 0 9 17H13 " +
             "M15 13H19A2 2 0 0 1 21 15V19A2 2 0 0 1 19 21H15A2 2 0 0 1 13 19V15A2 2 0 0 1 15 13Z",

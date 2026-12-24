@@ -138,6 +138,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["flow_message_queue"] = true;
     result["flow_human_validation"] = true;
     result["flow_switch"] = true;
+    result["flow_sharing"] = true;
     result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;

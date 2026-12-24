@@ -14,13 +14,14 @@
   import JobOutput from './JobOutput.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onBack, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
     hidden: boolean; onBack: () => void;
     ready: boolean; canDecide: (run: FlowRun) => boolean; onDecide: (run: FlowRun, approved: boolean) => void;
     triggers: boolean; timers: boolean; switchSupport: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
+    onExport?: (flowId: string) => void;
     onOpenRun: (run: FlowRun) => void; onSelect: (flowId: string | null, agentId?: string) => void; onMenu: () => void;
   } = $props();
 
@@ -226,6 +227,9 @@
           {#if version}<span class="secondary">{version}</span>{/if}
           <FlowSignals running={notifyRunning} pending={pendingDecision} />
         </h1>
+        {#if onExport}
+          <Button disabled={busy || !ready} aria-haspopup="dialog" onclick={() => onExport?.(flow.id)}>Export</Button>
+        {/if}
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
           <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>

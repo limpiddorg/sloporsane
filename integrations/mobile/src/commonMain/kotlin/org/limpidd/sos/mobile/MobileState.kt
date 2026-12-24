@@ -254,6 +254,7 @@ internal data class MobileState(
     val flowModelSelection: Boolean = false,
     val flowHumanValidation: Boolean = false,
     val flowSwitch: Boolean = false,
+    val flowSharing: Boolean = false,
     val flowWorkspace: String = "",
     val flowState: FlowState = FlowState(),
     val flowOperation: String = "",

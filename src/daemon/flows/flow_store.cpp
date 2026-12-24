@@ -1,4 +1,5 @@
 #include "flow_store.hpp"
+#include "flow_blueprint.hpp"
 #include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/providers/provider_auth.hpp>
 #include <algorithm>
@@ -1398,6 +1399,27 @@ json FlowStore::catalog(const std::string& workspace) const {
         flows.push_back({{"id", flow.id}, {"name", flow.name}, {"inputs", std::move(inputs)}});
     }
     return {{"flows", std::move(flows)}};
+}
+
+std::string FlowStore::exportBlueprint(const std::string& workspace, const std::string& flowId) const {
+    // Serialize the current typed definition, never a record or a client snapshot.
+    json definition = state->findFlow(workspace, flowId)->revisions.back();
+    definition.erase("id");
+    return flow_blueprint::encode(definition);
+}
+
+std::string FlowStore::importBlueprint(const std::string& workspace, const std::string& blueprint) {
+    auto definition = flow_blueprint::decode(blueprint);
+    if (definition.contains("id")) throw std::invalid_argument("A flow string cannot specify a flow ID.");
+    definition["id"] = "";
+    try {
+        // Only accept fields emitted by this format, including inside nodes and model choices.
+        if (json(definition.get<Flow>()) != definition)
+            throw std::invalid_argument("Unsupported settings in the flow definition.");
+    } catch (const json::exception&) {
+        throw std::invalid_argument("Invalid or missing settings in the flow definition.");
+    }
+    return save(workspace, definition);
 }
 
 std::string FlowStore::save(const std::string& workspace, const json& data) {

@@ -45,6 +45,12 @@ its caller while running or paused, then stays where it finished. Tap a started
 node to read its job and Activities. **Back** returns to the open graph. These jobs
 do not appear in **Flows**, **Inbox** or **Subsessions**.
 
+With `flow_sharing`, open a saved flow and tap **Export** → **Copy**. In **Flows**
+on mobile or web, tap **Import** and paste the string. Each import creates an
+independent version 1 without starting tasks. The string contains instructions
+and settings, not job history or credentials. It is not encrypted. Review
+instructions before sharing or running a flow.
+
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create
 or edit a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;

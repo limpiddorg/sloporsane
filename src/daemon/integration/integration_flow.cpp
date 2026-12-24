@@ -138,10 +138,16 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     const auto workspace = peer->launchWorkspace.string();
     auto& store = registry.flows();
     std::string flowId = request.flowId;
+    std::string blueprint;
     if (request.type == "flow.save") {
         registry.requireWorkspaceAvailable(workspace);
         flowId = store.save(workspace, request.flowDefinition);
         dispatchJobs(store.readyTriggeredJobs(workspace, flowId));
+    } else if (request.type == "flow.export") {
+        blueprint = store.exportBlueprint(workspace, flowId);
+    } else if (request.type == "flow.import") {
+        registry.requireWorkspaceAvailable(workspace);
+        flowId = store.importBlueprint(workspace, request.text);
     } else if (request.type == "flow.read") {
         store.read(workspace, request.flowRunId);
     } else if (request.type == "flow.decide") {
@@ -166,9 +172,11 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     } else {
         throw std::invalid_argument("Unknown flow request");
     }
-    if (request.type != "flow.list" && request.type != "flow.submit") registry.publishFlows();
-    co_return nlohmann::json{{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
+    if (request.type != "flow.list" && request.type != "flow.submit" && request.type != "flow.export") registry.publishFlows();
+    nlohmann::json result = {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
+    if (!blueprint.empty()) result["blueprint"] = std::move(blueprint);
+    co_return result;
 }
 
 std::string Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {

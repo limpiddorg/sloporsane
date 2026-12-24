@@ -1245,6 +1245,65 @@ class MobileUiTest {
     }
 
     @Test
+    fun sharingFlowsSupportsCancelRetryAndEditingTheNewFlowFromAnEmptyList() {
+        val wire = FixtureWire(obj("agent_flows" to true, "flow_sharing" to true))
+        val controller = wire.controller
+        val flow = Flow("copy", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
+        val blueprint = "SOSF1:abc-_XYZ"
+        fun reply(kind: String) = compose.runOnIdle {
+            assertEquals(kind, wire.request.kind)
+            val empty = kind == "flow.list"
+            val state = obj("flows" to if (empty) emptyList() else listOf(flow.payload()),
+                "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            wire.replies.trySend(obj("type" to "flow.state", "requestId" to wire.request.str("requestId"),
+                "flowId" to if (empty) "" else flow.id, "flowRevision" to if (empty) 1 else 2, "state" to state,
+                "blueprint" to blueprint.takeIf { kind == "flow.export" }))
+        }
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { FlowsScreen(controller.state.collectAsState().value, controller, "", {}) {} }
+                }
+            }
+            reply("flow.list")
+            compose.onNodeWithText("No flows yet.").assertIsDisplayed()
+            compose.onNodeWithText("Import").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("cancelled")
+            compose.onNodeWithText("Cancel").performClick()
+            compose.runOnIdle { assertEquals("flow.list", wire.request.kind) }
+            compose.onNodeWithText("Import").performClick()
+            val submit = compose.onNode(hasAnyAncestor(isDialog()) and hasText("Import") and hasClickAction())
+            submit.assertIsNotEnabled()
+            compose.onNode(hasSetTextAction()).performTextInput("partial")
+            submit.performClick().assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals("flow.import", wire.request.kind)
+                wire.replies.trySend(obj("type" to "request.failed", "requestId" to wire.request.str("requestId"),
+                    "error" to "Incomplete flow string."))
+            }
+            compose.onNodeWithText("Incomplete flow string.").assertExists()
+            compose.onNodeWithText("partial").performTextReplacement(blueprint)
+            compose.onNodeWithText("Incomplete flow string.").assertDoesNotExist()
+            submit.performClick()
+            reply("flow.import")
+            flowNode("Input").assertIsSelected()
+            compose.onNodeWithText("No tasks yet.").assertIsDisplayed()
+            compose.onNodeWithText("Export").performClick()
+            reply("flow.export")
+            compose.onNodeWithText("This string includes instructions and settings. It is not encrypted.").assertIsDisplayed()
+            compose.onNodeWithText(blueprint).assertIsDisplayed()
+            compose.onNodeWithText("Copy").performClick()
+            compose.onNodeWithText("Copied").assertIsDisplayed()
+            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithText("Edit flow").performClick()
+            compose.onNodeWithText("Save flow").assertIsEnabled()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun flowMonitorOpensTheEditorAndNavigatesToTheSelectedSession() {
         val source = FlowAgent(id = "a", name = "Build", instructions = "Build the app.")
         val review = FlowAgent(id = "b", name = "Review", mode = "sane", instructions = "Review the app.", rules = listOf(FlowRule("a")))
@@ -1259,7 +1318,9 @@ class MobileUiTest {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent { SosTheme { FlowsScreen(state, controller, "", {}) { opened = it } } }
         }
+        compose.onNodeWithText("Import").assertDoesNotExist()
         compose.onNodeWithText("Delivery").performClick()
+        compose.onNodeWithText("Export").assertDoesNotExist()
         compose.onNodeWithText("v3").assertIsDisplayed()
         compose.onNodeWithText("#9 Check the release").assertIsDisplayed()
         flowNode("Build").performClick()

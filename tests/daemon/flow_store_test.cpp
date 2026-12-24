@@ -1,3 +1,4 @@
+#include <daemon/flows/flow_blueprint.hpp>
 #include <daemon/flows/flow_store.hpp>
 #include <gtest/gtest.h>
 #include <cstdint>
@@ -234,6 +235,111 @@ FlowLaunch activate(FlowStore& store, const std::string& flowId) {
     auto job = store.ready(ROOT).back();
     store.start(job.runId, "session-" + job.runId);
     return job;
+}
+
+TEST_F(FlowStoreTest, BlueprintSharesOnlyTheLatestDefinitionAndAlwaysCreatesNewFlows) {
+    FlowStore store(directory);
+    auto definition = flow({{agent("Build")}});
+    const auto source = store.save(ROOT, definition);
+    store.submit(ROOT, source, "private request");
+    complete(store, store.ready(ROOT).front(), true, "private result");
+    definition["id"] = source;
+    definition["name"] = "Version révisée";
+    store.save(ROOT, definition);
+    const auto before = store.list(ROOT);
+    const auto text = store.exportBlueprint(ROOT, source);
+    EXPECT_TRUE(text.starts_with("SOSF1:"));
+    EXPECT_FALSE(text.contains('{'));
+    EXPECT_THROW(store.exportBlueprint("/elsewhere", source), std::invalid_argument);
+    definition.erase("id");
+    EXPECT_EQ(flow_blueprint::decode(text), definition);
+
+    const auto first = store.importBlueprint(ROOT, text);
+    const auto second = store.importBlueprint(ROOT, " \n" + text + "\r\n");
+    EXPECT_NE(first, source);
+    EXPECT_NE(first, second);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after.at("flows").size(), 3u);
+    EXPECT_EQ(after.at("flows").at(0), before.at("flows").at(0));
+    EXPECT_EQ(after.at("flows").at(0).at("version"), 2);
+    EXPECT_EQ(after.at("flows").at(1).at("version"), 1);
+    for (auto key : {"tasks", "runs", "queues", "batches"}) EXPECT_EQ(after.at(key), before.at(key));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+
+    definition.update({{"id", first}, {"name", "Edited copy"}});
+    store.save(ROOT, definition);
+    FlowStore restored(directory);
+    EXPECT_NE(restored.exportBlueprint(ROOT, first), text);
+    EXPECT_EQ(restored.exportBlueprint(ROOT, source), text);
+    EXPECT_EQ(restored.exportBlueprint(ROOT, second), text);
+}
+
+TEST_F(FlowStoreTest, BlueprintPreservesBranchesModelChoicesValidationsAndTimersAcrossWorkspaces) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes[1]["instructions"] = "Résumé de l’étape\nVérifier la façade.";
+    nodes[1]["selection"].update({{"reasoning", "high"}, {"contextLimit", 65536}});
+    nodes[1]["rules"].push_back(inputRule("Deuxième"));
+    nodes.push_back(input("Deuxième"));
+    auto human = validationGraph(true)["stages"][0][2];
+    human["rules"][0]["agentId"] = "Desktop QA";
+    nodes.push_back(human);
+    nodes.push_back(receiver("Delivery", {rule("Human validation"), rule("Integration tests")},
+        group("and", {condition("Human validation"), group("or", {condition("Integration tests"), timer("wait", 60)})})));
+    const auto id = store.save(ROOT, definition);
+    const auto expected = store.list(ROOT).at("flows").front();
+    const auto copy = store.importBlueprint("/empty", store.exportBlueprint(ROOT, id));
+    FlowStore restored(directory);
+    auto state = restored.list("/empty");
+    ASSERT_EQ(state.at("flows").size(), 1u);
+    EXPECT_EQ(state.at("flows").front().at("id"), copy);
+    state["flows"][0]["id"] = id;
+    EXPECT_EQ(state.at("flows").front(), expected);
+    for (auto key : {"tasks", "runs", "queues", "batches"}) EXPECT_TRUE(state.at(key).empty());
+    EXPECT_FALSE(restored.nextDeadline());
+    restored.submit("/empty", copy, "Test", {}, "Deuxième");
+    const auto jobs = restored.ready("/empty");
+    ASSERT_EQ(jobs.size(), 1u);
+    EXPECT_EQ(jobs.front().agentId, "Implementation");
+    EXPECT_TRUE(restored.ready(ROOT).empty());
+}
+
+TEST_F(FlowStoreTest, InvalidBlueprintDoesNotWriteOrConsumeAnIdAndCanBeRetried) {
+    FlowStore store(directory);
+    auto definition = graph({{input("Input"), withModel(agent("Build", {inputRule("Input")}))}});
+    definition.erase("id");
+    const auto valid = flow_blueprint::encode(definition);
+    auto rejected = [&](const std::string& text) {
+        EXPECT_THROW(store.importBlueprint(ROOT, text), std::invalid_argument);
+        EXPECT_TRUE(store.list(ROOT).at("flows").empty());
+        EXPECT_TRUE(fs::is_empty(directory));
+    };
+    rejected("");
+    rejected(" \t\r\n");
+    rejected(definition.dump());
+    rejected("SOSF2:" + valid.substr(6));
+    rejected(valid.substr(0, valid.size() - 4));
+    rejected(valid + "AAAA");
+    rejected(std::string(512 * 1024 + 1, 'a'));
+    auto damaged = valid;
+    damaged[20] = damaged[20] == 'A' ? 'B' : 'A';
+    rejected(damaged);
+    damaged[20] = '!';
+    rejected(damaged);
+    auto invalid = [&](auto edit) {
+        auto data = definition;
+        edit(data);
+        rejected(flow_blueprint::encode(data));
+    };
+    invalid([](json& data) { data["id"] = "flow-1"; });
+    invalid([](json& data) { data["name"] = "  "; });
+    invalid([](json& data) { data["stages"] = "wrong"; });
+    invalid([](json& data) { data["stages"][0][1].erase("selection"); });
+    invalid([](json& data) { data["stages"][0][1]["rules"][0]["agentId"] = "missing"; });
+    invalid([](json& data) { data["stages"][0][1]["selection"]["apiKey"] = "not allowed"; });
+    invalid([](json& data) { for (int i = 0; i < 90; ++i) data = {{"nested", std::move(data)}}; });
+    EXPECT_EQ(store.importBlueprint(ROOT, valid), "flow-1");
 }
 
 TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
