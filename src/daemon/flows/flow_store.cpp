@@ -335,6 +335,9 @@ void validateTrigger(const Flow& flow, const Agent& agent) {
             throw std::invalid_argument("Trigger groups require plain verdict links");
         ports.emplace(rule.port(), rule.event);
     }
+    // Links route results into the batch even when only a timer gates its launch.
+    if (!ports.empty() && agent.trigger->children.empty())
+        throw std::invalid_argument("A connected agent needs at least one trigger condition");
     std::set<std::string> timers;
     auto visit = [&](auto&& self, const Trigger& node) -> void {
         if (node.kind == Trigger::Kind::TIMER) {
@@ -350,7 +353,6 @@ void validateTrigger(const Flow& flow, const Agent& agent) {
         } else for (const auto& child : node.children) self(self, child);
     };
     visit(visit, *agent.trigger);
-    if (!ports.empty()) throw std::invalid_argument("Each connected agent needs a trigger condition");
 }
 
 void validate(const Flow& flow) {

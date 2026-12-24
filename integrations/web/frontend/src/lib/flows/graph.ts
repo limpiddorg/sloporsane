@@ -149,6 +149,19 @@ export function hasTimer(group: TriggerGroup): boolean {
   return group.children.some(child => 'children' in child ? hasTimer(child) : 'timerId' in child);
 }
 
+export function triggerLeaves(group: TriggerGroup): TriggerCondition[] {
+  return group.children.flatMap(child => 'children' in child ? triggerLeaves(child) : child);
+}
+
+// Match the routed port, not the verdict currently selected for an Either link.
+export function missingConditions(rules: Rule[], leaves: TriggerCondition[]): TriggerLeaf[] {
+  return rules.flatMap(({ agentId, event, conditionId }) => {
+    if (event === 'input' || event === 'contains' || leaves.some(leaf =>
+      'agentId' in leaf && leaf.agentId === agentId && leaf.conditionId === conditionId)) return [];
+    return [{ agentId, event, count: 1, ...(event === 'condition' ? { conditionId } : {}) }];
+  });
+}
+
 export type TriggerSlot = { level: TriggerGroup; index: number };
 
 // Compute a preview against the original gaps. Insert before collapsing any
@@ -196,7 +209,8 @@ export function disconnect(agent: Agent, source: string, conditionId?: string) {
   if (removed.event === 'input') return;
   if (agent.trigger) {
     syncPort(agent.trigger, source, undefined, conditionId);
-    if (!agent.trigger.children.length) agent.trigger.op = 'or';
+    // Disconnecting the last counted port may leave other routed results without a trigger.
+    if (!agent.trigger.children.length) agent.trigger = { op: 'or', children: missingConditions(agent.rules, []) };
   }
   const triggers = agent.rules.filter(rule => rule.event !== 'input');
   if (triggers.length < 2) {

@@ -1146,12 +1146,20 @@ with `op` (`or` or `and`) and ordered `children`, each a group or a condition:
 ]}
 ```
 
-Each direct non-input source (each connected condition for a Switch) occurs exactly once by stable ID. A single port
-requires its own verdict; `finished` routing allows `success`, `failure` or
-`finished` (Either) for counting. Counts are integers from 1 to 2147483647.
+Each direct non-input source (each connected condition for a Switch) may occur
+at most once by stable ID. A link omitted from the tree still routes results
+into the batch and can start its timers, but is not a launch condition.
+A single port requires its own verdict; `finished` routing allows `success`,
+`failure` or `finished` (Either) for counting. Counts are integers from 1 to
+2147483647.
 Groups nest up to 32 levels including the root. Only the root may have fewer
-than two children; an empty root has no verdict trigger. The editor starts
-with a flat OR and one result per source. It
+than two children; an empty root is allowed only without non-input links.
+The editor starts with a flat OR and one result per source. Any leaf except
+the last can be removed, so a timer can stand alone. The add menu offers a
+new timer when supported and any linked source absent from the tree. Adding
+a source appends it to the root with its linked event and count one. If a
+graph edit disconnects the last active condition, the remaining result links
+become a flat OR again. The editor
 preserves absent `trigger` and legacy policies, counts, required flags and
 text matching on ordinary edits. Replacing a policy is explicit and applies
 to pending results as soon as the flow is saved.

@@ -623,6 +623,63 @@ class FlowEditorTest {
     }
 
     @Test
+    fun removingNestedVerdictKeepsRoutingAndReopensWithOnlyTheTimer() {
+        val build = TriggerCondition("Build", "success", count = 3)
+        val timer = TriggerTimer("delay", 300)
+        val tree = TriggerGroup("and", listOf(TriggerGroup("or", listOf(build, timer))))
+        val ship = agent("Ship").copy(policy = "any", rules = listOf(FlowRule("Build", "finished")), trigger = tree)
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf(listOf(agent("Build"), ship))))
+        draft.select("Ship")
+        val order = TriggerOrder(tree)
+        assertTrue(order.canRemove)
+        assertTrue(order.missingRules(ship.rules).isEmpty())
+        assertEquals(TriggerGroup("and", listOf(build)), tree.relocate(timer))
+        draft.update(ship.copy(trigger = tree.relocate(build)))
+        val saved = assertNotNull(draft.prepareSave())
+        val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        reopened.select("Ship")
+        assertEquals(ship.rules, reopened.agent.rules)
+        val onlyTimer = assertNotNull(reopened.agent.trigger)
+        assertEquals(TriggerGroup("and", listOf(timer)), onlyTimer)
+        assertFalse(TriggerOrder(onlyTimer).canRemove)
+        assertEquals(ship.rules, TriggerOrder(onlyTimer).missingRules(reopened.agent.rules))
+        reopened.toggle(FlowOutput("Build", "success"), "Ship")
+        assertEquals(onlyTimer, reopened.agent.trigger)
+        val missing = TriggerOrder(onlyTimer).missingRules(reopened.agent.rules).single()
+        val restored = onlyTimer.addCondition(missing)
+        assertEquals(TriggerGroup("and", listOf(timer, TriggerCondition("Build", "failure"))), restored)
+        assertTrue(TriggerOrder(restored).missingRules(reopened.agent.rules).isEmpty())
+    }
+
+    @Test
+    fun omittedSwitchOutputIsRestoredAtRootWithoutDuplicatingItsNestedSibling() {
+        val left = FlowRule("Areas", "condition", conditionId = "left")
+        val right = left.copy(conditionId = "right")
+        val validation = FlowRule("Review", "success")
+        val rules = listOf(FlowRule("Start", "input"), left, right, validation)
+        val tree = TriggerGroup().addCondition(left).addCondition(right).addTimer().group(1)
+        val omitted = tree.relocate(TriggerCondition("Areas", "condition", conditionId = "left"))
+        assertEquals(listOf(left, validation), TriggerOrder(omitted).missingRules(rules))
+        val restored = omitted.addCondition(left)
+        assertEquals(listOf(tree.children[1], tree.children[0]), restored.children)
+        assertEquals(listOf(validation), TriggerOrder(restored).missingRules(rules))
+    }
+
+    @Test
+    fun disconnectingLastActiveVerdictFallsBackToAConnectedNonInputSource() {
+        val ship = agent("Ship").copy(policy = "any", rules = listOf(FlowRule("Start", "input"),
+            FlowRule("Build"), FlowRule("Review", "failure")), trigger = TriggerGroup().addCondition(FlowRule("Build")))
+        val nodes = listOf(FlowAgent("Start", input = true), agent("Build"), agent("Review"), ship)
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf(nodes)))
+        draft.toggle(FlowOutput("Build", "success"), "Ship")
+        assertEquals(TriggerGroup(children = listOf(TriggerCondition("Review", "failure"))), draft.agent.trigger)
+        draft.toggle(FlowOutput("Review", "failure"), "Ship")
+        assertEquals(TriggerGroup(), draft.agent.trigger)
+    }
+
+    @Test
     fun movingTimersAndAgentsAcrossBracketsPreservesDraftIdentityRoutingAndSaveOrder() {
         val draft = FlowDraft(Flow(name = "Release", stages = listOf(listOf("Build", "Review", "Audit", "Ship").map(::agent))))
         for (source in listOf("Build", "Review", "Audit")) draft.toggle(FlowOutput(source, "success"), "Ship")

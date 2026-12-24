@@ -2372,6 +2372,54 @@ TEST_F(FlowStoreTest, TimersRequireDistinctIdsAndPositiveBoundedIntegerSeconds) 
     EXPECT_EQ(store.nextDeadline(), now + 2'147'483'647'000LL);
 }
 
+TEST_F(FlowStoreTest, TimerAloneWaitsForARoutedResultAndFiresOnceAcrossRestart) {
+    auto definition = timedBatch();
+    definition["stages"][0][1]["trigger"]["children"].erase(0);
+    FlowStore initial(directory, [&] { return now; });
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Build");
+    EXPECT_FALSE(initial.nextDeadline());
+    const auto build = initial.ready(ROOT).at(0);
+    complete(initial, build);
+    EXPECT_TRUE(initial.ready(ROOT).empty());
+    const auto deadline = now + 5'000;
+    EXPECT_EQ(initial.nextDeadline(), deadline);
+
+    now = deadline - 1;
+    FlowStore reopened(directory, [&] { return now; });
+    EXPECT_EQ(reopened.list(ROOT).at("flows")[0].at("stages"), definition["stages"]);
+    reopened.expireTimers();
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    now = deadline;
+    reopened.expireTimers();
+    ASSERT_EQ(reopened.ready(ROOT).size(), 1u);
+    EXPECT_EQ(reopened.ready(ROOT).front().agentId, "Join");
+    EXPECT_EQ(reopened.list(ROOT).at("runs").back().at("parents"), json::array({build.runId}));
+    EXPECT_FALSE(reopened.nextDeadline());
+}
+
+TEST_F(FlowStoreTest, RestoringAnOmittedSwitchConditionRechecksItsPendingResultWithoutReconnecting) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes.erase(4);
+    auto ui = condition("Switch", "condition"), api = ui;
+    ui["conditionId"] = "ui";
+    api["conditionId"] = "api";
+    nodes[3] = receiver("Join", {switchLink("ui"), switchLink("api")}, group("or", {ui}));
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    store.finishSwitch(job.runId, decision(false, true));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_EQ(store.list(ROOT).at("batches")[0].at("runIds"), json::array({job.runId}));
+
+    definition.update({{"id", id}, {"switchSupport", true}});
+    nodes[3]["trigger"]["children"].push_back(api);
+    store.save(ROOT, definition);
+    ASSERT_EQ(store.ready(ROOT).size(), 1u);
+    EXPECT_EQ(store.list(ROOT).at("runs").back().at("parents"), json::array({job.runId}));
+}
+
 TEST_F(FlowStoreTest, TimerStartsAtFirstRoutedResultAndDrainsTheWholeBatchOnceAfterRestart) {
     const auto definition = timedBatch();
     FlowStore initial(directory, [&] { return now; });

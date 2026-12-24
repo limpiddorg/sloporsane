@@ -7,7 +7,8 @@ export type DragPreview = { group: TriggerGroup; row: TriggerCondition; offset: 
 // original layout for hit testing even as the preview opens a different gap.
 function measure(tree: HTMLElement, root: TriggerGroup) {
   const bounds = tree.getBoundingClientRect();
-  const centers = [...tree.querySelectorAll('.condition')].map(element => {
+  // On narrow screens the controls wrap below the handle, shifting the row center.
+  const centers = [...tree.querySelectorAll('.handle')].map(element => {
     const rect = element.getBoundingClientRect();
     return rect.top + rect.height / 2 - bounds.top;
   });
