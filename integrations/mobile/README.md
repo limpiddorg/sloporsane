@@ -78,10 +78,15 @@ creates a separate job. Connect **Approved** and **Rejected** to downstream agen
 **Notify me when a job arrives** is off by default. A waving hand marks pending
 decisions, independently of arrival notifications. Reading is not a decision.
 
+**Enable** is checked by default. Uncheck it to send new matching results through
+**Approved** immediately, without a session or notification. These jobs show
+**Automatic success**. Existing decisions, pending jobs and the arrival notification
+preference stay unchanged.
+
 Select the validation node and open a job to read the latest **Model Output**.
 Expand **Previous context** for the **Original task**, earlier agent outputs and
 prior decisions. Ask follow-up questions in the validator’s own chat. The source
-chat stays separate. Only **Approve** or **Reject** routes a result.
+chat stays separate. Only **Approve** or **Reject** routes a pending result.
 After the decision, use **Back to jobs** to return to the node. Reopening the job
 shows its history and decision.
 

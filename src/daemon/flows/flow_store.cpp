@@ -156,7 +156,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AgentFields, id, name, icon, color, instructi
 
 struct Agent : AgentFields {
     bool input = false;
-    bool humanValidation = false, notifyArrival = false;
+    bool humanValidation = false, humanValidationEnabled = true, notifyArrival = false;
     std::vector<SwitchCondition> conditions;
     bool isSwitch() const { return !conditions.empty(); }
     std::optional<Trigger> trigger;
@@ -173,6 +173,7 @@ void to_json(json& target, const Agent& agent) {
     if (agent.isSwitch()) target.update({{"switchNode", true}, {"conditions", agent.conditions}});
     if (agent.humanValidation) {
         target["humanValidation"] = true;
+        target["humanValidationEnabled"] = agent.humanValidationEnabled;
         target["notifyArrival"] = agent.notifyArrival;
     }
     if (agent.trigger) target["trigger"] = *agent.trigger;
@@ -190,6 +191,7 @@ void from_json(const json& source, Agent& agent) {
         throw std::invalid_argument("Unknown flow scope");
     agent.input = source.value("input", false);
     agent.humanValidation = source.value("humanValidation", false);
+    agent.humanValidationEnabled = !agent.humanValidation || source.value("humanValidationEnabled", true);
     agent.notifyArrival = agent.humanValidation && source.value("notifyArrival", false);
     if (source.value("switchNode", false)) {
         if (!source.contains("conditions") || !source.at("conditions").is_array() ||
@@ -1138,12 +1140,13 @@ void Record::appendTo(json& result, std::int64_t now) const {
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
         auto& job = result["runs"].back();
         if (!sources.empty()) job["conditionSources"] = std::move(sources);
-        if (revision(run).find(run.agentId)->isSwitch())
-            job.update({{"switchNode", true}, {"results", run.results}});
-        if (validation(run)) {
+        const auto& agent = *revision(run).find(run.agentId);
+        if (agent.isSwitch()) job.update({{"switchNode", true}, {"results", run.results}});
+        if (agent.humanValidation) {
             job["humanValidation"] = true;
+            job["humanValidationEnabled"] = agent.humanValidationEnabled;
             job["sourceName"] = runs.at(run.parents.at(0)).agentName;
-            if (!run.legacyValidation) job["validationContext"] = validationContext(run);
+            if (agent.humanValidationEnabled && !run.legacyValidation) job["validationContext"] = validationContext(run);
             job["awaitingDecision"] = run.status == Status::WAITING || run.status == Status::RUNNING;
         } else if (!run.parents.empty()) {
             // Share the output bodies already in the snapshot instead of copying them into every descendant.
@@ -1254,6 +1257,12 @@ struct FlowStore::State {
         if (parents.empty()) return false;
         const auto task = record.runs.at(parents.back()).task;
         enqueue(record, task, agent, std::move(parents));
+        if (agent.humanValidation && !agent.humanValidationEnabled) {
+            // Keep the job and its parents, but add no decision to the lineage.
+            // Only ordinary agents can feed validations, so this cannot recurse further.
+            record.complete(record.runs.back(), Status::SUCCESS, "");
+            route(record, record.runs.size() - 1, now);
+        }
         return true;
     }
     bool reconcilePending(Record& record, std::int64_t now, bool restarting = false) {

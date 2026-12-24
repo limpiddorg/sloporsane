@@ -663,6 +663,137 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(runs[2].at("previousContext"), json::array({source.runId, job.runId}));
 }
 
+TEST_F(FlowStoreTest, DisabledValidationRoutesMatchingFailuresAsSuccessOnceWithOriginalContext) {
+    auto definition = validationGraph(true);
+    auto& nodes = definition["stages"][0];
+    nodes[2]["humanValidationEnabled"] = false;
+    nodes[2]["rules"][0] = rule("Implement", "failure");
+    nodes.push_back(agent("Log", {rule("Human validation", "finished")}));
+    const auto id = FlowStore(directory).save(ROOT, definition);
+
+    FlowStore store(directory);
+    store.submit(ROOT, id, "No matching result");
+    complete(store, store.ready(ROOT).at(0));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    store.submit(ROOT, id, "Keep the task");
+    const auto source = store.ready(ROOT).at(0);
+    complete(store, source, false, "Failed check");
+    const auto state = store.list(ROOT);
+    const auto& runs = state.at("runs");
+    ASSERT_EQ(runs.size(), 5);
+    const auto& gate = runs[2];
+    EXPECT_EQ(gate.at("humanValidation"), true);
+    EXPECT_EQ(gate.at("humanValidationEnabled"), false);
+    EXPECT_EQ(gate.at("status"), "success");
+    EXPECT_EQ(gate.at("parents"), json::array({source.runId}));
+    EXPECT_EQ(gate.at("awaitingDecision"), false);
+    EXPECT_EQ(gate.at("unread"), false);
+    EXPECT_EQ(gate.at("sessionId"), "");
+    EXPECT_EQ(gate.at("anchor"), "");
+    EXPECT_EQ(gate.at("output"), "");
+    EXPECT_FALSE(gate.contains("validationContext"));
+    EXPECT_THROW(store.decide(ROOT, gate.at("id"), "", false, ""), std::logic_error);
+    EXPECT_TRUE(state.at("queues").empty());
+    for (auto index : {3, 4}) {
+        EXPECT_EQ(runs[index].at("parents"), json::array({gate.at("id")}));
+        EXPECT_EQ(runs[index].at("previousContext"), json::array({source.runId}));
+    }
+    FlowStore restarted(directory);
+    EXPECT_EQ(restarted.list(ROOT), state);
+    const auto jobs = restarted.readyTriggeredJobs();
+    ASSERT_EQ(jobs.size(), 2);
+    EXPECT_EQ(jobs[0].agentId, "Ship");
+    EXPECT_EQ(jobs[1].agentId, "Log");
+    for (const auto& job : jobs) {
+        EXPECT_EQ(job.taskId, source.taskId);
+        EXPECT_EQ(job.request, "Keep the task");
+        EXPECT_TRUE(job.prompt.contains("Verdict: failure"));
+        EXPECT_TRUE(job.prompt.contains("Failed check"));
+        EXPECT_FALSE(job.prompt.contains("Approved"));
+        EXPECT_FALSE(job.prompt.contains("Rejected"));
+    }
+}
+
+TEST_F(FlowStoreTest, LegacyValidationDefaultsToEnabledAndCanBeDisabledIndependently) {
+    auto definition = validationGraph(true);
+    auto& nodes = definition["stages"][0];
+    auto other = nodes[2];
+    other["id"] = other["name"] = "Other";
+    nodes.push_back(other);
+    const auto id = FlowStore(directory).save(ROOT, definition);
+    definition["id"] = id;
+    const auto path = directory / "flows.json";
+    auto saved = json::parse(std::ifstream(path));
+    for (auto& node : saved["records"][0]["revisions"][0]["stages"][0]) node.erase("humanValidationEnabled");
+    std::ofstream(path) << saved;
+
+    FlowStore store(directory);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("stages")[0][2].at("humanValidationEnabled"), true);
+    nodes[2]["humanValidationEnabled"] = false;
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Two validations");
+    complete(store, store.ready(ROOT).at(0));
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2);
+    EXPECT_EQ(jobs[0].agentId, "Ship");
+    EXPECT_EQ(jobs[1].agentId, "Other");
+    EXPECT_TRUE(store.start(jobs[1].runId, "other"));
+    const auto runs = FlowStore(directory).list(ROOT).at("runs");
+    EXPECT_EQ(runs[1].at("status"), "success");
+    EXPECT_EQ(runs.back().at("awaitingDecision"), true);
+    EXPECT_EQ(runs.back().at("unread"), true);
+}
+
+TEST_F(FlowStoreTest, ValidationToggleAffectsOnlyNewJobsAndNeverReplaysDecisions) {
+    FlowStore store(directory);
+    auto definition = validationGraph(true);
+    const auto id = store.save(ROOT, definition);
+    definition["id"] = id;
+    store.submit(ROOT, id, "Original");
+    complete(store, store.ready(ROOT).at(0));
+    const auto pending = store.ready(ROOT).at(0);
+    EXPECT_TRUE(store.start(pending.runId, "original"));
+    store.submit(ROOT, id, "In flight");
+    const auto source = store.ready(ROOT).at(0);
+    definition["stages"][0][2]["humanValidationEnabled"] = false;
+    store.save(ROOT, definition);
+    complete(store, source);
+    const auto disabled = store.list(ROOT);
+    EXPECT_EQ(disabled.at("flows")[0].at("version"), 2);
+    EXPECT_EQ(disabled.at("runs")[1].at("awaitingDecision"), true);
+    EXPECT_EQ(disabled.at("runs")[3].at("status"), "success");
+    EXPECT_EQ(disabled.at("runs")[3].at("flowVersion"), 2);
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Ship");
+    complete(store, store.ready(ROOT).front());
+    store.decide(ROOT, pending.runId, "original", false, "");
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Revise");
+    complete(store, store.ready(ROOT).front());
+
+    FlowStore reopened(directory);
+    auto edited = reopened.list(ROOT).at("flows").front();
+    auto& gate = edited["stages"][0][2];
+    EXPECT_EQ(gate.at("humanValidationEnabled"), false);
+    EXPECT_EQ(gate.at("notifyArrival"), true);
+    gate["humanValidationEnabled"] = true;
+    reopened.save(ROOT, edited);
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    reopened.submit(ROOT, id, "Restored");
+    complete(reopened, reopened.ready(ROOT).at(0));
+    const auto validation = reopened.ready(ROOT).at(0);
+    ASSERT_EQ(validation.agentId, "Human validation");
+    EXPECT_TRUE(reopened.start(validation.runId, "restored"));
+    reopened.decide(ROOT, validation.runId, "restored", true, "");
+    ASSERT_EQ(reopened.ready(ROOT).size(), 1);
+    EXPECT_EQ(reopened.ready(ROOT).front().agentId, "Ship");
+    const auto history = FlowStore(directory).list(ROOT).at("runs");
+    ASSERT_EQ(history.size(), 9);
+    EXPECT_EQ(history[1].at("output"), "Rejected");
+    EXPECT_EQ(history[3].at("humanValidationEnabled"), false);
+    EXPECT_EQ(history[7].at("flowVersion"), 3);
+    EXPECT_EQ(history[7].at("output"), "Approved");
+}
+
 TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutputOnce) {
     FlowStore initial(directory);
     initial.submit(ROOT, initial.save(ROOT, validationGraph(false)), "Task");
