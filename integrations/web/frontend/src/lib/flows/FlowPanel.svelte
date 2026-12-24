@@ -87,6 +87,17 @@
   });
   const requests = $derived(new Map(live.tasks.map(task => [task.id, task.request])));
   const byId = $derived(new Map(live.runs.map(run => [run.id, run])));
+  // Pending deliveries reference an evaluation. Navigation still opens its original job.
+  const pendingById = $derived.by(() => {
+    const outputs = new Map<string, FlowRun>();
+    for (const run of runs) {
+      outputs.set(run.switchActivation || run.id, run);
+      for (const { id, status, output, results } of run.switchHistory ?? []) {
+        outputs.set(id, { ...run, status, output, results });
+      }
+    }
+    return outputs;
+  });
   const chosen = $derived.by(() => {
     if (!marked.length) return [];
     const ids = new Set(marked);
@@ -281,7 +292,7 @@
                 {/if}
               </div>
               {#each batch.runIds as id (id)}
-                {@const run = byId.get(id)}
+                {@const run = pendingById.get(id)}
                 {#if run}
                   <Disclosure class="pending-job">
                     {#snippet title()}
@@ -321,12 +332,12 @@
                 <div class="source">
                   <span class="name">
                     {#if source}<AgentIcon icon={source.icon} color={source.color} />{/if}
-                    <span class="clip">{source?.name ?? byId.get(ids[0])?.agentName ?? sourceId}</span>
+                    <span class="clip">{source?.name ?? pendingById.get(ids[0])?.agentName ?? sourceId}</span>
                   </span>
                   <span class="sub">{ids.length} waiting</span>
                   <div class="fifo">
                     {#each ids as id (id)}
-                      {@const run = byId.get(id)}
+                      {@const run = pendingById.get(id)}
                       {#if run}
                         <Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)}
                           disabled={!run.sessionId} onclick={() => onOpenRun(run)}><FlowSignals {run} />{runNumberLabel(run)}</Button>

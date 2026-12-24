@@ -390,6 +390,173 @@ TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
     EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
 }
 
+TEST_F(FlowStoreTest, SwitchFollowUpUsesFrozenJobAndRoutesAllNewMatchesOnlyOnce) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    definition["stages"][0].push_back(agent("Either", {switchLink("ui"), switchLink("api")}));
+    auto& router = definition["stages"][0][2];
+    router["selection"] = {{"provider", "openai"}, {"model", "gpt-5.4"}, {"reasoning", "high"}};
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    const auto session = "session-" + job.runId;
+    store.setAnchor(job.runId, "work");
+    store.finishSwitch(job.runId, decision(false, false));
+    const auto initial = store.list(ROOT).at("runs").at(1);
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_EQ(initial.at("canReevaluate"), true);
+    EXPECT_EQ(initial.at("canResume"), false);
+    EXPECT_THROW(store.resume(ROOT, job.runId, session), std::logic_error);
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, session, job.runId, " \t"), std::invalid_argument);
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, "wrong", job.runId, "Check"), std::invalid_argument);
+    EXPECT_THROW(store.reevaluateSwitch("/other", job.runId, session, job.runId, "Check"), std::invalid_argument);
+    const auto rejected = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Unjournaled");
+    store.discardSwitchTurn(rejected.activation);
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("runs").at(1), initial);
+
+    definition.update({{"id", id}, {"switchSupport", true}});
+    router["conditions"][0]["criterion"] = "Changed after launch";
+    router["selection"]["reasoning"] = "low";
+    store.save(ROOT, definition);
+    const auto settings = store.resumeSettings(ROOT, job.runId, session, FlowStore::FollowUp::RESUME, job.runId);
+    EXPECT_EQ(settings.mode, ExecutionMode::SANE);
+    EXPECT_EQ(settings.selection.reasoning, "high");
+    const auto turn = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Check both");
+    EXPECT_EQ(turn.conditions, job.switchConditions);
+    EXPECT_NE(turn.activation, job.runId);
+    auto running = store.list(ROOT).at("runs").at(1);
+    EXPECT_EQ(running.at("status"), "running");
+    EXPECT_EQ(running.at("canReevaluate"), false);
+    EXPECT_EQ(running.at("canDelete"), false);
+    EXPECT_EQ(running.at("switchMessage"), "Check both");
+    EXPECT_TRUE(running.at("results").empty());
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, session, turn.activation, "Again"), std::logic_error);
+    EXPECT_THROW(store.finish(turn.activation, true, "OK"), std::logic_error);
+    store.finishSwitch(turn.activation, decision(true, true));
+    EXPECT_THROW(store.finishSwitch(turn.activation, decision(true, true)), std::logic_error);
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Check both"), std::logic_error);
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state.at("tasks").size(), 1u);
+    ASSERT_EQ(state.at("runs").size(), 5u);
+    const auto& evaluated = state.at("runs")[1];
+    for (auto key : {"id", "anchor", "sessionId", "parents", "previousContext", "flowVersion", "runNumber"})
+        EXPECT_EQ(evaluated.at(key), initial.at(key));
+    EXPECT_EQ(evaluated.at("switchHistory")[0].at("results"), initial.at("results"));
+    EXPECT_EQ(evaluated.at("canReevaluate"), true);
+    EXPECT_EQ(state.at("runs").back().at("parents"), json::array({job.runId}));
+    EXPECT_EQ(state.at("runs").back().at("conditionSources").size(), 2u);
+    const auto children = store.ready(ROOT);
+    ASSERT_EQ(children.size(), 3u);
+    EXPECT_EQ(children[0].agentId, "Desktop QA");
+    EXPECT_EQ(children[1].agentId, "Integration tests");
+    EXPECT_EQ(children[2].agentId, "Either");
+    for (const auto& child : children) complete(store, child);
+    EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, SwitchFollowUpsKeepConsumedResultsAndSeparateJoinsAcrossRestarts) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    definition["stages"][0].push_back(agent("Join", {rule("Desktop QA"), rule("Integration tests")}));
+    const auto job = activate(store, store.save(ROOT, definition));
+    const auto session = "session-" + job.runId;
+    store.setAnchor(job.runId, "work");
+    auto first = decision(true, true);
+    first[0]["reason"] = "First result";
+    store.finishSwitch(job.runId, first);
+    const auto original = store.list(ROOT).at("runs");
+    const auto before = store.ready(ROOT);
+    complete(store, before[0]);
+    const auto turn = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Check again");
+    auto second = decision(true, true);
+    second[0]["reason"] = "Second result";
+    store.finishSwitch(turn.activation, second);
+    const auto branches = store.ready(ROOT);
+    ASSERT_EQ(branches.size(), 3u);
+    EXPECT_EQ(branches[0].prompt, before[1].prompt);
+    complete(store, branches[2]); // Second API cannot complete the first UI join.
+    EXPECT_EQ(store.ready(ROOT).size(), 2u);
+    FlowStore restored(directory);
+    EXPECT_EQ(restored.ready(ROOT).size(), 2u);
+    complete(restored, branches[0]);
+    complete(restored, branches[1]);
+    const auto joins = restored.ready(ROOT);
+    ASSERT_EQ(joins.size(), 2u);
+    EXPECT_TRUE(joins[0].prompt.contains("First result"));
+    EXPECT_FALSE(joins[0].prompt.contains("Second result"));
+    EXPECT_TRUE(joins[1].prompt.contains("Second result"));
+    EXPECT_FALSE(joins[1].prompt.contains("First result"));
+    const auto last = restored.reevaluateSwitch(ROOT, job.runId, session, turn.activation, "Neither");
+    restored.finishSwitch(last.activation, decision(false, false));
+    const auto state = restored.list(ROOT);
+    const auto& runs = state.at("runs");
+    ASSERT_EQ(runs.size(), 8u);
+    EXPECT_EQ(runs[1].at("switchHistory")[1].at("message"), "Check again");
+    for (auto key : {"conditionSources", "parents", "previousContext"}) EXPECT_EQ(runs[2].at(key), original[2].at(key));
+    EXPECT_EQ(state.at("contextOutputs").at(job.runId).at("output"), original[1].at("output"));
+    EXPECT_EQ(runs[4].at("previousContext").back(), turn.activation);
+    EXPECT_TRUE(state.at("contextOutputs").at(turn.activation).at("output").get<std::string>().contains("Second result"));
+    for (const auto& join : joins) complete(restored, join);
+    restored.deleteRun(ROOT, job.runId);
+    FlowStore deleted(directory);
+    EXPECT_EQ(deleted.list(ROOT).at("contextOutputs"), state.at("contextOutputs"));
+    EXPECT_TRUE(deleted.ready(ROOT).empty());
+}
+
+TEST_F(FlowStoreTest, IncompleteCancelledAndInterruptedSwitchFollowUpsDoNotConsumePendingResults) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto leaf = condition("Switch", "condition", 2);
+    leaf["conditionId"] = "ui";
+    definition["stages"][0][3] = receiver("Desktop QA", {switchLink("ui")}, group("and", {leaf}));
+    const auto job = activate(store, store.save(ROOT, definition));
+    const auto session = "session-" + job.runId;
+    store.setAnchor(job.runId, "work");
+    store.finishSwitch(job.runId, decision(true, false));
+    const auto pending = store.list(ROOT).at("batches");
+    const auto invalid = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Invalid");
+    store.finishSwitch(invalid.activation, json::array({decision(true, true)[0]}));
+    const auto cancelled = store.reevaluateSwitch(ROOT, job.runId, session, invalid.activation, "Cancel");
+    store.cancelSwitch(cancelled.activation);
+    const auto interrupted = store.reevaluateSwitch(ROOT, job.runId, session, cancelled.activation, "Interrupt");
+    FlowStore restored(directory);
+    EXPECT_THROW(restored.finishSwitch(interrupted.activation, decision(true, true)), std::logic_error);
+    const auto state = restored.list(ROOT);
+    EXPECT_EQ(state.at("batches"), pending);
+    const auto& run = state.at("runs")[1];
+    EXPECT_EQ(run.at("status"), "error");
+    EXPECT_EQ(run.at("switchHistory")[1].at("status"), "error");
+    EXPECT_EQ(run.at("switchHistory")[2].at("status"), "cancelled");
+    EXPECT_TRUE(restored.ready(ROOT).empty());
+    const auto valid = restored.reevaluateSwitch(ROOT, job.runId, session, interrupted.activation, "UI only");
+    restored.finishSwitch(valid.activation, decision(true, false));
+    ASSERT_EQ(restored.ready(ROOT).size(), 1u);
+    EXPECT_EQ(restored.ready(ROOT).front().agentId, "Desktop QA");
+    EXPECT_EQ(restored.list(ROOT).at("runs").back().at("parents"), json::array({job.runId}));
+    EXPECT_EQ(restored.list(ROOT).at("runs").back().at("conditionSources").size(), 1u);
+}
+
+TEST_F(FlowStoreTest, SwitchManualTriggerCannotReuseAnOlderActivationConfirmation) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto leaf = condition("Switch", "condition", 2);
+    leaf["conditionId"] = "ui";
+    definition["stages"][0][3] = receiver("Desktop QA", {switchLink("ui")}, group("and", {leaf}));
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    store.setAnchor(job.runId, "work");
+    store.finishSwitch(job.runId, decision(true, false));
+    store.trigger(ROOT, id, "Desktop QA", {job.runId});
+    complete(store, store.ready(ROOT).at(0));
+    const auto next = store.reevaluateSwitch(ROOT, job.runId, "session-" + job.runId, job.runId, "Check again");
+    store.finishSwitch(next.activation, decision(true, false));
+    FlowStore restored(directory);
+    EXPECT_EQ(restored.list(ROOT).at("batches")[0].at("runIds"), json::array({next.activation}));
+    EXPECT_THROW(restored.trigger(ROOT, id, "Desktop QA", {job.runId}), std::logic_error);
+    restored.trigger(ROOT, id, "Desktop QA", {next.activation});
+    EXPECT_THROW(restored.trigger(ROOT, id, "Desktop QA", {next.activation}), std::logic_error);
+    EXPECT_EQ(restored.ready(ROOT).size(), 1u);
+}
+
 TEST_F(FlowStoreTest, SwitchAndItsRecipientInheritTheSameUpstreamWorkAcrossDeletion) {
     FlowStore store(directory);
     auto definition = switchGraph();

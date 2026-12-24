@@ -224,6 +224,18 @@
   </Disclosure>
 {/snippet}
 
+{#snippet evaluation(name: string, result: Pick<FlowRun, 'status' | 'results' | 'output'>, message?: string)}
+  {@const job = { ...result, switchNode: true }}
+  {#if message}
+    <article class="conversation-message user-message"><p class="plain-message">{message}</p></article>
+  {/if}
+  <article class="conversation-message">
+    <strong>{name} · <span data-verdict={runStatusTone(job)}>{runStatusLabel(job)}</span></strong>
+    {#if job.status === 'success'}<JobOutput run={job} />
+    {:else if job.output}<p class="plain-message">{job.output}</p>{/if}
+  </article>
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
 <div class="conversation" bind:this={conversation} onclick={viewFile}>
   {#if validationContext}
@@ -320,13 +332,16 @@
             {/if}
           </article>
           {#if work && flowWork?.run.switchNode}
-            <article class="conversation-message">
-              <strong>{flowWork.run.agentName} · <span data-verdict={runStatusTone(flowWork.run)}>{runStatusLabel(flowWork.run)}</span></strong>
-              {#if flowWork.run.status === 'success'}<JobOutput run={flowWork.run} />
-              {:else if flowWork.run.status === 'cancelled' || (!runSession && flowWork.run.status === 'error')}
-                <p class="plain-message">{flowWork.run.output}</p>
-              {/if}
-            </article>
+            {@const job = flowWork.run}
+            {#if runSession}
+              {#each job.switchHistory ?? [] as past (past.id)}
+                {@render evaluation(job.agentName, past, past.message)}
+              {/each}
+              {@render evaluation(job.agentName, job, job.switchMessage)}
+            {:else}
+              <!-- Forks start at the original work anchor, not later evaluations. -->
+              {@render evaluation(job.agentName, job.switchHistory?.[0] ?? job)}
+            {/if}
           {/if}
         {/if}
         {#if row.activity}

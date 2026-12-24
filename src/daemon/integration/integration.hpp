@@ -90,7 +90,7 @@ struct IntegrationRequest {
     std::string sizeScan;
     walkthrough::Request walkthrough;
     std::string explanationTurn;
-    std::string flowId, flowRunId, flowAgentId, flowReadStatus;
+    std::string flowId, flowRunId, flowAgentId, flowReadStatus, switchActivation;
     bool validationChat = false, flowApproved = false, inboxDecision = false;
     std::vector<std::string> flowRunIds;
     nlohmann::json flowDefinition;

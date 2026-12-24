@@ -58,9 +58,13 @@ public:
     struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; FlowSelectionSource selectionSource; };
     enum class FollowUp { RESUME, VALIDATION_CHAT };
     ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        FollowUp kind = FollowUp::RESUME) const;
+        FollowUp kind = FollowUp::RESUME, const std::string& switchActivation = {}) const;
     FlowDelivery resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME);
+    struct SwitchTurn { std::string activation; nlohmann::json conditions; };
+    SwitchTurn reevaluateSwitch(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        const std::string& previousActivation, const std::string& message);
+    void discardSwitchTurn(const std::string& activation);
     void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         bool approved, const std::string& discussion, const std::string& decisionText = {});

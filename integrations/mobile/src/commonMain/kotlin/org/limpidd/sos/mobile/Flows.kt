@@ -15,6 +15,11 @@ internal data class SwitchCondition(val id: String, val name: String = "", val c
 }
 
 internal data class SwitchResult(val id: String, val name: String, val satisfied: Boolean, val reason: String)
+internal data class SwitchEvaluation(
+    val id: String, val status: String, val output: String, val results: List<SwitchResult>, val message: String = "",
+) {
+    val statusLabel get() = flowStatusLabel(status, humanValidation = false, switchNode = true)
+}
 internal data class ConditionSource(val runId: String, val conditionId: String, val name: String)
 internal data class FlowContextOutput(
     val agentName: String, val output: String, val status: String,
@@ -131,7 +136,10 @@ internal data class FlowRun(
     val previousContext: List<String>? = null,
     val humanValidationEnabled: Boolean = true,
     val decisionText: String = "",
+    val canReevaluate: Boolean = false, val switchActivation: String = "", val switchMessage: String = "",
+    val switchHistory: List<SwitchEvaluation> = emptyList(),
 ) {
+    val switchEvaluation get() = SwitchEvaluation(switchActivation, status, output, results, switchMessage)
     val legacyValidation get() = humanValidation && humanValidationEnabled && validationContext == null
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
@@ -202,6 +210,12 @@ private fun Record.validationContext(): ValidationContext? {
     return ValidationContext(context.str("task"), outputs.dropLast(1), latest)
 }
 
+private fun Record.switchResults() = items("results").map { result ->
+    val satisfied = result["satisfied"]
+    require(satisfied == JsonPrimitive(true) || satisfied == JsonPrimitive(false)) { "Invalid Switch result." }
+    SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
+}
+
 internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow()): FlowState {
     fun rows(key: String, label: String = key) = requireNotNull(get(key) as? JsonArray) { "Missing flow $label." }.map { it.jsonObject }
     return FlowState(
@@ -216,15 +230,16 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
             it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
             it.flowVersion("flowVersion"), it.flag("manual"), it["humanValidation"] == JsonPrimitive(true),
             it.str("sourceName"), it["awaitingDecision"] == JsonPrimitive(true), it["switchNode"] == JsonPrimitive(true),
-            it.items("results").map { result ->
-                val satisfied = result["satisfied"]
-                require(satisfied == JsonPrimitive(true) || satisfied == JsonPrimitive(false)) { "Invalid Switch result." }
-                SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
-            }, it.items("conditionSources").map { source ->
+            it.switchResults(), it.items("conditionSources").map { source ->
                 ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
             }, it.validationContext(), if ("previousContext" in it) it.words("previousContext") else null,
             humanValidationEnabled = it["humanValidationEnabled"] != JsonPrimitive(false),
-            decisionText = it.str("decisionText")) },
+            decisionText = it.str("decisionText"), canReevaluate = it["canReevaluate"] == JsonPrimitive(true),
+            switchActivation = (it["switchActivation"] as? JsonPrimitive)?.takeIf { id -> id.isString }?.content.orEmpty(),
+            switchMessage = it.str("switchMessage"), switchHistory = it.items("switchHistory").map { previous ->
+                SwitchEvaluation(previous.str("id"), previous.str("status"), previous.str("output"),
+                    previous.switchResults(), previous.str("message"))
+            }) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),
