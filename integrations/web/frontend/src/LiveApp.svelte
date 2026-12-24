@@ -55,7 +55,6 @@
   import TabBar from './lib/ui/TabBar.svelte';
   import PacePicker from './lib/ui/PacePicker.svelte';
   import ImplementationSettings, { implementationDefaults } from './lib/ImplementationSettings.svelte';
-  import ResizablePanel from './lib/ui/ResizablePanel.svelte';
   import Choice from './lib/ui/Choice.svelte';
   import SubsessionSettings from './lib/SubsessionSettings.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
@@ -173,7 +172,7 @@
   let previewPage = $state<Payload>({});
   let previewLoaded = $state(false);
   let pace = $state(implementationDefaults().pace);
-  let planWidth = $state<number | undefined>();
+  let conversationReader = $state<ReadingPane>();
   let previewWidth = $state<number | undefined>();
   let filePreview = $state.raw<TurnPreview & { sessionId: string; workspace: string; fileKey: string }>();
   let implementationSettings = $state(false);
@@ -408,6 +407,15 @@
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
+  const planning = $derived(implementing && tab === 'implement' && !live.implementation);
+  const conversationMessages = $derived.by(() => {
+    if (!planning) return displayMessages;
+    // The daemon also journals the plan as a Markdown message. Keep just its current anchor.
+    const plan = live.info.implementation_plan;
+    const records = displayMessages.filter(record => !record.implementation_plan || record.id === plan?.id);
+    if (plan && !live.page.hasNewer && !records.some(record => record.id === plan.id)) records.push(plan);
+    return records;
+  });
   const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
   let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
   let nested = $state.raw<{ turn: string; job: Payload; trigger: Element | null }>();
@@ -1681,7 +1689,7 @@
         {/each}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
-          {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
+          {:else}<ReadingPane bind:this={conversationReader} viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
             followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0)}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
@@ -1694,7 +1702,8 @@
              {#if !page.hasOlder && !run?.validationContext && previousContext.length}
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
-             <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+             <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
+               info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
@@ -1877,12 +1886,6 @@
               onAnnotate={!run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
-        {:else if implementing && tab === 'implement' && live.info.implementation_plan}
-          <ResizablePanel label="implementation plan" side="right" class="live-plan" bind:width={planWidth}><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
-            <div class="planning-actions"><PacePicker bind:value={pace} />
-            <Button implementGlow disabled={!ready || live.running || archived || !live.info.implementation_plan_ready} onclick={() => request('implementation.start', { sessionId: live.session?.id, pace })}>Implement</Button>
-            </div>
-          </ResizablePanel>
         {/if}
       {/if}
     </div>
@@ -1926,6 +1929,16 @@
 {#snippet status()}
   {@render attention()}
   {@render implementationStatus()}
+{/snippet}
+{#snippet planDrawer()}
+  <Disclosure class="live-plan" title="Implementation plan" onchange={open => { if (open) conversationReader?.pauseFollowing(); }}>
+    <SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
+    <div class="planning-actions">
+      <PacePicker bind:value={pace} disabled={archived} />
+      <Button implementGlow disabled={!ready || live.running || archived || !live.info.implementation_plan_ready}
+        onclick={() => request('implementation.start', { sessionId: live.session?.id, pace })}>Implement</Button>
+    </div>
+  </Disclosure>
 {/snippet}
 {#snippet attention()}
   {#if live.permission}

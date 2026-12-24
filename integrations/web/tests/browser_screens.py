@@ -94,7 +94,11 @@ async def check_screens(page, url, artifacts):
         }""")
         assert len({box['height'] for box in boxes}) == 1, boxes
         assert boxes[1]['right'] == boxes[2]['left'], boxes
-        assert boxes[1]['y'] == boxes[2]['y'] == boxes[3]['y'], boxes
+        assert boxes[0]['y'] == boxes[1]['y'] == boxes[2]['y'], boxes
+        if boxes[0]['y'] == boxes[3]['y']:
+            assert boxes[0]['right'] <= boxes[3]['left'], boxes
+        else:
+            assert page.viewport_size['width'] <= 700 and boxes[0]['bottom'] <= boxes[3]['top'], boxes
 
     async def review_spacing():
         review = page.get_by_role('region', name='Step review', exact=True)
@@ -132,6 +136,8 @@ async def check_screens(page, url, artifacts):
         })"""), f'Non-monospace indicator: {name}'
         await expect(page.locator('.implementation-main > .inspection-header')).to_have_count(0)
         await expect(page.get_by_text('Technical checks do not replace human validation.', exact=True)).to_have_count(0)
+        if name in ('Sane · Discussion', 'Auto plan paused', 'Sane · Validation', 'Historical implementation'):
+            await expect(page.locator('.live-plan')).to_have_count(0)
         if name == 'Historical implementation':
             await expect(page.get_by_role('button', name='Version', exact=True)).to_have_text('Archived · read-only')
         if name in ('Restoring history', 'Disconnected'):
@@ -151,6 +157,7 @@ async def check_screens(page, url, artifacts):
     await expect(tabs.get_by_role('tab', name='Implement')).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
     await expect(tabs.get_by_role('tab', name='Implement')).to_have_css('border-bottom-width', '1px')
     await expect(page.get_by_role('button', name='Load saved versions', exact=True)).to_have_count(0)
+    await page.get_by_role('button', name='Implementation plan', exact=True).click()
     pace = page.locator('.live-plan .pace-picker')
     await expect(pace.get_by_role('radio', name='Everything', exact=True)).to_be_checked()
     await pace.get_by_role('radio', name='Everything', exact=True).press('ArrowLeft')
@@ -159,6 +166,7 @@ async def check_screens(page, url, artifacts):
     await expect(page.locator('.live-plan .rich-content h2').first).to_have_css('font-size', '17px')
     await expect(page.locator('.live-plan .rich-content h3').first).to_have_css('font-size', '12px')
     await expect(page.locator('.live-plan .planning-actions > button')).to_have_css('border-top-color', 'rgba(0, 0, 0, 0)')
+    await page.locator('.planning-actions > button').scroll_into_view_if_needed()
     await screenshot('planning-hierarchy.png')
     glow = page.locator('.implement-glow')
     await expect(glow).to_have_attribute('aria-hidden', 'true')
@@ -693,6 +701,7 @@ async def check_screens(page, url, artifacts):
             await screenshot('slop-context-counter-mobile.png')
             await command_layout('Discussion draft', 'command-suggestions-mobile.png')
         if name == 'Sane · Plan draft':
+            await page.get_by_role('button', name='Implementation plan', exact=True).click()
             await pace_geometry()
             await page.locator('.planning-actions > button').scroll_into_view_if_needed()
             await expect(page.locator('.implement-glow')).to_be_in_viewport()

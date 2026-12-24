@@ -2663,10 +2663,9 @@ cannot change it to Slop. See [implementation conversations](implementation-bran
 
 In Implementation views, `info.implementation_plan` contains the most recent
 finalized plan message, or null before the first plan. Unlike readiness, this
-display state remains available during subsequent discussion. Textual displays
-it in a right pane beside chat, with a Sane-colored separator. This split is
-specific to implementation planning; Discussion uses inline Objective Plan drawers.
-It does not change plan generation or acceptance semantics.
+display state remains available during subsequent discussion. Before acceptance,
+clients show the current plan in a collapsed drawer in the planning conversation.
+Expanding the drawer does not generate or accept a plan.
 
 While construction is running, implementation state optionally includes `active_duration_ms`,
 the elapsed duration of the item selected by `work_step`/`work_substep`, including resumed

@@ -533,6 +533,150 @@ class MobileUiTest {
     }
 
     @Test
+    fun objectivePlanStillShowsItsStackAndSettingsOnlyWhenExpanded() {
+        val answer = obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "Ready.")))
+        val objective = obj("id" to "goal", "objective_stack" to "Kotlin", "content" to listOf(obj("type" to "text", "text" to "Improve search.")))
+        val turn = obj("message_id" to "answer", "objective_id" to "goal", "updated" to true)
+        showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "discussion"), records = listOf(answer),
+            info = obj("objective_plans" to listOf(objective), "objective_plan_turns" to listOf(turn))))
+        val fold = compose.onNodeWithText("Objective plan · updated")
+        val settings = compose.onNodeWithContentDescription("Implementation settings")
+        compose.onNodeWithText("Implementation plan").assertDoesNotExist()
+        settings.assertDoesNotExist()
+        fold.performClick()
+        compose.onNodeWithText("Improve search.").assertExists()
+        compose.onNodeWithText("Kotlin").assertExists()
+        compose.onNodeWithText("Implement").assertIsEnabled()
+        settings.assertExists()
+        fold.performClick()
+        settings.assertDoesNotExist()
+    }
+
+    private fun implementationPlan(id: String, markdown: String) = obj("id" to id, "role" to "assistant",
+        "content" to listOf(obj("type" to "text", "text" to markdown)), "implementation_plan" to obj("steps" to emptyList<Record>()))
+
+    @Test
+    fun implementationPlanFoldsBelowItsAnswerWithoutTakingTheDraft() {
+        val plan = implementationPlan("plan", "**Review the release**")
+        val answer = obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "Ready for review.")))
+        val next = obj("id" to "later", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "A follow-up")))
+        showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "branch"), records = listOf(answer, plan, next),
+            info = obj("implementation_view" to true, "implementation_plan" to plan, "implementation_plan_ready" to false)),
+            Modifier.requiredWidth(320.dp))
+        val fold = compose.onNodeWithText("Implementation plan")
+        val header = fold.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(header.bottom - header.top >= 44.dp)
+        assertTrue(header.right - header.left >= 250.dp)
+        assertTrue(compose.onNodeWithText("Ready for review.").getUnclippedBoundsInRoot().bottom <= header.top)
+        assertTrue(header.bottom <= compose.onNodeWithText("A follow-up").getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("Read implementation plan").assertDoesNotExist()
+        val body = compose.onNodeWithText("Review the release")
+        val start = compose.onNodeWithText("Implement")
+        body.assertDoesNotExist()
+        start.assertDoesNotExist()
+        val composer = compose.onNode(hasSetTextAction())
+        composer.performClick().performTextInput("Keep this draft")
+        fold.performScrollTo().performTouchInput { click(center) }
+        compose.onNode(isDialog()).assertDoesNotExist()
+        body.assertExists()
+        start.assertIsNotEnabled()
+        composer.assertIsFocused().assertTextEquals("Keep this draft")
+        fold.performClick()
+        body.assertDoesNotExist()
+        start.assertDoesNotExist()
+        composer.assertIsFocused().performTextInput(".")
+        composer.assertTextEquals("Keep this draft.")
+    }
+
+    @Test
+    fun longImplementationPlanScrollsWithHistoryAndArchivesStayReadOnly() {
+        val plan = implementationPlan("plan", "**First step**\n\n" + "Describe the change.\n".repeat(100) + "\nFinal check")
+        fun state(archive: Boolean) = MobileState(Endpoints(), connected = true, session = obj("id" to "branch"),
+            info = obj("implementation_view" to true, "implementation_plan" to plan, "implementation_plan_ready" to true,
+                "implementation_archive" to archive))
+        val answer = obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "Ready for review.")))
+        showDiscussion(state(false).copy(records = listOf(answer)), Modifier.requiredWidth(320.dp))
+        val fold = compose.onNodeWithText("Implementation plan")
+        val composer = compose.onNode(hasSetTextAction())
+        val draft = composer.assertIsDisplayed().getUnclippedBoundsInRoot()
+        fold.performTouchInput { click(center) }
+        compose.onNodeWithText("First step").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Jump to latest messages").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Final check").assertIsDisplayed()
+        val start = compose.onNodeWithText("Implement")
+        assertTrue(start.assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot().bottom <= draft.top)
+        assertEquals(draft, composer.assertIsDisplayed().getUnclippedBoundsInRoot())
+
+        showDiscussion(state(true).copy(records = listOf(plan)))
+        fold.performClick()
+        compose.onNodeWithText("First step").assertIsDisplayed()
+        compose.onNodeWithText("Archived implementation · Read only").assertIsDisplayed()
+        start.assertDoesNotExist()
+        composer.assertDoesNotExist()
+    }
+
+    @Test
+    fun onlyTheCurrentImplementationPlanCanStartWithTheSavedPace() {
+        val wire = FixtureWire(emptyRecord)
+        val controller = wire.controller
+        val starts = mutableListOf<Record>()
+        wire.respond = { request ->
+            if (request.kind == "session.attach") {
+                val id = request.str("requestId")
+                wire.replies.trySend(obj("type" to "session.attach_started", "requestId" to id, "sessionId" to "branch",
+                    "session" to obj("id" to "branch", "discussion_id" to "parent"), "purpose" to "page", "messageCount" to 0))
+                wire.replies.trySend(obj("type" to "session.attached", "requestId" to id, "sessionId" to "branch",
+                    "info" to obj("implementation_view" to true), "messageCount" to 0))
+            } else if (request.kind == "implementation.start") starts.add(request)
+        }
+        fun publish(plan: Record) {
+            wire.replies.trySend(obj("type" to "execution.completed", "messages" to listOf(plan),
+                "info" to obj("implementation_plan" to plan, "implementation_plan_ready" to true)))
+            compose.waitUntil(5_000) { controller.state.value.records.lastOrNull() == plan }
+        }
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.runOnIdle {
+                controller.saveImplementationDefaults(ImplementationDefaults(reviewFirst = true, stepByStep = true))
+                controller.task { controller.attach("branch") }
+                compose.activity.setContent {
+                    SosTheme {
+                        DiscussionScreen(controller.state.collectAsState().value, controller, command = { false }, onParent = {},
+                            onSide = {}, onConnect = {}, onSessions = {}, locate = null, consumeLocate = {})
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { controller.state.value.implementationView }
+            val generate = compose.onNodeWithText("Generate implementation plan")
+            generate.assertIsDisplayed().assertIsEnabled()
+            val fold = compose.onNodeWithText("Implementation plan")
+            fold.assertDoesNotExist()
+            publish(implementationPlan("plan-1", "First version"))
+            generate.assertDoesNotExist()
+            fold.performClick()
+            compose.onNodeWithText("First version").assertIsDisplayed()
+            wire.replies.trySend(obj("type" to "message.accepted", "turnRequestId" to "revision"))
+            compose.waitUntil(5_000) { controller.state.value.busy }
+            compose.onNodeWithText("Implement").assertIsNotEnabled()
+            publish(implementationPlan("plan-2", "**Revised version**"))
+            compose.onAllNodesWithText("Implementation plan").assertCountEquals(1)
+            compose.onNodeWithText("First version").assertDoesNotExist()
+            compose.onNodeWithText("Revised version").assertDoesNotExist()
+            fold.performClick()
+            compose.onNodeWithText("Revised version").assertIsDisplayed()
+            compose.runOnIdle { assertTrue(starts.isEmpty()) }
+            compose.onNodeWithText("Implement").performClick()
+            compose.runOnIdle {
+                assertEquals("branch", starts.single().str("sessionId"))
+                assertEquals("step_by_step", starts.single().str("pace"))
+            }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun composerOffersOnlyImageAndFilePickersAndCanRetryAfterCancellation() {
         val activity = compose.activity
         val launches = mutableListOf<Intent>()

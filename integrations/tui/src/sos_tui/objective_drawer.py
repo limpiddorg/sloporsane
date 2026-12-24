@@ -1,4 +1,4 @@
-"""A frozen Objective Plan at the end of a completed Discussion turn."""
+"""Inline plan drawers and frozen objectives for completed Discussion turns."""
 
 from copy import deepcopy
 
@@ -10,44 +10,59 @@ from .implementation_settings import ImplementationSettings, implementation_defa
 from .response_markdown import ResponseMarkdown
 
 
-class ObjectivePlanDrawer(ChatCollapsible):
+class PlanDrawer(ChatCollapsible):
     DEFAULT_CSS = """
-    ObjectivePlanDrawer { height: auto; margin: 0 1; }
-    ObjectivePlanDrawer > Rule.objective-separator.-horizontal { height: 1; margin: 0; padding: 0; color: $sane; }
-    ObjectivePlanDrawer .objective-header { height: 1; margin: 0 1; }
-    ObjectivePlanDrawer > Contents { margin: 0 1; }
-    ObjectivePlanDrawer .objective-header CollapsibleTitle { width: 1fr; }
-    .conversation-history ObjectivePlanDrawer CollapsibleTitle,
-    .conversation-history ObjectivePlanDrawer CollapsibleTitle:hover,
-    .conversation-history ObjectivePlanDrawer CollapsibleTitle:focus { color: $sane; text-style: bold; }
-    ObjectivePlanDrawer .objective-document { height: auto; border-left: outer $sane;
+    PlanDrawer { height: auto; margin: 0 1; }
+    PlanDrawer > Rule.objective-separator.-horizontal { height: 1; margin: 0; padding: 0; color: $sane; }
+    PlanDrawer .objective-header { height: 1; margin: 0 1; }
+    PlanDrawer > Contents { margin: 0 1; }
+    PlanDrawer .objective-header CollapsibleTitle { width: 1fr; }
+    .conversation-history PlanDrawer CollapsibleTitle,
+    .conversation-history PlanDrawer CollapsibleTitle:hover,
+    .conversation-history PlanDrawer CollapsibleTitle:focus { color: $sane; text-style: bold; }
+    PlanDrawer .objective-document { height: auto; border-left: outer $sane;
         background: $sane 6%; padding: 0 1; }
-    ObjectivePlanDrawer ResponseMarkdown { height: auto; margin: 0; padding: 0; }
-    ObjectivePlanDrawer .objective-link { height: 1; min-height: 1; width: auto; min-width: 0;
+    PlanDrawer ResponseMarkdown { height: auto; margin: 0; padding: 0; }
+    PlanDrawer .objective-link { height: 1; min-height: 1; width: auto; min-width: 0;
         border: none; padding: 0 1; background: $depth-md; color: white; }
-    ObjectivePlanDrawer .objective-actions { height: auto; align: center middle; margin: 1 0; }
-    ObjectivePlanDrawer .objective-actions Button { height: 1; min-height: 1; width: auto;
+    PlanDrawer .objective-actions { height: auto; align: center middle; margin: 1 0; }
+    PlanDrawer .objective-actions Button { height: 1; min-height: 1; width: auto;
         max-width: 100%; min-width: 0; border: none; padding: 0 1; background: $depth-md; color: white; }
-    ObjectivePlanDrawer .objective-actions .objective-settings { background: $input-background; margin-left: 1; }
+    PlanDrawer .objective-actions .objective-settings { background: $input-background; margin-left: 1; }
     """
 
-    def __init__(self, plan: dict, updated: bool):
-        self.plan = deepcopy(plan)
-        self.updated = updated
-        self.built = False
-        super().__init__(title="Objective plan" + (" · updated" if updated else ""), collapsed=True,
-                         collapsed_symbol="▸", expanded_symbol="▾", classes="chat-message")
-        self.set_class(updated, "updated")
+    def __init__(self, title: str):
+        super().__init__(title=title, collapsed=True, collapsed_symbol="▸", expanded_symbol="▾", classes="chat-message")
+
+    def header_action(self):
+        return None
 
     def compose(self):
         yield Rule(classes="objective-separator")
         with Horizontal(classes="objective-header"):
             yield self._title
-            button = Button("Implementation", classes="objective-link", compact=True)
-            button.can_focus = False
-            button.display = False
-            yield button
+            if button := self.header_action():
+                yield button
         yield Collapsible.Contents()
+
+    def document(self, text, *buttons):
+        actions = Horizontal(*buttons, classes="objective-actions")
+        return Vertical(ResponseMarkdown(text), actions, classes="objective-document")
+
+
+class ObjectivePlanDrawer(PlanDrawer):
+    def __init__(self, plan: dict, updated: bool):
+        self.plan = deepcopy(plan)
+        self.updated = updated
+        self.built = False
+        super().__init__("Objective plan" + (" · updated" if updated else ""))
+        self.set_class(updated, "updated")
+
+    def header_action(self):
+        button = Button("Implementation", classes="objective-link", compact=True)
+        button.can_focus = False
+        button.display = False
+        return button
 
     def on_mount(self):
         super().on_mount()
@@ -81,10 +96,8 @@ class ObjectivePlanDrawer(ChatCollapsible):
         text = "\n".join(part["text"] for part in self.plan["content"] if part["type"] == "text")
         if self.plan.get("objective_stack"):
             text += "\n\n## Stack\n\n" + self.plan["objective_stack"]
-        actions = Horizontal(Button("Implement", classes="objective-implement", compact=True),
-                             Button("Settings", classes="objective-settings", compact=True),
-                             classes="objective-actions")
-        document = Vertical(ResponseMarkdown(text), actions, classes="objective-document")
+        document = self.document(text, Button("Implement", classes="objective-implement", compact=True),
+                                 Button("Settings", classes="objective-settings", compact=True))
         await self.query_one(Collapsible.Contents).mount(document)
         for button in self.query(Button):
             button.can_focus = False
