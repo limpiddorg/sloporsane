@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.test.runTest
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.MarkdownParser
@@ -390,12 +391,20 @@ class HistoryEvidenceTest {
         fun result(meta: Record) = obj("result" to obj("isError" to true, "metadata" to meta))
         val title = toolTitle("bash", result(obj("exit" to 1)), obj("mainCommand" to "git"), listOf(vote, vote))
         assertEquals("bash • AI 97.5% • Completed", title.prefix.text)
-        assertEquals(listOf(Mint, Mint), title.prefix.spanStyles.map { it.item.color })
+        val success = Color(0xFF05B07D)
+        val failure = Color(0xFFF51D53)
+        assertEquals(listOf(success, success), title.prefix.spanStyles.map { it.item.color })
         assertEquals(" • git", title.label)
         assertEquals(1, title.exit)
         val timeout = toolTitle("wait", result(obj("exit" to 1, "timedOut" to true)), emptyRecord, emptyList())
         assertEquals("wait · Failed", timeout.prefix.text)
         assertNull(timeout.exit)
+        assertEquals(failure, timeout.prefix.spanStyles.single().item.color)
+        for (decision in listOf("yes", "always", "manually_approved", "ai_accepted", "no", "ai_refused")) {
+            val voteTitle = toolTitle("read", result(emptyRecord), emptyRecord, listOf(obj("decision" to decision)))
+            val expected = if (decision == "no" || decision == "ai_refused") failure else success
+            assertEquals(listOf(expected, failure), voteTitle.prefix.spanStyles.map { it.item.color }, decision)
+        }
         assertEquals("bash · Not run", toolTitle("bash", result(obj("cancelled" to true)), emptyRecord, emptyList()).prefix.text)
         assertEquals("read", toolTitle("read", obj("result" to obj("isError" to false)), emptyRecord, emptyList()).prefix.text)
     }

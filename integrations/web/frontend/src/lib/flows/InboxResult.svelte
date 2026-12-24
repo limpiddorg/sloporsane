@@ -3,7 +3,7 @@
   import Icon from '../ui/Icon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import ValidationActions from './ValidationActions.svelte';
-  import { runNumberLabel, runStatusLabel, type FlowRun } from './types';
+  import { runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './types';
 
   let { run, task, disabled, canDecide, onDecide, onClear, onOpen }: {
     run: FlowRun; task?: string; disabled: boolean; canDecide: boolean;
@@ -49,7 +49,7 @@
     <span class="summary">
       <span class="title">
         <span class="clip">{name}</span>
-        <strong class="flow-status" data-status={run.awaitingDecision ? 'waiting' : run.status}>{runStatusLabel(run)}</strong>
+        <strong class="flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</strong>
       </span>
       <span class="details"><span class="clip">{details}</span>{#if !run.sessionId} · No session{/if}</span>
     </span>

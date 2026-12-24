@@ -226,7 +226,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                         val inspected = page == "step" && index == actualIndex
                         val active = !archived && index == workStep && stage == "running"
                         FilterChip(inspected, onClick = { select(index); showRevision = false }, enabled = !action.busy,
-                            label = { Text("${index + 1}. ${plan.str("title")}", color = when { whole.flag("reviewed") -> Mint; inspected || whole.flag("complete") || active -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant }) },
+                            label = { Text("${index + 1}. ${plan.str("title")}", color = when { whole.flag("reviewed") -> SaneModeColor; inspected || whole.flag("complete") || active -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant }) },
                             modifier = Modifier.fillMaxWidth())
                         if (whole.flag("complete")) Muted(performance(whole), Modifier.padding(start = 16.dp))
                         if (active) Muted(if (builtStep.flag("preparing")) "Preparing" else "${builtStep.items("substeps").count { it.flag("finalized") }}/${plan.items("substeps").size} finalized · ${duration(elapsed)}",
@@ -259,9 +259,13 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                             if (revisedPlan.isBlank()) rework()
                             else if (live.flag("revision_planning")) showRevision = true
                             else request("implementation.revision.open", "revision" to revision, confirmed = { showRevision = true; reviewing = false })
-                        }, enabled = enabled) { Text(if (revisedPlan.isBlank()) "Accept correction" else "Discuss revised plan") }
-                        if (showRevision && live.flag("revision_planning")) Button(onClick = { rework() }, enabled = enabled) { Text("Accept revised plan & correct") }
-                        OutlinedButton(onClick = { request("implementation.rework.reject", "revision" to revision, confirmed = { showRevision = false }) }, enabled = enabled) { Text("Decline") }
+                        }, enabled = enabled, colors = if (revisedPlan.isBlank()) decisionButtonColors(approved = true) else ButtonDefaults.buttonColors()) {
+                            Text(if (revisedPlan.isBlank()) "Accept correction" else "Discuss revised plan")
+                        }
+                        if (showRevision && live.flag("revision_planning")) Button(onClick = { rework() }, enabled = enabled,
+                            colors = decisionButtonColors(approved = true)) { Text("Accept revised plan & correct") }
+                        OutlinedButton(onClick = { request("implementation.rework.reject", "revision" to revision, confirmed = { showRevision = false }) },
+                            enabled = enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = SlopModeColor)) { Text("Decline") }
                     }
                 }
                 if (!archived && showRevision && live.flag("revision_planning")) {
@@ -290,21 +294,26 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
                             val available = online && !action.busy && proposal.isBlank()
                             if (item in parts.indices && !parts[item].skipped()) {
                                 val reviewed = parts[item].flag("reviewed")
-                                TextButton(onClick = { validate(item) }, enabled = available) { Text(if (reviewed) "Unmark substep" else "Mark substep reviewed") }
+                                TextButton(onClick = { validate(item) }, enabled = available,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = decisionColor(!reviewed))) {
+                                    Text(if (reviewed) "Unmark substep" else "Mark substep reviewed")
+                                }
                             }
                             Folding("Substep recap") {
                                 definition.items("substeps").forEachIndexed { index, plan ->
                                     val part = parts.getOrNull(index) ?: emptyRecord
-                                    Text("${index + 1}. ${plan.str("title")}", color = if (part.flag("reviewed")) Mint else MaterialTheme.colorScheme.onSurface)
+                                    Text("${index + 1}. ${plan.str("title")}", color = if (part.flag("reviewed")) SaneModeColor else MaterialTheme.colorScheme.onSurface)
                                     Markdown(part.str("explanation").ifBlank { if (part.skipped()) "No remaining change to validate." else plan.str("intention") })
                                 }
                             }
                             FlowActions {
                                 OutlinedButton(onClick = { reviewing = true }) { Text(if (reviewRunning) "Review in progress" else "Open review") }
                                 Button(onClick = {
-                                    if (parts.any { !it.flag("reviewed") && !it.skipped() }) confirm = ActionConfirmation("Validate all substeps?", "Some substeps are still unchecked. Validate them and import this step into the original workspace?", "Validate & import") { validate(parts.size) }
+                                    if (parts.any { !it.flag("reviewed") && !it.skipped() }) confirm = ActionConfirmation("Validate all substeps?", "Some substeps are still unchecked. Validate them and import this step into the original workspace?", "Validate & import", approval = true) { validate(parts.size) }
                                     else validate(parts.size)
-                                }, enabled = available && !reviewRunning) { Text(if (action.busy) "Validating…" else "Validate step") }
+                                }, enabled = available && !reviewRunning, colors = decisionButtonColors(approved = true)) {
+                                    Text(if (action.busy) "Validating…" else "Validate step")
+                                }
                             }
                         }
                         if (reviewing && canReview) key(actualIndex) {
@@ -337,7 +346,7 @@ private fun ImplementationWorkspace(state: MobileState, controller: MobileContro
             }
         }
     }
-    confirm?.let { pending -> Confirm(pending.title, pending.body, pending.accept, { confirm = null }, pending.run) }
+    confirm?.let { pending -> Confirm(pending.title, pending.body, pending.accept, { confirm = null }, pending.approval, pending.run) }
 }
 
 private fun MobileState.canUseImplementation(previous: MobileState) = sessionReady && implementationView &&
@@ -499,7 +508,8 @@ private fun ReviewConversation(state: MobileState, controller: MobileController,
                     if (running) TextButton(onClick = {
                         controller.task { if (controller.state.value.canUseImplementation(state)) controller.implementation("implementation.review.cancel") }
                     }, enabled = state.sessionReady) { Text("Stop review", color = Rose) }
-                    if (acceptRevision != null) OutlinedButton(onClick = acceptRevision, enabled = ready) { Text("Accept revised plan & correct") }
+                    if (acceptRevision != null) OutlinedButton(onClick = acceptRevision, enabled = ready,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SaneModeColor)) { Text("Accept revised plan & correct") }
                 }
             }
         }

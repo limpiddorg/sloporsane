@@ -99,7 +99,7 @@
             {/if}
           </span>
           {#if node}
-            <span class="job-status">{statusLabel(node.status)}
+            <span class="job-status" data-verdict={node.status}>{statusLabel(node.status)}
               {#if node.preview && !graph.vertical}<span class="secondary">{node.preview}</span>{/if}
             </span>
           {/if}
@@ -140,7 +140,7 @@
     <div>
       {#if active}
         {@const label = portLabel(active)}
-        <strong>{active.source.name.trim() || 'Unnamed'} / {label}</strong>
+        <strong>{active.source.name.trim() || 'Unnamed'} / <span data-verdict={active.event}>{label}</span></strong>
         Choose a highlighted input. Tap {label} again to cancel.
       {:else}
         <strong>Connections</strong>
@@ -162,7 +162,7 @@
   .diagram { position: relative; margin-inline: auto; }
   .diagram > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; stroke: var(--color-text-muted);
     stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; }
-  path.success { stroke: var(--color-skill); }
+  path.success { stroke: var(--color-success); }
   path.failure { stroke: var(--color-failure); }
   path.condition { stroke: var(--color-info); }
   .connecting svg { opacity: .36; }
@@ -189,8 +189,9 @@
   span.port { pointer-events: none; }
   .inlet { left: -22px; padding-left: 11px; top: 66px; color: var(--color-text-secondary); }
   .output { right: -22px; padding-right: 11px; color: var(--accent); top: 44px; }
-  .output.success { --accent: var(--color-skill); }
+  .output.success { --accent: var(--color-success); }
   .output.failure { top: 88px; --accent: var(--color-failure); }
+  .output.failure .label, .output.failure .dot:not(.filled) { background: var(--color-on-accent); }
   .output.input { top: 66px; --accent: var(--color-text-secondary); }
   .dot { border-radius: 50%; width: 22px; height: 22px; justify-content: center; border: 1px solid currentColor; background: var(--color-surface); }
   .filled, .connecting button.inlet .dot { background: var(--accent); color: var(--color-on-accent); border-color: var(--accent); }

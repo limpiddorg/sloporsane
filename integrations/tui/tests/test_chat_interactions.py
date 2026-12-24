@@ -12,7 +12,7 @@ from textual.screen import ModalScreen
 from sos_tui.agent_info_bar import AgentInfoBar
 from sos_tui.app import SosApp
 from sos_tui.bash_prompt_screen import BashPromptScreen, CommandPreview, PromptInput
-from sos_tui.config import CONTENT_BACKGROUND_COLOR, SANE_COLOR
+from sos_tui.config import CONTENT_BACKGROUND_COLOR, DEPTH_MD, SANE_COLOR, SLOP_COLOR, TEXT_COLOR
 from sos_tui.chat_collapsible import ChatCollapsible
 from sos_tui.history_detail import HistoryReasoning, HistoryToolView
 from sos_tui.history_viewport import HistoryCompaction, HistoryViewport
@@ -404,6 +404,20 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
                 self.entry.disabled = False
                 self.entry.focus()
                 await self.pilot.pause()
+
+    async def test_permission_colors_keep_focus_contrast_in_both_modes(self):
+        card = self.request_permission()
+        await self.until(card.owns_button_focus)
+        for mode in ("sane", "slop"):
+            self.app.set_mode(mode)
+            for key, color in (("yes", SANE_COLOR), ("always", SANE_COLOR), ("no", SLOP_COLOR)):
+                button = card.query_one(f"#permission-{key}", Button)
+                self.assertTrue(button.has_focus)
+                self.assertEqual(button.styles.background, Color.parse(DEPTH_MD))
+                self.assertEqual(button.styles.color, Color.parse(TEXT_COLOR))
+                await self.pilot.press("right")
+                self.assertEqual(button.styles.color, Color.parse(color))
+        self.app.client.send.assert_not_awaited()
 
     async def test_permission_is_visible_before_focus_and_enter_can_approve(self):
         await self.long_history()

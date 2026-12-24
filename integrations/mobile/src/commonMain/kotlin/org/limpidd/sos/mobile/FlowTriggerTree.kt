@@ -123,7 +123,8 @@ private fun AddConditionMenu(group: TriggerGroup, sources: Map<String, FlowAgent
             for (rule in missing) {
                 val source = sources.getValue(rule.agentId)
                 val output = source.outputLabel(FlowOutput(source.id, rule.event, rule.conditionId))
-                DropdownMenuItem({ Text("${source.label} / $output") }, { expanded = false; change(group.addCondition(rule)) },
+                DropdownMenuItem({ Text(verdictSuffix("${source.label} / $output", output, flowVerdictColor(rule.event))) },
+                    { expanded = false; change(group.addCondition(rule)) },
                     trailingIcon = { FlowAgentIcon(source) })
             }
         }
@@ -166,7 +167,11 @@ private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rule
             when (leaf) {
                 is TriggerTimer -> TimerProgress(leaf, progressColumn)
                 is TriggerCondition -> Row(progressColumn, verticalAlignment = Alignment.CenterVertically) {
-                    if (!condition) Muted(verdicts[leaf.event] ?: leaf.event, Modifier.width(72.dp))
+                    if (!condition) {
+                        val color = flowVerdictColor(leaf.event) ?: SosColors.onSurfaceVariant
+                        Text(verdicts[leaf.event] ?: leaf.event, Modifier.width(72.dp).wrapContentWidth(Alignment.Start).verdictContrast(color),
+                            style = MaterialTheme.typography.bodySmall, color = color)
+                    }
                     Text("${leaf.received}/${leaf.count} · ${leaf.status}", Modifier.weight(1f), textAlign = TextAlign.End,
                         style = MaterialTheme.typography.bodySmall, color = if (leaf.satisfied) Mint else SosColors.onSurfaceVariant)
                 }
@@ -222,12 +227,17 @@ internal fun TriggerMenu(label: String, value: String, options: Map<String, Stri
         TextButton({ expanded = true }, modifier.semantics { contentDescription = "$label: $current" }, enabled = enabled,
             colors = ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
             shape = CompactShape, contentPadding = PaddingValues(horizontal = 4.dp)) {
-            Text(current, Modifier.weight(1f, fill = inColumn), style = MaterialTheme.typography.labelMedium)
+            val color = flowVerdictColor(value) ?: LocalContentColor.current
+            Text(current, Modifier.weight(1f, fill = inColumn).verdictContrast(color), style = MaterialTheme.typography.labelMedium, color = color)
             Chevron(LocalContentColor.current, if (expanded) 180f else 0f)
         }
         DropdownMenu(expanded, { expanded = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
             for ((key, text) in options) {
-                DropdownMenuItem({ Text(text) }, { expanded = false; select(key) }, Modifier.choiceBackground(key == value),
+                DropdownMenuItem({
+                    val color = flowVerdictColor(key) ?: LocalContentColor.current
+                    Text(text, Modifier.verdictContrast(color), color = color)
+                },
+                    { expanded = false; select(key) }, Modifier.choiceBackground(key == value),
                     trailingIcon = { if (key == value) ChatIcon.Check.Draw(LocalContentColor.current) })
             }
             if (groupBoth != null) DropdownMenuItem({ Text("Group both") }, { expanded = false; groupBoth() })

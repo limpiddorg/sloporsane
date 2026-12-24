@@ -8,7 +8,7 @@ from sos_tui.message_input import MessageInput
 from sos_tui.question_screen import QuestionScreen
 from sos_tui.implementation_code import HistoricalCode, change_zones
 from textual.widgets import Button, Static, OptionList, Tree
-from sos_tui.config import ALGAE_MD, BOLD_MD, SLOP_COLOR
+from sos_tui.config import ALGAE_MD, BOLD_MD, SANE_COLOR, SLOP_COLOR
 from sos_tui.agent_info_bar import AgentInfoBar
 from sos_tui.mode_button import ModeButton
 from sos_tui.implementation_changes_tree import ImplementationChangesTree
@@ -219,6 +219,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         status = self.workspace.query_one("#implementation-status", Static)
         self.assertTrue(status.display)
         self.assertEqual(str(status.content), error)
+        self.assertEqual(status.styles.color.hex, SLOP_COLOR.upper())
         self.assertEqual(str(view.action.label), "Continue")
         self.assertTrue(view.action.display)
         self.assertEqual(self.workspace.selection, (0, -1))
@@ -238,6 +239,17 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.workspace.focus()
         await self.pilot.press("enter")
         self.assertIsInstance(self.app.screen, QuestionScreen)
+
+    async def test_permission_popup_colors_and_refusal(self):
+        self.app.handle_event({"type": "permission.requested", "sessionId": "branch", "permissionId": "p",
+                               "permission": "edit", "tool": "write", "patterns": ["foo"]})
+        await self.pilot.pause()
+        choices = self.app.screen.query_one(OptionList)
+        for index, color in enumerate((SANE_COLOR, SANE_COLOR, SLOP_COLOR)):
+            label = next(segment for segment in choices.render_line(index) if segment.text.strip())
+            self.assertEqual(label.style.color.get_truecolor().hex.upper(), color.upper())
+        await self.pilot.press("down", "down", "enter")
+        self.assertEqual(self.app.client.send.call_args.args[0]["decision"], "no")
 
     async def test_rework_confirmation_authorizes_current_proposal_only(self):
         from sos_tui.implementation_proposal_card import ImplementationProposalCard
@@ -268,6 +280,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await wait_until(self.pilot, lambda: not card.focus_pending and card.owns_button_focus(),
                          "proposal's initial button focus")
         self.assertTrue(card.query_one("#permission-yes").has_focus)
+        self.assertEqual(card.query_one("#permission-no").styles.color.hex, SLOP_COLOR.upper())
         entry = self.workspace.query_one(ReviewInput)
         entry.text = ""
         # Drain the initial reveal and its deferred focus callbacks before the
@@ -282,6 +295,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await wait_until(self.pilot, lambda: card.query_one("#permission-no").has_focus,
                          "proposal's decline focus after revealing the choice")
         self.assertEqual(card.selected_button, "permission-no")
+        self.assertEqual(card.query_one("#permission-yes").styles.color.hex, SANE_COLOR.upper())
         self.assertEqual(self.workspace.diff_index, before)
         await self.pilot.press("left")
         await wait_until(self.pilot, lambda: card.query_one("#permission-yes").has_focus,

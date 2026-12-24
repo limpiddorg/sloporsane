@@ -151,7 +151,7 @@
   .provider-name { display: grid; gap: var(--space-1); flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .provider-name small, .provider-status { font-size: var(--text-metadata); color: var(--color-text-secondary); }
   .provider-status { text-align: right; }
-  .connected { color: var(--color-success); }
+  .connected { color: var(--color-connected); }
   .provider-details { padding: var(--space-4); overflow-wrap: anywhere; }
   .provider-card .provider-details { border-top: var(--border-width) solid var(--border-subtle); }
   :is(.provider-details, .providers) p { margin: 0; }

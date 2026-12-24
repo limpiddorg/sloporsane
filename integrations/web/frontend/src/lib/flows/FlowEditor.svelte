@@ -221,7 +221,7 @@
               {@const source = byId.get(rule.agentId)!}
               <div class="row upstream">
                 <AgentIcon icon={source.icon} color={source.color} />
-                <span>{source.name.trim() || 'Unnamed'} / {outputLabel(rule.event)}</span>
+                <span>{source.name.trim() || 'Unnamed'} / <span data-verdict={rule.event}>{outputLabel(rule.event)}</span></span>
               </div>
             {:else}
               <p class="secondary">Connect an agent’s Success or Failure output to this node.</p>
@@ -298,16 +298,16 @@
             <h3 class="type-subsection" id="flow-push">Push notifications</h3>
             <div class="checks">
               <Choice label="Running" bind:checked={agent.notifyRunning} />
-              <Choice label="Success" bind:checked={agent.notifySuccess} />
-              <Choice label="Failure" bind:checked={agent.notifyFailure} />
+              <Choice label="Success" verdict="success" bind:checked={agent.notifySuccess} />
+              <Choice label="Failure" verdict="failure" bind:checked={agent.notifyFailure} />
             </div>
           </div>
           <div role="group" aria-labelledby="flow-inbox">
             <h3 class="type-subsection" id="flow-inbox">Receive in Inbox</h3>
             <div class="checks">
               <Choice label="Running" bind:checked={agent.inboxRunning} />
-              <Choice label="Success" bind:checked={agent.inboxSuccess} />
-              <Choice label="Failure" bind:checked={agent.inboxFailure} />
+              <Choice label="Success" verdict="success" bind:checked={agent.inboxSuccess} />
+              <Choice label="Failure" verdict="failure" bind:checked={agent.inboxFailure} />
             </div>
           </div>
           <div class="activity-setting">

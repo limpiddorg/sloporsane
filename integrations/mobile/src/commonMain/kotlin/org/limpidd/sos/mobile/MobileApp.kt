@@ -104,7 +104,7 @@ private fun MobileContent(controller: MobileController) {
     fun switchConversation(action: () -> Unit) {
         if (controller.state.value.needsSwitchConfirmation) {
             confirm = ActionConfirmation("Switch conversations?",
-                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
+                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", run = action)
         } else action()
     }
     val onInboxBack: (() -> Unit)? = visit?.takeIf { it.jobSessionId == state.sessionId }?.let { job ->
@@ -352,7 +352,7 @@ private fun MobileContent(controller: MobileController) {
                 }
             }
         }
-        confirm?.let { action -> Confirm(action.title, action.body, action.accept, { confirm = null }, action.run) }
+        confirm?.let { action -> Confirm(action.title, action.body, action.accept, { confirm = null }, action.approval, action.run) }
         if ((state.connecting && !state.connectingInEditor) || state.restoring || state.connectionError.isNotEmpty()) {
             ConnectionDialog(state, controller) { home(); openDaemon() }
         }
@@ -396,7 +396,7 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
     }
 }
 
-internal data class ActionConfirmation(val title: String, val body: String, val accept: String, val run: () -> Unit)
+internal data class ActionConfirmation(val title: String, val body: String, val accept: String, val approval: Boolean = false, val run: () -> Unit)
 
 @Composable
 internal fun ConversationMenu(open: () -> Unit) {
@@ -448,9 +448,12 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
             confirmButton = {
                 FlowActions {
                     TextButton(onClick = { reviewing = false }, enabled = !state.answering) { Text("Later") }
-                    TextButton(onClick = { controller.replyPermission(permission.str("permissionId"), "no") }, enabled = !state.answering) { Text("No", color = Rose) }
-                    OutlinedButton(onClick = { controller.replyPermission(permission.str("permissionId"), "always") }, enabled = !state.answering) { Text("Always yes") }
-                    Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering) { Text("Yes") }
+                    TextButton(onClick = { controller.replyPermission(permission.str("permissionId"), "no") }, enabled = !state.answering,
+                        colors = ButtonDefaults.textButtonColors(contentColor = SlopModeColor)) { Text("No") }
+                    OutlinedButton(onClick = { controller.replyPermission(permission.str("permissionId"), "always") }, enabled = !state.answering,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SaneModeColor)) { Text("Always yes") }
+                    Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering,
+                        colors = decisionButtonColors(approved = true)) { Text("Yes") }
                 }
             }, properties = DialogProperties(usePlatformDefaultWidth = false), modifier = Modifier.fillMaxWidth(0.94f))
     } else if (question.isNotEmpty()) {

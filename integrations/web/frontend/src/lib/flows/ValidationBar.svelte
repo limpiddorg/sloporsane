@@ -31,6 +31,7 @@
   .validation-bar:not(.decided) :global(button) { min-width: 7rem; }
   .decided { color: var(--color-success); }
   .rejected { color: var(--color-failure); }
+  .rejected strong { background: var(--color-on-accent); }
   @container workspace (max-width: 550px) {
     .validation-bar:not(.decided) strong { flex-basis: 100%; }
     .validation-bar:not(.decided) :global(button) { flex: 1; }

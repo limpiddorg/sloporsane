@@ -1,6 +1,5 @@
 package org.limpidd.sos.mobile
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -8,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -160,7 +160,10 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
                     Muted(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     for (link in links) DropdownMenuItem(
                         leadingIcon = { JobSignal(link) },
-                        text = { Text(discussion.triggerLabel(link), style = MaterialTheme.typography.titleMedium) },
+                        text = {
+                            val tint = if (link.switchNode && enabled && link.sessionId.isNotBlank()) link.verdictColor else null
+                            Text(verdictSuffix(discussion.triggerLabel(link), link.statusLabel, tint), style = MaterialTheme.typography.titleMedium)
+                        },
                         trailingIcon = { if (link.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant) },
                         enabled = enabled && link.sessionId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
@@ -194,7 +197,7 @@ internal fun MobileState.canPreviewOutput(entry: FlowContextOutput): Boolean {
 
 @Composable
 private fun ContextResult(entry: FlowContextOutput, markdown: MarkdownCache?, files: ConversationFiles?) {
-    FlowVerdict(entry.statusLabel, entry.agentName, highlight = false)
+    FlowVerdict(entry.statusLabel, entry.agentName, flowVerdictColor(entry.status, entry.switchNode), highlightName = false)
     val links = if (files == null || markdown == null) null else key(files, entry) {
         val open = fileViewer()
         remember(markdown, open) {
@@ -234,19 +237,32 @@ internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCac
     }
 }
 
-internal fun flowStatusColor(status: String) = when (status) {
+// Use the daemon's event, not the displayed label (a Switch condition can have any name).
+internal fun flowVerdictColor(status: String, switchNode: Boolean = false) = when (status) {
+    "success" -> if (switchNode) null else SaneModeColor
+    "failure", "error" -> SlopModeColor
+    else -> null
+}
+
+internal val FlowRun.verdictColor get() = flowVerdictColor(status, switchNode)
+
+internal fun flowStatusColor(status: String, switchNode: Boolean = false) = when (status) {
     "running" -> Lagoon
     "waiting" -> Coral
-    "success" -> Mint
-    "failure" -> Rose
-    "error" -> SlopModeColor
-    else -> SosColors.onSurfaceVariant
+    else -> flowVerdictColor(status, switchNode) ?: SosColors.onSurfaceVariant
 }
 
 @Composable
-internal fun FlowStatus(status: String, label: String) {
-    Text(label.replaceFirstChar { it.uppercase() }, if (status == "error") Modifier.background(Ink) else Modifier,
-        style = MaterialTheme.typography.labelLarge, color = flowStatusColor(status))
+internal fun FlowStatus(run: FlowRun) {
+    val status = if (run.awaitingDecision) "waiting" else run.status
+    FlowStatus(status, run.statusLabel, run.switchNode)
+}
+
+@Composable
+internal fun FlowStatus(status: String, label: String, switchNode: Boolean = false) {
+    val color = flowStatusColor(status, switchNode)
+    Text(label.replaceFirstChar { it.uppercase() }, Modifier.verdictContrast(color),
+        style = MaterialTheme.typography.labelLarge, color = color)
 }
 
 @Composable
@@ -255,13 +271,13 @@ internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, deci
         val button = Modifier.weight(1f).heightIn(min = 48.dp)
         val padding = PaddingValues(8.dp)
         Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = button, contentPadding = padding,
-            colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) {
+            colors = decisionButtonColors(approved = false)) {
             ChatIcon.Close.Draw(LocalContentColor.current)
             Spacer(Modifier.width(8.dp))
             Text(if (withText) "Send and refuse" else "Reject")
         }
         Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = button, contentPadding = padding,
-            colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) {
+            colors = decisionButtonColors(approved = true)) {
             ChatIcon.Check.Draw(LocalContentColor.current)
             Spacer(Modifier.width(8.dp))
             Text(if (withText) "Send and Accept" else "Approve")
@@ -282,7 +298,9 @@ internal fun ValidationActions(run: FlowRun, enabled: Boolean, withText: Boolean
                 }
                 ValidationButtons(enabled, withText, decide)
             } else Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(run.statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = flowStatusColor(run.status))
+                val color = flowStatusColor(run.status)
+                Text(run.statusLabel, Modifier.weight(1f).wrapContentWidth(Alignment.Start).verdictContrast(color),
+                    style = MaterialTheme.typography.titleMedium, color = color)
                 TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }
             }
         }
@@ -295,12 +313,12 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request, style = MaterialTheme.typography.bodyLarge)
             for (input in discussion.workInputs) Column {
-                FlowVerdict(input.statusLabel, discussion.workInputLabel(input))
+                FlowVerdict(input.statusLabel, discussion.workInputLabel(input), input.verdictColor)
                 FlowJobOutput(input)
             }
             val run = discussion.source
             if (run.switchNode) {
-                FlowVerdict(run.statusLabel, run.agentName)
+                FlowVerdict(run.statusLabel, run.agentName, run.verdictColor)
                 // Attached errors already appear in FlowRunStatus below the conversation.
                 if (run.status != "error" || !discussion.attached) FlowJobOutput(run)
             }
@@ -325,18 +343,14 @@ internal fun FlowJobOutput(run: FlowRun) {
 }
 
 @Composable
-internal fun FlowVerdict(status: String, name: String, highlight: Boolean = true) {
-    val color = when {
-        !highlight -> LocalContentColor.current
-        status == "success" || status == "Approved" -> Mint
-        status == "error" || status == "Error" -> SlopModeColor
-        status == "failure" || status == "Rejected" -> Rose
-        else -> LocalContentColor.current
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, color = color)
-        Text("·", color = color)
-        Text(status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
+internal fun FlowVerdict(status: String, name: String, verdict: Color? = flowVerdictColor(status),
+                         highlightName: Boolean = true) {
+    val color = verdict ?: LocalContentColor.current
+    val title = if (highlightName) color else LocalContentColor.current
+    Row(Modifier.verdictContrast(title), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, color = title)
+        Text("·", color = title)
+        Text(status.replaceFirstChar { it.uppercase() }, Modifier.verdictContrast(color), style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.SemiBold, color = color)
     }
 }

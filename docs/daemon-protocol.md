@@ -2084,7 +2084,7 @@ on detail requests, without rewriting the provider transcript.
 Activity results carry `refused_message_id` and a separately derived
 `manually_approved` display flag, including lightweight rows. The TUI displays a
 mutable `Refused tools` section above a Muted separator and leaves the lower
-historical transcript untouched. Rows are Slop before approval, Algae after it;
+historical transcript untouched. Rows are Slop before approval, Sane after it;
 their titles are `bash • Confidence 2%`, followed by ` -> Manually approved`
 after approval. Both title and suffix turn green; the score stays historical.
 Missing scores render `Confidence unavailable`, including old refusals.

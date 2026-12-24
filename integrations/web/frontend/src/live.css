@@ -3,7 +3,7 @@
 .sidebar-brand img { width: var(--brand-wordmark-width); height: auto; display: block; }
 .sidebar-brand.with-portal-status { padding-bottom: 0; }
 .sidebar-portal-status { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3); color: var(--color-text-secondary); font-size: var(--text-description); font-weight: var(--font-weight-medium); line-height: var(--leading-control); }
-.sidebar-portal-status.portal-connected .ds-icon { color: var(--color-success); }
+.sidebar-portal-status.portal-connected .ds-icon { color: var(--color-connected); }
 .live-shell .sidebar-action { justify-content: flex-start; background: transparent; border-color: transparent; font-weight: var(--font-weight-regular); }
 .live-shell .sidebar-action[aria-current='page'] { background: var(--color-selected); }
 .sidebar-action .flow-signals { margin-inline-start: auto; }
@@ -61,7 +61,6 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .trash.icon-control { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
 .trash.icon-control:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
 .flow-input { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border-default); overflow-wrap: anywhere; }
-.conversation-message .failure { color: var(--color-failure); }
 .recent-session { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--menu-item-height); padding: var(--space-2) var(--control-padding-x); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font-size: var(--text-control); text-align: left; white-space: nowrap; }
 .recent-session-row { display: flex; align-items: center; }
 /* Temporary request locks should not dim the sidebar or the outgoing conversation. */
@@ -312,7 +311,7 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .live-activity .rich-content > * + * { margin-top: var(--space-2); }
 .activity-read { display: flex; align-items: center; min-height: var(--activity-row-height); padding-inline: var(--space-3); font-size: var(--text-description); color: var(--color-attention); }
 .activity-outline > .ds-disclosure-toggle { color: var(--color-attention); font-weight: var(--font-weight-regular); }
-.activity-error > .ds-disclosure-toggle { color: var(--color-refused); }
+.activity-error > .ds-disclosure-toggle { color: var(--color-refused); background: var(--color-on-accent); }
 .activity-approved > .ds-disclosure-toggle { color: var(--color-success); }
 .live-activity :is(.activity-tool, .activity-skill, .activity-error, .activity-approved, .activity-ranges) > .ds-disclosure-toggle { font-weight: var(--font-weight-regular); }
 .activity-ranges > .ds-disclosure-toggle { color: var(--color-attention); }
