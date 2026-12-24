@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
@@ -77,6 +78,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.awaitCancellation
@@ -615,6 +618,13 @@ class MobileUiTest {
         val composer = compose.onNode(hasSetTextAction())
         composer.performClick().performTextInput("Keep this draft")
         composer.assertIsFocused().assertTextEquals("Keep this draft")
+        // The system keyboard resizes the timeline outside Compose's test clock.
+        val window = compose.activity.window.decorView
+        if (window.resources.configuration.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_NO) {
+            compose.waitUntil(5_000) {
+                compose.runOnIdle { ViewCompat.getRootWindowInsets(window)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+            }
+        }
         fold.performScrollTo().assertIsDisplayed().performTouchInput { click(center) }
         compose.onNode(isDialog()).assertDoesNotExist()
         body.assertExists()
