@@ -88,10 +88,16 @@ preference stay unchanged.
 
 Select the validation node and open a job to read the latest **Model Output**.
 Expand **Previous context** for the **Original task**, earlier agent outputs and
-prior decisions. Ask follow-up questions in the validator’s own chat. The source
-chat stays separate. Only **Approve** or **Reject** routes a pending result.
-After the decision, use **Back to jobs** to return to the node. Reopening the job
-shows its history and decision.
+prior decisions. Use the send arrow to ask a follow-up in the validator’s own
+chat without deciding. The source chat stays separate.
+
+With `flow_decision_text`, typing a message changes **Reject** and **Approve**
+to **Send and refuse** and **Send and Accept**. Either action sends the text with
+the decision, without asking the validator for another reply. The draft stays
+until the daemon confirms the decision. On older daemons the buttons send only
+the decision and leave any draft unsent. Use **Back to jobs** to return to the
+node. Reopening the job shows the decision and any accompanying message at the
+end of the discussion.
 
 With `flow_model_selection`, choose a model in **Node settings** for every agent
 linked directly to an **Input**, even if it also has other sources. Choose one

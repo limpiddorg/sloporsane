@@ -280,11 +280,16 @@
       !!item.sessionId && item.status === 'waiting' &&
       (item.sessionId !== live.session?.id || (!working && !live.question && !live.permission));
   }
+  const decisionDraft = $derived(live.info.flow_decision_text === true && composer.text.trim() ? composer.text : undefined);
   async function decide(approved: boolean, item = run) {
     if (!ready || !item || runsById.get(item.id) !== item || !canDecide(item)) return;
-    const visit = inboxVisit;
-    const decided = await flowRequest('flow.decide', { runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }) });
-    if (decided && visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
+    const visit = inboxVisit, source = composer, text = inboxOpen ? undefined : decisionDraft;
+    const decided = await flowRequest('flow.decide', {
+      runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }), ...(text && { text })
+    });
+    if (!decided) return;
+    if (text && source.text === text) source.text = '';
+    if (visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
   }
   // This includes results arriving while their session is already on screen.
   const unreadRun = $derived(inChat && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
@@ -444,7 +449,9 @@
   const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
     !working && !live.question && !live.permission);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
-  let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
+    ? run.decisionText : undefined);
+  let home = $derived(!run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
   $effect(() => {
@@ -854,9 +861,10 @@
     connection.clearError();
     try {
       const reply = await connection.request(type, fields);
-      if (type === 'flow.decide' && fields.inbox) {
+      if (type === 'flow.decide') {
         const job = runsById.get(fields.runId);
-        if (!job || job.sessionId !== fields.sessionId || job.awaitingDecision || job.status !== (fields.approved ? 'success' : 'failure'))
+        if (reply.type !== 'flow.state' || !job || job.sessionId !== fields.sessionId || job.awaitingDecision ||
+            job.status !== (fields.approved ? 'success' : 'failure') || (fields.text && job.decisionText !== fields.text))
           throw new Error('The daemon did not confirm the decision.');
       }
       return reply;
@@ -1687,7 +1695,7 @@
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
           {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
-            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0)}
+            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0 || !!decisionText)}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              {#if live.info.ephemeral && !page.hasOlder}
@@ -1700,7 +1708,7 @@
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
              <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               validationContext={page.hasOlder ? undefined : run?.validationContext}
+               validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
@@ -1737,7 +1745,7 @@
               {/if}
               {#if canQueueRun}{@render pendingMessage()}{/if}
               {#if run.humanValidation}
-                <ValidationBar {run} {fromInbox} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
+                <ValidationBar {run} {fromInbox} withText={!!decisionDraft} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
               {/if}
               {#if canQueueRun || canResumeRun || run.awaitingDecision}
                 {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}

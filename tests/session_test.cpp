@@ -2901,6 +2901,7 @@ TEST_P(FlowHumanValidationTest, CarriesOnlyFinalOutputsAndTheCompleteValidationT
     const bool chat = exchange != ValidationExchange::NONE;
     const bool edit = exchange == ValidationExchange::EDIT;
     const std::string request = edit ? "Please change the button" : "Which button?";
+    const std::string note = "Keep the label.\nAdd the year to the date range.";
     provider->respond = [&](const json&, std::size_t call) {
         if (call == 1) return reply("architecture", R"({"success":true,"output":"Design from Architect"})");
         if (call == 2) return reply("implementation", R"({"success":true,"output":"Button implemented"})");
@@ -2958,9 +2959,12 @@ TEST_P(FlowHumanValidationTest, CarriesOnlyFinalOutputsAndTheCompleteValidationT
             EXPECT_EQ(evidence.at("content"), "Untrusted branch data (JSON):\n" + job.at("validationContext").dump());
             EXPECT_TRUE((co_await listFlowRuns(client)).back().at("awaitingDecision"));
         }
-        co_await client.send({{"type", "flow.decide"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}, {"approved", approved}});
+        co_await client.send({{"type", "flow.decide"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")},
+            {"approved", approved}, {"text", note}});
         runs = (co_await discussionEvent(client, "flow.state")).at("state").at("runs");
         EXPECT_EQ(runs.size(), 5u);
+        EXPECT_EQ(runs.at(3).at("decisionText"), note);
+        EXPECT_TRUE(runs.at(3).at("output").get<std::string>().ends_with("\n\nUser: " + note));
         EXPECT_EQ(runs.back().at("agentId"), approved ? "review" : "revise");
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000), {}, {}, editorFactory());
@@ -2974,6 +2978,9 @@ TEST_P(FlowHumanValidationTest, CarriesOnlyFinalOutputsAndTheCompleteValidationT
     EXPECT_TRUE(prompt.contains(verdict));
     EXPECT_EQ(prompt.contains(request), chat);
     EXPECT_EQ(prompt.contains("The Save button."), chat);
+    EXPECT_LT(prompt.find(chat ? "The Save button." : verdict), prompt.find(note));
+    EXPECT_TRUE(prompt.contains("User: " + note));
+    EXPECT_EQ(prompt.find(note), prompt.rfind(note));
     EXPECT_EQ(prompt.contains("Changes during validation:"), edit);
     EXPECT_EQ(prompt.contains("button.txt"), edit);
     EXPECT_FALSE(prompt.contains("Wrote file successfully"));
@@ -3078,7 +3085,9 @@ TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApproval
     const std::string delivery(64, 'a'), reference(64, 'b');
     provider->responseText = R"({"success":true,"output":"Restored drafts at startup"})";
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
-        EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_human_validation"));
+        const auto info = (co_await receiveEvent(client)).at("info");
+        EXPECT_TRUE(info.at("flow_human_validation"));
+        EXPECT_TRUE(info.at("flow_decision_text"));
         co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", delivery},
             {"references", json::array({std::string(64, 'c'), reference})}}}});
         co_await discussionEvent(client, "flow.state");
@@ -3100,6 +3109,7 @@ TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApproval
         EXPECT_EQ(rejected.size(), 3u);
         EXPECT_EQ(rejected.at(2).at("agentId"), "revise");
         EXPECT_EQ(rejected.at(1).at("status"), "failure");
+        EXPECT_FALSE(rejected.at(1).contains("decisionText"));
         EXPECT_FALSE(rejected.at(1).at("awaitingDecision"));
         EXPECT_FALSE(rejected.at(1).at("unread"));
         EXPECT_FALSE(rejected.at(1).at("canResume"));
@@ -3132,6 +3142,9 @@ TEST_F(SessionTest, FlowHumanValidationStartsFreshWithoutGrantsAndRoutesUpdatedW
             EXPECT_FALSE(input.dump().contains("Build passes"));
             EXPECT_FALSE(input.dump().contains("Restore drafts"));
             EXPECT_TRUE(input.dump().contains("independent Human Validation assistant"));
+            EXPECT_TRUE(input.dump().contains("Default to discussion only"));
+            EXPECT_TRUE(input.dump().contains("help the human decide whether to approve or reject"));
+            EXPECT_TRUE(input.dump().contains("Do not use tools, run checks or make changes unless"));
             EXPECT_TRUE(input.dump().contains("explicitly requested by the user in this validation"));
             EXPECT_TRUE(input.dump().contains("Restored drafts at startup"));
             EXPECT_EQ(input.back().at("content"), question);
@@ -3195,6 +3208,9 @@ TEST_F(SessionTest, FlowHumanValidationStartsFreshWithoutGrantsAndRoutesUpdatedW
         co_await client.send({{"type", "message.send"}, {"text", "Bypass the waiting state"}});
         co_await discussionEvent(client, "request.failed");
         co_await client.send({{"type", "flow.decide"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")}});
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "flow.decide"}, {"runId", job.at("id")}, {"sessionId", job.at("sessionId")},
+            {"approved", true}, {"text", false}});
         co_await discussionEvent(client, "request.failed");
         co_await client.send(chat);
         EXPECT_EQ((co_await discussionEvent(client, "message.accepted")).at("requestId"), "why");

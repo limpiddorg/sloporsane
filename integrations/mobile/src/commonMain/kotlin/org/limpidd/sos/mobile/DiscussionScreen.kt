@@ -129,7 +129,7 @@ internal fun DiscussionScreen(
     val validation = run?.humanValidation == true
     val validationContext = run?.validationContext
     val flow = remember(state.flowState, state.sessionId, projectedHistory) { state.runDiscussion(projectedHistory) }
-    val projected = remember(flow, projectedHistory) { flow?.visibleRows(projectedHistory) ?: projectedHistory }
+    val projected = remember(flow, projectedHistory, state.latest) { flow?.visibleRows(projectedHistory, state.latest) ?: projectedHistory }
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
     val drawers = rememberTurnDrawers(projected, state.latest)
@@ -467,6 +467,7 @@ internal fun DiscussionScreen(
                     if (validation) {
                         state.flowError?.let { Failure(it) }
                         ValidationActions(run, state.waitingValidation != null && !state.flowBusy,
+                            withText = state.decisionDraft(draft) != null,
                             decide = { controller.decideFlow(run, it) { onInboxBack?.invoke() } },
                             back = { onFlow(run.flowId) }, onInboxBack = onInboxBack)
                     }

@@ -3006,14 +3006,17 @@ class MobileUiTest {
 
         val previous = listOf(FlowContextOutput("Tests", "Missing retry.", "failure"),
             FlowContextOutput("Review", "Fix retry.", "failure", humanValidation = true))
-        val decided = job.copy(status = "success", awaitingDecision = false, validationContext = context.copy(previous = previous))
+        val decided = job.copy(status = "success", awaitingDecision = false, validationContext = context.copy(previous = previous),
+            decisionText = "Ship it.")
         val records = listOf(obj("id" to "question", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "How?"))),
             obj("id" to "answer", "role" to "assistant", "content" to listOf(obj("type" to "text", "text" to "By retrying."))))
         showDiscussion(state.copy(flowState = state.flowState.copy(runs = listOf(source, decided)), records = records))
         compose.onNodeWithText("Approved").assertIsDisplayed()
         compose.onNodeWithText("Validator").assertIsDisplayed()
         compose.onNodeWithText("How?").assertIsDisplayed()
-        compose.onNodeWithText("By retrying.").assertIsDisplayed()
+        val answer = compose.onNodeWithText("By retrying.").assertIsDisplayed()
+        val note = compose.onNodeWithText(decided.decisionText).assertIsDisplayed()
+        assertTrue(answer.getUnclippedBoundsInRoot().bottom <= note.getUnclippedBoundsInRoot().top)
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
         compose.onNodeWithText("Missing retry.").assertDoesNotExist()
         fold.performClick()
@@ -3038,8 +3041,9 @@ class MobileUiTest {
             humanValidation = true, sourceName = "Implement", awaitingDecision = true, status = "waiting")
         val history = List(25) { n -> obj("role" to "assistant", "id" to "reply$n",
             "content" to listOf(obj("type" to "text", "text" to "The check returned $n."))) }
-        fun show(job: FlowRun, work: Work = Work.IDLE) = showDiscussion(MobileState(Endpoints(), connected = true,
+        fun show(job: FlowRun, work: Work = Work.IDLE, text: String = "") = showDiscussion(MobileState(Endpoints(), connected = true,
             session = obj("id" to "s2"), agentFlows = true, flowHumanValidation = true, work = work, records = history,
+            flowDecisionText = true, draft = Draft(text),
             flowState = FlowState(tasks = listOf(task), runs = listOf(job))), Modifier.requiredWidth(320.dp))
         show(run)
         compose.onNodeWithText("Human validation #2").assertIsDisplayed()
@@ -3056,6 +3060,15 @@ class MobileUiTest {
         assertTrue(approve.getUnclippedBoundsInRoot().bottom <= composer.getUnclippedBoundsInRoot().top)
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(1)
         assertEquals(initial, bar.assertIsDisplayed().getUnclippedBoundsInRoot())
+        show(run, text = "Add the year.")
+        approve.assertDoesNotExist()
+        reject.assertDoesNotExist()
+        compose.onNodeWithText("Send and refuse").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithText("Send and Accept").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithContentDescription("Send message").assertIsEnabled()
+        show(run, text = " \n ")
+        approve.assertIsEnabled()
+        reject.assertIsEnabled()
         show(run.copy(status = "running"), Work.RUNNING)
         bar.assertIsDisplayed()
         approve.assertIsNotEnabled()
