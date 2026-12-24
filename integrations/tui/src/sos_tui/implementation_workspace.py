@@ -225,7 +225,6 @@ class ImplementationWorkspace(Vertical):
                             yield Static("", id="implementation-review-mode")
                             yield ReviewInput(id="implementation-review-input", placeholder="Write a message and press Enter", compact=True,
                                                highlight_cursor_line=False, suggestions=suggestions)
-                            yield Button("F8 Mic", classes="dictate", compact=True)
         yield ImplementationRevisionPlan()
 
     def on_mount(self):

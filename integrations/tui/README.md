@@ -124,9 +124,11 @@ dictation or switch models before pressing Delete on an installed model.
 The TUI stores models in `$XDG_DATA_HOME/sos/tui/voice` and settings in
 `$XDG_CONFIG_HOME/sos/tui-voice.json`, independent of the selected daemon.
 
-Press F8 in Discussion, Planning or Review to start recording. F8 again stops and
-transcribes; the recording also stops at 60 seconds. Escape discards the recording
-or cancels a pending transcription. Check the editable text before submitting it.
+Press F8 in Discussion, Planning or Review to start listening. A live preview
+shows recent speech; the last words may change. Press F8 again to finish.
+An internal safety stop also finishes the recording after five minutes.
+Escape discards the recording or cancels transcription. Only the final text
+is inserted into the editable draft, without sending it.
 The microphone must be available to the process running the TUI, not to `sosd`.
 On macOS, grant microphone access to the terminal. With SSH the TUI runs on
 the SSH host, not the terminal emulator's machine. Audio is piped in memory to

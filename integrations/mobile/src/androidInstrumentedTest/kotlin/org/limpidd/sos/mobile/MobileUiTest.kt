@@ -73,6 +73,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.ViewModelProvider
@@ -416,6 +417,40 @@ class MobileUiTest {
         compose.onNodeWithText("Voice dictation").assertIsOff().performClick().assertIsOn()
         compose.onNodeWithContentDescription("Close Voice").performScrollTo().performClick()
         compose.onNodeWithText("Settings").assertIsDisplayed()
+    }
+
+    @Test
+    fun liveDictationShowsTheWaveformOnlyWhileListening() {
+        val live = Recording()
+        var cancelled = false
+        val dictation = Dictation(live, true, {}) { cancelled = true }
+        compose.runOnIdle {
+            compose.activity.setContent { SosTheme { dictation.LiveDraft(TextFieldValue()) } }
+        }
+        val waveform = compose.onNodeWithContentDescription("Microphone level")
+        val stop = compose.onNodeWithContentDescription("Stop and transcribe")
+        compose.onNodeWithText("Opening microphone…").assertIsDisplayed()
+        waveform.assertDoesNotExist()
+        stop.assertDoesNotExist()
+        compose.runOnIdle {
+            live.phase = Recording.Phase.Listening
+            live.level = .8f
+            live.transcript = Transcript(tentative = "Preview")
+        }
+        compose.onNodeWithText("Preview").assertIsDisplayed()
+        val label = compose.onNodeWithText("Listening…").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val wave = waveform.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(wave.right <= label.left && wave.top < label.bottom && wave.bottom > label.top)
+        stop.performClick()
+        compose.runOnIdle {
+            assertTrue(live.stop.isCompleted)
+            live.phase = Recording.Phase.Finishing
+        }
+        compose.onNodeWithText("Finishing…").assertIsDisplayed()
+        waveform.assertDoesNotExist()
+        stop.assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertTrue(cancelled) }
     }
 
     @Test

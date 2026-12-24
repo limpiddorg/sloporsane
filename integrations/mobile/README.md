@@ -399,10 +399,11 @@ Hugging Face. It detects the language automatically and processes 320 ms blocks.
 removing the model. Use the trash icon to delete the download.
 Tap the microphone next to Send to start recording immediately. If the model is
 missing, the microphone opens **Voice** settings instead. The model and audio stay on your
-phone, independent of any daemon. Text appears as you speak; dimmed words are
-provisional and can change. Tap **Stop** or record up to 60 seconds to finish
-the last phrase. Only the final text is inserted in your draft, including in
-review, without sending it. Cancel or leave the app to discard the dictation.
+phone, independent of any daemon. A mint waveform next to **Listening…** responds
+to your voice. Text appears as you speak; dimmed words are provisional and can
+change. Tap **Stop** to finish the last phrase, or let recording stop automatically
+after five minutes. Only the final text is inserted in your editable draft,
+including in review, without sending it. Cancel or leave the app to discard the dictation.
 The model stays in memory for 90 seconds of inactivity, not the recording.
 Building the Android app requires
 NDK 27.2.12479018 and CMake 3.22.1. CMake downloads the pinned transcribe.cpp source,

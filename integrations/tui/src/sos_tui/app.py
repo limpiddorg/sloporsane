@@ -114,11 +114,10 @@ class SosApp(App[None]):
     busy = reactive(False, init=False, repaint=False)
     connected = reactive(False, init=False, repaint=False)
     TITLE = "sloporsane"
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (32, "-with-mic")]
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
                 Binding("f2", "choose_daemon", "Daemon"),
                 Binding("f6", "retract_send", "Undo send", show=False, priority=True),
-                Binding("f8", "dictate", "Dictate"),
+                Binding("f8", "dictate", "Dictate", show=False),
                 Binding("slash", "implementation_slash", "Review commands", show=False, priority=True),
                 Binding("e,E", "implementation_explanation", "Diff explanation", show=False, priority=True),
                 Binding("ctrl+c", "clear_or_quit", "Clear or quit", show=False, priority=True),
@@ -229,9 +228,6 @@ class SosApp(App[None]):
     .conversation-history .tool-code { background: $code-background; padding: 0 1; }
     .conversation-history ToolView ResponseMarkdown { padding: 0; }
     #composer { height: auto; min-height: 1; background: $input-background; }
-    .dictate { display: none; dock: right; height: 1; width: auto; min-width: 0; border: none;
-        padding: 0 1; color: $muted; background: $input-background; }
-    Screen.-with-mic .dictate.connected { display: block; }
     #mode-indicator { dock: left; width: 1; height: 100%; }
     #message { height: 1; border: none; padding: 0 0 0 1; margin: 0;
                background: $input-background; color: $foreground;
@@ -386,7 +382,6 @@ class SosApp(App[None]):
                     yield indicator
                     yield MessageInput(placeholder="Write a message and press Enter", id="message", disabled=False,
                                         compact=True, highlight_cursor_line=False, suggestions=suggestions)
-                    yield Button("F8 Mic", classes="dictate", compact=True)
             yield DiscussionPreview()
             yield ObjectiveWorkspace()
         yield ImplementationWorkspace()
@@ -1037,23 +1032,18 @@ class SosApp(App[None]):
             self.append_chat("Cancel failed", str(error), f"bold {SLOP_COLOR}")
             self.set_status("Working…")
 
-    async def action_dictate(self, entry: MessageInput | None = None) -> None:
-        entry = entry or self.focused
+    async def action_dictate(self) -> None:
+        entry = self.focused
         if (not self.connected or self.implementation.discussion_preview or isinstance(self.screen, ModalScreen)
                 or not isinstance(entry, MessageInput) or entry.read_only or entry.disabled or self.history_rendering
                 or self.history_loads or self.editing_external or self.runtime_info.get("implementation_archive")):
             return
-        entry.focus()
         await self.push_screen(VoiceScreen(entry))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button is self.retractable:
             event.stop()
             await self.action_retract_send()
-            return
-        if event.button.has_class("dictate"):
-            event.stop()
-            await self.action_dictate(event.button.parent.query_one(MessageInput))
             return
         if event.button.id == "remote-retry-button":
             event.stop()
@@ -2378,9 +2368,6 @@ class SosApp(App[None]):
                 self.update_workspace_path()
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
-            for button in self.query(".dictate"):
-                button.can_focus = False
-                button.add_class("connected")
             self.reasoning_request = None
             self.connected = True
             self.starting = False
@@ -2400,8 +2387,6 @@ class SosApp(App[None]):
             raise
         except (OSError, ValueError, KeyError, TypeError) as error:
             retry_remote = remote and self.connected and isinstance(error, OSError)
-            for button in self.query(".dictate"):
-                button.remove_class("connected")
             for screen in self.screen_stack:
                 if isinstance(screen, VoiceScreen) and screen.entry:
                     screen.cancel()

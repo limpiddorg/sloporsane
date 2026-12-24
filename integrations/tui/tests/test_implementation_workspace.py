@@ -3297,19 +3297,16 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.press("slash")
         entry = self.workspace.query_one(ReviewInput)
         entry.text = ""
-        button = self.workspace.query_one("#implementation-review-composer .dictate")
-        button.can_focus = False
-        button.display = True
         await self.pilot.pause()
         with (patch("sos_tui.voice.Microphone") as microphone,
               patch("sos_tui.voice.preferences") as preferences,
               patch("sos_tui.voice.installed", return_value=True),
+              patch("sos_tui.voice.whisper"),
               patch("sos_tui.voice.transcribe", return_value="/model")):
             preferences.return_value.read_text.return_value = '{"model":"base"}'
             microphone.return_value.data = b"\x00\x01"
             microphone.return_value.level = 1
-            await self.pilot.click(button)
-            await self.pilot.press("f8")
+            await self.pilot.press("f8", "f8")
         await self.pilot.pause()
         self.assertEqual(entry.text, "/model")
         self.assertFalse(entry.command_text)
