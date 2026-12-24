@@ -34,7 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
-    HOME("Discussion"), INBOX("Inbox"), FLOWS("Flows"),
+    HOME("Discussion"), INBOX("Flow Inbox"), FLOWS("Flows"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
     BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),

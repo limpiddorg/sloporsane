@@ -217,7 +217,7 @@
       {@const back = flowId === null ? 'Back to chat' : 'Back to flow'}
       <header class="inbox-header">
         <button type="button" class="icon-control" aria-label={back} title={back} disabled={busy || !ready} onclick={onBack}><Icon name="chevronLeft" /></button>
-        <h1 class="type-section">Inbox</h1>
+        <h1 class="type-section">Flow Inbox</h1>
         <Button disabled={busy || !ready || !clearable.length} onclick={() => clearNotifications(clearable)}>Clear all</Button>
       </header>
       <div class="activity">

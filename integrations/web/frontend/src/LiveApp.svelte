@@ -335,6 +335,7 @@
     tagFilter.every(tag => session.tags?.includes(tag))));
   const sidebarSessions = $derived(searchSessions(filteredSessions, sessionQuery, pinnedSessions));
   const hasSessionFilters = $derived(sessionQuery.trim() !== '' || tagFilter.length > 0);
+  const showFlowList = $derived(live.info.agent_flows && !selecting && !hasSessionFilters);
   const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
@@ -1528,14 +1529,6 @@
       </div>
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
     {:else}
-      {#if live.info.agent_flows}
-        <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={inboxOpen ? 'page' : undefined}
-          disabled={!ready} onclick={openInbox}>
-          <Icon name="inbox" />
-          <span class="sidebar-label">Inbox</span>
-          <FlowSignals pending={inboxPending} unread={inboxUnread} />
-        </Button>
-      {/if}
       <div class="new-chat-actions">
         <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
           <Icon name="newChat" />
@@ -1549,6 +1542,26 @@
           </Tooltip>
         {/if}
       </div>
+      {#if showFlowList}
+        <div class="flow-heading">
+          <h2 class="recents-heading" id="flows-heading">
+            <FlowSignals running={flowMenu.some(item => item.running)} />
+            <span class="recent-session-title">Flows</span>
+          </h2>
+          {#if canShareFlows}
+            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => sharingFlowId = ''}>Import</Button>
+          {/if}
+          <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
+        </div>
+      {/if}
+      {#if live.info.agent_flows}
+        <Button class="sidebar-action" aria-label="Flow Inbox" title="Flow Inbox" aria-current={inboxOpen ? 'page' : undefined}
+          disabled={!ready} onclick={openInbox}>
+          <Icon name="inbox" />
+          <span class="sidebar-label">Flow Inbox</span>
+          <FlowSignals pending={inboxPending} unread={inboxUnread} />
+        </Button>
+      {/if}
     {/if}
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
@@ -1618,17 +1631,7 @@
         </div>
         {/if}
       {/snippet}
-      {#if live.info.agent_flows && !selecting && !hasSessionFilters}
-        <div class="flow-heading">
-          <h2 class="recents-heading" id="flows-heading">
-            <FlowSignals running={flowMenu.some(item => item.running)} />
-            <span class="recent-session-title">Flows</span>
-          </h2>
-          {#if canShareFlows}
-            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => sharingFlowId = ''}>Import</Button>
-          {/if}
-          <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
-        </div>
+      {#if showFlowList}
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
             {#each flowMenu as { flow, running } (flow.id)}

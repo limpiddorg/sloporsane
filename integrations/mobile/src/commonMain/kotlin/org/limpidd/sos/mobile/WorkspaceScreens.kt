@@ -321,15 +321,6 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         }
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        val showFlows = !selecting && state.connected && state.agentFlows
-        if (showFlows && visible) {
-            TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
-                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
-                Text("Inbox", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                InboxSignals(state.flowState)
-            }
-        }
         if (selecting) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${checked.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -346,7 +337,16 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
             }
         }
-        if (showFlows) {
+        if (!selecting && state.connected && state.agentFlows) {
+            Muted("Flows", Modifier.padding(12.dp))
+            if (visible) {
+                TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
+                    shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                    ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
+                    Text(Screen.INBOX.title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                    InboxSignals(state.flowState)
+                }
+            }
             TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
                 val indicators = remember(visible, state.flowState) { if (visible) state.flowState.menuIndicators() else null }
