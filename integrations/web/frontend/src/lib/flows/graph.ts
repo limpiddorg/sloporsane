@@ -21,7 +21,7 @@ export function outputLabel(event: Rule['event'], humanValidation = false) {
   return 'Either';
 }
 
-export function newNode(input = false, id: string = crypto.randomUUID()): Agent {
+function baseNode(input = false, id: string = crypto.randomUUID()): Agent {
   return {
     id, input, name: input ? 'Input' : 'New agent', mode: 'slop',
     icon: input ? 'list-checks' : 'bot', color: 'mist', instructions: '',
@@ -34,17 +34,22 @@ export function newNode(input = false, id: string = crypto.randomUUID()): Agent 
   };
 }
 
+export function newNode(input = false, id?: string): Agent {
+  const node = baseNode(input, id);
+  return input ? node : { ...node, notifyFailure: true, inboxFailure: true };
+}
+
 // Discussion jobs wait for all dependencies, with no synthetic Input or failure routes.
 export function discussionAgents(nodes: DiscussionNode[]): Agent[] {
   return nodes.map(({ id, name, dependsOn }) => ({
-    ...newNode(false, id), name, policy: 'all',
+    ...baseNode(false, id), name, policy: 'all',
     rules: dependsOn.map(agentId => ({ agentId, event: 'success', count: 1, match: '', required: true })),
   }));
 }
 
 export function newHumanValidation(): Agent {
   return {
-    ...newNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
+    ...baseNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
     humanValidationEnabled: true, notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
   };
 }
@@ -55,7 +60,7 @@ export function newCondition(): SwitchCondition {
 
 export function newSwitch(): Agent {
   return {
-    ...newNode(), switchNode: true, mode: 'sane', name: 'Switch', icon: 'diamond', conditions: [newCondition()],
+    ...baseNode(), switchNode: true, mode: 'sane', name: 'Switch', icon: 'diamond', conditions: [newCondition()],
     criterion: '', onSuccess: '', onFailure: '',
   };
 }

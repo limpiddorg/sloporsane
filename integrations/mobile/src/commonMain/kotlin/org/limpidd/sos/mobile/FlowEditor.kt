@@ -40,7 +40,7 @@ private fun newNode(kind: FlowNodeKind): FlowAgent {
     val id = Uuid.random().toString()
     return when (kind) {
         FlowNodeKind.INPUT -> FlowAgent(id, kind.title, "list-checks", policy = "any", input = true)
-        FlowNodeKind.AGENT -> FlowAgent(id, policy = "any")
+        FlowNodeKind.AGENT -> FlowAgent(id, policy = "any", notifyFailure = true, inboxFailure = true)
         FlowNodeKind.SWITCH -> FlowAgent(id, kind.title, "diamond", mode = "sane", policy = "any", switchNode = true,
             conditions = listOf(newCondition()), criterion = "", onSuccess = "", onFailure = "")
         FlowNodeKind.HUMAN_VALIDATION -> FlowAgent(id, kind.title, "user-round-check", policy = "any", humanValidation = true,

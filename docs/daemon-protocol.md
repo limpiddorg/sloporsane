@@ -700,10 +700,12 @@ submits a task. Creation has no remembered approval scope. Example arguments:
 Each agent needs at least one incoming rule. Use `input` for an input source,
 or `success`, `failure` or `finished` for an agent source. Verdicts are counted
 across tasks with a threshold of one per source and optional `policy` (`any` by default or
-`all`). The optional `notify` activity flag and the six push and Inbox flags
-described below all default to false in `create_flow`. Use the same `selection` object and model
-rules as for `flow.save`, including an explicit model for every direct input
-destination. The daemon validates the graph before publishing it.
+`all`). In `create_flow`, ordinary agents default to `notifyFailure: true` and
+`inboxFailure: true`. Set either to `false` independently to opt out. The other
+push and Inbox flags and the `notify` activity flag default to false. Use the same
+`selection` object and model rules as for `flow.save`, including an explicit
+model for every direct input destination. The daemon validates the graph before
+publishing it.
 
 `create_flow` also accepts Switches in `agents`: supply `id`, `name`,
 `switchNode: true`, `conditions` (below), `rules` and optionally `selection`.

@@ -36,9 +36,9 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"criterion", router ? json("") : agent.at("criterion")}, {"onSuccess", router ? json("") : agent.at("onSuccess")},
             {"onFailure", router ? json("") : agent.at("onFailure")},
             {"notifyRunning", agent.value("notifyRunning", false)}, {"inboxRunning", agent.value("inboxRunning", false)},
-            {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", false)},
+            {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", !router)},
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
-            {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
+            {"notifyFailure", agent.value("notifyFailure", !router)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
         if (router) nodes.back().update({{"switchNode", true}, {"conditions", agent.at("conditions")}});
         if (agent.contains("selection")) nodes.back()["selection"] = agent.at("selection");
