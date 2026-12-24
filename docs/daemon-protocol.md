@@ -700,8 +700,8 @@ submits a task. Creation has no remembered approval scope. Example arguments:
 Each agent needs at least one incoming rule. Use `input` for an input source,
 or `success`, `failure` or `finished` for an agent source. Verdicts are counted
 across tasks with a threshold of one per source and optional `policy` (`any` by default or
-`all`). Each agent's `notify`, `notifySuccess` and
-`notifyFailure` default to false. Use the same `selection` object and model
+`all`). The optional `notify` activity flag and the six push and Inbox flags
+described below all default to false in `create_flow`. Use the same `selection` object and model
 rules as for `flow.save`, including an explicit model for every direct input
 destination. The daemon validates the graph before publishing it.
 
@@ -721,14 +721,32 @@ No task is created for missing or disconnected inputs.
 | --- | --- |
 | `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
 | `flow.save` | `flow` with `id` (empty for creation), `name`, `stages`, optional `graph` |
+| `flow.export` | `flowId` of an existing flow (requires `info.flow_sharing`) |
+| `flow.import` | `blueprint` text (requires `info.flow_sharing`) |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
-| `flow.read` | `runId` (acknowledge a result notification) |
+| `flow.read` | `runId`, optional observed `status` (acknowledge only that notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
-| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `inbox: true` for a scoped attachment |
+| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `text` (final user message), optional `inbox: true` for a scoped attachment |
+
+With `info.flow_sharing`, **Export** returns a `flow.state` with an additional
+top-level `blueprint` string. It reads only the current definition in the launch
+workspace and does not advance `flowRevision`. **Import** validates that string
+and creates a fresh flow in the launch workspace as for `flow.save` with empty
+`id`. The returned `flowId` identifies the new flow. Even repeated imports start
+at version 1 without jobs, pending triggers, sessions, permissions or credentials.
+An invalid string returns `request.failed` without publishing a revision.
+
+Clients copy the whole string verbatim. `SOSF1:` precedes padded standard Base64
+of one zlib stream containing compact UTF-8 JSON (sorted keys, daemon `dump()`
+format). The payload is the typed definition (`name`, `stages`, and `graph` when
+true), without its persistent ID. Stage and node order and internal IDs are kept.
+The limit is 512 KiB for the string and 1 MiB after decompression. Encoding does
+not encrypt instructions or model names. Review them before sharing or running
+an imported flow. This format does not apply to one-off Discussion graphs.
 
 With `info.flow_message_queue`, viewers attached to a `running` agent in its
 launch workspace and mode can use `message.queue` and `message.unqueue` while
@@ -837,17 +855,32 @@ inputs nor other validations can supply a result. Validation nodes never start
 a cycle or run autonomously. `notifyArrival` defaults to false and, like the
 other notification settings, can change without advancing the flow version.
 
-The run exposes `humanValidation: true`, `sourceName`, `awaitingDecision`,
-its own `sessionId` and a fork `anchor` in that session. Attach as usual. Each
-result opens a fresh **Human Validation** session with the source model, mode
-and workspace, not its agent role, objective, chat, tool history or subsessions.
+`humanValidationEnabled` is a per-node boolean, defaulting to `true` for new
+and existing definitions. Changing it advances the flow version without
+changing the node type, links or `notifyArrival`. Validation jobs expose
+`humanValidation: true`, `sourceName`, `awaitingDecision` and the value of
+`humanValidationEnabled` frozen at enqueue (assume `true` if absent). Editing
+the node never resolves a pending decision or replays a completed job.
+
+When disabled, each matching result, including a matching failure, creates a
+completed `success` job and routes it once through `success` and `finished`
+links in the same store write. Show **Automatic success**, not **Approved**.
+`sessionId`, `anchor` and `output` are empty; `awaitingDecision` and `unread`
+are false. There is no `validationContext`, session, model call or arrival
+alert. The job remains a direct parent, but contributes no human verdict to
+downstream context. The original task and upstream results remain available.
+
+When enabled, the run has its own `sessionId` and a fork `anchor` in that
+session. Attach as usual. Each result opens a fresh **Human Validation**
+session with the source model, mode and workspace, not its agent role,
+objective, chat, tool history or subsessions.
 It inherits no temporary grants, manual approvals, replay instructions or undo
-permissions. The validator helps the human understand and check the result.
-It may inspect code and diffs and run Bash or tests under normal permissions.
-It must not make changes unless the user explicitly asks in this validation.
+permissions. By default the validator only discusses the result and helps the
+human decide whether to approve or reject it. It must not use tools, run checks
+or make changes unless explicitly asked in this validation and permitted by the mode.
 Creation, attachment, reading and the decision itself require no model call.
 
-New validation runs include `validationContext: {task, outputs}` in `flow.state`.
+Enabled validation runs include `validationContext: {task, outputs}` in `flow.state`.
 `task` is the original request. Each `outputs` entry has `agentName`, `status`
 (`success` or `failure`) and `output`. `humanValidation: true` identifies a
 previous decision and its own discussion and change summary. `sourceTask` and
@@ -882,25 +915,33 @@ sharing its idle session or attaching it just for this request. This never
 switches the viewer, changes its permissions or starts a validation chat.
 On error refresh with `flow.list`; never automatically replay a verdict.
 
+With `info.flow_decision_text: true`, include nonblank composer text in
+`flow.decide` as `text` to send it with the verdict instead of starting a
+`flow.chat` turn. Save it atomically with the decision. The decided run exposes
+it as `decisionText` in `flow.state` for display as the last user message, not
+as a separate entry in the model's journal. Omitted or blank text adds nothing.
+Clear the submitted draft only after confirmation. Never send text with a
+decision to a daemon that does not advertise this capability.
+
 `flow.decide` returns `flow.state`. Only the first successful decision commits:
 it sets `success` or `failure`, clears `awaitingDecision` and `unread`, and routes
 in one store write. Both branches receive the original task and branch results, then
 `Approved` or `Rejected`, the full validation discussion (user and assistant
-text only, in order) if present, and a summary of actual changes if present.
-The summary uses saved edit states and observed Git changes for this session,
-not the source's changes or a live checkout diff. A decision without discussion
-adds just the verdict. The validation run's own `output` contains only its
-contribution; the daemon assembles downstream prompts from the lineage.
+text only, in order) if present, a summary of actual changes if present, and
+the optional final `User:` message. The summary uses saved edit states and
+observed Git changes for this session, not the source's changes or a live checkout
+diff. A decision without discussion or text adds just the verdict. The validation
+run's own `output` contains only its contribution; the daemon assembles downstream
+prompts from the lineage.
 Concurrent, stale or mismatched requests fail without routing. An execution
 error is never a rejection. The decided job retains its history.
 
-Show the animated intervention hand for `awaitingDecision`, independently of
-`unread`. If `notifyArrival` is enabled when the job enters `waiting`, it
-creates one unread Inbox entry and uses the same phone delivery as agent
-results. `flow.read` acknowledges only the arrival, never the decision. Keep
-the job in the Inbox while `awaitingDecision`, even when already read. Chat,
-refresh and recovery never generate a second alert. Only the intervention
-hand aggregates pending decisions by node, flow and Flows menu.
+Entering `waiting` creates one unread Inbox entry, regardless of `notifyArrival`.
+That setting controls only the arrival push. `flow.read` acknowledges the arrival,
+never the decision. Keep the job in Inbox while `awaitingDecision`, even after
+reading, during chat or after disabling push. Show the animated hand on the
+validation node and in Inbox, never on a flow or the Flows menu. Chat, refresh
+and recovery never generate a second alert.
 
 `flow.delete` is available only when the daemon reports `canDelete: true`.
 Clients treat an absent flag as false. The daemon rechecks the launch workspace
@@ -1011,8 +1052,9 @@ only the previous stage. Each matching group can start a run, even if an
 earlier sibling already triggered the receiver.
 
 Each node has `id`, `name`, optional `input` (default false),
-`icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
-independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
+`icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`,
+activity flag `notify`, push flags `notifyRunning`, `notifySuccess`, `notifyFailure`,
+Inbox flags `inboxRunning`, `inboxSuccess`, `inboxFailure`,
 `policy` (`all`, `any`, `minimum`), `minimum` and
 `rules`. A rule names an `agentId`, an `event` (`input`, `success`,
 `failure`, `finished`, `condition` or `contains`), a positive `count`, literal `match` text
@@ -1188,14 +1230,23 @@ each complete matching group; timed batches use the normal deadline scheduler.
 Only queued children awaiting session binding can
 be dispatched on recovery; past runs are never routed again.
 
-An agent result is `unread` only when the agent requested that outcome on completion
-(`notifySuccess` for success, `notifyFailure` for failure or execution error),
-that setting is still enabled and the result has not been acknowledged. Show
-notifications only in the Inbox, not as unread markers on jobs or their parents.
-Clear and swipe send `flow.read` for one run. Clear all takes a snapshot of
-unread, non-pending run IDs across all flows and acknowledges only those runs.
-Never send a verdict or delete a run to clear a notification. Running activity
-(`notify`) and the `anchor` message ID are independent of notification state.
+For ordinary agents, each channel selects Running (start or resume), Success
+and Failure (negative verdict or execution error) independently. In legacy
+definitions and `flow.save`, absent `inboxSuccess` and `inboxFailure` inherit
+`notifySuccess` and `notifyFailure` respectively; both Running flags default
+to false. Send explicit booleans for all six settings when editing agents.
+`notify` controls only the running activity buoy in the open flow's header.
+
+Each run has at most one Inbox entry. The next status replaces it according
+to its own setting, regardless of whether the previous entry was read. `unread`
+requires Inbox delivery at the event, the setting still enabled and no
+acknowledgement. Show the yellow anchor beside Inbox for unread agent events,
+independently of the pending decision hand. Keep Inbox visible when empty.
+Clear and swipe send `flow.read` with the observed `status`; the daemon ignores
+stale acknowledgements after a status change. Clear all takes a snapshot of
+unread, non-pending events across all flows and acknowledges only those events.
+Never send a verdict or delete a run to clear a notification. The `anchor`
+message ID is independent of notification state.
 
 With `info.flow_push`, an authenticated remote phone can include
 `flowPush: {delivery, references}` in `flow.list` for its launch workspace.
@@ -1204,8 +1255,8 @@ fresh, phone-generated random references, each 64 lowercase hex characters.
 Local and malformed subscriptions are ignored. Up to four deliveries are held
 in memory only. A new batch replaces that delivery's previous batch. Disconnecting
 does not cancel it; expiry (24 hours), exhaustion or daemon restart ends it.
-Each newly committed unread result consumes one reference per subscribed phone
-and schedules the same best-effort relay request as a chat reply. Reading,
+Each committed event selected for push consumes one reference per subscribed phone
+and schedules the same best-effort relay request as a chat reply, even without Inbox delivery. Reading,
 listing or re-enabling notifications never replays old results. Flow turns do
 not also subscribe through ordinary chat steering or `message.watch`.
 

@@ -28,7 +28,8 @@ export function newNode(input = false, id: string = crypto.randomUUID()): Agent 
     criterion: 'The task meets all requirements in my instructions.',
     onSuccess: 'Summarize the result and supporting evidence.',
     onFailure: 'Explain the blocker and what is needed next.',
-    notify: false, notifySuccess: false, notifyFailure: false,
+    notify: false, notifyRunning: false, notifySuccess: false, notifyFailure: false,
+    inboxRunning: false, inboxSuccess: false, inboxFailure: false,
     scope: 'flow', policy: 'any', minimum: 1, rules: [],
   };
 }
@@ -44,7 +45,7 @@ export function discussionAgents(nodes: DiscussionNode[]): Agent[] {
 export function newHumanValidation(): Agent {
   return {
     ...newNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
-    notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
+    humanValidationEnabled: true, notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
   };
 }
 

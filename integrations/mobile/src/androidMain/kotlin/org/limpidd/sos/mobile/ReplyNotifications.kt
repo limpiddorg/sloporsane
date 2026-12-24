@@ -68,7 +68,7 @@ internal object ReplyNotifications {
         val quiet = lastAlert?.let { elapsed - it < 3_000 } == true
         val child = builder(context, expires)
             .setContentTitle(card.title).setContentText(when {
-                target.flows -> "Job finished"
+                target.flows -> "Job update"
                 title.isBlank() -> "Your response is ready."
                 else -> "Response ready"
             })

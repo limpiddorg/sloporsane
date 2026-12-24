@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
@@ -423,12 +424,12 @@ class MobileDaemonTest {
         val input = FlowAgent(id = "start", name = "Input", input = true)
         val extra = input.copy(id = "extra", name = "Extra")
         val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.",
-            selection = model,
+            selection = model, inboxRunning = true,
             rules = listOf(FlowRule(input.id, "input"), FlowRule(extra.id, "input")))
         val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.",
-            selection = model,
+            selection = model, notifySuccess = true,
             rules = listOf(FlowRule(input.id, "input")))
-        val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
+        val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", inboxFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
         val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle.", selection = model))
         controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), graph = true))
@@ -443,6 +444,7 @@ class MobileDaemonTest {
                 state.runs.any { it.agentId == tests.id && it.sessionId.isNotBlank() }
         }
         assertEquals(setOf(tests.id, review.id), running.runs.map { it.agentId }.toSet())
+        assertEquals(tests.id, running.clearableNotifications.single().agentId)
         controller.attach(running.runs.single { it.agentId == tests.id }.sessionId)
         val writer = withTimeout(12_000) { controller.state.first { it.permission.isNotEmpty() } }
         assertEquals("slop", writer.mode)
@@ -512,7 +514,7 @@ class MobileDaemonTest {
             selection = model,
             rules = listOf(FlowRule(input.id, "input")))
         val validate = FlowAgent(id = "validate", name = "Human validation", icon = "user-round-check", policy = "any",
-            humanValidation = true, notifyArrival = true, criterion = "", onSuccess = "", onFailure = "",
+            humanValidation = true, criterion = "", onSuccess = "", onFailure = "",
             rules = listOf(FlowRule(implement.id)))
         val ship = FlowAgent(id = "ship", name = "Ship", instructions = "Check the latest result.", rules = listOf(FlowRule(validate.id)))
         val validationNodes = listOf(input, implement, validate, ship)
@@ -524,6 +526,7 @@ class MobileDaemonTest {
         assertTrue(arrival.unread)
         controller.attach(arrival.sessionId)
         snapshot { it.runs.none { run -> run.unread } }
+        assertEquals(arrival.id, controller.state.value.flowState.inbox.single().second.single().id)
         assertEquals(ValidationContext("Restore unsent drafts", emptyList(), FlowContextOutput("Implement", "Restored drafts.", "success")),
             discussion().source.validationContext)
         assertTrue(project(controller.state.value.records).isEmpty())
@@ -549,10 +552,14 @@ class MobileDaemonTest {
             assertTrue(controller.state.value.draft.blank)
             assertFalse(controller.state.value.flowState.runs.any { it.agentId == ship.id })
         }
+        val note = "Verify the retry on reconnect."
+        controller.editDraft(note, commands = false)
         controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), true)
         val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
         assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
         assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(note, approved.runs.single { it.humanValidation }.decisionText)
+        assertTrue(controller.state.value.draft.blank)
         assertEquals(arrival.validationContext, approved.runs.single { it.humanValidation }.validationContext)
         assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
             controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
@@ -560,6 +567,24 @@ class MobileDaemonTest {
         controller.attach(approved.runs.single { it.agentId == ship.id }.sessionId)
         assertEquals(listOf("Implement", "Human validation"), discussion().previousContext.map { it.agentName })
         assertEquals("Approved", discussion().previousContext.last().statusLabel)
+        assertTrue(note in discussion().previousContext.last().output)
         assertEquals(listOf(arrival.id), discussion().inputs.map { it.id })
+        controller.attach(arrival.sessionId)
+        assertEquals(note, assertIs<MessageRow>(discussion().visibleRows(project(controller.state.value.records)).last()).text)
+
+        assertTrue(controller.state.value.flowSharing)
+        val before = snapshot { it.flows.size == 2 }
+        val exported = CompletableDeferred<String>()
+        controller.exportFlow(drafts.id, { fail(it) }) { exported.complete(it) }
+        val blueprint = withTimeout(5_000) { exported.await() }
+        assertTrue(blueprint.startsWith("SOSF1:"))
+        val imported = CompletableDeferred<String>()
+        controller.importFlow("\n$blueprint ", { fail(it) }) { imported.complete(it) }
+        val copy = withTimeout(5_000) { imported.await() }
+        val after = snapshot { it.flows.size == 3 }
+        assertNotEquals(drafts.id, copy)
+        assertEquals(drafts.copy(id = copy), after.flows.single { it.id == copy })
+        assertEquals(before.tasks, after.tasks)
+        assertEquals(before.runs, after.runs)
     }
 }

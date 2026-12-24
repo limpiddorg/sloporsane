@@ -1,19 +1,18 @@
 <script lang="ts">
   import Button from '../Button.svelte';
   import Icon from '../ui/Icon.svelte';
-  import FlowSignals from './FlowSignals.svelte';
   import ValidationActions from './ValidationActions.svelte';
   import { runStatusLabel, type FlowRun } from './types';
 
-  let { run, disabled, fromInbox, onDecide, onBack }: {
-    run: FlowRun; disabled: boolean; fromInbox: boolean; onDecide: (approved: boolean) => void; onBack: () => void;
+  let { run, disabled, fromInbox, withText, onDecide, onBack }: {
+    run: FlowRun; disabled: boolean; fromInbox: boolean; withText?: boolean; onDecide: (approved: boolean) => void; onBack: () => void;
   } = $props();
 </script>
 
 {#if run.awaitingDecision}
   <div class="validation-bar" role="group" aria-label="Human validation">
-    <strong><FlowSignals {run} />Awaiting your decision</strong>
-    <ValidationActions {disabled} {onDecide} />
+    <strong>Awaiting your decision</strong>
+    <ValidationActions {disabled} {withText} {onDecide} />
   </div>
 {:else if run.status === 'success' || run.status === 'failure'}
   <div class="validation-bar decided" class:rejected={run.status === 'failure'}>

@@ -5,14 +5,14 @@
   import AgentIcon from './AgentIcon.svelte';
   import { runStatusLabel, statusLabel, type DiscussionNode, type FlowRun } from './types';
 
-  let { run, node, running = false, pending = false, reserve = false }: {
-    run?: FlowRun; node?: DiscussionNode; running?: boolean; pending?: boolean; reserve?: boolean;
+  let { run, node, running = false, pending = false, unread = false, reserve = false }: {
+    run?: FlowRun; node?: DiscussionNode; running?: boolean; pending?: boolean; unread?: boolean; reserve?: boolean;
   } = $props();
-  const showHand = $derived(node ? node.status === 'blocked' : run ? run.awaitingDecision || run.status === 'waiting' : pending);
+  const showHand = $derived(node ? node.status === 'blocked' : pending);
   const status = $derived(node || run ? (showHand ? undefined : node?.status ?? run?.status) : running ? 'running' : undefined);
 </script>
 
-{#if status || showHand}
+{#if status || showHand || unread}
   <span class="flow-signals" class:reserve>
     {#if status && !(status === 'queued' && run?.humanValidation)}
       <span class="session-signal" role="img" aria-label={run ? runStatusLabel(run) : statusLabel(status)}>
@@ -28,6 +28,11 @@
     {#if showHand}
       <span class="session-signal" role="img" aria-label={node ? 'Blocked' : 'Awaiting decision'}>
         <span class="session-sprite" use:loop={{ kind: 'buoy', active: true }}></span>
+      </span>
+    {/if}
+    {#if unread}
+      <span class="session-signal" role="img" aria-label="Unread results">
+        <span class="session-sprite anchor" use:loop={{ kind: 'buoy', active: true }}></span>
       </span>
     {/if}
   </span>

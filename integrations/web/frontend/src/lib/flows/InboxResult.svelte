@@ -45,7 +45,7 @@
     aria-disabled={!run.sessionId || undefined} tabindex={run.sessionId ? 0 : -1}
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={cancel}
     onclick={event => { if (run.sessionId && (!moved || !event.detail)) onOpen(); }}>
-    <FlowSignals {run} />
+    <FlowSignals {run} pending={run.awaitingDecision} />
     <span class="summary">
       <span class="title">
         <span class="clip">{name}</span>

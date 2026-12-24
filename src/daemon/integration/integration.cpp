@@ -137,7 +137,9 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["flow_timers"] = true;
     result["flow_message_queue"] = true;
     result["flow_human_validation"] = true;
+    result["flow_decision_text"] = true;
     result["flow_switch"] = true;
+    result["flow_sharing"] = true;
     result["flow_push"] = true;
     result["session_tags"] = true;
     result["session_pins"] = true;
@@ -1597,7 +1599,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         // Recheck after asynchronous preparation, before any worker can run.
         if (!peer) throw std::logic_error("Flow session disconnected");
         flowWorkspace = peer->launchWorkspace.string();
-        registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId, followUp);
+        if (registry.flows().resume(flowWorkspace, request.flowRunId, request.sessionId, followUp))
+            pushFlowEvent(flowWorkspace);
         flowRunId = request.flowRunId;
         flowPrompt = request.text;
     }

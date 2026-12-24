@@ -64,8 +64,8 @@ private fun InboxJob(run: FlowRun, request: String, state: MobileState, controll
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.weight(1f).clickable(enabled = hasSession && !state.flowUnavailable && !state.historyBusy,
                     onClickLabel = "Open conversation") { open(run.sessionId) }.padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    JobSignal(run)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (run.awaitingDecision) ValidationHand(Modifier.size(24.dp)) else JobSignal(run)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(run.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         FlowStatus(if (run.awaitingDecision) "waiting" else run.status, run.statusLabel)
