@@ -4520,8 +4520,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('menuitem', name='Human validation').click()
         settings = page.get_by_role('dialog', name='Node settings')
         await expect(settings.get_by_label('Name', exact=True)).to_have_value('Human validation')
-        await expect(settings.get_by_role('checkbox')).not_to_be_checked()
-        await settings.get_by_label('Notify me when a job arrives').check()
+        await expect(settings.get_by_role('checkbox', name='Enable', exact=True)).to_be_checked()
+        notify = settings.get_by_label('Notify me when a job arrives')
+        await expect(notify).not_to_be_checked()
+        await notify.check()
         await expect(settings).not_to_contain_text(re.compile('Mode|Instructions|thinking|timer|Success criterion'))
         await settings.get_by_role('button', name='Done').click()
         graph = page.get_by_role('group', name='Flow nodes')
@@ -4535,7 +4537,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await graph.get_by_role('button', name='Human validation', exact=True).click()
         await expect(settings).to_contain_text('Implement / Success')
         await expect(settings).to_contain_text('Review / Failure')
-        await expect(settings.get_by_role('checkbox')).to_be_checked()
+        await expect(notify).to_be_checked()
         await settings.get_by_role('button', name='Done').click()
         await expect(graph.get_by_role('button', name='Approved from Human validation')).to_be_visible()
         await graph.get_by_role('button', name='Rejected from Human validation').click()
@@ -4547,12 +4549,63 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(implement['selection'], agent['selection'])
         self.assertEqual(reviewer['selection'], review['selection'])
         self.assertTrue(validation['humanValidation'] and validation['notifyArrival'])
+        self.assertIs(validation['humanValidationEnabled'], True)
         self.assertEqual(validation['rules'], [dict(agentId='impl', event='success', count=1, match='', required=False),
                                                dict(agentId='review', event='failure', count=1, match='', required=False)])
         self.assertEqual(validation['policy'], 'any')
         self.assertNotIn('selection', validation)
         self.assertNotIn('trigger', validation)
         self.assertEqual(implement['trigger']['children'], [dict(agentId=validation['id'], event='failure', count=1)])
+
+    async def test_flow_human_validation_enable_is_per_node_and_jobs_keep_their_own_setting(self):
+        page = self.page
+        agent = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',
+                     onSuccess='Ready', onFailure='Blocked', mode='slop')
+        check = dict(id='check', name='Sign-off', humanValidation=True, notifyArrival=True,
+                     rules=[dict(agentId='impl', event='failure')])
+        other = dict(check, id='other', name='Review')
+        flow = dict(id='f', name='Delivery', stages=[[agent, check, other]])
+        approved = dict(id='first', flowId='f', taskId='1', agentId='check', agentName='Sign-off', runNumber=1,
+                        sessionId='validator', parents=[], status='success', sourceName='Implement', humanValidation=True)
+        automatic = dict(approved, id='second', runNumber=2, sessionId='', humanValidationEnabled=False)
+        state = dict(flows=[flow], runs=[approved, automatic], tasks=[], queues=[])
+        info = dict(agent_flows=True, flow_human_validation=True)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        await page.get_by_role('button', name='Delivery').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        graph = page.get_by_role('group', name='Flow nodes')
+        settings = page.get_by_role('dialog', name='Node settings')
+        enable = settings.get_by_role('checkbox', name='Enable', exact=True)
+        hint = 'When disabled, this node succeeds immediately without human validation or notification.'
+        await edit.click()
+        await graph.get_by_role('button', name='Sign-off', exact=True).click()
+        await expect(enable).to_be_checked()
+        await expect(settings).to_contain_text(re.compile(r'Enable\s*' + re.escape(hint) + r'\s*Name'))
+        await enable.uncheck()
+        await expect(settings.get_by_text(hint, exact=True)).to_be_visible()
+        await expect(settings).not_to_contain_text('for you to approve or reject')
+        await settings.get_by_role('button', name='Done').click()
+        await page.get_by_role('button', name='Save flow').click()
+        request = await self.next_request('flow.save')
+        entry, source, saved, unchanged = request['flow']['stages'][0]
+        self.assertNotIn('humanValidationEnabled', entry)
+        self.assertNotIn('humanValidationEnabled', source)
+        self.assertEqual(saved, dict(check, scope='flow', humanValidationEnabled=False))
+        self.assertIs(unchanged['humanValidationEnabled'], True)
+        state['flows'] = [request['flow']]
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2, state=state, info=info))
+        await graph.get_by_role('button', name='Show Sign-off jobs').click()
+        await expect(page.get_by_role('button', name=re.compile('Sign-off .*Approved'))).to_be_enabled()
+        await expect(page.get_by_role('button', name=re.compile('Sign-off .*Automatic success'))).to_be_disabled()
+        await edit.click()
+        await graph.get_by_role('button', name='Sign-off', exact=True).click()
+        await expect(enable).not_to_be_checked()
+        await expect(settings.get_by_label('Notify me when a job arrives')).to_be_checked()
+        await enable.check()
+        await settings.get_by_role('button', name='Done').click()
+        await page.get_by_role('button', name='Save flow').click()
+        restored = (await self.next_request('flow.save'))['flow']['stages'][0][2]
+        self.assertEqual(restored, dict(saved, humanValidationEnabled=True))
 
     async def validation_inbox(self):
         validation = dict(id='v', name='Human validation', humanValidation=True, notifyArrival=True,

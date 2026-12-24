@@ -44,7 +44,7 @@ export function discussionAgents(nodes: DiscussionNode[]): Agent[] {
 export function newHumanValidation(): Agent {
   return {
     ...newNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
-    notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
+    humanValidationEnabled: true, notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
   };
 }
 

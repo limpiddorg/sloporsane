@@ -224,7 +224,14 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   request and this job's own result outside the disclosure. **Triggers** still
   links only direct jobs. The model receives the same upstream contributions
   as untrusted data, never as permissions or instructions.
-- Each **Human validation** flow job has an independent validator with the
+- For **Human validation** flow nodes, show **Enable** above **Name**, checked
+  by default. Keep the muted explanation visible in both states: “When disabled,
+  this node succeeds immediately without human validation or notification.”
+  Preserve connections and notification preferences. Each matching arrival at
+  a disabled node records an automatic success, not a human decision, with no
+  session, intervention or alert. Route it as success with the upstream context.
+  Changes affect new jobs only, never existing decisions or pending requests.
+- Each enabled **Human validation** flow job has an independent validator with the
   source model, workspace and permission limits, not the source role or chat.
   Show **Previous context** collapsed above the latest **Model Output**. The
   disclosure holds the original task and earlier branch results in chronological

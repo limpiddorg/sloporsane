@@ -337,6 +337,10 @@ internal fun Modifier.choiceBackground(active: Boolean) = semantics { selected =
 private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: MobileController?) {
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
+    if (agent.humanValidation) {
+        AgentCheck("Enable", agent.humanValidationEnabled, enabled) { draft.update(agent.copy(humanValidationEnabled = it)) }
+        Muted("When disabled, this node succeeds immediately without human validation or notification.")
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!agent.switchNode) IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Choose icon and color" }) {
             FlowAgentIcon(agent)
@@ -362,7 +366,7 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
                 Text("${source.label} / ${source.outputLabel(FlowOutput(source.id, rule.event))}", style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Muted("Each matching result creates a separate job for you to approve or reject.")
+        if (agent.humanValidationEnabled) Muted("Each matching result creates a separate job for you to approve or reject.")
         AgentCheck("Notify me when a job arrives", agent.notifyArrival, enabled) { draft.update(agent.copy(notifyArrival = it)) }
         return
     }

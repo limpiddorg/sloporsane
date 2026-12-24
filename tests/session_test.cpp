@@ -2629,10 +2629,10 @@ json draftValidationFlow() {
     return {{"id", ""}, {"name", "Drafts"}, {"graph", true}, {"stages", json::array({json::array({input, implement, validation, review, revise})})}};
 }
 
-asio::awaitable<json> startDraftValidation(ConnectionSocket& client) {
+asio::awaitable<json> startDraftValidation(ConnectionSocket& client, json definition = draftValidationFlow()) {
     co_await client.send({{"type", "session.list"}, {"watch", true}});
     co_await discussionEvent(client, "session.listed");
-    co_await client.send({{"type", "flow.save"}, {"flow", draftValidationFlow()}});
+    co_await client.send({{"type", "flow.save"}, {"flow", definition}});
     const auto id = (co_await discussionEvent(client, "flow.state")).at("flowId");
     co_await client.send({{"type", "flow.submit"}, {"flowId", id}, {"request", "Restore unsent drafts"}});
     co_return (co_await discussionEvent(client, "flow.state")).at("state").at("runs").at(0);
@@ -3027,6 +3027,52 @@ TEST_P(FlowInboxDecisionTest, DecidesOnlyTheNamedValidationAndKeepsTheViewerAtta
 }
 
 INSTANTIATE_TEST_SUITE_P(Decisions, FlowInboxDecisionTest, testing::Bool());
+
+TEST_F(SessionTest, FlowDisabledHumanValidationRoutesToReviewWithoutAnExtraSessionOrAlert) {
+    provider->respond = [](const json&, std::size_t call) {
+        if (call == 1) return reply("implemented", R"({"success":true,"output":"Restored drafts at startup"})");
+        return reply("reviewed", R"({"success":true,"output":"Verified"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", std::string(64, 'a')},
+            {"references", json::array({std::string(64, 'b')})}}}});
+        co_await discussionEvent(client, "flow.state");
+        auto definition = draftValidationFlow();
+        definition["stages"][0][2]["humanValidationEnabled"] = false;
+        const auto source = co_await startDraftValidation(client, definition);
+        auto runs = co_await listFlowRuns(client);
+        while (runs.back().at("status") == "running" || runs.back().at("status") == "queued") {
+            co_await discussionEvent(client, "sessions.changed");
+            runs = co_await listFlowRuns(client);
+        }
+        EXPECT_EQ(runs.size(), 3u);
+        const auto& validation = runs.at(1);
+        EXPECT_EQ(validation.at("agentId"), "validate");
+        EXPECT_EQ(validation.at("humanValidationEnabled"), false);
+        EXPECT_EQ(validation.at("sessionId"), "");
+        for (const auto& run : runs) {
+            EXPECT_EQ(run.at("status"), "success");
+            EXPECT_FALSE(run.value("awaitingDecision", false));
+            EXPECT_FALSE(run.at("unread"));
+        }
+        const auto& review = runs.back();
+        EXPECT_EQ(review.at("agentId"), "review");
+        EXPECT_EQ(review.at("output"), "Verified");
+        EXPECT_EQ(review.at("parents"), json::array({validation.at("id")}));
+        EXPECT_EQ(review.at("previousContext"), json::array({source.at("id")}));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(1000), {}, {}, {}, true);
+    EXPECT_TRUE(notifications.empty());
+    EXPECT_EQ(std::ranges::count_if(fs::directory_iterator(directory / "sessions"), [](const auto& entry) {
+        return fs::exists(entry.path() / "session.sqlite");
+    }), 2);
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    const auto prompt = provider->inputs.back().back().at("content").get<std::string>();
+    EXPECT_TRUE(prompt.contains("Restore unsent drafts"));
+    EXPECT_TRUE(prompt.contains("Restored drafts at startup"));
+    EXPECT_EQ(prompt.find("Restored drafts at startup"), prompt.rfind("Restored drafts at startup"));
+}
 
 TEST_F(SessionTest, FlowHumanValidationCanRejectWithoutChatOrStartingTheApprovalBranch) {
     const std::string delivery(64, 'a'), reference(64, 'b');

@@ -837,17 +837,32 @@ inputs nor other validations can supply a result. Validation nodes never start
 a cycle or run autonomously. `notifyArrival` defaults to false and, like the
 other notification settings, can change without advancing the flow version.
 
-The run exposes `humanValidation: true`, `sourceName`, `awaitingDecision`,
-its own `sessionId` and a fork `anchor` in that session. Attach as usual. Each
-result opens a fresh **Human Validation** session with the source model, mode
-and workspace, not its agent role, objective, chat, tool history or subsessions.
+`humanValidationEnabled` is a per-node boolean, defaulting to `true` for new
+and existing definitions. Changing it advances the flow version without
+changing the node type, links or `notifyArrival`. Validation jobs expose
+`humanValidation: true`, `sourceName`, `awaitingDecision` and the value of
+`humanValidationEnabled` frozen at enqueue (assume `true` if absent). Editing
+the node never resolves a pending decision or replays a completed job.
+
+When disabled, each matching result, including a matching failure, creates a
+completed `success` job and routes it once through `success` and `finished`
+links in the same store write. Show **Automatic success**, not **Approved**.
+`sessionId`, `anchor` and `output` are empty; `awaitingDecision` and `unread`
+are false. There is no `validationContext`, session, model call or arrival
+alert. The job remains a direct parent, but contributes no human verdict to
+downstream context. The original task and upstream results remain available.
+
+When enabled, the run has its own `sessionId` and a fork `anchor` in that
+session. Attach as usual. Each result opens a fresh **Human Validation**
+session with the source model, mode and workspace, not its agent role,
+objective, chat, tool history or subsessions.
 It inherits no temporary grants, manual approvals, replay instructions or undo
 permissions. The validator helps the human understand and check the result.
 It may inspect code and diffs and run Bash or tests under normal permissions.
 It must not make changes unless the user explicitly asks in this validation.
 Creation, attachment, reading and the decision itself require no model call.
 
-New validation runs include `validationContext: {task, outputs}` in `flow.state`.
+Enabled validation runs include `validationContext: {task, outputs}` in `flow.state`.
 `task` is the original request. Each `outputs` entry has `agentName`, `status`
 (`success` or `failure`) and `output`. `humanValidation: true` identifies a
 previous decision and its own discussion and change summary. `sourceTask` and
