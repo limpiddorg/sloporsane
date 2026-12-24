@@ -101,13 +101,13 @@
   .policy small { color: var(--color-text-secondary); font-size: var(--text-description); }
   .policy-details { display: grid; gap: var(--space-4); background: var(--color-background); border-radius: var(--radius-md); padding: var(--space-4); }
   .policy-details p { margin: 0; }
-  .ask { --policy-color: var(--color-attention); } .auto { --policy-color: var(--color-success); } .danger { --policy-color: var(--color-error); }
+  .ask { --policy-color: var(--color-attention); } .auto { --policy-color: var(--color-ai-check); } .danger { --policy-color: var(--color-danger); }
   .policy.selected { border-color: var(--policy-color); background: color-mix(in srgb, var(--policy-color) 10%, var(--color-surface)); }
   .policy input { position: absolute; opacity: 0; width: 1px; }
   .policy:has(:focus-visible) { outline: var(--focus-ring-width) solid var(--border-focus); outline-offset: 2px; }
   .threshold { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: var(--space-2); }
-  .threshold input { grid-column: 1 / -1; accent-color: var(--color-success); }
-  .threshold output { color: var(--color-success); font-size: var(--text-section); font-variant-numeric: tabular-nums; text-align: right; }
+  .threshold input { grid-column: 1 / -1; accent-color: var(--color-ai-check); }
+  .threshold output { color: var(--color-ai-check); font-size: var(--text-section); font-variant-numeric: tabular-nums; text-align: right; }
   .threshold > span:last-child { text-align: right; }
   .model-row { display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); }
   @media (max-width: 600px) { .policies { grid-template-columns: 1fr; gap: var(--space-2); } }

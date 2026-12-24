@@ -24,12 +24,13 @@
   import { renderMarkdown, textContent, workspacePath } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
+  import { conditionSuffix, runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './flows/types';
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, flowWork, validationContext, onresume }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, flowWork, validationContext, decisionText, onresume }: {
     validationContext?: FlowRun['validationContext'];
+    decisionText?: string;
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
     onresume?: () => void;
     child?: { id: string; summary?: Payload };
@@ -61,7 +62,7 @@
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
-  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || 'Assistant');
+  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || (runSession && flowWork?.run.agentName) || 'Assistant');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   const unavailable = new SvelteSet<string>();
@@ -263,10 +264,15 @@
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('steer_') && !record.id.startsWith('outgoing:')}
           {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
-            {#if !row.assistant || row.heading}<strong>
+            {#if verdict}
+              <span class="run-verdict" data-verdict={verdict.success ? 'success' : 'failure'}>
+                {#if row.heading && row.mode}<ModeGlyph mode={row.mode} />{/if}
+                {flowWork?.run.sourceName || flowWork?.run.agentName} · <strong>{verdict.success ? 'Success' : 'Failure'}</strong>
+              </span>
+            {:else if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
               {:else if record.recap}Conversation Recap
-              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{verdict ? flowWork?.run.sourceName || flowWork?.run.agentName : assistantName}{/if}
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{assistantName}{/if}
             </strong>{/if}
             {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
@@ -284,12 +290,11 @@
                 <p class="plain-message">{flowWork.run.humanValidation ? textContent(record) : flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
-                    <strong>{input.agentName} {runNumberLabel(input)}{conditionSuffix(flowWork.sources, input.id)}</strong> · <span class:failure={input.status === 'failure'}>{runStatusLabel(input)}</span>
+                    <strong>{input.agentName} {runNumberLabel(input)}{conditionSuffix(flowWork.sources, input.id)}</strong> · <span data-verdict={runStatusTone(input)}>{runStatusLabel(input)}</span>
                     <JobOutput run={input} />
                   </div>
                 {/each}
               {:else if verdict}
-                {#if !row.assistant || row.heading} · {/if}<strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
                 <SafeContent {posters} html={renderMarkdown(verdict.output, workspace, row.shared)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
@@ -316,7 +321,7 @@
           </article>
           {#if work && flowWork?.run.switchNode}
             <article class="conversation-message">
-              <strong>{flowWork.run.agentName} · {runStatusLabel(flowWork.run)}</strong>
+              <strong>{flowWork.run.agentName} · <span data-verdict={runStatusTone(flowWork.run)}>{runStatusLabel(flowWork.run)}</span></strong>
               {#if flowWork.run.status === 'success'}<JobOutput run={flowWork.run} />
               {:else if flowWork.run.status === 'cancelled' || (!runSession && flowWork.run.status === 'error')}
                 <p class="plain-message">{flowWork.run.output}</p>
@@ -387,6 +392,11 @@
       {/each}
     </div>
   {:else}{#if !runSession && !readonly && !generating && !compaction}<p class="secondary">Send a message to begin, or resume a saved session.</p>{/if}{/each}
+  {#if decisionText}
+    <div class="conversation-record turn-start flow-turn">
+      <article class="conversation-message user-message"><p class="plain-message">{decisionText}</p></article>
+    </div>
+  {/if}
   {#if compaction}
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}
@@ -397,7 +407,8 @@
 </div>
 <style>
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
-  .resume-run { display: flex; justify-content: end; padding-block: var(--space-1); }
+  .resume-run { display: flex; padding-block: var(--space-1); }
+  .run-verdict { font-weight: var(--font-weight-semibold); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
   .conversation :global([data-workspace-preview]:not(.conversation-image, .conversation-video)) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global(.video-poster) {

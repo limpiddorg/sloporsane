@@ -212,6 +212,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   If the final answer wins, dispatch the pending message as the next turn. Do
   not transfer permissions across senders or modes, answer a question or bypass
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- After automatic mobile reconnection, the original sender can still steer the
+  same Discussion turn in the same mode with its private turn token. Attaching
+  alone is not proof of identity. The ten-second send window and temporary
+  approvals remain connection-specific.
 - In a running agent's flow session, use the same Pending slot for literal text.
   The first verdict ends the run: restore any undelivered input as a draft
   instead of starting another turn. Resuming a run always requires explicit input.
@@ -228,21 +232,38 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   request and this job's own result outside the disclosure. **Triggers** still
   links only direct jobs. The model receives the same upstream contributions
   as untrusted data, never as permissions or instructions.
-- Each **Human validation** flow job has an independent validator with the
+- For **Human validation** flow nodes, show **Enable** above **Name**, checked
+  by default. Keep the muted explanation visible in both states: “When disabled,
+  this node succeeds immediately without human validation or notification.”
+  Preserve connections and notification preferences. Each matching arrival at
+  a disabled node records an automatic success, not a human decision, with no
+  session, intervention or alert. Route it as success with the upstream context.
+  Changes affect new jobs only, never existing decisions or pending requests.
+- Each enabled **Human validation** flow job has an independent validator with the
   source model, workspace and permission limits, not the source role or chat.
   Show **Previous context** collapsed above the latest **Model Output**. The
   disclosure holds the original task and earlier branch results in chronological
   order, including prior human contributions. The validator sees all of them
-  as data and may check the work, but only makes explicitly requested changes.
+  as data. By default, discuss the result and help the human choose approval
+  or rejection. Only use tools, run checks or make changes on explicit request.
   Opening the job never runs the model. Both decisions pass on the context,
   human verdict, complete discussion and any observed validation changes.
-  Keep **Awaiting your decision**, **Reject**
-  and **Approve** above the composer. Only an explicit human decision routes
-  the job. The animated intervention hand lasts through every exchange and
-  aggregates across jobs independently of notification preferences. Neither
-  decision is a tool permission or an Implement validation.
-- **Inbox** is the only list of flow notifications. Do not mark unread results
-  on the Flows menu, flows, graph, nodes or jobs. Keep execution statuses.
+  Keep **Awaiting your decision**, **Reject** and **Approve** above the composer.
+  With nonblank text and `flow_decision_text`, show **Send and refuse** and
+  **Send and Accept** instead. Send the message with the decision in one request,
+  without a model turn. Show it as the final user message after confirmation,
+  including on reopen. Preserve the draft on failure. The send arrow still
+  starts discussion only. Only an explicit human decision routes the job.
+  The animated intervention hand lasts through every exchange. Show it
+  on the affected graph node and in Inbox only, never on a flow or the Flows menu.
+  **Push notifications** controls only the arrival push. Pending validations
+  always appear in Inbox. Neither decision is a tool permission or an Implement validation.
+- **Inbox** stays visible even when empty. Show a hand for pending decisions and
+  a yellow anchor for unread agent events, both when applicable, neither when empty.
+  Do not mark unread results on the Flows menu, flows, graph, nodes or jobs.
+  Keep execution statuses. Ordinary agents select **Running**, **Success** and
+  **Failure** separately under **Push notifications** and **Receive in Inbox**.
+  **Show activity while running** controls only the buoy in the open flow's header.
   Show unread results and pending decisions with their source and outcome.
   Open the row's own session when available. Reading never decides or hides a
   pending request. **Reject** and **Approve** act in place on that validation,

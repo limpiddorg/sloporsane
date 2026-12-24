@@ -104,7 +104,7 @@ private fun MobileContent(controller: MobileController) {
     fun switchConversation(action: () -> Unit) {
         if (controller.state.value.needsSwitchConfirmation) {
             confirm = ActionConfirmation("Switch conversations?",
-                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", action)
+                "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", run = action)
         } else action()
     }
     val onInboxBack: (() -> Unit)? = visit?.takeIf { it.jobSessionId == state.sessionId }?.let { job ->
@@ -268,6 +268,8 @@ private fun MobileContent(controller: MobileController) {
             val background = MaterialTheme.colorScheme.background
             val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing) ||
                 screen == Screen.PARENT && reading.active != null
+            val implementationWorkspace = screen == Screen.HOME && state.implementationView && state.constructing &&
+                !state.info.flag("auto_plan_pending") && state.implementation.isNotEmpty()
             val settingsPage = screen == Screen.MCPS || screen == Screen.PERMISSIONS || screen == Screen.PROVIDERS
             Scaffold(
                 // Material's closed drawer can snap back on a slow rightward drag. Handle opening
@@ -285,7 +287,7 @@ private fun MobileContent(controller: MobileController) {
                 contentWindowInsets = if (discussion) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                     else WindowInsets.safeDrawing,
                 topBar = {
-                    if (!discussion && screen != Screen.WORKTREES && screen != Screen.FLOWS) TopAppBar(
+                    if (!discussion && !implementationWorkspace && screen != Screen.WORKTREES && screen != Screen.FLOWS) TopAppBar(
                         title = {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
@@ -316,7 +318,7 @@ private fun MobileContent(controller: MobileController) {
                         when (screen) {
                             Screen.HOME -> if (state.implementationView && state.constructing) {
                                 saveableScreenState.SaveableStateProvider("implement:${state.endpoint}:${state.sessionId}") {
-                                    ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go)
+                                    ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go, onSessions = ::openDrawer)
                                 }
                             } else {
                                 // The font and glyph order are independent of the selected conversation.
@@ -352,7 +354,7 @@ private fun MobileContent(controller: MobileController) {
                 }
             }
         }
-        confirm?.let { action -> Confirm(action.title, action.body, action.accept, { confirm = null }, action.run) }
+        confirm?.let { action -> Confirm(action.title, action.body, action.accept, { confirm = null }, action.approval, action.run) }
         if ((state.connecting && !state.connectingInEditor) || state.restoring || state.connectionError.isNotEmpty()) {
             ConnectionDialog(state, controller) { home(); openDaemon() }
         }
@@ -396,7 +398,7 @@ private fun ConnectionDialog(state: MobileState, controller: MobileController, s
     }
 }
 
-internal data class ActionConfirmation(val title: String, val body: String, val accept: String, val run: () -> Unit)
+internal data class ActionConfirmation(val title: String, val body: String, val accept: String, val approval: Boolean = false, val run: () -> Unit)
 
 @Composable
 internal fun ConversationMenu(open: () -> Unit) {
@@ -448,9 +450,12 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
             confirmButton = {
                 FlowActions {
                     TextButton(onClick = { reviewing = false }, enabled = !state.answering) { Text("Later") }
-                    TextButton(onClick = { controller.replyPermission(permission.str("permissionId"), "no") }, enabled = !state.answering) { Text("No", color = Rose) }
-                    OutlinedButton(onClick = { controller.replyPermission(permission.str("permissionId"), "always") }, enabled = !state.answering) { Text("Always yes") }
-                    Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering) { Text("Yes") }
+                    TextButton(onClick = { controller.replyPermission(permission.str("permissionId"), "no") }, enabled = !state.answering,
+                        colors = ButtonDefaults.textButtonColors(contentColor = SlopModeColor)) { Text("No") }
+                    OutlinedButton(onClick = { controller.replyPermission(permission.str("permissionId"), "always") }, enabled = !state.answering,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SaneModeColor)) { Text("Always yes") }
+                    Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering,
+                        colors = decisionButtonColors(approved = true)) { Text("Yes") }
                 }
             }, properties = DialogProperties(usePlatformDefaultWidth = false), modifier = Modifier.fillMaxWidth(0.94f))
     } else if (question.isNotEmpty()) {

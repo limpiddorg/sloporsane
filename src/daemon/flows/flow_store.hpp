@@ -37,6 +37,8 @@ public:
     nlohmann::json catalog(const std::string& workspace) const;
     bool ownsSession(const std::string& sessionId) const;
     std::string save(const std::string& workspace, const nlohmann::json& flow);
+    std::string exportBlueprint(const std::string& workspace, const std::string& flowId) const;
+    std::string importBlueprint(const std::string& workspace, const std::string& blueprint);
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     std::optional<std::int64_t> nextDeadline() const;
@@ -44,26 +46,25 @@ public:
     std::vector<FlowLaunch> readyTriggeredJobs(const std::string& workspace = {}, const std::string& flowId = {}) const;
     void trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
-    void read(const std::string& workspace, const std::string& runId);
+    void read(const std::string& workspace, const std::string& runId, const std::string& status = {});
     void deleteRun(const std::string& workspace, const std::string& runId);
     void deleteFlow(const std::string& workspace, const std::string& flowId);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
-    // Returns true only for a newly committed validation arrival notification.
+    // start, resume and finish return whether to push the committed event, independently of Inbox.
     bool start(const std::string& runId, const std::string& sessionId);
     struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; FlowSelectionSource selectionSource; };
     enum class FollowUp { RESUME, VALIDATION_CHAT };
     ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME) const;
-    void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+    bool resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME);
     void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        bool approved, const std::string& discussion);
+        bool approved, const std::string& discussion, const std::string& decisionText = {});
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
-    // Returns whether the committed result has an unread notification.
     bool finish(const std::string& runId, std::optional<bool> success, const std::string& output,
         const std::string& resultWorkspace = {});
     void finishSwitch(const std::string& runId, const nlohmann::json& results);

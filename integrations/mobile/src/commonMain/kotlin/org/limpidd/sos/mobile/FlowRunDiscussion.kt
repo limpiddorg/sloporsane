@@ -6,6 +6,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -43,9 +45,14 @@ private fun FlowRun.conditionSuffix(parentId: String): String {
     return if (names.isEmpty()) "" else " / $names"
 }
 
-// Show only the daemon's validated results, never a provider reply or reasoning.
-// In a fork, subsequent turns remain ordinary conversation.
-internal fun FlowRunDiscussion.visibleRows(rows: List<TimelineRow>): List<TimelineRow> {
+internal fun FlowRunDiscussion.visibleRows(rows: List<TimelineRow>, latest: Boolean = true): List<TimelineRow> {
+    // A decision belongs to the job, not the chat journal or its forks.
+    if (attached && latest && source.humanValidation && !source.awaitingDecision &&
+        (source.status == "success" || source.status == "failure") && source.decisionText.isNotBlank()) {
+        return rows + MessageRow("decision:${source.id}", source.decisionText, obj("role" to "user"))
+    }
+    // Show only the daemon's validated results, never a provider reply or reasoning.
+    // In a fork, subsequent turns remain ordinary conversation.
     if (!source.switchNode) return rows
     var evaluating = attached
     return rows.filter { row ->
@@ -114,6 +121,9 @@ private fun FlowRun.matchesResult(text: String): Boolean {
     return result["success"] == JsonPrimitive(status == "success") && result["output"] == JsonPrimitive(output)
 }
 
+private val FlowRun.shortLabel get() = if (runNumber == null && taskId.isEmpty()) agentName
+    else "$agentName #${runNumber ?: taskId}"
+
 @Composable
 internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFlow: (String) -> Unit,
                            onInboxBack: (() -> Unit)?, onOpen: (FlowRun) -> Unit, onFork: () -> Unit) {
@@ -125,26 +135,36 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
             ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
         }
         JobSignal(run)
-        Text(if (run.legacyValidation) "Chat from ${run.sourceName}" else run.label,
-            Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+            val version = if (run.legacyValidation) "" else run.numberLabel.substringAfter(" · ", "")
+            Text(if (run.legacyValidation) "Chat from ${run.sourceName}" else run.shortLabel,
+                style = MaterialTheme.typography.titleMedium, maxLines = if (version.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis)
+            if (version.isNotEmpty()) Text(version, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Box {
             var expanded by remember(run.id) { mutableStateOf(false) }
             val hasTriggers = discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty()
             if (run.humanValidation) IconButton(onClick = { expanded = true }, enabled = enabled && hasTriggers,
                 modifier = Modifier.semantics { contentDescription = "Triggers" }) {
-                ChatIcon.Flows.Draw(LocalContentColor.current)
+                ChatIcon.Triggers.Draw(LocalContentColor.current)
             } else TextButton(onClick = { expanded = true }, enabled = enabled && hasTriggers) {
                 Text("Triggers")
                 Chevron(LocalContentColor.current)
             }
-            DropdownMenu(expanded, { expanded = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+            DropdownMenu(expanded, { expanded = false }, containerColor = Slate, shape = CompactShape) {
                 for ((label, links) in listOf("Triggered by" to discussion.inputs, "Triggered" to discussion.outputs)) {
                     if (links.isEmpty()) continue
+                    if (label == "Triggered" && discussion.inputs.isNotEmpty()) HorizontalDivider(
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
                     Muted(label, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     for (link in links) DropdownMenuItem(
                         leadingIcon = { JobSignal(link) },
-                        text = { Text(discussion.triggerLabel(link)) },
+                        text = {
+                            val tint = if (link.switchNode && enabled && link.sessionId.isNotBlank()) link.verdictColor else null
+                            Text(verdictSuffix(discussion.triggerLabel(link), link.statusLabel, tint), style = MaterialTheme.typography.titleMedium)
+                        },
+                        trailingIcon = { if (link.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant) },
                         enabled = enabled && link.sessionId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
                     )
@@ -177,7 +197,7 @@ internal fun MobileState.canPreviewOutput(entry: FlowContextOutput): Boolean {
 
 @Composable
 private fun ContextResult(entry: FlowContextOutput, markdown: MarkdownCache?, files: ConversationFiles?) {
-    FlowVerdict(entry.statusLabel, entry.agentName)
+    FlowVerdict(entry.statusLabel, entry.agentName, flowVerdictColor(entry.status, entry.switchNode), highlightName = false)
     val links = if (files == null || markdown == null) null else key(files, entry) {
         val open = fileViewer()
         remember(markdown, open) {
@@ -194,12 +214,17 @@ internal fun PreviousContext(
     previous: List<FlowContextOutput>, markdown: MarkdownCache?, task: String? = null,
     filesFor: (FlowContextOutput) -> ConversationFiles? = { null },
 ) {
-    Folding("Previous context") {
-        if (task != null) {
-            Text("Original task", style = MaterialTheme.typography.titleMedium)
-            SelectionContainer { Text(task, style = MaterialTheme.typography.bodyLarge) }
+    Folding("Previous context", color = MaterialTheme.colorScheme.onSurfaceVariant) {
+        Column(Modifier.padding(start = 22.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (task != null) {
+                Text("Original task", style = MaterialTheme.typography.titleMedium)
+                SelectionContainer { Text(task, style = MaterialTheme.typography.bodyLarge) }
+            }
+            for (entry in previous) {
+                ContextResult(entry, markdown, filesFor(entry))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
+            }
         }
-        for (entry in previous) ContextResult(entry, markdown, filesFor(entry))
     }
 }
 
@@ -212,34 +237,72 @@ internal fun ValidationHistory(context: ValidationContext, markdown: MarkdownCac
     }
 }
 
-internal val FlowRun.validationColor get() = when (status) {
-    "success" -> Mint
-    "failure", "error" -> Rose
-    else -> Sand
+// Use the daemon's event, not the displayed label (a Switch condition can have any name).
+internal fun flowVerdictColor(status: String, switchNode: Boolean = false) = when (status) {
+    "success" -> if (switchNode) null else SaneModeColor
+    "failure", "error" -> SlopModeColor
+    else -> null
+}
+
+internal val FlowRun.verdictColor get() = flowVerdictColor(status, switchNode)
+
+internal fun flowStatusColor(status: String, switchNode: Boolean = false) = when (status) {
+    "running" -> Lagoon
+    "waiting" -> Coral
+    else -> flowVerdictColor(status, switchNode) ?: SosColors.onSurfaceVariant
 }
 
 @Composable
-internal fun ValidationButtons(enabled: Boolean, decide: (Boolean) -> Unit) {
+internal fun FlowStatus(run: FlowRun) {
+    val status = if (run.awaitingDecision) "waiting" else run.status
+    FlowStatus(status, run.statusLabel, run.switchNode)
+}
+
+@Composable
+internal fun FlowStatus(status: String, label: String, switchNode: Boolean = false) {
+    val color = flowStatusColor(status, switchNode)
+    Text(label.replaceFirstChar { it.uppercase() }, Modifier.verdictContrast(color),
+        style = MaterialTheme.typography.labelLarge, color = color)
+}
+
+@Composable
+internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, decide: (Boolean) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val button = Modifier.weight(1f).heightIn(min = 48.dp)
-        Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = button,
-            colors = ButtonDefaults.buttonColors(containerColor = SlopModeColor.copy(alpha = .14f), contentColor = Rose)) { Text("Reject") }
-        Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = button,
-            colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)) { Text("Approve") }
+        val padding = PaddingValues(8.dp)
+        Button(onClick = { decide(false) }, enabled = enabled, shape = CompactShape, modifier = button, contentPadding = padding,
+            colors = decisionButtonColors(approved = false)) {
+            ChatIcon.Close.Draw(LocalContentColor.current)
+            Spacer(Modifier.width(8.dp))
+            Text(if (withText) "Send and refuse" else "Reject")
+        }
+        Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = button, contentPadding = padding,
+            colors = decisionButtonColors(approved = true)) {
+            ChatIcon.Check.Draw(LocalContentColor.current)
+            Spacer(Modifier.width(8.dp))
+            Text(if (withText) "Send and Accept" else "Approve")
+        }
     }
 }
 
 @Composable
-internal fun ValidationActions(run: FlowRun, enabled: Boolean, decide: (Boolean) -> Unit, back: () -> Unit, onInboxBack: (() -> Unit)?) {
+internal fun ValidationActions(run: FlowRun, enabled: Boolean, withText: Boolean, decide: (Boolean) -> Unit,
+                               back: () -> Unit, onInboxBack: (() -> Unit)?) {
     if (!run.awaitingDecision && run.status != "success" && run.status != "failure") return
-    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .25f))
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        if (run.awaitingDecision) {
-            Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium, color = run.validationColor)
-            ValidationButtons(enabled, decide)
-        } else Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(run.statusLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = run.validationColor)
-            TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), shape = CompactShape, color = Slate) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (run.awaitingDecision) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JobSignal(run)
+                    Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium)
+                }
+                ValidationButtons(enabled, withText, decide)
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
+                val color = flowStatusColor(run.status)
+                Text(run.statusLabel, Modifier.weight(1f).wrapContentWidth(Alignment.Start).verdictContrast(color),
+                    style = MaterialTheme.typography.titleMedium, color = color)
+                TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }
+            }
         }
     }
 }
@@ -250,12 +313,12 @@ internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(request, style = MaterialTheme.typography.bodyLarge)
             for (input in discussion.workInputs) Column {
-                FlowVerdict(input.statusLabel, discussion.workInputLabel(input))
+                FlowVerdict(input.statusLabel, discussion.workInputLabel(input), input.verdictColor)
                 FlowJobOutput(input)
             }
             val run = discussion.source
             if (run.switchNode) {
-                FlowVerdict(run.statusLabel, run.agentName)
+                FlowVerdict(run.statusLabel, run.agentName, run.verdictColor)
                 // Attached errors already appear in FlowRunStatus below the conversation.
                 if (run.status != "error" || !discussion.attached) FlowJobOutput(run)
             }
@@ -280,20 +343,67 @@ internal fun FlowJobOutput(run: FlowRun) {
 }
 
 @Composable
-internal fun FlowVerdict(status: String, name: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
-        Muted("·")
-        Text(status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold, color = if (status == "failure" || status == "Rejected") SlopModeColor else LocalContentColor.current)
+internal fun FlowVerdict(status: String, name: String, verdict: Color? = flowVerdictColor(status),
+                         highlightName: Boolean = true) {
+    val color = verdict ?: LocalContentColor.current
+    val title = if (highlightName) color else LocalContentColor.current
+    Row(Modifier.verdictContrast(title), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, color = title)
+        Text("·", color = title)
+        Text(status.replaceFirstChar { it.uppercase() }, Modifier.verdictContrast(color), style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold, color = color)
     }
 }
 
 @Composable
-internal fun FlowRunStatus(run: FlowRun, state: MobileState, onCancel: () -> Unit) {
+internal fun FlowComposerHeading(run: FlowRun, action: String) {
+    val recipient = when {
+        run.validationContext != null -> "Validator"
+        run.humanValidation -> run.sourceName
+        else -> run.shortLabel
+    }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.fillMaxWidth().padding(start = 9.dp, end = 12.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowAgentIcon(FlowAgent(icon = if (run.humanValidation) "user-round" else "bot"))
+        Text(recipient, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold,
+            color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(action, style = MaterialTheme.typography.bodySmall, color = muted)
+    }
+}
+
+@Composable
+internal fun FlowComposerStatus(run: FlowRun, state: MobileState, resume: Boolean, modifier: Modifier) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            resume -> ChatIcon.Back.Draw(muted, Modifier.size(18.dp).rotate(180f))
+            run.humanValidation -> FlowAgentIcon(FlowAgent(icon = "message-square"))
+            else -> LoadingBuoy(muted, Modifier.size(18.dp))
+        }
+        val status = when {
+            resume -> "Same job"
+            run.humanValidation && !state.busy -> "Message only"
+            else -> state.work.label
+        }
+        Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = muted,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (state.info.str("model").isNotBlank()) Box(Modifier.weight(1.3f), contentAlignment = Alignment.CenterEnd) {
+            AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
+        }
+    }
+}
+
+@Composable
+internal fun FlowRunStatus(run: FlowRun, state: MobileState, composer: Boolean, onCancel: () -> Unit) {
     if (run.status == "error") {
-        Box(Modifier.padding(12.dp)) { Failure(run.output) }
+        Box(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).heightIn(max = 144.dp).verticalScrollCompat()) { Failure(run.output) }
     } else if (state.busy && state.permission.isEmpty() && state.question.isEmpty()) {
+        if (composer) {
+            if (state.retry.isNotEmpty()) Box(Modifier.padding(horizontal = 16.dp)) { RetryNotice(state.retry) }
+            return
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 if (state.retry.isNotEmpty()) RetryNotice(state.retry) else Muted(state.work.label)

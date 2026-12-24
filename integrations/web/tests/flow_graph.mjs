@@ -10,8 +10,8 @@ const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
 const { canGroup, canInheritModel, conditionName, disconnect, discussionAgents, groupBoth, hasTimer, layout, newCondition, newHumanValidation,
-  newNode, newSwitch, newTimer, outputLabel, outputs, placeCondition, removeCondition, replacePolicy, toggleConnection,
-  ungroup, withInput } = await import(pathToFileURL(outfile));
+  missingConditions, newNode, newSwitch, newTimer, outputLabel, outputs, placeCondition, removeCondition, replacePolicy, toggleConnection,
+  triggerLeaves, ungroup, withInput } = await import(pathToFileURL(outfile));
 
 function connect(source, target, event = 'success') {
   toggleConnection(target, { source, event });
@@ -79,6 +79,9 @@ test('new nodes have distinct defaults and return to the same isolated state aft
   assert.deepEqual([input.name, input.icon, outputs(input).map(port => port.event)], ['Input', 'list-checks', ['input']]);
   assert.deepEqual([agent.name, agent.icon, outputs(agent).map(port => port.event)], ['New agent', 'bot', ['success', 'failure']]);
   assert.equal(agent.scope, 'flow');
+  for (const key of ['notify', 'notifyRunning', 'notifySuccess', 'notifyFailure', 'inboxRunning', 'inboxSuccess', 'inboxFailure']) {
+    assert.equal(agent[key], false);
+  }
   const nodes = [input, agent];
   const original = structuredClone(nodes);
   assert.deepEqual(layout(withInput(nodes), 900).lines, []);
@@ -91,6 +94,7 @@ test('new nodes have distinct defaults and return to the same isolated state aft
 test('human validation accepts individual agent verdicts only, even when flow triggers are available', () => {
   const validation = newHumanValidation(), implement = newNode(), review = newNode();
   assert.equal(validation.humanValidation, true);
+  assert.equal(validation.humanValidationEnabled, true);
   assert.equal(validation.name, 'Human validation');
   assert.equal(validation.icon, 'user-round-check');
   assert.equal(validation.notifyArrival, false);
@@ -314,6 +318,36 @@ test('nested joins survive a round trip, port changes, a loop and source removal
   assert.deepEqual(saved.trigger, { op: 'or', children: [] });
   assert.equal(saved.rules[0].event, 'input');
   assert.equal(saved.scope, 'flow');
+});
+
+test('omitted ports stay connected and restore from current rules, not old counts or selected verdicts', () => {
+  const ship = newNode(), build = newNode(), source = newSwitch();
+  source.conditions.push(newCondition());
+  connect(newNode(true), ship, 'input');
+  connect(build, ship);
+  connect(build, ship, 'failure');
+  for (const port of outputs(source)) toggleConnection(ship, port);
+  const rules = structuredClone(ship.rules);
+  const [result, first, second] = ship.trigger.children;
+  result.event = 'failure';
+  result.count = 4;
+  groupBoth(ship.trigger, 0);
+  groupBoth(ship.trigger, 0);
+  const missing = () => missingConditions(ship.rules, triggerLeaves(ship.trigger));
+  assert.deepEqual(missing(), []);
+  ship.trigger = placeCondition(ship.trigger, first);
+  assert.deepEqual(missing(), [first]);
+  ship.trigger = placeCondition(ship.trigger, result);
+  assert.deepEqual(ship.trigger.children, [second]);
+  assert.deepEqual(ship.rules, rules);
+  assert.deepEqual(missing(), [{ agentId: build.id, event: 'finished', count: 1 }, first]);
+  connect(build, ship, 'failure');
+  assert.deepEqual(ship.trigger.children, [second]);
+  assert.deepEqual(missing(), [{ agentId: build.id, event: 'success', count: 1 }, first]);
+  removeCondition([ship], source, first.conditionId);
+  assert.deepEqual(missing(), [{ agentId: build.id, event: 'success', count: 1 }]);
+  disconnect(ship, source.id);
+  assert.deepEqual(ship.trigger, { op: 'or', children: [{ agentId: build.id, event: 'success', count: 1 }] });
 });
 
 test('existing minimum and text filters change only on explicit replacement', () => {

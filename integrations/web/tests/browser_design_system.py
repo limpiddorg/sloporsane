@@ -102,7 +102,9 @@ async def smoke():
                   function rgb(name) { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = style.getPropertyValue('--' + name); ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); }
                   function luminance(name) { return rgb(name).map(v => { const c = v / 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0); }
                   const surfaces = ['color-background', 'color-workspace-bottom', 'color-surface', 'color-control', 'color-code', 'color-hover', 'color-selected', 'color-pressed'];
-                  const pairs = ['color-text-primary', 'color-text-secondary', 'color-link', 'color-info', 'color-skill', 'color-attention', 'color-error'].flatMap(fg => surfaces.map(bg => [fg, bg]));
+                  const pairs = ['color-text-primary', 'color-text-secondary', 'color-link', 'color-info', 'color-skill', 'color-attention', 'color-danger'].flatMap(fg => surfaces.map(bg => [fg, bg]));
+                  // Slop red requires an ink backing for small text, including refusals.
+                  for (const role of ['color-error', 'color-failure', 'color-refused']) pairs.push([role, 'color-on-accent']);
                   const statusSurfaces = ['color-background', 'color-workspace-bottom', 'color-surface', 'color-code', 'color-hover', 'color-inspection', 'color-step-selected'];
                   pairs.push(...statusSurfaces.map(bg => ['color-success', bg]));
                   pairs.push(['color-on-accent', 'color-sane'], ['color-on-accent', 'color-slop'], ['color-added', 'color-added-surface'], ['color-removed', 'color-removed-surface']);
@@ -228,7 +230,7 @@ async def smoke():
                 await implement.scroll_into_view_if_needed()
                 assert await touch.evaluate("matchMedia('(pointer: coarse)').matches")
                 heights = await touch.locator('.planning-actions').evaluate("node => [...node.querySelectorAll('.pace-picker, .pace-choice, button')].map(control => control.getBoundingClientRect().height)")
-                assert heights == [44, 44, 44, 44], heights
+                assert heights == [48, 48, 48, 48], heights
                 await touch.locator('.live-plan .pace-picker').get_by_text('Step by step', exact=True).tap()
                 await expect(touch.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()
                 assert await touch.evaluate('document.documentElement.scrollWidth <= innerWidth')

@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -13,6 +14,24 @@ import kotlin.test.assertTrue
 class FlowEditorTest {
     private val model = ModelSelection("openai", "same")
     private fun agent(name: String) = FlowAgent(id = name, name = name, instructions = "Report the $name verdict.", selection = model)
+
+    @Test
+    fun notificationChannelsMigrateOnceAndRoundTripIndependently() {
+        fun decode(agent: Record) = obj("flows" to listOf(obj("stages" to listOf(listOf(agent)))),
+            "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            .flowState().flows.single().stages.single().single()
+        val legacy = obj("mode" to "sane", "notify" to true, "notifySuccess" to true, "notifyFailure" to true)
+        val migrated = decode(legacy)
+        assertTrue(migrated.notify && migrated.inboxSuccess && migrated.inboxFailure)
+        assertFalse(migrated.notifyRunning || migrated.inboxRunning)
+        assertFalse(decode(Record(legacy - "notifySuccess")).inboxSuccess)
+        assertFalse(decode(Record(legacy - "notifyFailure")).inboxFailure)
+        val edited = migrated.copy(notifyRunning = true, inboxSuccess = false, notifyFailure = false)
+        assertEquals(edited, decode(edited.payload()))
+        val inverse = edited.copy(notifyRunning = false, inboxRunning = true, notifySuccess = false,
+            inboxSuccess = true, notifyFailure = true, inboxFailure = false, notify = false)
+        assertEquals(inverse, decode(inverse.payload()))
+    }
 
     @Test
     fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToInputInheritance() {
@@ -388,6 +407,7 @@ class FlowEditorTest {
         draft.insert(FlowNodeKind.HUMAN_VALIDATION)
         val validation = draft.agent
         assertTrue(validation.humanValidation)
+        assertTrue(validation.humanValidationEnabled)
         assertEquals("Human validation", validation.name)
         assertEquals("user-round-check", validation.icon)
         assertFalse(validation.notifyArrival)
@@ -411,7 +431,10 @@ class FlowEditorTest {
         assertNull(node.trigger)
         assertEquals(listOf(FlowRule("Implement", "finished"), FlowRule("Test", "failure")), node.rules)
         assertTrue(node.payload().flag("humanValidation"))
+        assertTrue(node.payload().flag("humanValidationEnabled"))
         assertTrue(node.payload().flag("notifyArrival"))
+        assertFalse("inboxRunning" in node.payload())
+        assertFalse("notifyRunning" in node.payload())
         assertFalse("trigger" in node.payload())
         assertFalse("selection" in node.payload())
         val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
@@ -424,6 +447,51 @@ class FlowEditorTest {
         draft.toggle(FlowOutput("Test", "failure"), validation.id)
         assertEquals(validation.copy(name = "Sign-off", notifyArrival = true), draft.agent)
         assertNull(draft.prepareSave())
+    }
+
+    @Test
+    fun disablingValidationPreservesItsLinksAndArrivalPreferenceAcrossSaves() {
+        val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Implement"), agent("Ship")))))
+        draft.insert(FlowNodeKind.HUMAN_VALIDATION)
+        val gate = draft.agent.id
+        draft.toggle(FlowOutput("Implement", "success"), gate)
+        draft.toggle(FlowOutput(gate, "success"), "Ship")
+        draft.select(gate)
+        draft.update(draft.agent.copy(notifyArrival = true))
+        val enabled = assertNotNull(draft.prepareSave())
+        draft.update(draft.agent.copy(humanValidationEnabled = false))
+        val disabled = assertNotNull(draft.prepareSave())
+        val nodes = disabled.stages.single().map { it.payload() }
+        assertTrue(nodes.dropLast(1).none { "humanValidationEnabled" in it })
+        assertTrue(nodes.last().flag("humanValidation"))
+        assertEquals(JsonPrimitive(false), nodes.last()["humanValidationEnabled"])
+        assertTrue(nodes.last().flag("notifyArrival"))
+
+        fun reopen(flow: Record) = FlowDraft(obj("flows" to listOf(flow), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState().flows.single())
+        val reopened = reopen(disabled.payload())
+        assertEquals(disabled, reopened.prepareSave())
+        reopened.select(gate)
+        reopened.update(reopened.agent.copy(humanValidationEnabled = true))
+        assertEquals(enabled, reopened.prepareSave())
+
+        val legacy = nodes.map { Record(it - "humanValidationEnabled") }
+        assertEquals(enabled, reopen(Record(disabled.payload() + obj("stages" to listOf(legacy)))).prepareSave())
+    }
+
+    @Test
+    fun validationResultUsesTheSettingSavedWithTheJob() {
+        val node = FlowAgent(id = "gate", humanValidation = true, humanValidationEnabled = false)
+        val flow = Flow(id = "delivery", stages = listOf(listOf(node)), graph = true)
+        val gate = obj("flowId" to flow.id, "agentId" to node.id, "humanValidation" to true, "status" to "success")
+        val human = Record(gate + obj("sessionId" to "chat"))
+        val automatic = Record(gate + obj("humanValidationEnabled" to false))
+        val state = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
+            "runs" to listOf(human, automatic), "queues" to emptyList<Record>()).flowState()
+        assertEquals(listOf("Approved", "Automatic success"), state.runs.map { it.statusLabel })
+        assertFalse(state.runs.last().legacyValidation)
+        assertFalse(state.runs.last().canOpenOrRead)
+        assertTrue(state.inbox.isEmpty())
     }
 
     @Test
@@ -552,6 +620,63 @@ class FlowEditorTest {
         reopened.remove()
         reopened.select("Ship")
         assertEquals(TriggerGroup("and", leaves.take(2)), reopened.agent.trigger)
+    }
+
+    @Test
+    fun removingNestedVerdictKeepsRoutingAndReopensWithOnlyTheTimer() {
+        val build = TriggerCondition("Build", "success", count = 3)
+        val timer = TriggerTimer("delay", 300)
+        val tree = TriggerGroup("and", listOf(TriggerGroup("or", listOf(build, timer))))
+        val ship = agent("Ship").copy(policy = "any", rules = listOf(FlowRule("Build", "finished")), trigger = tree)
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf(listOf(agent("Build"), ship))))
+        draft.select("Ship")
+        val order = TriggerOrder(tree)
+        assertTrue(order.canRemove)
+        assertTrue(order.missingRules(ship.rules).isEmpty())
+        assertEquals(TriggerGroup("and", listOf(build)), tree.relocate(timer))
+        draft.update(ship.copy(trigger = tree.relocate(build)))
+        val saved = assertNotNull(draft.prepareSave())
+        val state = obj("flows" to listOf(saved.payload()), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        reopened.select("Ship")
+        assertEquals(ship.rules, reopened.agent.rules)
+        val onlyTimer = assertNotNull(reopened.agent.trigger)
+        assertEquals(TriggerGroup("and", listOf(timer)), onlyTimer)
+        assertFalse(TriggerOrder(onlyTimer).canRemove)
+        assertEquals(ship.rules, TriggerOrder(onlyTimer).missingRules(reopened.agent.rules))
+        reopened.toggle(FlowOutput("Build", "success"), "Ship")
+        assertEquals(onlyTimer, reopened.agent.trigger)
+        val missing = TriggerOrder(onlyTimer).missingRules(reopened.agent.rules).single()
+        val restored = onlyTimer.addCondition(missing)
+        assertEquals(TriggerGroup("and", listOf(timer, TriggerCondition("Build", "failure"))), restored)
+        assertTrue(TriggerOrder(restored).missingRules(reopened.agent.rules).isEmpty())
+    }
+
+    @Test
+    fun omittedSwitchOutputIsRestoredAtRootWithoutDuplicatingItsNestedSibling() {
+        val left = FlowRule("Areas", "condition", conditionId = "left")
+        val right = left.copy(conditionId = "right")
+        val validation = FlowRule("Review", "success")
+        val rules = listOf(FlowRule("Start", "input"), left, right, validation)
+        val tree = TriggerGroup().addCondition(left).addCondition(right).addTimer().group(1)
+        val omitted = tree.relocate(TriggerCondition("Areas", "condition", conditionId = "left"))
+        assertEquals(listOf(left, validation), TriggerOrder(omitted).missingRules(rules))
+        val restored = omitted.addCondition(left)
+        assertEquals(listOf(tree.children[1], tree.children[0]), restored.children)
+        assertEquals(listOf(validation), TriggerOrder(restored).missingRules(rules))
+    }
+
+    @Test
+    fun disconnectingLastActiveVerdictFallsBackToAConnectedNonInputSource() {
+        val ship = agent("Ship").copy(policy = "any", rules = listOf(FlowRule("Start", "input"),
+            FlowRule("Build"), FlowRule("Review", "failure")), trigger = TriggerGroup().addCondition(FlowRule("Build")))
+        val nodes = listOf(FlowAgent("Start", input = true), agent("Build"), agent("Review"), ship)
+        val draft = FlowDraft(Flow(name = "Release", stages = listOf(nodes)))
+        draft.toggle(FlowOutput("Build", "success"), "Ship")
+        assertEquals(TriggerGroup(children = listOf(TriggerCondition("Review", "failure"))), draft.agent.trigger)
+        draft.toggle(FlowOutput("Review", "failure"), "Ship")
+        assertEquals(TriggerGroup(), draft.agent.trigger)
     }
 
     @Test

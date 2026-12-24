@@ -1,5 +1,5 @@
 export interface SnapshotLine { number: number; text: string; changed: boolean }
-export interface SplitRow { before?: SnapshotLine; after?: SnapshotLine }
+export interface SplitRow { before?: SnapshotLine; after?: SnapshotLine; hunk?: number }
 
 function lines(text: string) {
   if (!text) return [];
@@ -10,7 +10,7 @@ function lines(text: string) {
 
 // Align preserved full files using their recorded patch, never a checkout or a
 // second diff algorithm. Invalid/absent hunks fall back to unmarked snapshots.
-export function splitDiff(before: string, after: string, patch: string, contextOnly = false): { rows: SplitRow[]; aligned: boolean } {
+export function splitDiff(before: string, after: string, patch: string, contextOnly = false, unified = false): { rows: SplitRow[]; aligned: boolean } {
   const oldLines = lines(before), newLines = lines(after), patchLines = lines(patch);
   const rows: SplitRow[] = [];
   let oldIndex = 0, newIndex = 0, hunks = 0;
@@ -39,7 +39,13 @@ export function splitDiff(before: string, after: string, patch: string, contextO
     if (!context(oldStart, newStart, false, true)) return fallback();
     const removed: SnapshotLine[] = [], added: SnapshotLine[] = [];
     const flush = () => {
-      for (let index = 0; index < Math.max(removed.length, added.length); index++) rows.push({ before: removed[index], after: added[index] });
+      const hunk = hunks - 1;
+      if (unified) {
+        for (const before of removed) rows.push({ before, hunk });
+        for (const after of added) rows.push({ after, hunk });
+      } else {
+        for (let index = 0; index < Math.max(removed.length, added.length); index++) rows.push({ before: removed[index], after: added[index], hunk });
+      }
       removed.length = added.length = 0;
     };
     while (oldIndex < oldStart + oldCount || newIndex < newStart + newCount) {
@@ -63,4 +69,17 @@ export function splitDiff(before: string, after: string, patch: string, contextO
   }
   if ((!hunks && before !== after) || !context(oldLines.length, newLines.length, false)) return fallback();
   return { rows, aligned: true };
+}
+
+// Some older histories preserved only the unified patch. Keep its file and
+// hunk headers visible, and mark only changed lines belonging to a hunk.
+export function patchRows(patch: string): SplitRow[] {
+  let hunk = -1;
+  return lines(patch).map(text => {
+    if (text.startsWith('@@')) hunk++;
+    const changed = hunk >= 0 && /^[+-]/.test(text);
+    const source = { number: 0, text: changed ? text.slice(1) : text, changed };
+    if (!changed) return { after: source };
+    return text.startsWith('-') ? { before: source, hunk } : { after: source, hunk };
+  });
 }

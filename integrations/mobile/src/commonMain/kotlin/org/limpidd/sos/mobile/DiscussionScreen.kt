@@ -34,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -132,7 +134,7 @@ internal fun DiscussionScreen(
     val validation = run?.humanValidation == true
     val validationContext = run?.validationContext
     val flow = remember(state.flowState, state.sessionId, projectedHistory) { state.runDiscussion(projectedHistory) }
-    val projected = remember(flow, projectedHistory) { flow?.visibleRows(projectedHistory) ?: projectedHistory }
+    val projected = remember(flow, projectedHistory, state.latest) { flow?.visibleRows(projectedHistory, state.latest) ?: projectedHistory }
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
     val planning = state.implementationView && !state.constructing
@@ -144,6 +146,7 @@ internal fun DiscussionScreen(
         }
     }
     val appendPlan = state.latest && plan.isNotEmpty() && planIndex < 0
+    val runComposer = resumeRun != null || state.flowQueueActive || run?.awaitingDecision == true
     val drawers = rememberTurnDrawers(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
     val waiting = drawers.runningAfter(projected.lastOrNull()?.key)
@@ -451,7 +454,7 @@ internal fun DiscussionScreen(
         }
         // Keep the wave layer visible, but never let scrolling messages show through below the fade.
         Box(Modifier.fillMaxWidth().background(WorkspaceBottom)) {
-            if (!state.archive && (run == null || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), chatVisible && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
+            if (!state.archive && (run == null || runComposer || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), chatVisible && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
@@ -462,23 +465,20 @@ internal fun DiscussionScreen(
                 }
                 else if (run != null) {
                     val resume = resumeRun != null
-                    val queue = state.flowQueueActive
                     val draft = currentDraft()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ReplyWatchAnchor(state, controller, chatVisible, Modifier.padding(start = 6.dp))
-                        FlowRunStatus(run, state) { showStop = true }
-                    }
-                    if (queue) state.pending?.let { pending ->
-                        PendingBanner(pending, state.canQueue) { controller.unqueue(state.queueId) }
+                        FlowRunStatus(run, state, runComposer) { showStop = true }
                     }
                     if (validation) {
                         state.flowError?.let { Failure(it) }
                         ValidationActions(run, state.waitingValidation != null && !state.flowBusy,
+                            withText = state.decisionDraft(draft) != null,
                             decide = { controller.decideFlow(run, it) { onInboxBack?.invoke() } },
                             back = { onFlow(run.flowId) }, onInboxBack = onInboxBack)
                     }
-                    if (resume || queue || run.awaitingDecision) key(state.endpoint, run.id, resume) {
-                        FlowRunComposer(run, state, resume, draft, { controller.editDraft(it, commands = false) }) {
+                    if (runComposer) key(state.endpoint, run.id, resume) {
+                        FlowRunComposer(run, state, controller, resume, draft, draftFocused, onStop = { showStop = true }) {
                             when {
                                 validation -> controller.chatFlow(run)
                                 resume -> controller.resumeFlow(run)
@@ -511,7 +511,7 @@ internal fun DiscussionScreen(
                         }
                     }
                 })
-                if (run != null && !validation && state.info.str("model").isNotBlank()) {
+                if (run != null && !validation && (!runComposer || prompt != null) && state.info.str("model").isNotBlank()) {
                     Box(Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 7.dp)) {
                         AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
                     }
@@ -631,7 +631,7 @@ private fun ImplementationPlanDrawer(plan: Record, state: MobileState, controlle
         if (!state.archive) Button(onClick = { controller.task { controller.acceptPlan() } },
             modifier = Modifier.align(Alignment.CenterHorizontally),
             enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy,
-            colors = ButtonDefaults.buttonColors(containerColor = SaneModeColor, contentColor = Ink)) { Text("Implement") }
+            colors = decisionButtonColors(approved = true)) { Text("Implement") }
     }
 }
 
@@ -703,7 +703,7 @@ private enum class ModelPanel { PREFERENCES, CONTEXT }
 private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
     var expanded by remember(draft) { mutableStateOf(false) }
     val divider = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().clip(CompactShape).background(Slate), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = if (expanded) "Collapse pending message" else "Read pending message") {
             expanded = !expanded
         }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -719,15 +719,17 @@ private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
             ChatIcon.Undo.Draw(LocalContentColor.current, Modifier.size(20.dp))
         }
     }
-    HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = divider)
 }
 
 @Composable
-private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, draft: Draft, edit: (String) -> Unit, send: () -> Unit) {
+private fun FlowRunComposer(run: FlowRun, state: MobileState, controller: MobileController, resume: Boolean,
+                            draft: Draft, draftFocused: MutableState<Boolean>, onStop: () -> Unit, send: () -> Unit) {
     val enabled = state.sessionReady && !state.restoring
+    val focus = remember { FocusRequester() }
+    var input by remember { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
+    LaunchedEffect(draft.text) { if (draft.text != input.text) input = TextFieldValue(draft.text, TextRange(draft.text.length)) }
     val waitSeconds = deadlineSeconds(state.sendDeadline)
     val label = when {
-        waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
         run.validationContext != null -> "Message validator…"
         run.humanValidation -> "Message ${run.sourceName}…"
         resume -> "Message ${run.agentName} to resume this job"
@@ -738,21 +740,89 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, resume: Boolean, d
         resume -> "Resume job"
         else -> "Queue message"
     }
+    val hint = when {
+        waitSeconds > 0 -> if (resume) "Resume in ${waitSeconds}s" else "Send in ${waitSeconds}s"
+        run.humanValidation -> "Ask a question"
+        else -> action
+    }
     val canSend = if (run.humanValidation) state.waitingValidation != null && !state.flowBusy else resume || state.canQueue
     var confirm by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextField(draft.text, edit, Modifier.weight(1f), enabled = enabled, maxLines = 5, colors = fieldColors(),
-            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
-        FilledIconButton(onClick = { if ((resume || run.humanValidation) && state.uncertainSend) confirm = true else send() },
-            enabled = enabled && !state.sendingChange && canSend && waitSeconds == 0 &&
-                draft.text.isNotBlank() && draft.attachments.isEmpty(), shape = CompactShape,
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
-                contentColor = MaterialTheme.colorScheme.background),
-            modifier = Modifier.semantics { contentDescription = action }) { VerticalArrow() }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.flowQueueActive) state.pending?.let { pending ->
+            PendingBanner(pending, state.canQueue) { controller.unqueue(state.queueId) }
+        }
+        ComposerSurface(draftFocused.value) {
+            ComposerBody(enabled, focus) {
+                FlowComposerHeading(run, hint)
+                ComposerField(input, label, focus, draftFocused, enabled = enabled, onEdit = {
+                    input = it
+                    controller.editDraft(it.text, commands = false)
+                })
+                val showStop = state.busy && state.permission.isEmpty() && state.question.isEmpty()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FlowComposerStatus(run, state, resume, Modifier.weight(1f))
+                    ComposerButtons(action, enabled && !state.sendingChange && canSend && waitSeconds == 0 &&
+                        draft.text.isNotBlank() && draft.attachments.isEmpty(),
+                        onSend = { if ((resume || run.humanValidation) && state.uncertainSend) confirm = true else send() },
+                        onStop = if (showStop) onStop else null, canStop = state.sessionReady && state.work != Work.CANCELLING)
+                }
+            }
+        }
     }
     val retry = if (resume) " Sending now resumes this job." else ""
     if (confirm) Confirm("Send this draft again?", "The previous send may already be in the daemon’s history.$retry",
         action, { confirm = false }) { confirm = false; send() }
+}
+
+@Composable
+private fun ComposerSurface(focused: Boolean, content: @Composable () -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = CompactShape, color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (focused) .18f else .10f)),
+        content = content)
+}
+
+@Composable
+private fun ComposerBody(enabled: Boolean, focus: FocusRequester, content: @Composable ColumnScope.() -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    Column(Modifier.pointerInput(enabled, keyboard, focus) {
+        // The text field and buttons consume their own taps first.
+        if (enabled) detectTapGestures(onTap = {
+            focus.requestFocus()
+            keyboard?.show()
+        })
+    }.padding(4.dp), content = content)
+}
+
+@Composable
+private fun ComposerField(input: TextFieldValue, placeholder: String, focus: FocusRequester, focused: MutableState<Boolean>,
+                          enabled: Boolean, readOnly: Boolean = false,
+                          transformation: VisualTransformation = VisualTransformation.None,
+                          onEdit: (TextFieldValue) -> Unit) {
+    val textStyle = MaterialTheme.typography.bodyLarge
+    BasicTextField(input, onEdit, modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused.value = it.isFocused },
+        enabled = enabled, readOnly = readOnly, maxLines = 5, textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
+        visualTransformation = transformation, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        decorationBox = { innerTextField ->
+            Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)) {
+                if (input.text.isEmpty()) Text(placeholder, style = textStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                innerTextField()
+            }
+        })
+}
+
+@Composable
+private fun ComposerButtons(action: String, canSend: Boolean, onSend: () -> Unit, onStop: (() -> Unit)?, canStop: Boolean) {
+    val colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
+        contentColor = Ink, disabledContainerColor = Color(0xFF2E343B), disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+    FilledIconButton(onClick = onSend, enabled = canSend, shape = CompactShape, colors = colors,
+        modifier = Modifier.size(48.dp).semantics { contentDescription = action }) { VerticalArrow() }
+    if (onStop != null) FilledIconButton(onClick = onStop, enabled = canStop, shape = CompactShape,
+        colors = IconButtonDefaults.filledIconButtonColors(containerColor = ButtonSurface, contentColor = MaterialTheme.colorScheme.onSurface),
+        modifier = Modifier.size(48.dp).semantics { contentDescription = "Cancel execution" }) {
+        val color = LocalContentColor.current
+        Canvas(Modifier.size(14.dp)) { drawRect(color) }
+    }
 }
 
 @Composable
@@ -838,12 +908,10 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
             val pasted = draft.text.length >= 200 || draft.text.count { it == '\n' } >= 2
             if (pasted && !recording) TextButton(onClick = { editPreview = true }) { Text("Preview draft · ${draft.text.length} characters") }
             if (!draft.commands) Muted("Literal text · slash actions disabled")
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = CompactShape,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (draftFocused.value) 0.18f else 0.10f)),
-            ) {
+            if (dictation?.recording == null) state.pending?.let { pending ->
+                PendingBanner(pending, state.sessionReady && !state.sendingChange) { controller.unqueue(state.queueId) }
+            }
+            ComposerSurface(draftFocused.value) {
                 if (catalog != null && enabled && draftFocused.value && !recording && !attaching) {
                     CommandSuggestions(input, catalog) {
                         input = it
@@ -851,40 +919,21 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
                     }
                 }
                 if (dictation?.recording != null) dictation.LiveDraft(input)
-                else Column(Modifier.pointerInput(enabled, keyboard) {
-                    // The text field and buttons consume their own taps first.
-                    if (enabled) detectTapGestures(onTap = {
-                        draftFocus.requestFocus()
-                        keyboard?.show()
-                    })
-                }.padding(4.dp)) {
-                    state.pending?.let { pending ->
-                        PendingBanner(pending, state.sessionReady && !state.sendingChange) { controller.unqueue(state.queueId) }
-                    }
+                else ComposerBody(enabled, draftFocus) {
                     ComposerContext(state, waitSeconds, draft.blank, onContext = { openPanel(ModelPanel.CONTEXT) },
                         redo = { controller.task { controller.navigateTurn(true) } })
-                    val textStyle = MaterialTheme.typography.bodyLarge
-                    BasicTextField(input, {
+                    val placeholder = when {
+                        state.unavailableSession.isNotEmpty() -> "Resume a session to send"
+                        !state.implementationView && state.info.str("active_implementation_id").isNotEmpty() -> "Finish implementation first"
+                        state.busy -> "Draft next message"
+                        else -> "Message SOS"
+                    }
+                    ComposerField(input, placeholder, draftFocus, draftFocused,
+                        enabled = !state.archive && state.unavailableSession.isEmpty(), readOnly = !enabled,
+                        transformation = catalog.draftColors(input, draftFocused.value)) {
                         input = it
                         controller.editDraft(it.text, draft.commands)
-                    }, modifier = Modifier.fillMaxWidth().focusRequester(draftFocus).onFocusChanged { draftFocused.value = it.isFocused },
-                        enabled = !state.archive && state.unavailableSession.isEmpty(),
-                        readOnly = !enabled, maxLines = 5, textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
-                        visualTransformation = catalog.draftColors(input, draftFocused.value),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        decorationBox = { innerTextField ->
-                            Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)) {
-                                if (input.text.isEmpty()) Text(when {
-                                    state.unavailableSession.isNotEmpty() -> "Resume a session to send"
-                                    !state.implementationView && state.info.str("active_implementation_id").isNotEmpty() -> "Finish implementation first"
-                                    state.busy -> "Draft next message"
-                                    else -> "Message SOS"
-                                }, style = textStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                innerTextField()
-                            }
-                        },
-                    )
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Box {
                             IconButton(
@@ -925,24 +974,9 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
                             AgentContext(state.info, showUsage = false, selectable = canChangeModel) { openPanel(ModelPanel.PREFERENCES) }
                         }
                         dictation?.Button()
-                        if (state.busy) {
-                            IconButton(onClick = onSend, enabled = !disabledSend && state.canQueue,
-                                modifier = Modifier.semantics { contentDescription = "Queue message" }) { VerticalArrow() }
-                        }
-                        FilledIconButton(
-                            onClick = if (state.busy) onStop else onSend,
-                            enabled = if (state.busy) state.connected && state.work != Work.CANCELLING else !disabledSend,
-                            shape = CompactShape,
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onSurface,
-                                contentColor = MaterialTheme.colorScheme.background,
-                                disabledContainerColor = Color(0xFF2E343B), disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                            modifier = Modifier.semantics { contentDescription = if (state.busy) "Cancel execution" else "Send message" },
-                        ) {
-                            if (state.busy) {
-                                val color = LocalContentColor.current
-                                Canvas(Modifier.size(14.dp)) { drawRect(color) }
-                            } else VerticalArrow()
-                        }
+                        ComposerButtons(if (state.busy) "Queue message" else "Send message",
+                            !disabledSend && (!state.busy || state.canQueue), onSend,
+                            onStop = if (state.busy) onStop else null, canStop = state.connected && state.work != Work.CANCELLING)
                     }
                 }
             }
@@ -1047,7 +1081,7 @@ private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Bo
                 }
             }
             if (confirmRedo) Confirm("Redo last turn?", "Replace your current draft and attachments and restore the next undone turn?",
-                "Redo", { confirmRedo = false }, redo)
+                "Redo", { confirmRedo = false }, run = redo)
         }
     }
 }

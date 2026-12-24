@@ -29,7 +29,7 @@ from .implementation_proposal_card import ImplementationProposalCard
 from .implementation_revision_plan import ImplementationRevisionPlan, RevisionPlanInput
 from .response_markdown import ResponseMarkdown
 from .implementation_step_view import ImplementationStepView, substep_progress, UNNECESSARY_DESCRIPTION, performance_summary
-from .config import MISC_MD, TITLE_MD, BOLD_MD, SANE_COLOR, MUTED_COLOR
+from .config import BACKGROUND_COLOR, MISC_MD, TITLE_MD, BOLD_MD, SANE_COLOR, SLOP_COLOR, MUTED_COLOR
 
 
 class ReviewInput(MessageInput):
@@ -123,7 +123,7 @@ class ImplementationWorkspace(Vertical):
     #implementation-review-agent-info #mode-button { color: black; }
     #implementation-review-input { height: 1; border: none; padding: 0 0 0 1; margin: 0; background: $input-background; }
     #implementation-hint { height: 1; color: $text-muted; padding: 0 1; }
-    #implementation-status { height: auto; color: $text-muted; }
+    #implementation-status { height: auto; color: $slop; }
     #implementation-validate { height: 1; min-height: 1; width: auto; min-width: 0;
         border: none; padding: 0 1; background: $depth-md; color: white; text-style: bold; }
     #implementation-step-action { height: 1; min-height: 1; width: auto; min-width: 0;
@@ -1549,7 +1549,8 @@ class ImplementationWorkspace(Vertical):
             permission_id = event["permissionId"]
             self.permission_popup = QuestionScreen({"questionId": permission_id, "sessionId": self.session_id,
                 "question": f'Allow {event["tool"]}?\n' + str(event.get("details", {}).get("command") or "\n".join(event.get("patterns", []))),
-                "options": ["Yes", "Always yes", "No"]})
+                "options": [Text(label, style=f"{color} on {BACKGROUND_COLOR}") for label, color in (
+                    ("Yes", SANE_COLOR), ("Always yes", SANE_COLOR), ("No", SLOP_COLOR))]})
             def decided(choice):
                 self.permission_popup = None
                 self.command("permission.reply", permissionId=permission_id, decision=("yes", "always", "no")[choice] if choice is not None else "no")

@@ -27,7 +27,10 @@ class PermissionCard(Vertical):
     PermissionCard Button, PermissionCard Button:focus { width: auto; min-width: 0;
         height: 1; min-height: 1; padding: 0 1; margin-right: 1;
         color: $foreground; background: $input-background; border: none; }
-    PermissionCard Button:hover, PermissionCard Button:focus { background: $depth-md; text-style: bold; }
+    PermissionCard #permission-yes:enabled, PermissionCard #permission-always:enabled { color: $sane; }
+    PermissionCard #permission-no:enabled { color: $slop; }
+    PermissionCard Button:hover, PermissionCard Button:focus {
+        background: $depth-md; color: $foreground !important; text-style: bold; }
     """
 
     class Decided(Message):
