@@ -583,14 +583,14 @@ async def smoke(packaged=False, docker_image=None):
                     assert await tree.evaluate("node => getComputedStyle(node).fontFamily.includes('monospace')")
                     assert any(item['type'] == 'implementation.directory' and item['path'] == '' and item['tree'] for item in sent)
                     await expect(page.get_by_role('button', name='Load saved versions', exact=True)).to_have_count(0)
-                    await expect(page.get_by_role('button', name='Version', exact=True)).to_be_enabled()
+                    await expect(page.get_by_role('button', name='Version', exact=True)).to_have_text('Version 1')
                     assert any(item['type'] == 'implementation.history' for item in sent)
                     version_reads = sum(item['type'] == 'implementation.history' for item in sent)
                     await page.locator('.live-step-menu .live-step').first.focus()
                     await page.keyboard.press('Tab')
                     await expect(page.locator('.live-review')).to_be_visible()
                     await expect(page.locator('.review-dock')).to_have_css('position', 'relative')
-                    await expect(page.locator('.live-review .mode-label')).to_have_count(0)
+                    await expect(page.locator('.live-review .mode-label')).to_have_text('Sane')
                     await expect(page.get_by_text('Review is read-only. Corrections require explicit acceptance.', exact=True)).to_have_count(0)
                     provider.review_ready = asyncio.Event()
                     await page.get_by_label('Review draft', exact=True).fill('Review the whole step before import.')
@@ -637,12 +637,12 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(page.locator('pre[aria-label="After"] .split-code-line.added')).to_contain_text('Created in an isolated implementation.')
                     assert not any(item['type'].startswith('implementation.') for item in sent[requests_before_layout:]), 'Layout changes use existing historical text without daemon requests'
                     assert not (project / 'feature.txt').exists()
-                    await page.get_by_role('button', name='Discuss changes', exact=True).click()
+                    await page.get_by_role('button', name='Toggle review', exact=True).click()
                     await page.get_by_label('Review draft', exact=True).fill('Is the fixed fixture correct?')
                     await page.get_by_role('region', name='Step review').get_by_role('button', name='Send', exact=True).click()
                     await expect(page.get_by_text('Review found no further changes necessary.', exact=True)).to_have_count(2, timeout=15000)
                     review_request = next(item for item in reversed(sent) if item['type'] == 'implementation.review')
-                    assert review_request['path'] == 'feature.txt' and review_request['substep'] == 0, review_request
+                    assert review_request['path'] == 'feature.txt' and review_request['substep'] == 0 and review_request['hunk'] == 0, review_request
                     await page.get_by_label('Review draft', exact=True).fill('Keep this unsent review draft.')
                     await expect(page.get_by_role('button', name='Cancel review response', exact=True)).to_have_count(0)
                     before_cancel = len(sent)
@@ -717,7 +717,8 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True)).to_be_focused()
                     await page.keyboard.press('Enter')
                     try:
-                        await expect(page.get_by_role('button', name='Validate step', exact=True)).to_have_count(0, timeout=15000)
+                        # The button changes its label while import is pending. Wait for the daemon-confirmed transition.
+                        await expect(page.get_by_role('button', name='Finish implementation', exact=True)).to_be_enabled(timeout=15000)
                     except AssertionError:
                         print('Validation diagnostics:', json.dumps({
                             'requests': [item for item in sent if item['type'] in ('implementation.validate', 'implementation.unvalidate')],
