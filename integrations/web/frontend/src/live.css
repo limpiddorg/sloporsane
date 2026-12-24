@@ -456,7 +456,7 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
   .live-shell .session-sidebar.is-collapsed { width: var(--sidebar-collapsed-width); padding-inline: var(--space-2); transition-duration: calc(var(--sidebar-collapse-duration) * var(--sidebar-enabled) * var(--effective-motion)); }
   .is-collapsed .sidebar-brand { padding-inline: 0; justify-content: center; }
   .is-collapsed .sidebar-brand img, .is-collapsed .sidebar-label { display: none; }
-  .is-collapsed .sidebar-sessions, .is-collapsed .recent-sessions, .is-collapsed .selection-actions, .is-collapsed .selection-error { display: none; }
+  .is-collapsed .flow-heading, .is-collapsed .sidebar-sessions, .is-collapsed .recent-sessions, .is-collapsed .selection-actions, .is-collapsed .selection-error { display: none; }
   .is-collapsed .sidebar-portal-status { justify-content: center; padding-inline: 0; }
   .is-collapsed .portal-status-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .is-collapsed .settings-toggle { margin-top: auto; }

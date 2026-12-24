@@ -1921,7 +1921,7 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Unread results").assertDoesNotExist()
         assertTrue(hand.right - hand.left >= 27.dp)
         assertTrue(compose.onNodeWithText("v123").assertIsDisplayed().getUnclippedBoundsInRoot().right <= hand.left)
-        compose.onNodeWithText("Inbox").assertDoesNotExist()
+        compose.onNodeWithText("Flow Inbox").assertDoesNotExist()
         compose.onNodeWithText("Add task").assertIsDisplayed()
     }
 
@@ -1998,10 +1998,23 @@ class MobileUiTest {
         }
         val unread = hasContentDescription("Unread results")
         val active = hasContentDescription("Running")
-        val inbox = compose.onNodeWithText("Inbox")
-        val newChat = compose.onNodeWithText("New chat").getUnclippedBoundsInRoot()
-        assertTrue(inbox.assert(!unread).getUnclippedBoundsInRoot().bottom <= newChat.top)
-        compose.onNodeWithText("Flows").assert(active and !unread).performClick()
+        val inbox = compose.onNodeWithText("Flow Inbox")
+        val heading = compose.onNode(hasText("Flows") and !hasClickAction())
+        val flows = compose.onNode(hasText("Flows") and hasClickAction())
+        val newChat = compose.onNodeWithText("New chat").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val headingBounds = heading.assertIsDisplayed().getUnclippedBoundsInRoot()
+        val inboxBounds = inbox.assertIsDisplayed().assert(!unread).getUnclippedBoundsInRoot()
+        assertTrue(newChat.bottom <= headingBounds.top)
+        assertTrue(headingBounds.bottom <= inboxBounds.top)
+        assertTrue(inboxBounds.bottom <= flows.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        compose.onNodeWithContentDescription("Conversation actions").performClick()
+        compose.onNodeWithText("Select").performClick()
+        heading.assertDoesNotExist()
+        inbox.assertDoesNotExist()
+        flows.assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
+        inbox.assertIsDisplayed()
+        flows.assert(active and !unread).performClick()
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         compose.onNodeWithText("Other").assert(!unread and !active)
         compose.onNodeWithText("Delivery").assert(active and !unread).performClick()
@@ -2064,9 +2077,10 @@ class MobileUiTest {
         compose.onNodeWithText("Delivery").assert(!unread)
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         compose.onNodeWithContentDescription("Open conversations").performClick()
-        compose.onNodeWithText("New chat").assertIsDisplayed()
+        assertEquals(newChat.top, compose.onNodeWithText("New chat").assertIsDisplayed().getUnclippedBoundsInRoot().top)
         compose.onNodeWithText("New flow").assertDoesNotExist()
-        compose.onNodeWithText("Flows").assert(!unread)
+        assertEquals(headingBounds.top, heading.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        assertEquals(inboxBounds.top, flows.assertIsDisplayed().assert(!unread).getUnclippedBoundsInRoot().top)
         inbox.assertDoesNotExist()
     }
 
@@ -2091,15 +2105,15 @@ class MobileUiTest {
                     "flowRevision" to 1, "state" to snapshot))
             }
             val menu = compose.onNodeWithContentDescription("Open conversations")
-            val inbox = compose.onNodeWithText("Inbox")
+            val inbox = compose.onNodeWithText("Flow Inbox")
             menu.performClick()
             inbox.assertIsDisplayed().performClick()
+            inbox.assertIsDisplayed().assertHasNoClickAction()
             compose.onNodeWithText("Build #1").assertIsDisplayed()
             compose.onNodeWithText("Clear all").assertIsEnabled()
             compose.onNodeWithContentDescription("Back").performClick()
             compose.onNodeWithText("Message SOS").assertIsDisplayed()
-            menu.performClick()
-            compose.onNodeWithText("Flows").performClick()
+            openDrawerPage("Flows")
             menu.performClick()
             inbox.performClick()
             compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
@@ -2200,13 +2214,13 @@ class MobileUiTest {
 
     private fun openDrawerPage(name: String) {
         compose.onNodeWithContentDescription("Open conversations").performClick()
-        compose.onNodeWithText(name).performClick()
+        compose.onNode(hasText(name) and hasClickAction()).performClick()
     }
 
     @Test
     fun inboxApprovalWaitsForSuccessThenReturnsToEmptyInboxAndOriginalDraft() = withInboxJobs {
         compose.runOnIdle { controller.editDraft("Unsent draft") }
-        openDrawerPage("Inbox")
+        openDrawerPage("Flow Inbox")
         compose.onNodeWithText("Review #1").performClick()
         compose.onNodeWithContentDescription("Back to Inbox").assertIsDisplayed()
         val approve = compose.onNodeWithText("Approve")
@@ -2224,7 +2238,7 @@ class MobileUiTest {
     @Test
     fun inboxRejectionKeepsRemainingJobAndReturnsToOriginalConversation() = withInboxJobs(otherUnread = true) {
         compose.runOnIdle { controller.task { controller.attach("original") } }
-        openDrawerPage("Inbox")
+        openDrawerPage("Flow Inbox")
         val review = compose.onNodeWithText("Review #1")
         review.performClick()
         compose.onNodeWithText("Reject").performClick()
@@ -2240,7 +2254,7 @@ class MobileUiTest {
 
     @Test
     fun leavingInboxDuringAttachmentDoesNotShowOrReadTheJob() = withInboxJobs {
-        openDrawerPage("Inbox")
+        openDrawerPage("Flow Inbox")
         compose.runOnIdle { holdAttach = true }
         compose.onNodeWithText("Review #1").performClick()
         compose.onNodeWithContentDescription("Back").performClick()
@@ -2252,7 +2266,7 @@ class MobileUiTest {
     @Test
     fun inboxBackWithoutDecidingRestoresFlowsAndReopeningThereUsesJobs() = withInboxJobs {
         openDrawerPage("Flows")
-        openDrawerPage("Inbox")
+        openDrawerPage("Flow Inbox")
         val job = compose.onNodeWithText("Review #1")
         compose.runOnIdle { holdAttach = true }
         job.performClick()
@@ -2277,7 +2291,7 @@ class MobileUiTest {
     fun alreadyAttachedInboxJobDoesNotHijackNavigationWhenDecisionArrivesLate() = withInboxJobs {
         openDrawerPage("Flows")
         compose.runOnIdle { controller.task { controller.attach("review-chat") } }
-        openDrawerPage("Inbox")
+        openDrawerPage("Flow Inbox")
         compose.onNodeWithText("Review #1").performClick()
         compose.onNodeWithText("Reject").performClick()
         compose.onNodeWithContentDescription("Back to Inbox").performClick()
@@ -2311,7 +2325,7 @@ class MobileUiTest {
             reply(1)
             val menu = compose.onNodeWithContentDescription("Open conversations")
             menu.performClick()
-            compose.onNodeWithText("Inbox").performClick()
+            compose.onNodeWithText("Flow Inbox").performClick()
             val clearAll = compose.onNodeWithText("Clear all")
             clearAll.assertIsEnabled().performClick()
             compose.runOnIdle { assertEquals("a", wire.request.str("runId")) }
@@ -2325,7 +2339,7 @@ class MobileUiTest {
             compose.onNodeWithText("Approve").assertIsNotEnabled()
             compose.onNodeWithContentDescription("Back").performClick()
             menu.performClick()
-            compose.onNodeWithText("Inbox").assertIsDisplayed()
+            compose.onNodeWithText("Flow Inbox").assertIsDisplayed()
         } finally {
             compose.runOnIdle { controller.close() }
         }
@@ -2517,7 +2531,7 @@ class MobileUiTest {
         flowNode("Review").performScrollTo().performClick().assertIsSelected()
         checkJobs(1, 1)
         compose.onNodeWithText("Build #1 · success").assertDoesNotExist()
-        compose.onNodeWithText("Inbox").assertDoesNotExist()
+        compose.onNodeWithText("Flow Inbox").assertDoesNotExist()
         compose.onNodeWithText("Triggered by").assertDoesNotExist()
         compose.onNodeWithText("Triggered").assertDoesNotExist()
         compose.runOnIdle {
