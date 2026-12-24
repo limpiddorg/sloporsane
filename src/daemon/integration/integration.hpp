@@ -22,6 +22,7 @@
 #include <future>
 #include <map>
 struct FlowLaunch;
+struct FlowDelivery;
 class Desktop;
 enum class FlowSelectionSource;
 struct IntegrationRequest {
@@ -42,6 +43,7 @@ struct IntegrationRequest {
     std::string steeringToken;
     std::optional<ReplyPush> replyPush;
     std::optional<FlowPush> flowPush;
+    std::string flowPushReference;
     bool interpretCommands = true;
     bool retractable = false;
     bool saneRequest = false;
@@ -316,7 +318,7 @@ private:
     std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
     void dispatchJobs(std::vector<FlowLaunch> jobs);
-    void pushFlowEvent(const std::string& workspace);
+    void pushFlowEvent(const std::string& workspace, const std::string& runId, FlowDelivery channels);
     void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error, bool cancelled = false);

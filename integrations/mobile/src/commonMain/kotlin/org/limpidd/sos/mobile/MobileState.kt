@@ -21,7 +21,7 @@ internal interface MobileStorage {
     fun saveToken(endpoint: String, token: String?)
 }
 
-internal data class ReplyTarget(val endpoint: String, val session: String, val flows: Boolean = false)
+internal data class ReplyTarget(val endpoint: String, val session: String, val flows: Boolean = false, val flowReference: String = "")
 internal const val FlowPushBatchSize = 32
 
 internal interface ReplyPush {

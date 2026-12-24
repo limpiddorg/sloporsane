@@ -14,7 +14,16 @@ To check, start a long message on the web, open it on Android, scroll, confirm, 
 
 ## Flow results
 
-Connect Android to a daemon with `flow_push` and allow notifications. Select **Running** and **Failure** under **Push notifications**, and **Success** under **Receive in Inbox**. Lock the phone and start a task from the web. Expect an alert at job start and another only on failure. Only successful results should appear in Inbox. Tap **Flows** to open that profile's flow list. For **Human validation**, turn push off and confirm the request still appears in Inbox until a decision.
+Connect Android to a daemon with `flow_push`, allow notifications and start tasks from the web with the phone locked. Check each event separately:
+
+| Delivery | Expected behavior |
+| --- | --- |
+| Push only | Tap **Flows** to open that job's session directly. |
+| Inbox only | The event appears in **Inbox** without a phone alert. |
+| Push and Inbox | Tap **Flows** to open **Inbox** without marking the event read. |
+| Human validation | A push always opens **Inbox**. The decision stays pending even if push is disabled. |
+
+Repeat after closing the app and changing profiles. The tap uses the original event's channels, even if the job has since finished. If its route or session is no longer available, SOS opens **Inbox** instead of guessing another job.
 
 The phone supplies 32 single-use routes for the next requested events, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The Inbox remains available independently of Android delivery.
 

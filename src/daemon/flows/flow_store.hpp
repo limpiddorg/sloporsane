@@ -14,6 +14,7 @@
 #include <vector>
 
 enum class FlowSelectionSource { TASK, AGENT_MODEL, AGENT_MODEL_AND_REASONING };
+struct FlowDelivery { bool push = false, inbox = false; };
 
 struct FlowLaunch {
     std::string runId, flowId, taskId, agentId, agentName, workspace;
@@ -52,20 +53,20 @@ public:
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
-    // start, resume and finish return whether to push the committed event, independently of Inbox.
-    bool start(const std::string& runId, const std::string& sessionId);
+    // Return both channels selected at commit, before later reads or preference changes.
+    FlowDelivery start(const std::string& runId, const std::string& sessionId);
     struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; FlowSelectionSource selectionSource; };
     enum class FollowUp { RESUME, VALIDATION_CHAT };
     ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME) const;
-    bool resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+    FlowDelivery resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME);
     void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         bool approved, const std::string& discussion, const std::string& decisionText = {});
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
-    bool finish(const std::string& runId, std::optional<bool> success, const std::string& output,
+    FlowDelivery finish(const std::string& runId, std::optional<bool> success, const std::string& output,
         const std::string& resultWorkspace = {});
     void finishSwitch(const std::string& runId, const nlohmann::json& results);
     void cancelSwitch(const std::string& runId);

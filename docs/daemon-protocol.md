@@ -719,7 +719,7 @@ No task is created for missing or disconnected inputs.
 
 | Request | Fields |
 | --- | --- |
-| `flow.list` | Optional `flowPush` on remote phones with `info.flow_push` |
+| `flow.list` | Optional `flowPush` and `flowPushReference` on remote phones with `info.flow_push` |
 | `flow.save` | `flow` with `id` (empty for creation), `name`, `stages`, optional `graph` |
 | `flow.export` | `flowId` of an existing flow (requires `info.flow_sharing`) |
 | `flow.import` | `blueprint` text (requires `info.flow_sharing`) |
@@ -1267,6 +1267,15 @@ Each committed event selected for push consumes one reference per subscribed pho
 and schedules the same best-effort relay request as a chat reply, even without Inbox delivery. Reading,
 listing or re-enabling notifications never replays old results. Flow turns do
 not also subscribe through ordinary chat steering or `message.watch`.
+
+On a flow notification tap, send its `flowPushReference` (the phone-generated
+reference) in `flow.list` to the saved daemon. Only for a push-only event with
+a session still listed in the launch workspace does the final `flow.state`
+include `flowPushRunId`. Open that run's session. Otherwise open Inbox, including
+for dual delivery, human validation, missing targets and older daemons. This
+lookup never acknowledges an event. Routing uses the channels at delivery,
+not the current status or unread flag. The daemon retains up to 128 push-only
+routes in memory for up to 24 hours, independently of subscription renewal.
 
 For ordinary agents, the system context contains the role and result contract. The initial user
 message contains the human task. Only the model input includes the ordered

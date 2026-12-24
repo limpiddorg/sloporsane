@@ -728,7 +728,7 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(job.selection.model, "gpt-5");
     EXPECT_EQ(json::parse(job.prompt).at("task"), "Restore unsent drafts");
     EXPECT_EQ(json::parse(job.prompt).at("outputs").size(), 1u);
-    EXPECT_FALSE(store.start(job.runId, "validation"));
+    EXPECT_FALSE(store.start(job.runId, "validation").push);
     EXPECT_TRUE(store.list(ROOT).at("runs").at(1).at("unread"));
     store.read(ROOT, job.runId);
     EXPECT_TRUE(store.ready(ROOT).empty());
@@ -747,7 +747,7 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     for (bool verdict : {true, false}) {
         store.resume(ROOT, job.runId, "validation", chat);
         EXPECT_THROW(store.decide(ROOT, job.runId, "validation", true, ""), std::logic_error);
-        EXPECT_FALSE(store.finish(job.runId, verdict, "Model verdict"));
+        EXPECT_FALSE(store.finish(job.runId, verdict, "Model verdict").push);
         const auto pending = store.list(ROOT).at("runs").at(1);
         EXPECT_EQ(pending.at("status"), "waiting");
         EXPECT_EQ(pending.at("anchor"), "flow_validation_validation");
@@ -850,7 +850,7 @@ TEST_F(FlowStoreTest, LegacyValidationDefaultsToEnabledAndCanBeDisabledIndepende
     ASSERT_EQ(jobs.size(), 2);
     EXPECT_EQ(jobs[0].agentId, "Ship");
     EXPECT_EQ(jobs[1].agentId, "Other");
-    EXPECT_TRUE(store.start(jobs[1].runId, "other"));
+    EXPECT_TRUE(store.start(jobs[1].runId, "other").push);
     const auto runs = FlowStore(directory).list(ROOT).at("runs");
     EXPECT_EQ(runs[1].at("status"), "success");
     EXPECT_EQ(runs.back().at("awaitingDecision"), true);
@@ -865,7 +865,7 @@ TEST_F(FlowStoreTest, ValidationToggleAffectsOnlyNewJobsAndNeverReplaysDecisions
     store.submit(ROOT, id, "Original");
     complete(store, store.ready(ROOT).at(0));
     const auto pending = store.ready(ROOT).at(0);
-    EXPECT_TRUE(store.start(pending.runId, "original"));
+    EXPECT_TRUE(store.start(pending.runId, "original").push);
     store.submit(ROOT, id, "In flight");
     const auto source = store.ready(ROOT).at(0);
     definition["stages"][0][2]["humanValidationEnabled"] = false;
@@ -895,7 +895,7 @@ TEST_F(FlowStoreTest, ValidationToggleAffectsOnlyNewJobsAndNeverReplaysDecisions
     complete(reopened, reopened.ready(ROOT).at(0));
     const auto validation = reopened.ready(ROOT).at(0);
     ASSERT_EQ(validation.agentId, "Human validation");
-    EXPECT_TRUE(reopened.start(validation.runId, "restored"));
+    EXPECT_TRUE(reopened.start(validation.runId, "restored").push);
     reopened.decide(ROOT, validation.runId, "restored", true, "");
     ASSERT_EQ(reopened.ready(ROOT).size(), 1);
     EXPECT_EQ(reopened.ready(ROOT).front().agentId, "Ship");
@@ -1040,14 +1040,14 @@ TEST_F(FlowStoreTest, ReadingDoesNotDecideAndDecidingAcknowledgesTheValidationAr
     ASSERT_EQ(jobs.size(), 2);
     const auto& first = jobs[0].runId;
     const auto& second = jobs[1].runId;
-    EXPECT_TRUE(store.start(first, "a"));
-    EXPECT_TRUE(store.start(second, "b"));
+    EXPECT_TRUE(store.start(first, "a").push);
+    EXPECT_TRUE(store.start(second, "b").push);
     definition["stages"][0][2]["notifyArrival"] = false;
     store.save(ROOT, definition);
     store.read(ROOT, first);
     constexpr auto chat = FlowStore::FollowUp::VALIDATION_CHAT;
     store.resume(ROOT, first, "a", chat);
-    EXPECT_FALSE(store.finish(first, std::nullopt, "Interrupted"));
+    EXPECT_FALSE(store.finish(first, std::nullopt, "Interrupted").push);
     store.resume(ROOT, first, "a", chat);
     FlowStore restarted(directory);
     EXPECT_TRUE(restarted.readyTriggeredJobs().empty());
@@ -1439,18 +1439,25 @@ TEST_F(FlowStoreTest, PushAndInboxAreIndependentForRunningResumedAndCompletedJob
         reopened.submit(ROOT, id, "Build");
         const auto run = reopened.ready(ROOT).at(0).runId;
         auto unread = [&] { return reopened.list(ROOT).at("runs")[0].at("unread"); };
-        EXPECT_EQ(reopened.start(run, "session"), node.at("notifyRunning"));
+        auto check = [&](FlowDelivery channels, const std::string& event) {
+            EXPECT_EQ(channels.push, node.at("notify" + event));
+            EXPECT_EQ(channels.inbox, node.at("inbox" + event));
+        };
+        check(reopened.start(run, "session"), "Running");
         reopened.setAnchor(run, "request");
         EXPECT_EQ(unread(), node.at("inboxRunning"));
         reopened.read(ROOT, run, "running");
         EXPECT_FALSE(unread());
-        EXPECT_EQ(reopened.finish(run, false, "Blocked"), node.at("notifyFailure"));
+        check(reopened.finish(run, false, "Blocked"), "Failure");
         reopened.read(ROOT, run, "running");
         EXPECT_EQ(unread(), node.at("inboxFailure"));
-        EXPECT_EQ(reopened.resume(ROOT, run, "session"), node.at("notifyRunning"));
+        check(reopened.resume(ROOT, run, "session"), "Running");
         EXPECT_EQ(unread(), node.at("inboxRunning"));
-        EXPECT_EQ(reopened.finish(run, true, "Fixed"), node.at("notifySuccess"));
+        check(reopened.finish(run, true, "Fixed"), "Success");
         EXPECT_EQ(unread(), node.at("inboxSuccess"));
+        reopened.submit(ROOT, id, "Retry");
+        const auto retry = reopened.ready(ROOT).at(0).runId;
+        check(reopened.finish(retry, std::nullopt, "Launch error"), "Failure");
     }
 }
 
@@ -1479,7 +1486,7 @@ TEST_F(FlowStoreTest, PreservesSourceHistoryButAppliesLiveNotificationsAndCurren
     definition["stages"][1][0]["instructions"] = "Different instructions";
     EXPECT_EQ(store.save(ROOT, definition), id);
     store.save(ROOT, definition);
-    EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions"));
+    EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions").push);
     const auto state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 3);
     EXPECT_EQ(state["runs"][0]["unread"], false);
