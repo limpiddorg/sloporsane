@@ -644,16 +644,17 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
         EXPECT_TRUE(store.ready(ROOT).empty());
     }
     FlowStore reopened(directory);
-    reopened.decide(ROOT, job.runId, "validation", true, "\n\nAgent: Kept the draft");
-    EXPECT_THROW(reopened.decide(ROOT, job.runId, "validation", false, ""), std::logic_error);
+    reopened.decide(ROOT, job.runId, "validation", true, "\n\nAgent: Kept the draft", "Add the year");
+    EXPECT_THROW(reopened.decide(ROOT, job.runId, "validation", false, "", "Too late"), std::logic_error);
     EXPECT_THROW(reopened.resume(ROOT, job.runId, "validation", chat), std::logic_error);
     const auto jobs = FlowStore(directory).readyTriggeredJobs();
     ASSERT_EQ(jobs.size(), 1);
     EXPECT_EQ(jobs.front().agentName, "Changed after submission");
     EXPECT_EQ(jobs.front().selection.model, "gpt-5.4");
     EXPECT_TRUE(jobs.front().prompt.contains("First fix"));
-    EXPECT_TRUE(jobs.front().prompt.contains("Approved\n\nAgent: Kept the draft"));
-    const auto runs = reopened.list(ROOT).at("runs");
+    EXPECT_TRUE(jobs.front().prompt.contains("Approved\n\nAgent: Kept the draft\n\nUser: Add the year"));
+    const auto runs = FlowStore(directory).list(ROOT).at("runs");
+    EXPECT_EQ(runs[1].at("decisionText"), "Add the year");
     EXPECT_EQ(runs[0].at("output"), "First fix");
     EXPECT_EQ(runs[1].at("awaitingDecision"), false);
     EXPECT_EQ(runs[0].at("flowVersion"), 1);
@@ -941,10 +942,12 @@ TEST_F(FlowStoreTest, ReadingDoesNotDecideAndDecidingAcknowledgesTheValidationAr
     EXPECT_EQ(pending[2].at("unread"), false);
     EXPECT_EQ(pending[3].at("unread"), true);
     EXPECT_EQ(pending[3].at("awaitingDecision"), true);
-    restarted.decide(ROOT, second, "b", false, "");
+    restarted.decide(ROOT, second, "b", false, "", " \t\n");
     const auto mixed = restarted.list(ROOT).at("runs");
     EXPECT_EQ(mixed[2].at("awaitingDecision"), true);
     EXPECT_EQ(mixed[3].at("awaitingDecision"), false);
+    EXPECT_FALSE(mixed[3].contains("decisionText"));
+    EXPECT_EQ(mixed[3].at("output"), "Rejected");
     EXPECT_EQ(mixed[3].at("unread"), false);
     EXPECT_EQ(mixed[3].at("canResume"), false);
     restarted.decide(ROOT, first, "a", false, "\n\nReviewer: Not yet");

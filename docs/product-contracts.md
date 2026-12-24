@@ -236,12 +236,17 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   Show **Previous context** collapsed above the latest **Model Output**. The
   disclosure holds the original task and earlier branch results in chronological
   order, including prior human contributions. The validator sees all of them
-  as data and may check the work, but only makes explicitly requested changes.
+  as data. By default, discuss the result and help the human choose approval
+  or rejection. Only use tools, run checks or make changes on explicit request.
   Opening the job never runs the model. Both decisions pass on the context,
   human verdict, complete discussion and any observed validation changes.
-  Keep **Awaiting your decision**, **Reject**
-  and **Approve** above the composer. Only an explicit human decision routes
-  the job. The animated intervention hand lasts through every exchange and
+  Keep **Awaiting your decision**, **Reject** and **Approve** above the composer.
+  With nonblank text and `flow_decision_text`, show **Send and refuse** and
+  **Send and Accept** instead. Send the message with the decision in one request,
+  without a model turn. Show it as the final user message after confirmation,
+  including on reopen. Preserve the draft on failure. The send arrow still
+  starts discussion only. Only an explicit human decision routes the job.
+  The animated intervention hand lasts through every exchange and
   aggregates across jobs independently of notification preferences. Neither
   decision is a tool permission or an Implement validation.
 - **Inbox** is the only list of flow notifications. Do not mark unread results

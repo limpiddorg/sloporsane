@@ -126,6 +126,7 @@ export interface FlowRun {
     outputs: FlowContextOutput[];
   };
   awaitingDecision?: boolean;
+  decisionText?: string;
   sessionId: string;
   anchor: string;
   parents: string[];

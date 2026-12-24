@@ -173,6 +173,17 @@ class FlowRunDiscussionTest {
         assertTrue(discussion.workInputs.isEmpty())
         assertTrue(discussion.results.isEmpty())
         assertEquals(history, discussion.visibleRows(history))
+
+        val decided = discussion.copy(source = discussion.source.copy(status = "failure", awaitingDecision = false,
+            decisionText = "Add the year to the date range."))
+        val displayed = decided.visibleRows(history)
+        assertEquals(history, displayed.dropLast(1))
+        val note = assertIs<MessageRow>(displayed.last())
+        assertEquals("user", note.record.str("role"))
+        assertEquals(decided.source.decisionText, note.text)
+        assertEquals(history, decided.visibleRows(history, latest = false))
+        assertEquals(history, decided.copy(attached = false).visibleRows(history))
+        assertEquals(history, decided.copy(source = decided.source.copy(decisionText = "")).visibleRows(history))
     }
 
     @Test

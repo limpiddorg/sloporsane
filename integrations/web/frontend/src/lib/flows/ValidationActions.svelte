@@ -2,12 +2,12 @@
   import Button from '../Button.svelte';
   import Icon from '../ui/Icon.svelte';
 
-  let { disabled, onDecide }: { disabled: boolean; onDecide: (approved: boolean) => void } = $props();
+  let { disabled, withText = false, onDecide }: { disabled: boolean; withText?: boolean; onDecide: (approved: boolean) => void } = $props();
 </script>
 
 <div class="actions">
-  <Button class="reject" {disabled} onclick={() => onDecide(false)}><Icon name="close" />Reject</Button>
-  <Button class="approve" {disabled} onclick={() => onDecide(true)}><Icon name="check" />Approve</Button>
+  <Button class="reject" {disabled} onclick={() => onDecide(false)}><Icon name="close" />{withText ? 'Send and refuse' : 'Reject'}</Button>
+  <Button class="approve" {disabled} onclick={() => onDecide(true)}><Icon name="check" />{withText ? 'Send and Accept' : 'Approve'}</Button>
 </div>
 
 <style>

@@ -728,7 +728,7 @@ No task is created for missing or disconnected inputs.
 | `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
-| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `inbox: true` for a scoped attachment |
+| `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `text` (final user message), optional `inbox: true` for a scoped attachment |
 
 With `info.flow_message_queue`, viewers attached to a `running` agent in its
 launch workspace and mode can use `message.queue` and `message.unqueue` while
@@ -857,9 +857,9 @@ session. Attach as usual. Each result opens a fresh **Human Validation**
 session with the source model, mode and workspace, not its agent role,
 objective, chat, tool history or subsessions.
 It inherits no temporary grants, manual approvals, replay instructions or undo
-permissions. The validator helps the human understand and check the result.
-It may inspect code and diffs and run Bash or tests under normal permissions.
-It must not make changes unless the user explicitly asks in this validation.
+permissions. By default the validator only discusses the result and helps the
+human decide whether to approve or reject it. It must not use tools, run checks
+or make changes unless explicitly asked in this validation and permitted by the mode.
 Creation, attachment, reading and the decision itself require no model call.
 
 Enabled validation runs include `validationContext: {task, outputs}` in `flow.state`.
@@ -897,15 +897,24 @@ sharing its idle session or attaching it just for this request. This never
 switches the viewer, changes its permissions or starts a validation chat.
 On error refresh with `flow.list`; never automatically replay a verdict.
 
+With `info.flow_decision_text: true`, include nonblank composer text in
+`flow.decide` as `text` to send it with the verdict instead of starting a
+`flow.chat` turn. Save it atomically with the decision. The decided run exposes
+it as `decisionText` in `flow.state` for display as the last user message, not
+as a separate entry in the model's journal. Omitted or blank text adds nothing.
+Clear the submitted draft only after confirmation. Never send text with a
+decision to a daemon that does not advertise this capability.
+
 `flow.decide` returns `flow.state`. Only the first successful decision commits:
 it sets `success` or `failure`, clears `awaitingDecision` and `unread`, and routes
 in one store write. Both branches receive the original task and branch results, then
 `Approved` or `Rejected`, the full validation discussion (user and assistant
-text only, in order) if present, and a summary of actual changes if present.
-The summary uses saved edit states and observed Git changes for this session,
-not the source's changes or a live checkout diff. A decision without discussion
-adds just the verdict. The validation run's own `output` contains only its
-contribution; the daemon assembles downstream prompts from the lineage.
+text only, in order) if present, a summary of actual changes if present, and
+the optional final `User:` message. The summary uses saved edit states and
+observed Git changes for this session, not the source's changes or a live checkout
+diff. A decision without discussion or text adds just the verdict. The validation
+run's own `output` contains only its contribution; the daemon assembles downstream
+prompts from the lineage.
 Concurrent, stale or mismatched requests fail without routing. An execution
 error is never a rejection. The decided job retains its history.
 

@@ -562,7 +562,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ConditionResult, id, name, satisfied, reason)
 
 // Revisions, tasks and runs are append-only. Internal links are stable indices;
 // only their public IDs cross the daemon boundary.
-struct Run {
+struct RunFields {
     std::string id;
     std::size_t task;
     std::size_t version; // Definition at enqueue, independent of the originating task.
@@ -578,6 +578,11 @@ struct Run {
     std::size_t completion = 0;
     bool legacyValidation = false;
     Status archivedStatus = Status::INVALID;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(RunFields, id, task, version, agentId, agentName, parents, status, sessionId,
+    anchor, output, unread, manual, results, resultWorkspace, switchContext, completion, legacyValidation, archivedStatus)
+struct Run : RunFields {
+    std::string decisionText;
     // Derived in enqueue order. A loop through a Switch replaces its previous decision.
     std::map<std::string, std::size_t> decisions;
     bool finished() const {
@@ -588,8 +593,14 @@ struct Run {
     }
     Status verdict() const { return status == Status::DELETED ? archivedStatus : status; }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, version, agentId, agentName, parents, status, sessionId,
-    anchor, output, unread, manual, results, resultWorkspace, switchContext, completion, legacyValidation, archivedStatus)
+void to_json(json& target, const Run& run) {
+    to_json(target, static_cast<const RunFields&>(run));
+    if (!run.decisionText.empty()) target["decisionText"] = run.decisionText;
+}
+void from_json(const json& source, Run& run) {
+    from_json(source, static_cast<RunFields&>(run));
+    run.decisionText = source.value("decisionText", "");
+}
 
 struct BatchKey {
     std::string receiver;
@@ -1147,6 +1158,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
             job["humanValidationEnabled"] = agent.humanValidationEnabled;
             job["sourceName"] = runs.at(run.parents.at(0)).agentName;
             if (agent.humanValidationEnabled && !run.legacyValidation) job["validationContext"] = validationContext(run);
+            if (!run.decisionText.empty()) job["decisionText"] = run.decisionText;
             job["awaitingDecision"] = run.status == Status::WAITING || run.status == Status::RUNNING;
         } else if (!run.parents.empty()) {
             // Share the output bodies already in the snapshot instead of copying them into every descendant.
@@ -1555,6 +1567,7 @@ void FlowStore::deleteRun(const std::string& workspace, const std::string& runId
         run.resultWorkspace.clear();
     }
     run.status = Status::DELETED;
+    run.decisionText.clear();
     run.switchContext.clear();
     // Descendants still need the activated IDs to reconstruct their join after a restart.
     for (auto& result : run.results) result.reason.clear();
@@ -1631,7 +1644,7 @@ void FlowStore::requireWaitingValidation(const std::string& workspace, const std
 }
 
 void FlowStore::decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        bool approved, const std::string& discussion) {
+        bool approved, const std::string& discussion, const std::string& decisionText) {
     auto next = *state;
     auto [record, index] = next.resumable(workspace, runId, sessionId, FollowUp::VALIDATION_CHAT);
     auto& run = record.runs.at(index);
@@ -1639,6 +1652,11 @@ void FlowStore::decide(const std::string& workspace, const std::string& runId, c
     run.status = approved ? Status::SUCCESS : Status::FAILURE;
     if (run.legacyValidation) run.output += discussion;
     else run.output = std::string(approved ? "Approved" : "Rejected") + discussion;
+    // Keep the final message with the verdict, not in a separate chat transaction.
+    if (!blank(decisionText)) {
+        run.decisionText = decisionText;
+        run.output += "\n\nUser: " + decisionText;
+    }
     next.route(record, index, now());
     commit(std::move(next));
 }

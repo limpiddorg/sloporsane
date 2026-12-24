@@ -4625,6 +4625,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_flow_inbox_decisions_return_on_success_and_restore_original_chat(self):
         page = self.page
         state, info = await self.validation_inbox()
+        info['flow_decision_text'] = True
         inbox = page.get_by_role('button', name='Inbox', exact=True)
         await inbox.click()
         for index, job in enumerate(reversed(state['runs'])):
@@ -4634,19 +4635,28 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             job['unread'] = False
             await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=2+2*index, state=state, info=info))
             await expect(inbox).to_have_count(1)
-            action = page.get_by_role('button', name='Reject' if index else 'Approve', exact=True)
-            if not index:
+            draft = page.locator('.run-composer textarea')
+            action = page.get_by_role('button', name='Send and refuse' if index else 'Approve', exact=True)
+            if index:
+                await draft.fill('Try again')
+            else:
+                await draft.fill(' \n ')
                 await action.click()
                 failed = await self.next_request('flow.decide')
+                self.assertNotIn('text', failed)
                 await self.emit(dict(type='request.failed', requestId=failed['requestId'], error='Decision refused'))
                 await expect(page.get_by_text('Decision refused')).to_be_visible()
                 await expect(action).to_be_enabled()
+                await draft.fill('')
             await action.click()
             decision = await self.next_request('flow.decide')
             self.assertEqual((decision['runId'], decision['approved']), (job['id'], not index))
             self.assertNotIn('inbox', decision)
+            self.assertEqual(decision.get('text'), 'Try again' if index else None)
             await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
             job.update(status='failure' if index else 'success', awaitingDecision=False)
+            if index:
+                job['decisionText'] = 'Try again'
             await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=3+2*index, state=state))
             await expect(page.get_by_role('heading', name='Inbox')).to_be_visible()
             await expect(inbox).to_have_count(1-index)
@@ -4743,7 +4753,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         state = dict(flows=flows, runs=jobs, tasks=tasks, queues=[])
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
-        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True, flow_human_validation=True)))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state,
+                             info=dict(agent_flows=True, flow_human_validation=True, flow_decision_text=True)))
         inbox = page.get_by_role('button', name='Inbox', exact=True)
         await inbox.click()
         delivery = page.get_by_role('region', name='Delivery')
@@ -4916,6 +4927,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Approve', exact=True).click()
         decision = await self.next_request('flow.decide')
         self.assertEqual((decision['runId'], decision['approved']), ('check', True))
+        self.assertNotIn('text', decision)  # Older daemons cannot store a decision note.
 
     async def test_flow_human_validation_only_previews_the_attached_checkout(self):
         page = self.page
@@ -5001,7 +5013,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             dict(agentName='Implement', status='success', output=parent['output'])]))
         state = dict(flows=[dict(id='f', name='Delivery', stages=[[source, validation]])], runs=[plan, parent, other, run],
                      tasks=[task, dict(task, id='8', request='Pin favorite workspaces')], queues=[])
-        info = dict(agent_flows=True, flow_human_validation=True, flow_message_queue=True)
+        info = dict(agent_flows=True, flow_human_validation=True, flow_message_queue=True, flow_decision_text=True)
         records = [dict(id='work', role='user', content=[dict(type='text', text='Original user message')]),
                    dict(id='reply', role='assistant', metadata=dict(flow_success=True), content=[dict(type='text', text='Patch ready')])]
         self.histories['second'] = (dict(self.session, id='second'), records)
@@ -5051,10 +5063,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         draft = page.get_by_placeholder('Message validator…')
         approve = page.get_by_role('button', name='Approve', exact=True)
         reject = page.get_by_role('button', name='Reject', exact=True)
+        accept = page.get_by_role('button', name='Send and Accept', exact=True)
+        refuse = page.get_by_role('button', name='Send and refuse', exact=True)
         await draft.fill('Why?')
-        await draft.press('Enter')
+        await expect(refuse).to_be_enabled()
+        await page.get_by_role('button', name='Send', exact=True).click()
         refused = await self.next_request('flow.chat')
-        await expect(approve).to_be_disabled()
+        await expect(accept).to_be_disabled()
         await self.emit(dict(type='request.failed', requestId=refused['requestId'], error='Chat refused'))
         await expect(page.get_by_text('Chat refused')).to_be_visible()
         await expect(draft).to_have_value('Why?')
@@ -5084,11 +5099,23 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(approve).to_be_in_viewport()
         self.assertLess((await approve.bounding_box())['y'], (await draft.bounding_box())['y'])
         self.assertFalse(any(r['type'] in ('flow.decide', 'flow.resume', 'message.queue', 'message.send') for r in self.requests))
-        await approve.click()
+        note = '  Keep the original text.\nIncluding **formatting**.  '
+        await draft.fill(note)
+        await expect(refuse).to_be_in_viewport()
+        await expect(accept).to_be_in_viewport()
+        await accept.click()
         refused = await self.next_request('flow.decide')
-        await expect(reject).to_be_disabled()
+        self.assertEqual(refused['text'], note)
+        await expect(refuse).to_be_disabled()
+        await expect(draft).to_have_value(note)
         await self.emit(dict(type='request.failed', requestId=refused['requestId'], error='Decision refused'))
         await expect(page.get_by_text('Decision refused')).to_be_visible()
+        await expect(draft).to_have_value(note)
+        await accept.click()
+        unconfirmed = await self.next_request('flow.decide')
+        await self.emit(dict(type='flow.state', requestId=unconfirmed['requestId'], flowRevision=6, state=state))
+        await expect(page.get_by_text('The daemon did not confirm the decision.')).to_be_visible()
+        await expect(draft).to_have_value(note)
         parent['unread'] = True
         header = page.locator('.flow-panel header')
         for index, job in enumerate((run, other)):
@@ -5102,26 +5129,39 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await expect(page.get_by_text('Preserve the draft')).to_have_count(1)
                 await expect(page.get_by_text('Patch ready')).to_have_count(1)
                 await self.emit(dict(type='flow.state', flowRevision=8, state=state, info=info))
-            await (reject if index else approve).click()
+                draft = page.get_by_placeholder('Message Implement…')
+                await draft.fill(note)
+            await (refuse if index else accept).click()
             decision = await self.next_request('flow.decide')
             self.assertEqual(decision, dict(type='flow.decide', requestId=decision['requestId'], runId=job['id'],
-                                            sessionId=job['sessionId'], approved=not index))
+                                            sessionId=job['sessionId'], approved=not index, text=note))
             await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
-            job.update(status='failure' if index else 'success', awaitingDecision=False)
+            if index:
+                await draft.fill('Newer draft')
+            job.update(status='failure' if index else 'success', awaitingDecision=False, decisionText=note)
             await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=7+index*2, state=state))
             await expect(page.locator('.run-composer')).to_have_count(0)
             await expect(page.locator('.validation-bar')).to_contain_text('Rejected' if index else 'Approved')
+            await expect(history.locator('.conversation-record').last.locator('.user-message')).to_have_text(note)
+            await expect(page.locator('.run-draft')).to_have_count(index)
+            if index:
+                await expect(page.locator('.run-draft')).to_have_text('Newer draft')
             await page.get_by_role('button', name='Back to jobs').click()
             await expect(jobs).to_have_count(2)
             await expect(jobs.nth(index)).to_contain_text('Rejected' if index else 'Approved')
             await expect(node.locator('.session-sprite')).to_have_count(1-index)
             await expect(header.get_by_role('img', name='Awaiting decision')).to_have_count(1-index)
             await expect(header.get_by_role('img', name='Unread results')).to_have_count(0)
+        self.assertEqual([r['type'] for r in self.requests if r['type'] in ('flow.chat', 'flow.decide', 'message.send')],
+                         ['flow.chat'] * 3 + ['flow.decide'] * 4)
         await jobs.first.click()
+        await page.get_by_role('button', name='Continue', exact=True).click()
         await expect(page.locator('.validation-bar')).to_contain_text('Approved')
         await expect(previous).to_have_attribute('aria-expanded', 'false')
         await expect(page.get_by_text('Patch ready')).to_have_count(1)
         await expect(page.get_by_text('Fix it.')).to_be_visible()
+        await expect(history.locator('.user-message').last).to_have_text(note)
+        await expect(history.get_by_text('Including **formatting**.')).to_have_count(1)
         await expect(approve).to_have_count(0)
 
     async def test_flow_trigger_editor_groups_adjacent_rows_and_restores_the_saved_tree(self):

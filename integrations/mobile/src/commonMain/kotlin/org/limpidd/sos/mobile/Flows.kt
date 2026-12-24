@@ -122,6 +122,7 @@ internal data class FlowRun(
     val validationContext: ValidationContext? = null,
     val previousContext: List<String>? = null,
     val humanValidationEnabled: Boolean = true,
+    val decisionText: String = "",
 ) {
     val legacyValidation get() = humanValidation && humanValidationEnabled && validationContext == null
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
@@ -210,7 +211,8 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
             }, it.items("conditionSources").map { source ->
                 ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
             }, it.validationContext(), if ("previousContext" in it) it.words("previousContext") else null,
-            humanValidationEnabled = it["humanValidationEnabled"] != JsonPrimitive(false)) },
+            humanValidationEnabled = it["humanValidationEnabled"] != JsonPrimitive(false),
+            decisionText = it.str("decisionText")) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),
