@@ -380,9 +380,9 @@
   .checks { flex-wrap: wrap; column-gap: var(--space-7); margin-top: var(--space-3); }
   .activity-setting { border-top: var(--border-width) solid var(--border-subtle); padding-top: var(--space-5); }
   header { padding-block: var(--space-5); }
-  header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; }
+  header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; background: var(--color-button); }
   .flow-editor .title, #flow-agent-name { min-width: 0; flex: 1; padding-block: var(--space-3); font-size: var(--text-subsection); font-weight: var(--font-weight-medium); }
-  .flow-editor .title { flex: 0 1 16rem; font-size: var(--text-section); background: transparent; }
+  .flow-editor input.title { flex: 0 1 16rem; font-size: var(--text-body); background: var(--color-surface); }
   .context { margin-right: auto; font-size: var(--text-control); color: var(--color-text-secondary); }
   .editor { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
   .row :global(.control) { flex-shrink: 0; }
@@ -395,8 +395,8 @@
   .model-settings :global(.model-choice) { min-width: 0; flex-shrink: 1; }
   .model-settings :global(.model-choice span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .model-settings .secondary { overflow-wrap: anywhere; }
-  .thinking { font-size: var(--text-control); }
-  .thinking :global(label) { display: flex; }
+  .thinking { font-size: var(--text-description); }
+  .thinking :global(label) { display: flex; font-size: inherit; }
   .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .conditions :global(.control) { justify-self: start; }
   .counter .caption { margin-right: auto; }
@@ -414,7 +414,7 @@
   .swatches button { width: var(--control-height); }
   .swatches span { width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-full); }
   .icons button[aria-pressed=true], .swatches button[aria-pressed=true] { background: var(--color-selected); }
-  [role=alert] { color: var(--color-error); overflow-wrap: anywhere; }
+  [role=alert] { color: var(--color-error); background: var(--color-on-accent); overflow-wrap: anywhere; }
   @container workspace (max-width: 680px) {
     .flow-editor { padding-inline: var(--space-4); }
     .flow-editor .title { flex: 1; font-size: var(--text-body); }

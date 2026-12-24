@@ -60,7 +60,7 @@
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
-  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || 'Assistant');
+  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || (runSession && flowWork?.run.agentName) || 'Assistant');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   const unavailable = new SvelteSet<string>();
@@ -260,10 +260,15 @@
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('steer_') && !record.id.startsWith('outgoing:')}
           {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
-            {#if !row.assistant || row.heading}<strong>
+            {#if verdict}
+              <span class="run-verdict" class:success={verdict.success}>
+                {#if row.heading && row.mode}<ModeGlyph mode={row.mode} />{/if}
+                {flowWork?.run.sourceName || flowWork?.run.agentName} · <strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
+              </span>
+            {:else if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
               {:else if record.recap}Conversation Recap
-              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{verdict ? flowWork?.run.sourceName || flowWork?.run.agentName : assistantName}{/if}
+              {:else}{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{assistantName}{/if}
             </strong>{/if}
             {#if showActions || undo}
               <div class="message-turn-actions" role="group" aria-label="Turn actions">
@@ -286,7 +291,6 @@
                   </div>
                 {/each}
               {:else if verdict}
-                {#if !row.assistant || row.heading} · {/if}<strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
                 <SafeContent {posters} html={renderMarkdown(verdict.output, workspace, row.shared)} />
               {:else if record.role === 'user'}
                 {@const text = textContent(record)}
@@ -399,7 +403,9 @@
 </div>
 <style>
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
-  .resume-run { display: flex; justify-content: end; padding-block: var(--space-1); }
+  .resume-run { display: flex; padding-block: var(--space-1); }
+  .run-verdict { color: var(--color-failure); font-weight: var(--font-weight-semibold); }
+  .run-verdict.success { color: var(--color-success); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
   .conversation :global([data-workspace-preview]:not(.conversation-image, .conversation-video)) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global(.video-poster) {

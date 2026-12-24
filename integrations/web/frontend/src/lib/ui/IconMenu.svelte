@@ -61,5 +61,5 @@
 
 <style>
   .group { padding: var(--space-2) var(--control-padding-x); font-size: var(--text-description); }
-  .ds-menu-item.danger { color: var(--color-error); }
+  .ds-menu-item.danger { color: var(--color-failure); }
 </style>

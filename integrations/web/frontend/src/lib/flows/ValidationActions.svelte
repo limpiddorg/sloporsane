@@ -12,6 +12,6 @@
 
 <style>
   .actions { display: contents; }
-  .actions :global(.reject) { background: color-mix(in srgb, var(--color-slop) 14%, transparent); color: var(--color-error); }
-  .actions :global(.approve) { background: var(--color-added); color: var(--color-background); }
+  .actions :global(.reject) { background: color-mix(in srgb, var(--color-slop) 14%, transparent); color: var(--color-failure); }
+  .actions :global(.approve) { background: var(--color-success); color: var(--color-on-accent); }
 </style>

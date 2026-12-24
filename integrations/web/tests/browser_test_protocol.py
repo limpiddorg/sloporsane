@@ -4105,6 +4105,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(reset).to_have_count(0)
         slider = settings.get_by_role('slider', name='Thinking')
         await expect(slider).to_have_attribute('aria-valuetext', 'Inherit from task')
+        await slider.press('ArrowRight')
+        await expect(slider).to_have_attribute('aria-valuetext', 'No reasoning')
+        await expect(settings.get_by_text('No reasoning', exact=True)).to_be_visible()
         await slider.press('End')
         await expect(slider).to_have_attribute('aria-valuetext', 'high')
         await done.click()
@@ -5181,6 +5184,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         draft = page.get_by_placeholder('Message validator…')
         approve = page.get_by_role('button', name='Approve', exact=True)
         reject = page.get_by_role('button', name='Reject', exact=True)
+        composer = page.locator('.run-composer')
+        await expect(composer.locator('.run-target')).to_contain_text('Validator')
+        await expect(composer).to_contain_text('Ask a question')
+        await expect(composer).to_contain_text('Message only')
+        await expect(composer.get_by_role('button')).to_have_count(1)
+        await expect(page.get_by_role('group', name='Human validation').locator('.session-sprite')).to_have_count(0)
+        self.assertTrue(await composer.evaluate('node => node.scrollWidth <= node.clientWidth'))
         accept = page.get_by_role('button', name='Send and Accept', exact=True)
         refuse = page.get_by_role('button', name='Send and refuse', exact=True)
         await draft.fill('Why?')
@@ -5202,6 +5212,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(draft).to_have_value('')
             await expect(page.locator('.run-heading .loading-buoy')).to_be_visible()
             await expect(reject).to_be_disabled()
+            await expect(composer.get_by_role('button', name='Cancel execution')).to_be_enabled()
+            await expect(composer.get_by_role('button', name='Send', exact=True)).to_be_disabled()
+            await expect(composer.get_by_role('button', name='Queue message')).to_have_count(0)
             await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
             self.histories['validation'][1].extend([
                 dict(id=f'question{index}', role='user', content=[dict(type='text', text=text)]),
@@ -5640,15 +5653,15 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         clear = page.get_by_role('button', name='Clear all', exact=True)
         inbox = page.get_by_role('button', name='Inbox', exact=True)
 
-        async def counts(total, running):
+        async def counts(heading, running):
+            await expect(activity.get_by_role('heading')).to_have_accessible_name(heading)
             await expect(page.get_by_role('tablist')).to_have_count(0)
-            await expect(activity.get_by_role('heading')).to_have_accessible_name(f'Jobs {total}')
             await expect(activity.get_by_role('status')).to_have_accessible_name(f'{running} running')
             await expect(activity.get_by_role('status')).to_be_empty()
             await expect(page.get_by_text('All Jobs')).to_have_count(0)
 
         async def input_tasks():
-            await counts(1, 1)
+            await counts('Tasks 1', 1)
             await expect(entry).to_have_attribute('aria-pressed', 'true')
             await expect(page.get_by_role('button', name='#1 Build changes', exact=True)).to_be_visible()
             await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(2)
@@ -5685,7 +5698,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await builder.click()
         await page.get_by_role('tab', name='All 2').click()
         await page.get_by_role('button', name='Empty', exact=True).click()
-        await counts(0, 0)
+        await counts('Tasks 0', 0)
         await expect(inbox).to_be_visible()  # Delivery still has an unread result.
         await expect(entry).to_have_attribute('aria-pressed', 'true')
         await expect(page.get_by_text('No tasks yet.')).to_be_visible()
@@ -5739,10 +5752,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=number + 1, state=state))
             await expect(dialog).to_have_count(0)
             await expect(entry).to_have_attribute('aria-pressed', 'true')
-            await expect(page.get_by_role('heading', name=f'Jobs {number}')).to_be_visible()
+            await expect(page.get_by_role('heading', name=f'Tasks {number}')).to_be_visible()
             activity = page.get_by_role('group', name='Flow activity')
             await expect(activity.get_by_role('status')).to_have_accessible_name('1 running')
-            await expect(page.locator('.flow-panel')).not_to_contain_text(re.compile(r'\brunning\b', re.I))
+            await expect(page.locator('.task-status').first).to_have_text(status.capitalize())
             await expect(page.get_by_text(f'#{number} Build changes', exact=True)).to_be_visible()
             await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(number)
             await expect(page.get_by_text('All Jobs')).to_have_count(0)
@@ -6167,14 +6180,20 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for number, status in enumerate(('Success', 'Failure', 'Error'), 1):
             row = job(number, status)
             flag = row.locator('.job-flag')
-            sprite, color = ('job_success', 'rgb(100, 223, 159)') if status == 'Success' else ('job_torn', 'rgb(255, 116, 130)')
+            sprite = 'job_success' if status == 'Success' else 'job_torn'
+            color = await row.locator('.flow-status').evaluate('el => getComputedStyle(el).color')
+            if status == 'Error':
+                self.assertEqual(color, 'rgb(245, 29, 83)')
+            elif status == 'Success':
+                self.assertEqual(color, 'rgb(138, 212, 161)')
             await expect(row.locator('.session-signal > *')).to_have_count(1)
             await expect(flag).to_have_css('mask-image', re.compile(rf'{sprite}.*\.png'))
             await expect(flag).to_have_css('background-color', color)
             await expect(flag).not_to_have_css('mask-position', '0% 0%')
-            await expect(row).not_to_contain_text(status)
+            await expect(row).to_contain_text(status)
         await expect(job(3, 'Error')).to_be_disabled()
         await expect(job(4, 'Running').locator('.loading-buoy')).to_be_visible()
+        await expect(job(4, 'Running')).to_contain_text('Running')
         await expect(job(5, 'Queued')).to_contain_text('Queued')
         flags = page.locator('.run .job-flag')
         await expect(flags).to_have_count(3)
@@ -6232,7 +6251,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         panel = self.page.get_by_role('region', name='Flow', exact=True)
         await expect(panel.get_by_role('heading', name='Delivery v3', exact=True)).to_be_visible()
         activity = panel.get_by_role('group', name='Flow activity')
-        await expect(activity.get_by_role('heading')).to_have_accessible_name('Jobs 1')
+        await expect(activity.get_by_role('heading')).to_have_accessible_name('Tasks 1')
         await expect(panel.get_by_role('button', name='#42 Review changes')).to_be_visible()
         await expect(panel.get_by_role('button', name='Jobs Reviewer')).to_contain_text('#1 · Flow v1')
         await panel.get_by_role('button', name='Show Reviewer jobs').click()
@@ -6270,6 +6289,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='provider.message_arrived', sessionId=session, messages=records[3:]))
         passed = self.page.locator('[data-message-id="passed"]')
         await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
+        await expect(passed.locator('.run-verdict')).to_have_text('Reviewer · Success')
         await expect(passed.locator('p strong')).to_have_text('good')
         await expect(self.page.locator('[data-message-id="progress"]')).not_to_contain_text(re.compile('Success|Failure'))
         await expect(failed.locator('strong.failure')).to_have_text('Failure')
@@ -6535,7 +6555,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(job).to_have_count(0)
         await expect(page.get_by_role('heading', name='Jobs 1')).to_be_visible()
         await page.get_by_role('button', name='Input', exact=True).click()
-        await expect(page.get_by_role('heading', name='Jobs 2')).to_be_visible()
+        await expect(page.get_by_role('heading', name='Tasks 2')).to_be_visible()
         await expect(page.get_by_text('No jobs', exact=True)).to_be_visible()
 
     async def test_flow_job_delete_never_includes_hidden_selection(self):
@@ -6657,7 +6677,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_running_flow_queues_literal_text_and_recalls_shared_pending(self):
         session = self.session['id']
-        run = dict(id='run', agentName='Reviewer', sessionId=session, parents=[], status='running')
+        run = dict(id='run', agentName='Reviewer', runNumber=3, sessionId=session, parents=[], status='running')
         state = dict(flows=[], tasks=[], runs=[run], queues=[])
         info = dict(agent_flows=True, message_queue=True)
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
@@ -6666,8 +6686,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.get_by_role('button', name='Back to flow')).to_be_visible()
         await expect(draft).to_have_count(0)
         await self.emit(dict(type='message.accepted', sessionId=session, turnRequestId='turn',
-                             info=dict(info, flow_message_queue=True, skills=[dict(name='check')])))
-        await expect(self.page.get_by_role('button', name='Cancel execution')).to_be_enabled()
+                             info=dict(info, flow_message_queue=True, skills=[dict(name='check')], model='original', reasoning='high')))
+        composer = self.page.locator('.run-composer')
+        await expect(composer.locator('.run-target')).to_contain_text('Reviewer #3')
+        await expect(composer.locator('.composer-toolbar-start')).to_have_text('Working')
+        toolbar = composer.locator('.chat-composer-toolbar')
+        await expect(toolbar.get_by_role('button', name='Cancel execution')).to_be_enabled()
+        await expect(toolbar.get_by_role('group', name='Job model and thinking')).to_contain_text('original')
+        await expect(toolbar.get_by_role('button')).to_have_count(2)
         await expect(self.page.get_by_role('button', name='Resume job')).to_have_count(0)
         await draft.fill('  ')
         await expect(queue).to_be_disabled()
@@ -6682,6 +6708,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         pending = self.page.get_by_label('Pending message', exact=True)
         await pending.get_by_role('button', name='Pending message').click()
         await expect(pending).to_contain_text(text)
+        self.assertLess((await pending.bounding_box())['y'], (await composer.bounding_box())['y'])
         await expect(draft).to_have_value('Keep this too')
         await queue.click()
         edit = await self.next_request('message.queue')
@@ -6804,6 +6831,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         run = state['runs'][0]
         draft = page.get_by_label('Resume message', exact=True)
         quick = page.get_by_role('button', name='Resume', exact=True)
+        await expect(page.locator('.run-composer .run-target')).to_contain_text('Resume job')
+        await expect(page.locator('.run-composer')).to_contain_text('Same job')
         original = '  /new is literal\nTry again.  '
         text = 'Resume' if shortcut else original
         await draft.fill(original)
@@ -7239,7 +7268,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
         await expect(step).to_have_attribute('aria-expanded', 'false')
         await expect(step).to_have_attribute('data-state', 'reviewed')
-        await expect(step.locator('span').last).to_have_css('color', 'rgb(5, 176, 125)')
+        await expect(step.locator('span').last).to_have_css('color', 'rgb(138, 212, 161)')
         next_step = self.page.get_by_role('button', name='2. Next step', exact=True)
         await expect(next_step).to_have_attribute('aria-pressed', 'true')
         await expect(next_step).to_be_focused()

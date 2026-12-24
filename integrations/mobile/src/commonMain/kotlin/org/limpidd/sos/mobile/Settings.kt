@@ -126,7 +126,7 @@ internal fun SettingsPanel(title: String, close: () -> Unit, canClose: () -> Boo
 
 @Composable
 internal fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = CompactShape, color = WorkspaceBottom,
+    Surface(modifier.fillMaxWidth(), shape = CompactShape, color = Slate,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .06f))) {
         Column(content = content)
     }
@@ -141,7 +141,7 @@ internal fun SettingsDivider() {
 @Composable
 internal fun SettingsRow(title: String, detail: String, modifier: Modifier,
                          trailing: @Composable () -> Unit = { Chevron(MaterialTheme.colorScheme.onSurfaceVariant, -90f) }) {
-    Row(modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Row(modifier.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)

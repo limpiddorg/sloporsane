@@ -35,11 +35,12 @@ roles rather than mode colors for ordinary actions, success or errors.
 | Background / surface / control | `#181B1B` / `#242A31` / `#303A48` |
 | Primary / secondary text | `#E6EDF3` / `#B2BFCC` |
 | Sane / Slop | `#05B07D` / `#F51D53` |
-| Skills / success | Algae `#8AD4A1` / Sane green `#05B07D` |
+| Skills / success | Algae `#8AD4A1` |
+| Error | Slop red `#F51D53` on ink `#101215` |
 | Activity / progress | TUI coral tools, turquoise reasoning/progress, yellow reads, algae skills, red refused-action indicators |
 | Radius | 0, 2, **10**, 12, 14, 18px; full radius for circular indicators and the segmented pace pill |
 | Space | 0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48px |
-| Controls | 28px compact, 32px default, 40px large; 44px coarse-pointer targets |
+| Controls | 28px compact, 32px default, 40px large; 48px coarse-pointer targets |
 | Menu / toolbar | 32px / 40px |
 | Horizontal control padding / icon gap | 10px / 8px |
 | Panel / modal padding | 16px / 24px |
@@ -53,8 +54,8 @@ Borders are neutral and low contrast; keyboard
 focus has its own stronger outline. Disabled controls retain their shape and use
 an explicit disabled state, not a dashed alternate design.
 
-Success shares Sane green through its own role. Use it on dark surfaces, not on
-input, selected or pressed control fills. Diff additions/removals use separate
+Success uses algae. Technical errors use Slop red on ink; a negative job verdict
+or rejection uses the lighter failure color. Diff additions/removals use separate
 semantic roles derived from the palette, retain their `+`/`-` signs, and never rely
 on color alone. Error messages have text and an alert role. Implementation selection
 uses a muted blue surface; selected step numbers are yellow, active numbers turquoise,
@@ -284,7 +285,7 @@ User glyphs use that message's recorded mode, never the current composer mode;
 legacy messages without mode metadata have no invented marker.
 
 Activity rows use a 24px minimum on fine pointers. On coarse pointers the group
-toggle and code controls keep 44px targets, nested toggles use 36px and static
+toggle and code controls keep 48px targets, nested toggles use 36px and static
 read rows stay at a 24px minimum. Labels and
 chevrons share semantic colors: reads yellow, tools coral, reasoning turquoise and
 skills algae; errors retain their error color. Collapsed groups use summary flags

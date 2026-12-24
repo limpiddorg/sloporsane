@@ -21,7 +21,7 @@
   {/if}
 {/snippet}
 
-<Disclosure title="Previous context">
+<Disclosure title="Previous context" class="previous-context">
   <article class="conversation-message">
     {#if validation}
       <strong>Original task</strong>
@@ -39,5 +39,10 @@
 {/if}
 
 <style>
+  :global(.previous-context) { margin-bottom: var(--space-3); }
+  :global(.previous-context .ds-disclosure-body) { padding: 0 0 0 var(--space-6); }
+  :global(.previous-context) .conversation-message { border-bottom: var(--border-width) solid var(--border-subtle); }
+  .conversation-message > strong { color: var(--color-text-primary); }
+  .flow-input { padding-top: var(--space-4); margin-top: var(--space-4); }
   .flow-input:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 </style>

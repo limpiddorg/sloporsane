@@ -22,14 +22,15 @@
 {/if}
 
 <style>
-  .validation-bar, strong { display: flex; align-items: center; gap: var(--space-2); }
+  .validation-bar, strong { display: flex; align-items: center; gap: var(--space-3); }
   .validation-bar {
-    flex-wrap: wrap; justify-content: flex-end; color: var(--color-tool); padding-block: var(--space-3);
-    border-top: var(--border-width) solid var(--border-default);
+    flex-wrap: wrap; justify-content: flex-end; padding: var(--space-4) var(--space-5);
+    background: var(--color-surface); border-radius: var(--radius-sm);
   }
   strong { margin-right: auto; }
-  .decided { color: var(--color-added); background: var(--color-surface); border-radius: var(--radius-sm); padding-inline: var(--space-4); }
-  .rejected { color: var(--color-error); }
+  .validation-bar:not(.decided) :global(button) { min-width: 7rem; }
+  .decided { color: var(--color-success); }
+  .rejected { color: var(--color-failure); }
   @container workspace (max-width: 550px) {
     .validation-bar:not(.decided) strong { flex-basis: 100%; }
     .validation-bar:not(.decided) :global(button) { flex: 1; }
