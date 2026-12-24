@@ -199,8 +199,7 @@
   const inChat = $derived(!!inboxVisit || (flowId === null && !inboxParent));
   const flowMenu = $derived(live.flows.flows.map(flow => {
     const runs = live.flows.runs.filter(run => run.flowId === flow.id);
-    const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
-    const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
+    const running = runs.some(run => run.status === 'running');
     const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
     return { flow, running, alerts, pending: alerts.some(run => run.awaitingDecision) };
   }));
@@ -1573,7 +1572,9 @@
       {#if live.info.agent_flows && !selecting && !hasSessionFilters}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} pending={flowMenu.some(item => item.pending)} />
+            <FlowSignals running={flowMenu.some(item => item.running)} />
+            <span class="recent-session-title">Flows</span>
+            <FlowSignals pending={flowMenu.some(item => item.pending)} />
           </h2>
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
@@ -1583,9 +1584,13 @@
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
                 <button type="button" class="recent-session" disabled={!ready} aria-current={!inboxParent && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
-                  <Icon name="workflow" />
+                  {#if running}
+                    <FlowSignals running />
+                  {:else}
+                    <span class="session-signal"><Icon name="workflow" /></span>
+                  {/if}
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                  <FlowSignals {running} {pending} />
+                  <FlowSignals {pending} />
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
