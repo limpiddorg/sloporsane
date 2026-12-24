@@ -700,8 +700,8 @@ submits a task. Creation has no remembered approval scope. Example arguments:
 Each agent needs at least one incoming rule. Use `input` for an input source,
 or `success`, `failure` or `finished` for an agent source. Verdicts are counted
 across tasks with a threshold of one per source and optional `policy` (`any` by default or
-`all`). Each agent's `notify`, `notifySuccess` and
-`notifyFailure` default to false. Use the same `selection` object and model
+`all`). The optional `notify` activity flag and the six push and Inbox flags
+described below all default to false in `create_flow`. Use the same `selection` object and model
 rules as for `flow.save`, including an explicit model for every direct input
 destination. The daemon validates the graph before publishing it.
 
@@ -725,7 +725,7 @@ No task is created for missing or disconnected inputs.
 | `flow.import` | `blueprint` text (requires `info.flow_sharing`) |
 | `flow.submit` | `flowId`, `request` (nonempty text) |
 | `flow.trigger` | `flowId`, `agentId`, `runIds` (the exact ordered IDs of one pending batch; requires `info.flow_triggers`) |
-| `flow.read` | `runId` (acknowledge a result notification) |
+| `flow.read` | `runId`, optional observed `status` (acknowledge only that notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
@@ -936,13 +936,12 @@ prompts from the lineage.
 Concurrent, stale or mismatched requests fail without routing. An execution
 error is never a rejection. The decided job retains its history.
 
-Show the animated intervention hand for `awaitingDecision`, independently of
-`unread`. If `notifyArrival` is enabled when the job enters `waiting`, it
-creates one unread Inbox entry and uses the same phone delivery as agent
-results. `flow.read` acknowledges only the arrival, never the decision. Keep
-the job in the Inbox while `awaitingDecision`, even when already read. Chat,
-refresh and recovery never generate a second alert. Only the intervention
-hand aggregates pending decisions by node, flow and Flows menu.
+Entering `waiting` creates one unread Inbox entry, regardless of `notifyArrival`.
+That setting controls only the arrival push. `flow.read` acknowledges the arrival,
+never the decision. Keep the job in Inbox while `awaitingDecision`, even after
+reading, during chat or after disabling push. Show the animated hand on the
+validation node and in Inbox, never on a flow or the Flows menu. Chat, refresh
+and recovery never generate a second alert.
 
 `flow.delete` is available only when the daemon reports `canDelete: true`.
 Clients treat an absent flag as false. The daemon rechecks the launch workspace
@@ -1053,8 +1052,9 @@ only the previous stage. Each matching group can start a run, even if an
 earlier sibling already triggered the receiver.
 
 Each node has `id`, `name`, optional `input` (default false),
-`icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`, three
-independent notification flags (`notify`, `notifySuccess`, `notifyFailure`),
+`icon`, `color`, `mode` (`slop` or `sane`), `instructions`, `criterion`, `onSuccess`, `onFailure`,
+activity flag `notify`, push flags `notifyRunning`, `notifySuccess`, `notifyFailure`,
+Inbox flags `inboxRunning`, `inboxSuccess`, `inboxFailure`,
 `policy` (`all`, `any`, `minimum`), `minimum` and
 `rules`. A rule names an `agentId`, an `event` (`input`, `success`,
 `failure`, `finished`, `condition` or `contains`), a positive `count`, literal `match` text
@@ -1230,14 +1230,23 @@ each complete matching group; timed batches use the normal deadline scheduler.
 Only queued children awaiting session binding can
 be dispatched on recovery; past runs are never routed again.
 
-An agent result is `unread` only when the agent requested that outcome on completion
-(`notifySuccess` for success, `notifyFailure` for failure or execution error),
-that setting is still enabled and the result has not been acknowledged. Show
-notifications only in the Inbox, not as unread markers on jobs or their parents.
-Clear and swipe send `flow.read` for one run. Clear all takes a snapshot of
-unread, non-pending run IDs across all flows and acknowledges only those runs.
-Never send a verdict or delete a run to clear a notification. Running activity
-(`notify`) and the `anchor` message ID are independent of notification state.
+For ordinary agents, each channel selects Running (start or resume), Success
+and Failure (negative verdict or execution error) independently. In legacy
+definitions and `flow.save`, absent `inboxSuccess` and `inboxFailure` inherit
+`notifySuccess` and `notifyFailure` respectively; both Running flags default
+to false. Send explicit booleans for all six settings when editing agents.
+`notify` controls only the running activity buoy in the open flow's header.
+
+Each run has at most one Inbox entry. The next status replaces it according
+to its own setting, regardless of whether the previous entry was read. `unread`
+requires Inbox delivery at the event, the setting still enabled and no
+acknowledgement. Show the yellow anchor beside Inbox for unread agent events,
+independently of the pending decision hand. Keep Inbox visible when empty.
+Clear and swipe send `flow.read` with the observed `status`; the daemon ignores
+stale acknowledgements after a status change. Clear all takes a snapshot of
+unread, non-pending events across all flows and acknowledges only those events.
+Never send a verdict or delete a run to clear a notification. The `anchor`
+message ID is independent of notification state.
 
 With `info.flow_push`, an authenticated remote phone can include
 `flowPush: {delivery, references}` in `flow.list` for its launch workspace.
@@ -1246,8 +1255,8 @@ fresh, phone-generated random references, each 64 lowercase hex characters.
 Local and malformed subscriptions are ignored. Up to four deliveries are held
 in memory only. A new batch replaces that delivery's previous batch. Disconnecting
 does not cancel it; expiry (24 hours), exhaustion or daemon restart ends it.
-Each newly committed unread result consumes one reference per subscribed phone
-and schedules the same best-effort relay request as a chat reply. Reading,
+Each committed event selected for push consumes one reference per subscribed phone
+and schedules the same best-effort relay request as a chat reply, even without Inbox delivery. Reading,
 listing or re-enabling notifications never replays old results. Flow turns do
 not also subscribe through ordinary chat steering or `message.watch`.
 

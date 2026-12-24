@@ -424,12 +424,12 @@ class MobileDaemonTest {
         val input = FlowAgent(id = "start", name = "Input", input = true)
         val extra = input.copy(id = "extra", name = "Extra")
         val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.",
-            selection = model,
+            selection = model, inboxRunning = true,
             rules = listOf(FlowRule(input.id, "input"), FlowRule(extra.id, "input")))
         val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.",
-            selection = model,
+            selection = model, notifySuccess = true,
             rules = listOf(FlowRule(input.id, "input")))
-        val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
+        val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", inboxFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
         val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle.", selection = model))
         controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), graph = true))
@@ -444,6 +444,7 @@ class MobileDaemonTest {
                 state.runs.any { it.agentId == tests.id && it.sessionId.isNotBlank() }
         }
         assertEquals(setOf(tests.id, review.id), running.runs.map { it.agentId }.toSet())
+        assertEquals(tests.id, running.clearableNotifications.single().agentId)
         controller.attach(running.runs.single { it.agentId == tests.id }.sessionId)
         val writer = withTimeout(12_000) { controller.state.first { it.permission.isNotEmpty() } }
         assertEquals("slop", writer.mode)
@@ -513,7 +514,7 @@ class MobileDaemonTest {
             selection = model,
             rules = listOf(FlowRule(input.id, "input")))
         val validate = FlowAgent(id = "validate", name = "Human validation", icon = "user-round-check", policy = "any",
-            humanValidation = true, notifyArrival = true, criterion = "", onSuccess = "", onFailure = "",
+            humanValidation = true, criterion = "", onSuccess = "", onFailure = "",
             rules = listOf(FlowRule(implement.id)))
         val ship = FlowAgent(id = "ship", name = "Ship", instructions = "Check the latest result.", rules = listOf(FlowRule(validate.id)))
         val validationNodes = listOf(input, implement, validate, ship)
@@ -525,6 +526,7 @@ class MobileDaemonTest {
         assertTrue(arrival.unread)
         controller.attach(arrival.sessionId)
         snapshot { it.runs.none { run -> run.unread } }
+        assertEquals(arrival.id, controller.state.value.flowState.inbox.single().second.single().id)
         assertEquals(ValidationContext("Restore unsent drafts", emptyList(), FlowContextOutput("Implement", "Restored drafts.", "success")),
             discussion().source.validationContext)
         assertTrue(project(controller.state.value.records).isEmpty())

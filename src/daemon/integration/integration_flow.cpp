@@ -35,6 +35,8 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"icon", router ? "diamond" : "bot"}, {"color", "mist"}, {"instructions", router ? json("") : agent.at("instructions")},
             {"criterion", router ? json("") : agent.at("criterion")}, {"onSuccess", router ? json("") : agent.at("onSuccess")},
             {"onFailure", router ? json("") : agent.at("onFailure")},
+            {"notifyRunning", agent.value("notifyRunning", false)}, {"inboxRunning", agent.value("inboxRunning", false)},
+            {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", false)},
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
             {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
@@ -150,7 +152,7 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
         registry.requireWorkspaceAvailable(workspace);
         flowId = store.importBlueprint(workspace, request.text);
     } else if (request.type == "flow.read") {
-        store.read(workspace, request.flowRunId);
+        store.read(workspace, request.flowRunId, request.flowReadStatus);
     } else if (request.type == "flow.decide") {
         co_await decideFlow(request, workspace);
         dispatchFlows(workspace);
@@ -234,8 +236,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             const auto title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             if (launch.validationSource) {
                 const auto validation = registry.createValidation(*launch.validationSource, title, launch.prompt);
-                if (store.start(launch.runId, validation->getInfo().id))
-                    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+                if (store.start(launch.runId, validation->getInfo().id)) pushFlowEvent(workspace);
                 continue;
             }
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
@@ -258,7 +259,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             target->flowWorkspace = workspace;
             target->flowRequest = std::move(launch.request);
             target->flowPrompt = std::move(launch.prompt);
-            store.start(launch.runId, target->session->getInfo().id);
+            if (store.start(launch.runId, target->session->getInfo().id)) pushFlowEvent(workspace);
             registry.retainExecution(target);
             asio::co_spawn(io, target->run(), [target](std::exception_ptr error) {
                 if (error && !target->flowRunId.empty()) target->finishFlowTurn("Agent session stopped unexpectedly");
@@ -290,7 +291,10 @@ asio::awaitable<void> Integration::launchFlowTurn() {
 void Integration::recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict,
                                    const std::string& output) {
     const auto resultWorkspace = verdict && session ? session->getInfo().executionDirectory().string() : std::string{};
-    if (!registry.flows().finish(runId, verdict, output, resultWorkspace)) return;
+    if (registry.flows().finish(runId, verdict, output, resultWorkspace)) pushFlowEvent(workspace);
+}
+
+void Integration::pushFlowEvent(const std::string& workspace) {
     for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
 }
 

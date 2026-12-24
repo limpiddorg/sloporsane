@@ -29,25 +29,26 @@ import kotlinx.coroutines.delay
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.job_success
 import org.limpidd.sos.mobile.resources.job_torn
+import org.limpidd.sos.mobile.resources.session_anchor
 import org.limpidd.sos.mobile.resources.session_hand
 
 internal data class FlowIndicators(val running: Int, val awaitingDecision: Boolean)
 
 // A waiting job still needs attention if the daemon omitted the action flag.
-private val FlowRun.showHand get() = awaitingDecision || status == "waiting"
+private val FlowRun.needsDecision get() = awaitingDecision || status == "waiting"
 
-// Only the open flow's detail header filters activity by the agents' Running preference.
+// Only graph nodes show decisions. The open flow's header filters activity by the agents' activity preference.
 internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null): FlowIndicators {
     val enabled = notifyFlows?.associate { flow ->
         flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet()
     }
     val running = runs.count { !it.humanValidation && it.status == "running" && (enabled == null || enabled[it.flowId]?.contains(it.agentId) == true) }
-    val awaitingDecision = runs.any { it.showHand && (enabled == null || it.flowId in enabled) }
+    val awaitingDecision = notifyFlows == null && runs.any { it.needsDecision }
     return FlowIndicators(running, awaitingDecision)
 }
 
 // A validator answering a follow-up is running while its decision is still pending.
-private fun List<FlowRun>.menuIndicators() = FlowIndicators(count { it.status == "running" }, any { it.showHand })
+private fun List<FlowRun>.menuIndicators() = FlowIndicators(count { it.status == "running" }, any { it.needsDecision })
 
 internal fun FlowState.menuIndicators(): FlowIndicators {
     val visible = flows.mapTo(mutableSetOf()) { it.id }
@@ -68,6 +69,16 @@ internal fun FlowMenuIcon(running: Boolean) {
 @Composable
 internal fun ValidationHand(modifier: Modifier) {
     AnimatedSignal(Res.drawable.session_hand, Coral, modifier.semantics { contentDescription = "Awaiting decision" }, true)
+}
+
+@Composable
+internal fun InboxSignals(state: FlowState) {
+    val icon = Modifier.size(28.dp)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.inbox.any { (_, jobs) -> jobs.any { it.awaitingDecision } }) ValidationHand(icon)
+        if (state.clearableNotifications.isNotEmpty()) AnimatedSignal(Res.drawable.session_anchor, Sand,
+            icon.semantics { contentDescription = "Unread results" }, active = true)
+    }
 }
 
 @Composable
@@ -105,7 +116,6 @@ internal fun JobStatusSignal(status: String, label: String) {
 internal fun JobSignal(run: FlowRun) {
     val icon = Modifier.size(24.dp)
     when {
-        run.showHand -> ValidationHand(icon)
         run.status == "queued" && run.humanValidation -> Unit
         run.switchNode && run.status == "success" -> Box(icon.semantics { stateDescription = run.statusLabel }, contentAlignment = Alignment.Center) {
             FlowAgentIcon(FlowAgent(icon = "diamond"))
@@ -135,7 +145,6 @@ private fun FlowHeader(live: FlowState, index: FlowActivityIndex?, onSessions: (
             Text(flow?.name ?: "Flows", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             flow?.version?.let { Muted("v$it") }
-            if (menu?.awaitingDecision == true) ValidationHand(Modifier.size(28.dp))
             if (index != null) FlowSignals(index.runs, listOf(index.flow))
         }
         actions()
@@ -145,7 +154,7 @@ private fun FlowHeader(live: FlowState, index: FlowActivityIndex?, onSessions: (
 internal val MobileState.flowUnavailable get() = flowBusy || !connected || !agentFlows
 
 private fun MobileController.openJob(run: FlowRun, open: (String) -> Unit) {
-    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run.id)
+    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run)
 }
 
 @Composable
@@ -192,7 +201,6 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
                             Muted("Update the daemon to delete flows.")
                         }
                     }
-                    if (indicators.awaitingDecision) ValidationHand(Modifier.size(28.dp))
                     ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DeleteButton("Delete flow ${item.name}", item.canDelete && !state.flowUnavailable) { removing = item }

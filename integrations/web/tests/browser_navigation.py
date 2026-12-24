@@ -205,7 +205,10 @@ async def check_flow_editor(page, command):
         await expect(settings).not_to_contain_text('Disconnect this node to change its type.')
         await expect(settings.get_by_label('Instructions', exact=True)).to_have_count(0 if is_input else 1)
         await expect(settings.get_by_role('group', name='Agent mode')).to_have_count(0 if is_input else 1)
-        await expect(settings.get_by_role('group', name='Notify me')).to_have_count(0 if is_input else 1)
+        for channel in ('Push notifications', 'Receive in Inbox'):
+            group = settings.get_by_role('group', name=channel)
+            await expect(group.get_by_role('checkbox')).to_have_count(0 if is_input else 3)
+        await expect(settings.get_by_label('Show activity while running')).to_have_count(0 if is_input else 1)
 
     async def check_entry_settings():
         for name in ('Input', 'Implement'):

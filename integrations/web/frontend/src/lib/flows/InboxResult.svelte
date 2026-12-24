@@ -45,11 +45,12 @@
     aria-disabled={!run.sessionId || undefined} tabindex={run.sessionId ? 0 : -1}
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={cancel}
     onclick={event => { if (run.sessionId && (!moved || !event.detail)) onOpen(); }}>
-    <FlowSignals {run} />
+    <FlowSignals {run} pending={run.awaitingDecision} />
     <span class="summary">
       <span class="title">
         <span class="clip">{name}</span>
-        <strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong>
+        <strong class:pending={run.awaitingDecision} class:running={run.status === 'running'}
+          class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong>
       </span>
       <span class="details"><span class="clip">{details}</span>{#if !run.sessionId} · No session{/if}</span>
     </span>
@@ -71,6 +72,7 @@
   .title { flex-wrap: wrap; row-gap: var(--space-1); font-size: var(--text-body); }
   .clip { overflow: hidden; text-overflow: ellipsis; }
   strong { font-size: var(--text-control); color: var(--color-added); }
+  strong.running { color: var(--color-text-secondary); }
   strong.pending { color: var(--color-tool); }
   strong.failure { color: var(--color-error); }
   .details { gap: var(--space-1); color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }

@@ -2076,6 +2076,7 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
         {"agents", json::array({
             {{"id", "build"}, {"name", "Build"}, {"mode", "slop"}, {"instructions", "Build the change"},
                 {"criterion", "Build passes"}, {"onSuccess", "Report changes"}, {"onFailure", "Report blockers"},
+                {"notifyFailure", true}, {"inboxRunning", true}, {"inboxSuccess", true},
                 {"selection", {{"provider", "openai"}, {"model", "gpt-5.4"}}},
                 {"rules", json::array({{{"agentId", "brief"}, {"event", "input"}}})}},
             {{"id", "review"}, {"name", "Review"}, {"mode", "sane"}, {"instructions", "Review the changes"},
@@ -2122,6 +2123,12 @@ TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExist
     EXPECT_EQ(nodes[0].at("id"), "brief");
     EXPECT_EQ(nodes[1].at("mode"), "slop");
     EXPECT_EQ(nodes[1].at("selection"), definition.at("agents")[0].at("selection"));
+    EXPECT_TRUE(nodes[1].at("notifyFailure"));
+    EXPECT_FALSE(nodes[1].at("inboxFailure"));
+    EXPECT_TRUE(nodes[1].at("inboxRunning"));
+    EXPECT_TRUE(nodes[1].at("inboxSuccess"));
+    EXPECT_FALSE(nodes[1].at("notifyRunning"));
+    EXPECT_FALSE(nodes[1].at("notifySuccess"));
     EXPECT_FALSE(nodes[2].contains("selection"));
     EXPECT_EQ(nodes[1].at("rules").at(0).at("agentId"), "brief");
     EXPECT_EQ(nodes[1].at("rules").at(0).at("event"), "input");
@@ -3387,8 +3394,8 @@ TEST_F(SessionTest, FlowHumanValidationSurvivesRestartAndOnlyOneViewerCanReject)
     EXPECT_FALSE(prompt.contains("Changes during validation:"));
 }
 
-TEST_F(SessionTest, RemoteFlowPushFollowsUnreadResultsOnlyAndNeverEntersState) {
-    const std::string delivery(64, 'a'), reference(64, 'b');
+TEST_F(SessionTest, RemoteFlowPushIsIndependentOfInboxAndNeverEntersState) {
+    const std::string delivery(64, 'a'), reference(64, 'b'), firstStart(64, 'c'), secondStart(64, 'd');
     provider->respond = [](const json&, std::size_t call) {
         return reply("result-" + std::to_string(call), call == 1 ? R"({"success":true,"output":"Done"})"
                                                                : R"({"success":false,"output":"Blocked"})");
@@ -3397,10 +3404,12 @@ TEST_F(SessionTest, RemoteFlowPushFollowsUnreadResultsOnlyAndNeverEntersState) {
         EXPECT_TRUE((co_await receiveEvent(client)).at("info").at("flow_push"));
         co_await client.send({{"type", "session.list"}, {"watch", true}});
         co_await discussionEvent(client, "session.listed");
-        co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", delivery}, {"references", json::array({reference})}}}});
+        co_await client.send({{"type", "flow.list"}, {"flowPush", {{"delivery", delivery},
+            {"references", json::array({reference, secondStart, firstStart})}}}});
         EXPECT_FALSE((co_await discussionEvent(client, "flow.state")).dump().contains(delivery));
         auto flow = buildFlow("Verify the build");
-        flow["stages"][0][0]["notifySuccess"] = false;
+        flow["stages"][0][0].update({{"notifyRunning", true}, {"notifySuccess", false},
+            {"inboxRunning", false}, {"inboxSuccess", true}, {"inboxFailure", false}});
         co_await client.send({{"type", "flow.save"}, {"flow", flow}});
         const auto id = (co_await discussionEvent(client, "flow.state")).at("flowId");
         for (int i = 0; i < 2; ++i) {
@@ -3414,14 +3423,16 @@ TEST_F(SessionTest, RemoteFlowPushFollowsUnreadResultsOnlyAndNeverEntersState) {
             EXPECT_FALSE(state.dump().contains(delivery));
             const auto& run = state.at("state").at("runs").at(i);
             EXPECT_EQ(run.at("status"), i == 0 ? "success" : "failure");
-            EXPECT_EQ(run.at("unread"), i == 1);
-            EXPECT_EQ(notifications.size(), static_cast<std::size_t>(i));
+            EXPECT_EQ(run.at("unread"), i == 0);
+            EXPECT_EQ(notifications.size(), i == 0 ? 1u : 3u);
         }
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, {}, true);
-    ASSERT_EQ(notifications.size(), 1u);
+    ASSERT_EQ(notifications.size(), 3u);
     EXPECT_EQ(notifications.front().delivery, delivery);
-    EXPECT_EQ(notifications.front().reference, reference);
+    EXPECT_EQ(notifications.front().reference, firstStart);
+    EXPECT_EQ(notifications[1].reference, secondStart);
+    EXPECT_EQ(notifications.back().reference, reference);
     EXPECT_FALSE(json(provider->inputs).dump().contains(delivery));
 }
 

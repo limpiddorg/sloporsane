@@ -18,6 +18,7 @@ json agent(const std::string& id, std::vector<json> rules = {}) {
     return {{"id", id}, {"name", id}, {"icon", "book"}, {"color", "blue"}, {"instructions", "Role of " + id},
         {"mode", "slop"}, {"criterion", "All checks pass"}, {"onSuccess", "Explain findings"}, {"onFailure", "Report blockers"},
         {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true}, {"scope", "flow"}, {"policy", "all"},
+        {"notifyRunning", false}, {"inboxRunning", false}, {"inboxSuccess", true}, {"inboxFailure", true},
         {"minimum", 1}, {"rules", std::move(rules)}};
 }
 json withModel(json node) {
@@ -27,6 +28,7 @@ json withModel(json node) {
 json input(const std::string& id) {
     auto node = agent(id);
     node["input"] = true;
+    for (auto field : {"notifyRunning", "inboxRunning", "inboxSuccess", "inboxFailure"}) node.erase(field);
     for (const auto* field : {"instructions", "criterion", "onSuccess", "onFailure"}) node[field] = "";
     return node;
 }
@@ -200,6 +202,7 @@ TEST_F(FlowStoreTest, OneOffRejectsInvalidOrRepeatableGraphsBeforeDispatch) {
 json validationGraph(bool notify) {
     auto human = agent("Human validation", {rule("Implement")});
     human.update({{"humanValidation", true}, {"policy", "any"}, {"notifyArrival", notify}, {"notify", false},
+        {"inboxSuccess", false}, {"inboxFailure", false},
         {"notifySuccess", false}, {"notifyFailure", false}, {"instructions", ""}, {"criterion", ""},
         {"onSuccess", ""}, {"onFailure", ""}});
     auto source = agent("Implement", {inputRule("New task")});
@@ -216,6 +219,7 @@ json switchLink(const std::string& id) {
 json switchGraph() {
     auto router = agent("Switch", {rule("Implementation")});
     router.update({{"switchNode", true}, {"policy", "any"}, {"notify", false}, {"notifySuccess", false}, {"notifyFailure", false},
+        {"inboxSuccess", false}, {"inboxFailure", false},
         {"instructions", ""}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
         {"conditions", json::array({{{"id", "ui"}, {"name", "Frontend"}, {"criterion", "Visible web UI change"}},
             {{"id", "api"}, {"name", "Backend"}, {"criterion", "Daemon or API change"}}})}});
@@ -725,6 +729,8 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(json::parse(job.prompt).at("task"), "Restore unsent drafts");
     EXPECT_EQ(json::parse(job.prompt).at("outputs").size(), 1u);
     EXPECT_FALSE(store.start(job.runId, "validation"));
+    EXPECT_TRUE(store.list(ROOT).at("runs").at(1).at("unread"));
+    store.read(ROOT, job.runId);
     EXPECT_TRUE(store.ready(ROOT).empty());
     EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
     EXPECT_THROW(store.resume(ROOT, job.runId, "validation"), std::logic_error);
@@ -1036,6 +1042,8 @@ TEST_F(FlowStoreTest, ReadingDoesNotDecideAndDecidingAcknowledgesTheValidationAr
     const auto& second = jobs[1].runId;
     EXPECT_TRUE(store.start(first, "a"));
     EXPECT_TRUE(store.start(second, "b"));
+    definition["stages"][0][2]["notifyArrival"] = false;
+    store.save(ROOT, definition);
     store.read(ROOT, first);
     constexpr auto chat = FlowStore::FollowUp::VALIDATION_CHAT;
     store.resume(ROOT, first, "a", chat);
@@ -1394,6 +1402,58 @@ TEST_F(FlowStoreTest, IgnoresLegacyPauseOnSaveAndRestart) {
     EXPECT_FALSE(json::parse(std::ifstream(path))["records"][0]["revisions"][0].contains("paused"));
 }
 
+TEST_F(FlowStoreTest, LegacyNotificationFlagsKeepOutcomePreferencesOnBothChannelsWithoutRunningAlerts) {
+    auto node = agent("Build");
+    for (auto field : {"notifyRunning", "inboxRunning", "inboxSuccess", "inboxFailure"}) node.erase(field);
+    node["notifyFailure"] = false;
+    FlowStore store(directory);
+    store.save(ROOT, flow({{node}}));
+    const auto saved = FlowStore(directory).list(ROOT).at("flows")[0].at("stages")[0][0];
+    EXPECT_TRUE(saved.at("notify"));
+    EXPECT_FALSE(saved.at("notifyRunning"));
+    EXPECT_FALSE(saved.at("inboxRunning"));
+    EXPECT_TRUE(saved.at("inboxSuccess"));
+    EXPECT_FALSE(saved.at("inboxFailure"));
+}
+
+TEST_F(FlowStoreTest, PushAndInboxAreIndependentForRunningResumedAndCompletedJobs) {
+    for (int mask = 0; mask < 64; ++mask) {
+        SCOPED_TRACE(mask);
+        const auto path = directory / std::to_string(mask);
+        fs::create_directory(path);
+        FlowStore store(path);
+        auto definition = flow({{agent("Build")}});
+        const auto id = store.save(ROOT, definition);
+        definition["id"] = id;
+        auto& node = definition["stages"][0][0];
+        int bit = 1;
+        for (auto field : {"notifyRunning", "notifySuccess", "notifyFailure", "inboxRunning", "inboxSuccess", "inboxFailure"}) {
+            node[field] = (mask & bit) != 0;
+            bit <<= 1;
+        }
+        store.save(ROOT, definition);
+        FlowStore reopened(path);
+        const auto saved = reopened.list(ROOT).at("flows")[0];
+        EXPECT_EQ(saved.at("version"), 1);
+        EXPECT_EQ(saved.at("stages")[0][0], node);
+        reopened.submit(ROOT, id, "Build");
+        const auto run = reopened.ready(ROOT).at(0).runId;
+        auto unread = [&] { return reopened.list(ROOT).at("runs")[0].at("unread"); };
+        EXPECT_EQ(reopened.start(run, "session"), node.at("notifyRunning"));
+        reopened.setAnchor(run, "request");
+        EXPECT_EQ(unread(), node.at("inboxRunning"));
+        reopened.read(ROOT, run, "running");
+        EXPECT_FALSE(unread());
+        EXPECT_EQ(reopened.finish(run, false, "Blocked"), node.at("notifyFailure"));
+        reopened.read(ROOT, run, "running");
+        EXPECT_EQ(unread(), node.at("inboxFailure"));
+        EXPECT_EQ(reopened.resume(ROOT, run, "session"), node.at("notifyRunning"));
+        EXPECT_EQ(unread(), node.at("inboxRunning"));
+        EXPECT_EQ(reopened.finish(run, true, "Fixed"), node.at("notifySuccess"));
+        EXPECT_EQ(unread(), node.at("inboxSuccess"));
+    }
+}
+
 TEST_F(FlowStoreTest, PreservesSourceHistoryButAppliesLiveNotificationsAndCurrentReceiverInstructions) {
     FlowStore store(directory);
     auto definition = flow({{agent("A"), agent("B")}, {agent("Review", {rule("A"), rule("B", "failure")})},
@@ -1413,6 +1473,7 @@ TEST_F(FlowStoreTest, PreservesSourceHistoryButAppliesLiveNotificationsAndCurren
     EXPECT_TRUE(store.ready(ROOT).empty());
     definition["id"] = id;
     definition["stages"][0][0]["notifySuccess"] = false;
+    definition["stages"][0][0]["inboxSuccess"] = false;
     store.save(ROOT, definition);
     EXPECT_EQ(store.list(ROOT)["flows"][0]["version"], 1);
     definition["stages"][1][0]["instructions"] = "Different instructions";
@@ -1535,6 +1596,7 @@ TEST_F(FlowStoreTest, LegacyJoinsCombineTasksAndRevisionsButSeparateProviders) {
     store.submit(ROOT, id, "First");
     data["stages"][0][0]["notify"] = false;
     data["stages"][0][1]["notifySuccess"] = false;
+    data["stages"][0][1]["inboxSuccess"] = false;
     store.save(ROOT, data);
     store.submit(ROOT, id, "Second");
     store.submit(ROOT, id, "Third", ProviderSelection{"other"});

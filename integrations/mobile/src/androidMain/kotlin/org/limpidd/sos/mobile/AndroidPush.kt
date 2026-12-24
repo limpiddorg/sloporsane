@@ -274,7 +274,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         }
         SosTheme {
             SettingsDialog("Reply notifications", { finish(false) }, text = {
-                Text("Notify you about replies to messages sent from this phone and flow results you’ve requested?")
+                Text("Notify you about replies to messages sent from this phone and flow updates you’ve requested?")
             }, confirmButton = {
                 TextButton(onClick = { finish(true) }) { Text("Yes") }
             }, dismissButton = { TextButton(onClick = { finish(false) }) { Text("No") } })

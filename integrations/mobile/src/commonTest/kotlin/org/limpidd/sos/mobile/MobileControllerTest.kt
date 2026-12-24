@@ -148,11 +148,11 @@ class MobileControllerTest {
     }
 
     @Test
-    fun onlyFinishedUnreadJobsSignalAResult() {
+    fun unreadRunningAndFinishedJobsSignalAResultButQueuedJobsDoNot() {
         for (status in listOf("running", "queued", "success", "failure", "error")) {
             val run = FlowRun(status = status)
             assertFalse(run.unreadResult)
-            assertEquals(status != "running" && status != "queued", run.copy(unread = true).unreadResult)
+            assertEquals(status != "queued", run.copy(unread = true).unreadResult)
         }
     }
 
@@ -163,7 +163,7 @@ class MobileControllerTest {
         val flows = listOf(Flow("f").payload(), Flow("g").payload())
         fun snapshot(first: Boolean, second: Boolean, late: String, other: Boolean = true) = Record(flowSnapshot + obj("flows" to flows, "runs" to listOf(
             run("two", "error", owner = "b", unread = second), run("read-elsewhere", "failure", unread = first),
-            run("one", "success", unread = first), run("late", late),
+            run("late", late), run("one", "running", unread = first),
             run("read", "failure", unread = false), run("queued", "queued"),
             Record(run("pending", "waiting") + obj("humanValidation" to true, "awaitingDecision" to true)),
             run("other-flow", "success", flow = "g", unread = other))))
@@ -179,6 +179,7 @@ class MobileControllerTest {
             runCurrent()
             val first = wire.take("flow.read")
             assertEquals("one", first.str("runId"))
+            assertEquals("running", first.str("status"))
             controller.clearFlowNotifications(inbox.clearableNotifications)
             runCurrent()
             wire.assertNoRequest()
@@ -187,6 +188,7 @@ class MobileControllerTest {
             assertTrue(controller.state.value.flowBusy)
             val second = wire.take("flow.read")
             assertEquals("two", second.str("runId"))
+            assertEquals("error", second.str("status"))
             wire.reply(second, "flow.state", "state" to snapshot(false, false, "failure"), "flowRevision" to 3)
             runCurrent()
             val third = wire.take("flow.read")
@@ -338,10 +340,11 @@ class MobileControllerTest {
             assertEquals("No provider", controller.state.value.flowError)
             assertFalse(controller.state.value.flowBusy)
             assertEquals("", controller.state.value.failure)
-            controller.readFlow("run")
+            controller.readFlow(FlowRun(id = "run", status = "success", unread = true))
             runCurrent()
             val read = wire.take("flow.read")
             assertEquals("run", read.str("runId"))
+            assertEquals("success", read.str("status"))
             wire.reply(read, "flow.state", "flowRevision" to 3, "state" to saved)
             runCurrent()
             assertNull(controller.state.value.flowError)

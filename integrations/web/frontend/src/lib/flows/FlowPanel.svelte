@@ -39,7 +39,6 @@
   const selectedAgentId = $derived(selected?.id);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
-  const pendingDecision = $derived(runs.some(run => run.awaitingDecision));
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
   const agentRuns = $derived(selected ? runs.filter(run => run.agentId === selected.id)
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')) : []);
@@ -136,7 +135,7 @@
       const current = byId.get(run.id);
       if (!current || !canClear(current) || current.flowId !== run.flowId || current.sessionId !== run.sessionId ||
         current.status !== run.status || current.output !== run.output) continue;
-      if (!await send('flow.read', { runId: run.id })) break;
+      if (!await send('flow.read', { runId: run.id, status: run.status })) break;
     }
   }
   function canOpenJob(run: FlowRun) { return !!run.sessionId || (!busy && canClear(run)); }
@@ -215,7 +214,7 @@
             <div class="activity-heading">
               <h2 class="type-subsection clip" title={source.name}>{source.name}</h2>
             </div>
-            {#each alerts as run (run.id)}
+            {#each alerts as run (`${run.id}:${run.status}`)}
               <InboxResult {run} task={requests.get(run.taskId)} disabled={busy || !ready} canDecide={canDecide(run)}
                 onDecide={approved => onDecide(run, approved)} onClear={() => clearNotifications([run])} onOpen={() => onOpenRun(run)} />
             {/each}
@@ -235,7 +234,7 @@
         <h1 class="type-section">
           <span class="clip" title={flow.name}>{flow.name}</span>
           {#if version}<span class="secondary">{version}</span>{/if}
-          <FlowSignals running={notifyRunning} pending={pendingDecision} />
+          <FlowSignals running={notifyRunning} />
         </h1>
         {#if onExport}
           <Button disabled={busy || !ready} aria-haspopup="dialog" onclick={() => onExport?.(flow.id)}>Export</Button>

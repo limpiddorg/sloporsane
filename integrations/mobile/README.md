@@ -68,7 +68,7 @@ Each active agent shows a gray buoy regardless of the selected node or
 notification settings. In the list, a buoy replaces the icon of each working
 flow. It also appears beside **Flows** in the list and drawer until the last
 working flow stops. A queued job or pending validation alone shows no buoy.
-Enable **Running** to show activity in the open flow’s header too.
+Enable **Show activity while running** to show activity in the open flow’s header too.
 Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its notification is cleared.
 
@@ -84,8 +84,9 @@ evaluation, not a failure.
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result
 creates a separate job. Connect **Approved** and **Rejected** to downstream agents.
-**Notify me when a job arrives** is off by default. A waving hand marks pending
-decisions, independently of arrival notifications. Reading is not a decision.
+**Push notifications** is off by default. Pending decisions always appear in
+**Inbox**. A waving hand marks Inbox and the validation node in the graph,
+not the flow or its title. Reading is not a decision.
 
 **Enable** is checked by default. Uncheck it to send new matching results through
 **Approved** immediately, without a session or notification. These jobs show
@@ -111,11 +112,13 @@ when upstream providers or models differ, too. Otherwise **Same as input node**
 follows the upstream model unless you override it. Reasoning still defaults to
 **Inherit from task**. Editing an agent does not change chat or global defaults.
 
-Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
-send matching results to **Inbox** and notify Android phones with notifications
-enabled. **Failure** includes execution errors.
+Choose **Running**, **Success** and **Failure** separately under **Push notifications**
+for Android alerts and **Receive in Inbox** for unread events. Running covers starts
+and resumes. When the job ends, its running entry disappears and the matching result
+appears only if selected. **Failure** includes execution errors.
 
-Open **Inbox** in the drawer to see unread results and pending decisions by
+**Inbox** stays visible in the drawer even when empty. A yellow anchor marks unread
+agent events and can appear alongside the decision hand. Open Inbox to see entries by
 flow. Tap a row to open its session when available. Choose **Reject** or
 **Approve** directly in a waiting validation row to decide without switching
 conversations. Pending decisions stay in the Inbox even after reading.
