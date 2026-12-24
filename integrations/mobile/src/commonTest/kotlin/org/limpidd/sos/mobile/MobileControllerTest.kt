@@ -529,6 +529,76 @@ class MobileControllerTest {
     }
 
     @Test
+    fun flowSharingRequiresExplicitSupportAndBoundsTheTrimmedString() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowSharing)
+            controller.exportFlow("f", { fail(it) }) { fail() }
+            controller.importFlow("SOSF1:abc", { fail(it) }) { fail() }
+            runCurrent()
+            wire.assertNoRequest()
+        }
+        withController(info = obj("agent_flows" to true, "flow_sharing" to true)) { controller, (wire) ->
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(controller.state.value.flowSharing)
+            val limit = "SOSF1:".padEnd(512 * 1024, 'x')
+            val errors = mutableListOf<String>()
+            for (invalid in listOf(" \n", limit + "x", limit.dropLast(1) + "é")) {
+                controller.importFlow(invalid, { errors += it }) { fail() }
+                runCurrent()
+            }
+            assertEquals(3, errors.size)
+            wire.assertNoRequest()
+            controller.importFlow("\n$limit ", { fail(it) }) { fail() }
+            runCurrent()
+            assertEquals(limit, wire.take("flow.import").str("blueprint"))
+        }
+    }
+
+    @Test
+    fun sharingUsesOnlyAnOpaqueStringAndSelectsTheConfirmedCopyWithoutStartingWork() = runTest {
+        withController(info = obj("agent_flows" to true, "flow_sharing" to true)) { controller, (wire) ->
+            val original = Flow("f", "Shipping")
+            val initial = Record(flowSnapshot + obj("flows" to listOf(original.payload())))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            var exported = ""
+            controller.exportFlow("f", { fail(it) }) { exported = it }
+            runCurrent()
+            val export = wire.take("flow.export")
+            assertEquals(obj("type" to "flow.export", "requestId" to export.str("requestId"), "flowId" to "f"), export)
+            wire.reply(export, "flow.chunk", "partIndex" to 0, "data" to initial.toString())
+            wire.reply(export, "flow.state", "flowId" to "f", "flowRevision" to 1, "parts" to 1, "blueprint" to "SOSF1:abc-_XYZ")
+            runCurrent()
+            assertEquals("SOSF1:abc-_XYZ", exported)
+            var selected = ""
+            var error = ""
+            controller.importFlow("incomplete", { error = it }) { selected = it }
+            runCurrent()
+            wire.reply(wire.take("flow.import"), "request.failed", "error" to "Incomplete flow string.")
+            runCurrent()
+            assertEquals("Incomplete flow string.", error)
+            assertEquals("", selected)
+            assertNull(controller.state.value.flowError)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            repeat(2) { controller.importFlow(" \n$exported\t", { fail(it) }) { selected = it } }
+            runCurrent()
+            val request = wire.take("flow.import")
+            assertEquals(obj("type" to "flow.import", "requestId" to request.str("requestId"), "blueprint" to exported), request)
+            val copy = original.copy(id = "copy")
+            val updated = Record(initial + obj("flows" to listOf(original.payload(), copy.payload())))
+            wire.reply(request, "flow.state", "flowId" to "copy", "flowRevision" to 2, "state" to updated)
+            runCurrent()
+            assertEquals("copy", selected)
+            assertEquals(updated.flowState(), controller.state.value.flowState)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun removingAFlowRequiresCurrentDaemonApprovalAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

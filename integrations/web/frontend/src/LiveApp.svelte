@@ -42,6 +42,7 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
@@ -194,6 +195,8 @@
   let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
   let inboxVisit = $state.raw<{ runId: string; sessionId: string }>();
   const inboxOpen = $derived(!!inboxParent && !inboxVisit);
+  const canShareFlows = $derived(live.info.agent_flows && live.info.flow_sharing === true);
+  let sharingFlowId = $state<string | null>(null); // Empty for import, like creation.
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
   const inChat = $derived(!!inboxVisit || (flowId === null && !inboxParent));
@@ -244,6 +247,7 @@
   }
   // Both local removals and changes from another client arrive as full snapshots.
   $effect.pre(() => {
+    if (!canShareFlows) sharingFlowId = null;
     if (removingFlowId && !removingFlow) removingFlowId = '';
     if (flowId && !live.flows.flows.some(flow => flow.id === flowId)) {
       flowId = live.flows.flows[0]?.id ?? null;
@@ -1306,6 +1310,9 @@
 <main class="native-shell live-shell" class:switching-session={switchingSession}
   class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if sharingFlowId !== null}
+    <FlowSharingDialog flowId={sharingFlowId} {connection} {ready} onclose={() => sharingFlowId = null} onImported={selectFlow} />
+  {/if}
   {#if removingFlow}
     <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
       <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
@@ -1584,6 +1591,9 @@
             <span class="recent-session-title">Flows</span>
             <FlowSignals pending={flowMenu.some(item => item.pending)} />
           </h2>
+          {#if canShareFlows}
+            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => sharingFlowId = ''}>Import</Button>
+          {/if}
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
@@ -1660,6 +1670,7 @@
     {#if (inboxParent || flowId !== null) && live.info.agent_flows}
       <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!inboxVisit} {connection}
         {ready} {canDecide} onDecide={(item, approved) => decide(approved, item)}
+        onExport={canShareFlows ? id => sharingFlowId = id : undefined}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}

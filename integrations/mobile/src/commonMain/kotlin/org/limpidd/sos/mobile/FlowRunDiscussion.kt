@@ -138,7 +138,7 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
             val hasTriggers = discussion.inputs.isNotEmpty() || discussion.outputs.isNotEmpty()
             if (run.humanValidation) IconButton(onClick = { expanded = true }, enabled = enabled && hasTriggers,
                 modifier = Modifier.semantics { contentDescription = "Triggers" }) {
-                ChatIcon.Flows.Draw(LocalContentColor.current)
+                ChatIcon.Triggers.Draw(LocalContentColor.current)
             } else TextButton(onClick = { expanded = true }, enabled = enabled && hasTriggers) {
                 Text("Triggers")
                 Chevron(LocalContentColor.current)

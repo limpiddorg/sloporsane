@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
@@ -568,5 +569,20 @@ class MobileDaemonTest {
         assertEquals(listOf(arrival.id), discussion().inputs.map { it.id })
         controller.attach(arrival.sessionId)
         assertEquals(note, assertIs<MessageRow>(discussion().visibleRows(project(controller.state.value.records)).last()).text)
+
+        assertTrue(controller.state.value.flowSharing)
+        val before = snapshot { it.flows.size == 2 }
+        val exported = CompletableDeferred<String>()
+        controller.exportFlow(drafts.id, { fail(it) }) { exported.complete(it) }
+        val blueprint = withTimeout(5_000) { exported.await() }
+        assertTrue(blueprint.startsWith("SOSF1:"))
+        val imported = CompletableDeferred<String>()
+        controller.importFlow("\n$blueprint ", { fail(it) }) { imported.complete(it) }
+        val copy = withTimeout(5_000) { imported.await() }
+        val after = snapshot { it.flows.size == 3 }
+        assertNotEquals(drafts.id, copy)
+        assertEquals(drafts.copy(id = copy), after.flows.single { it.id == copy })
+        assertEquals(before.tasks, after.tasks)
+        assertEquals(before.runs, after.runs)
     }
 }

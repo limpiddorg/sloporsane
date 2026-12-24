@@ -2186,6 +2186,38 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_return run;
 }
 
+TEST_F(SessionTest, FlowSharingPublishesOnlyOnSuccessfulImportAndNeverSubmitsWork) {
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}, {"kind", "web"}});
+        co_await receiveWebEvent(client);
+        co_await client.send({{"type", "flow.save"}, {"flow", buildFlow("Écrire\nRelire")}});
+        const auto saved = co_await receiveWebEvent(client);
+        EXPECT_EQ(saved.at("info").at("flow_sharing"), true);
+        co_await client.send({{"type", "flow.export"}, {"flowId", saved.at("flowId")}, {"requestId", "export"}});
+        const auto exported = co_await receiveWebEvent(client);
+        EXPECT_EQ(exported.at("requestId"), "export");
+        EXPECT_EQ(exported.at("flowRevision"), saved.at("flowRevision"));
+        EXPECT_EQ(exported.at("state"), saved.at("state"));
+        co_await client.send({{"type", "flow.import"}, {"blueprint", "SOSF1:abcd"}, {"requestId", "invalid"}});
+        const auto failed = co_await receiveWebEvent(client);
+        EXPECT_EQ(failed.at("type"), "request.failed");
+        EXPECT_EQ(failed.at("requestId"), "invalid");
+        co_await client.send({{"type", "flow.import"}, {"blueprint", exported.at("blueprint")}, {"requestId", "retry"},
+            {"flowId", saved.at("flowId")}, {"workspace", configurationDirectory.string()}});
+        const auto imported = co_await receiveWebEvent(client);
+        EXPECT_EQ(imported.at("type"), "flow.state");
+        EXPECT_EQ(imported.at("requestId"), "retry");
+        EXPECT_NE(imported.at("flowId"), saved.at("flowId"));
+        EXPECT_EQ(imported.at("flowRevision"), saved.at("flowRevision").get<int>() + 1);
+        EXPECT_EQ(imported.at("state").at("flows").size(), 2u);
+        EXPECT_TRUE(imported.at("state").at("tasks").empty());
+        EXPECT_TRUE(imported.at("state").at("runs").empty());
+        co_await client.send({{"type", "integration.close"}});
+    });
+    EXPECT_TRUE(provider->inputs.empty());
+}
+
 TEST_F(SessionTest, FlowRemovalPublishesTheNewRevisionAndKeepsTheJobConversation) {
     provider->responseText = R"({"success":true,"output":"Build passed"})";
     std::string conversation;

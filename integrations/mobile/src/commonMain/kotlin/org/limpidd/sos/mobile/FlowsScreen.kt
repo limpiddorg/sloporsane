@@ -9,19 +9,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.job_success
 import org.limpidd.sos.mobile.resources.job_torn
@@ -197,12 +201,61 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
     }
 }
 
+@Composable
+private fun FlowSharingDialog(state: MobileState, controller: MobileController, flowId: String, close: () -> Unit, select: (String) -> Unit) {
+    val importing = flowId.isEmpty()
+    val submitting = state.flowOperation == "flow.import"
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun export() {
+        error = null
+        controller.exportFlow(flowId, { error = it }) { text = it }
+    }
+    LaunchedEffect(flowId) { if (!importing) export() }
+    AlertDialog(onDismissRequest = { if (!submitting) close() }, title = {
+        Text(if (importing) "Import flow" else "Export flow")
+    }, text = {
+        Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (importing) "Paste a flow string to create a new flow in this workspace. No tasks will start."
+                else "This string includes instructions and settings. It is not encrypted.")
+            if (importing || text.isNotEmpty()) {
+                OutlinedTextField(text, { text = it; error = null }, Modifier.fillMaxWidth(),
+                    label = { Text("Flow string") }, textStyle = MaterialTheme.typography.bodySmall,
+                    minLines = 7, maxLines = 7, readOnly = !importing || submitting, isError = error != null,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+            } else if (state.flowBusy) Progress("Exporting flow…")
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }, dismissButton = {
+        TextButton(onClick = close, enabled = !submitting) { Text(if (importing) "Cancel" else "Close") }
+    }, confirmButton = {
+        when {
+            importing -> TextButton(enabled = !state.flowUnavailable && text.isNotBlank(), onClick = {
+                error = null
+                controller.importFlow(text, { error = it }, select)
+            }) { Text("Import") }
+            text.isEmpty() -> TextButton(enabled = !state.flowUnavailable, onClick = ::export) { Text("Retry") }
+            else -> {
+                @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) { if (copied) { delay(1_400); copied = false } }
+                TextButton(onClick = {
+                    runCatching { clipboard.setText(AnnotatedString(text)) }
+                        .onSuccess { copied = true; error = null }
+                        .onFailure { error = "Could not copy. Select and copy the flow string manually." }
+                }) { Text(if (copied) "Copied" else "Copy") }
+            }
+        }
+    })
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, onSessions: () -> Unit, open: (String) -> Unit) {
     var selected by remember(initialFlow) { mutableStateOf(initialFlow) }
     var editing by remember(selected) { mutableStateOf<Flow?>(null) }
     var adding by remember(selected) { mutableStateOf(false) }
+    var sharingFlowId by remember(selected, state.flowSharing) { mutableStateOf<String?>(null) }
     var nodeId by remember(selected) { mutableStateOf(state.flowRun?.takeIf {
         it.humanValidation && selected == initialFlow && it.flowId == selected
     }?.agentId.orEmpty()) }
@@ -239,6 +292,12 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             modelController = controller.takeIf { state.flowModelSelection })
         return
     }
+    sharingFlowId?.let { flowId ->
+        FlowSharingDialog(state, controller, flowId, { sharingFlowId = null }) { id ->
+            sharingFlowId = null
+            selected = id
+        }
+    }
     val graph = remember(current) { current?.asGraph() }
     val index = remember(live, graph, state.flowTriggers) { graph?.let { FlowActivityIndex(live, it, state.flowTriggers) } }
     if (confirming != null && index == null) SideEffect { confirming = null }
@@ -252,6 +311,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     Column(Modifier.fillMaxSize()) {
         FlowHeader(live, index, onSessions, ::back) {
             if (index == null) {
+                if (state.flowSharing) TextButton(onClick = { sharingFlowId = "" }, enabled = !busy) { Text("Import") }
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             }
         }
@@ -266,6 +326,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 // Leave the overlay aligned under Back without adding a row above the graph.
                 FlowRow(Modifier.fillMaxWidth().padding(start = 48.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                     itemVerticalAlignment = Alignment.CenterVertically) {
+                    if (state.flowSharing) TextButton(onClick = { sharingFlowId = flow.id }, enabled = !busy) { Text("Export") }
                     TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
                     if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
                 }
