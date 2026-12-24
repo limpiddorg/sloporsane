@@ -87,6 +87,8 @@ async def check_screens(page, url, artifacts):
         picker = page.locator('.live-plan .pace-picker')
         await expect(picker).to_have_css('gap', '0px')
         await expect(picker).to_have_css('border-radius', '9999px')
+        # While expanding, the drawer can absorb the scroll intended for the reading pane.
+        await page.wait_for_function("!document.getAnimations().some(a => a.effect.getTiming().iterations !== Infinity)")
         boxes = await page.locator('.planning-actions').evaluate("""node => {
             const picker = node.querySelector('.pace-picker');
             return [picker, ...picker.querySelectorAll('.pace-choice'), node.querySelector('button')]

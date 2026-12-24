@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -599,7 +600,7 @@ class MobileUiTest {
         val next = obj("id" to "later", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "A follow-up")))
         showDiscussion(MobileState(Endpoints(), connected = true, session = obj("id" to "branch"), records = listOf(answer, plan, next),
             info = obj("implementation_view" to true, "implementation_plan" to plan, "implementation_plan_ready" to false)),
-            Modifier.requiredWidth(320.dp))
+            Modifier.requiredWidth(320.dp).imePadding())
         val fold = compose.onNodeWithText("Implementation plan")
         val header = fold.assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(header.bottom - header.top >= 44.dp)
@@ -613,7 +614,8 @@ class MobileUiTest {
         start.assertDoesNotExist()
         val composer = compose.onNode(hasSetTextAction())
         composer.performClick().performTextInput("Keep this draft")
-        fold.performScrollTo().performTouchInput { click(center) }
+        composer.assertIsFocused().assertTextEquals("Keep this draft")
+        fold.performScrollTo().assertIsDisplayed().performTouchInput { click(center) }
         compose.onNode(isDialog()).assertDoesNotExist()
         body.assertExists()
         start.assertIsNotEnabled()

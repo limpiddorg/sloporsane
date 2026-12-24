@@ -342,7 +342,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             if (visible) {
                 TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                     shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                    ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
+                    ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(28.dp).padding(4.dp))
                     Text(Screen.INBOX.title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
                     InboxSignals(state.flowState)
                 }
