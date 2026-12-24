@@ -2419,6 +2419,18 @@ All viewers receive `message.queue_changed` without `queued` followed by a norma
 shares the original execution, permission scope, snapshot and undo boundary. No
 new grace window, client resend or separate completion is expected.
 
+For an ordinary Discussion `message.send` over an authenticated WebSocket, the
+sender's private `session.created` or `message.accepted` reply may include a
+top-level `steeringToken` (64 lowercase hex characters). Keep this secret only
+in memory. On automatic reconnection to the same daemon and Discussion, return
+it on `session.attach` to resume steering in the same mode for that turn only.
+It is never included in observer events, history or `session.attached.live`.
+Neither `turnRequestId` nor `replyWatchId` proves sender identity. Missing,
+invalid or expired tokens leave normal attachment and queueing unchanged.
+The token expires at turn end, including cancellation or withdrawal. It does
+not restore the original connection's send window, undo rights, permission
+ownership or temporary approvals for subsequent turns.
+
 `wait` and, after ten seconds running, `bash` can yield to this input. The transient
 `execution.command_slow` event identifies the Bash `callId` and `sessionId` after
 ten seconds of actual process time, not time awaiting permission or other calls.

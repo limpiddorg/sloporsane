@@ -208,6 +208,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   If the final answer wins, dispatch the pending message as the next turn. Do
   not transfer permissions across senders or modes, answer a question or bypass
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- After automatic mobile reconnection, the original sender can still steer the
+  same Discussion turn in the same mode with its private turn token. Attaching
+  alone is not proof of identity. The ten-second send window and temporary
+  approvals remain connection-specific.
 - In a running agent's flow session, use the same Pending slot for literal text.
   The first verdict ends the run: restore any undelivered input as a draft
   instead of starting another turn. Resuming a run always requires explicit input.

@@ -2622,11 +2622,116 @@ class MobileControllerTest {
     }
 
     @Test
+    fun switchingProfilesDoesNotCarrySteeringEvenForTheSameSessionId() = runTest {
+        val storage = MemoryStorage()
+        val other = Endpoint("", "wss://daemon.test/sos", portal = PortalAccount("https://portal.test", "alice"), lastSession = "s1")
+        storage.savePreferences(Endpoints(other.id, listOf(other)).encode())
+        storage.saveToken(other.id, "0".repeat(64))
+        withController(connectionCount = 3, storage = storage) { controller, (first, second, third) ->
+            val sent = firstMessage(controller, first)
+            first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "d".repeat(64))
+            runCurrent()
+            val original = controller.state.value.endpoints.saved.single { it.id != other.id }
+            controller.select(other)
+            runCurrent()
+            val attach = second.take("session.attach")
+            assertFalse("steeringToken" in attach)
+            second.history(attach, session("s1"), emptyList())
+            runCurrent()
+            second.finishBtwList()
+            controller.select(original)
+            runCurrent()
+            assertFalse("steeringToken" in third.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun steeringSurvivesRepeatedDropsOnlyWhileTheAcceptedTurnIsLive() = runTest {
+        val token = "a1".repeat(32)
+        val storage = MemoryStorage()
+        withController(connectionCount = 4, storage = storage) { controller, (first, second, third, fourth) ->
+            connectSession(controller, first)
+            val sent = firstMessage(controller, first)
+            first.reply(sent, "message.accepted", "session" to session("s1"), "steeringToken" to token)
+            runCurrent()
+            assertFalse(token in storage.preferences().orEmpty())
+            assertFalse(token in controller.state.value.toString())
+
+            first.drop()
+            advanceTimeBy(1_000)
+            val resume = second.take("session.attach")
+            assertEquals(token, resume.str("steeringToken"))
+            second.history(resume, session("s1"), emptyList(), info = queueInfo,
+                live = obj("executing" to true, "turnRequestId" to sent.str("requestId")))
+            runCurrent()
+            second.finishBtwList()
+            controller.editDraft("Follow-up")
+            controller.submit()
+            runCurrent()
+            val queue = second.take("message.queue")
+            assertFalse("steeringToken" in queue)
+            second.drop()
+            advanceTimeBy(2_000)
+            val retry = third.take("session.attach")
+            assertEquals(token, retry.str("steeringToken"))
+            third.history(retry, session("s1"), emptyList(), info = queueInfo,
+                live = obj("executing" to true, "turnRequestId" to queue.str("requestId")))
+            runCurrent()
+            third.finishBtwList()
+            third.drop()
+            advanceTimeBy(4_000)
+            assertFalse("steeringToken" in fourth.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun manualAttachmentAndRestartDoNotResumeSteering() = runTest {
+        val storage = MemoryStorage()
+        withController(connectionCount = 2, storage = storage) { controller, (first, second) ->
+            val sent = firstMessage(controller, first)
+            first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "b".repeat(64))
+            runCurrent()
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val manual = first.take("session.attach")
+            assertFalse("steeringToken" in manual)
+            first.history(manual, session("s1"), emptyList(),
+                live = obj("executing" to true, "turnRequestId" to sent.str("requestId")))
+            runCurrent()
+            first.finishBtwList()
+            first.drop()
+            advanceTimeBy(1_000)
+            assertFalse("steeringToken" in second.take("session.attach"))
+        }
+        withController(storage = storage) { _, (wire) ->
+            assertFalse("steeringToken" in wire.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun endedAndRetractedTurnsLeaveNoSteeringTokenForReconnect() = runTest {
+        for (event in listOf("execution.completed", "execution.failed", "execution.cancelled", "message.retracted")) {
+            withController(connectionCount = 2) { controller, (first, second) ->
+                val sent = firstMessage(controller, first)
+                first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "c".repeat(64))
+                first.emit("harness.message_arrived", "messages" to listOf(textRecord("u", "user", "First message")))
+                if (event == "execution.completed") first.emit(event, "continued" to "queued-successor")
+                else first.emit(event, "sessionId" to "s1", "messageId" to "u")
+                runCurrent()
+                first.drop()
+                advanceTimeBy(1_000)
+                assertFalse("steeringToken" in second.take("session.attach"), event)
+            }
+        }
+    }
+
+    @Test
     fun reattachesToLivePermissionWithoutResubmittingOrLosingDrafts() = runTest {
         withController(connectionCount = 2) { controller, (first, second) ->
             val sent = firstMessage(controller, first)
             val message = textRecord("m1", "user", sent.str("text"))
-            first.reply(sent, "session.created", "session" to session("s1"), "info" to queueInfo)
+            val token = "a".repeat(64)
+            first.reply(sent, "session.created", "session" to session("s1"), "info" to queueInfo, "steeringToken" to token)
             first.emit("harness.message_arrived", "messages" to listOf(message))
             val permission = obj("type" to "permission.requested", "permissionId" to "p1", "toolName" to "write", "sessionId" to "s1")
             first.emit(permission)
@@ -2645,6 +2750,7 @@ class MobileControllerTest {
             advanceTimeBy(1_000)
             val attach = second.take("session.attach")
             assertEquals("s1", attach.str("sessionId"))
+            assertEquals(token, attach.str("steeringToken"))
             assertFalse(controller.state.value.canCompose)
             assertTrue(controller.state.value.permission.isEmpty())
             controller.replyPermission("p1", "yes")
@@ -2697,6 +2803,7 @@ class MobileControllerTest {
             advanceTimeBy(1_000)
             val attach = second.take("session.attach")
             assertEquals("s1", attach.str("sessionId"))
+            assertFalse("steeringToken" in attach)
             second.history(attach, session("s1"), listOf(textRecord("m1", "user", sent.str("text"))))
             runCurrent()
             second.finishBtwList()

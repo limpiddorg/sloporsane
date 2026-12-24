@@ -270,6 +270,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.pinIfUnset = json.value("ifUnset", false);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
+        if (request.type == "session.attach" && json.contains("steeringToken") && json.at("steeringToken").is_string())
+            json.at("steeringToken").get_to(request.steeringToken);
         if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
     } else if (request.type == "session.fork" || request.type == "session.undo") {
         request.anchor = json.value("anchor", "");
