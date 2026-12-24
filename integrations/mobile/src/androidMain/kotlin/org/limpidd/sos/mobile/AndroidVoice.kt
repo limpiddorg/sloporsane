@@ -97,11 +97,11 @@ internal class AndroidVoice(context: Context) : VoiceModel {
                     // Capture must never wait for model loading or a previous preview.
                     val input = async(Dispatchers.IO) {
                         val size = capture(pcm) { written, peak ->
-                            recording.seconds = written / VoiceSampleRate
+                            recording.phase = Recording.Phase.Listening
                             recording.level = peak
                             updates.trySend(written)
                         }
-                        recording.finishing = true
+                        recording.phase = Recording.Phase.Finishing
                         updates.close()
                         size
                     }

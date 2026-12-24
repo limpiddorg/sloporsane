@@ -10,13 +10,13 @@ from textual.containers import ScrollableContainer, Vertical
 from textual.geometry import Region
 from textual.widgets import Static
 
-from .config import ALGAE_MD, BOLD_MD, MISC_MD, MUTED_COLOR, SLOP_COLOR
+from .config import BACKGROUND_COLOR, BOLD_MD, MISC_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR
 from .turn_activity import ActivityToggle, format_duration
 
 
 STATES = {
     'waiting': ('○', MUTED_COLOR), 'running': ('●', MISC_MD), 'blocked': ('!', BOLD_MD),
-    'success': ('✓', ALGAE_MD), 'error': ('×', SLOP_COLOR), 'cancelled': ('–', MUTED_COLOR),
+    'success': ('✓', SANE_COLOR), 'error': ('×', SLOP_COLOR), 'cancelled': ('–', MUTED_COLOR),
 }
 
 
@@ -88,22 +88,25 @@ class FlowToggle(ActivityToggle):
         if flow['running']:
             duration += int((monotonic() - self.parent.received) * 1000)
         prefix = f"{'▾' if self.expanded else '▸'} Flow{spinner}"
-        status = ''
+        status = Text()
         if flow['status'] == 'paused':
             blocker = next((node['name'] for node in flow['nodes'] if node['status'] == 'blocked'), '')
-            status = f'Paused at {blocker}' if blocker else 'Paused'
-        elif flow['status'] in ('error', 'cancelled'):
-            status = flow['status'].capitalize()
+            status.append(f'Paused at {blocker}' if blocker else 'Paused')
+        elif flow['status'] == 'error':
+            status.append('Error', f'{SLOP_COLOR} on {BACKGROUND_COLOR}')
+        elif flow['status'] == 'cancelled':
+            status.append('Cancelled')
         count = len(flow['nodes'])
         progress = f"{flow['completed']}/{count}"
         jobs = f"{progress} {'job' if count == 1 else 'jobs'}"
-        title = Text(' • '.join(filter(None, (prefix, flow['name'], status, jobs, format_duration(duration)))), no_wrap=True)
+        title = Text.assemble(prefix, ' • ', flow['name'], ' • ', status, ' • ' if status else '',
+                              jobs, ' • ', format_duration(duration), no_wrap=True)
         width = self.content_size.width
         if width and title.cell_len > width:
-            suffix = f'{status} {progress}' if status else f'{progress} {format_duration(duration)}'
+            suffix = Text.assemble(status, ' ', progress) if status else Text(f'{progress} {format_duration(duration)}')
             name = Text(flow['name'])
-            name.truncate(max(1, width - Text(prefix + suffix).cell_len - 2), overflow='ellipsis')
-            title = Text(f'{prefix} {name.plain} {suffix}', no_wrap=True)
+            name.truncate(max(1, width - Text(prefix).cell_len - suffix.cell_len - 2), overflow='ellipsis')
+            title = Text.assemble(prefix, ' ', name, ' ', suffix, no_wrap=True)
             title.truncate(width, overflow='ellipsis')
         return title
 
@@ -172,7 +175,9 @@ class FlowGraph(Vertical, can_focus=True):
         if clipped:
             label = Text(node['name'])
             label.truncate(max(1, width - len(node['status']) - 4), overflow='ellipsis')
-            details.append(f"  {label.plain}  {node['status'].capitalize()}\n", 'bold')
+            details.append(f'  {label.plain}  ', 'bold')
+            color = STATES[node['status']][1] if node['status'] in ('success', 'error') else None
+            details.append(node['status'].capitalize() + '\n', Style(bold=True, color=color))
         if node.get('preview'):
             preview = Text('  ' + ' '.join(node['preview'].split()))
             preview.truncate(width, overflow='ellipsis')

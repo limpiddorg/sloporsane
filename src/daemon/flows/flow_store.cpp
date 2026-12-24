@@ -1,4 +1,5 @@
 #include "flow_store.hpp"
+#include "flow_blueprint.hpp"
 #include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/providers/provider_auth.hpp>
 #include <algorithm>
@@ -156,7 +157,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(AgentFields, id, name, icon, color, instructi
 
 struct Agent : AgentFields {
     bool input = false;
-    bool humanValidation = false, notifyArrival = false;
+    bool humanValidation = false, humanValidationEnabled = true, notifyArrival = false;
+    bool notifyRunning = false, inboxRunning = false, inboxSuccess = false, inboxFailure = false;
     std::vector<SwitchCondition> conditions;
     bool isSwitch() const { return !conditions.empty(); }
     std::optional<Trigger> trigger;
@@ -169,10 +171,15 @@ struct Agent : AgentFields {
 void to_json(json& target, const Agent& agent) {
     to_json(target, static_cast<const AgentFields&>(agent));
     target["scope"] = "flow"; // Required by older clients and schema readers.
+    if (!agent.input && !agent.humanValidation && !agent.isSwitch()) {
+        target.update({{"notifyRunning", agent.notifyRunning}, {"inboxRunning", agent.inboxRunning},
+            {"inboxSuccess", agent.inboxSuccess}, {"inboxFailure", agent.inboxFailure}});
+    }
     if (agent.input) target["input"] = true;
     if (agent.isSwitch()) target.update({{"switchNode", true}, {"conditions", agent.conditions}});
     if (agent.humanValidation) {
         target["humanValidation"] = true;
+        target["humanValidationEnabled"] = agent.humanValidationEnabled;
         target["notifyArrival"] = agent.notifyArrival;
     }
     if (agent.trigger) target["trigger"] = *agent.trigger;
@@ -190,7 +197,13 @@ void from_json(const json& source, Agent& agent) {
         throw std::invalid_argument("Unknown flow scope");
     agent.input = source.value("input", false);
     agent.humanValidation = source.value("humanValidation", false);
+    agent.humanValidationEnabled = !agent.humanValidation || source.value("humanValidationEnabled", true);
     agent.notifyArrival = agent.humanValidation && source.value("notifyArrival", false);
+    // Older definitions used the same outcome flags for push and Inbox, and notify only for activity.
+    agent.notifyRunning = source.value("notifyRunning", false);
+    agent.inboxRunning = source.value("inboxRunning", false);
+    agent.inboxSuccess = source.value("inboxSuccess", agent.notifySuccess);
+    agent.inboxFailure = source.value("inboxFailure", agent.notifyFailure);
     if (source.value("switchNode", false)) {
         if (!source.contains("conditions") || !source.at("conditions").is_array() ||
                 source.at("conditions").empty() || source.at("conditions").size() > 4)
@@ -322,6 +335,9 @@ void validateTrigger(const Flow& flow, const Agent& agent) {
             throw std::invalid_argument("Trigger groups require plain verdict links");
         ports.emplace(rule.port(), rule.event);
     }
+    // Links route results into the batch even when only a timer gates its launch.
+    if (!ports.empty() && agent.trigger->children.empty())
+        throw std::invalid_argument("A connected agent needs at least one trigger condition");
     std::set<std::string> timers;
     auto visit = [&](auto&& self, const Trigger& node) -> void {
         if (node.kind == Trigger::Kind::TIMER) {
@@ -337,7 +353,6 @@ void validateTrigger(const Flow& flow, const Agent& agent) {
         } else for (const auto& child : node.children) self(self, child);
     };
     visit(visit, *agent.trigger);
-    if (!ports.empty()) throw std::invalid_argument("Each connected agent needs a trigger condition");
 }
 
 void validate(const Flow& flow) {
@@ -353,7 +368,8 @@ void validate(const Flow& flow) {
             if (agent.isSwitch()) {
                 if (!flow.graph || agent.input || agent.humanValidation || agent.trigger || agent.policy != Policy::ANY ||
                         !agent.instructions.empty() || !agent.criterion.empty() || !agent.onSuccess.empty() || !agent.onFailure.empty() ||
-                        agent.notify || agent.notifySuccess || agent.notifyFailure)
+                        agent.notify || agent.notifyRunning || agent.notifySuccess || agent.notifyFailure ||
+                        agent.inboxRunning || agent.inboxSuccess || agent.inboxFailure)
                     throw std::invalid_argument("A Switch evaluates conditions only, without agent settings or batching");
                 std::set<std::string> ids;
                 for (const auto& condition : agent.conditions) {
@@ -560,7 +576,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ConditionResult, id, name, satisfied, reason)
 
 // Revisions, tasks and runs are append-only. Internal links are stable indices;
 // only their public IDs cross the daemon boundary.
-struct Run {
+struct RunFields {
     std::string id;
     std::size_t task;
     std::size_t version; // Definition at enqueue, independent of the originating task.
@@ -576,6 +592,15 @@ struct Run {
     std::size_t completion = 0;
     bool legacyValidation = false;
     Status archivedStatus = Status::INVALID;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(RunFields, id, task, version, agentId, agentName, parents, status, sessionId,
+    anchor, output, unread, manual, results, resultWorkspace, switchContext, completion, legacyValidation, archivedStatus)
+struct Run : RunFields {
+    std::string decisionText;
+    // Each follow-up has its own immutable routing slot, but shares the first job and journal.
+    std::optional<std::size_t> switchJob;
+    std::string switchMessage;
+    std::vector<std::size_t> activations; // Derived on the first job, in acceptance order.
     // Derived in enqueue order. A loop through a Switch replaces its previous decision.
     std::map<std::string, std::size_t> decisions;
     bool finished() const {
@@ -586,8 +611,19 @@ struct Run {
     }
     Status verdict() const { return status == Status::DELETED ? archivedStatus : status; }
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Run, id, task, version, agentId, agentName, parents, status, sessionId,
-    anchor, output, unread, manual, results, resultWorkspace, switchContext, completion, legacyValidation, archivedStatus)
+void to_json(json& target, const Run& run) {
+    to_json(target, static_cast<const RunFields&>(run));
+    if (!run.decisionText.empty()) target["decisionText"] = run.decisionText;
+    if (run.switchJob) target.update({{"switchJob", *run.switchJob}, {"switchMessage", run.switchMessage}});
+}
+void from_json(const json& source, Run& run) {
+    from_json(source, static_cast<RunFields&>(run));
+    run.decisionText = source.value("decisionText", "");
+    if (source.contains("switchJob")) {
+        run.switchJob = source.at("switchJob").get<std::size_t>();
+        source.at("switchMessage").get_to(run.switchMessage);
+    }
+}
 
 struct BatchKey {
     std::string receiver;
@@ -742,13 +778,33 @@ struct Record {
     std::size_t lastCompletion = 0;
     void indexRun(Run& run, std::size_t index) {
         lastCompletion = std::max(lastCompletion, run.completion);
-        run.runNumber = ++runCounts[run.agentId];
+        if (run.switchJob) {
+            auto& job = runs.at(*run.switchJob);
+            if (*run.switchJob >= index || job.activations.empty() || job.switchJob || job.agentId != run.agentId ||
+                    job.task != run.task || job.version != run.version || job.sessionId != run.sessionId ||
+                    (run.status != Status::DELETED && blank(run.switchMessage)))
+                throw std::runtime_error("Invalid Switch activation");
+            run.runNumber = job.runNumber;
+            job.activations.push_back(index);
+        } else run.runNumber = ++runCounts[run.agentId];
         for (auto parent : run.parents)
             for (const auto& [id, decision] : runs.at(parent).decisions)
                 run.decisions[id] = std::max(run.decisions[id], decision);
         const auto* agent = revision(run).find(run.agentId);
         if (!agent) throw std::runtime_error("Missing agent in flow revision");
-        if (agent->isSwitch()) run.decisions[run.agentId] = index;
+        if (agent->isSwitch()) {
+            if (!run.switchJob) run.activations.push_back(index);
+            run.decisions[run.agentId] = index;
+        }
+    }
+    const Run& current(const Run& job) const {
+        return job.activations.empty() ? job : runs.at(job.activations.back());
+    }
+    bool canReevaluate(const Run& job) const {
+        return !job.activations.empty() && !job.sessionId.empty() && !job.anchor.empty() && current(job).finished();
+    }
+    const std::string& jobId(const Run& run) const {
+        return run.switchJob ? runs.at(*run.switchJob).id : run.id;
     }
 
     const Flow& revision(const Run& run) const { return revisions.at(run.version - 1); }
@@ -756,16 +812,31 @@ struct Record {
         return std::ranges::all_of(runs, [](const Run& run) { return run.status == Status::DELETED || run.finished(); });
     }
     bool validation(const Run& run) const { return revision(run).find(run.agentId)->humanValidation; }
-    bool notifies(const Run& run) const {
+    FlowDelivery delivery(const Run& run) const {
         const auto* agent = revisions.back().find(run.agentId);
-        if (revision(run).find(run.agentId)->isSwitch()) return false;
-        if (validation(run)) return agent && agent->humanValidation && agent->notifyArrival;
-        return agent && (run.status == Status::SUCCESS ? agent->notifySuccess : agent->notifyFailure);
+        if (validation(run)) {
+            const bool arrival = run.status == Status::WAITING;
+            return {arrival && agent && agent->humanValidation && agent->notifyArrival,
+                arrival || run.status == Status::RUNNING};
+        }
+        if (!agent || revision(run).find(run.agentId)->isSwitch()) return {};
+        switch (run.status) {
+            case Status::RUNNING: return {agent->notifyRunning, agent->inboxRunning};
+            case Status::SUCCESS: return {agent->notifySuccess, agent->inboxSuccess};
+            case Status::FAILURE:
+            case Status::ERROR: return {agent->notifyFailure, agent->inboxFailure};
+            default: return {};
+        }
     }
-    void complete(Run& run, Status status, const std::string& output) {
+    FlowDelivery updateNotification(Run& run) const {
+        const auto channels = delivery(run);
+        run.unread = channels.inbox;
+        return channels;
+    }
+    FlowDelivery complete(Run& run, Status status, const std::string& output) {
         run.status = status;
         run.output = output;
-        run.unread = !validation(run) && notifies(run);
+        return updateNotification(run);
     }
     std::set<Port> routes(const Run& run, const Agent& receiver, std::size_t version) const;
     auto routedTo(const Run& parent, const Run& child) const {
@@ -1104,6 +1175,11 @@ std::vector<Record::RunActions> Record::runActions() const {
         }
     }
     for (const auto& item : pending) actions.at(item.run).canResume = false;
+    for (const auto& run : runs) {
+        if (!run.activations.empty())
+            actions[run.activations.front()].canDelete = std::ranges::all_of(run.activations,
+                [&](auto index) { return actions[index].canDelete; });
+    }
     return actions;
 }
 
@@ -1115,35 +1191,53 @@ void Record::appendTo(json& result, std::int64_t now) const {
     std::vector<Status> statuses(tasks.size(), Status::DELETED);
     const auto actions = runActions();
     for (std::size_t i = 0; i < runs.size(); ++i) {
-        const auto& run = runs[i];
-        if (run.status == Status::DELETED) continue;
+        const auto& jobRun = runs[i];
+        if (jobRun.status == Status::DELETED || jobRun.switchJob) continue;
+        const auto& run = current(jobRun);
         const auto& task = tasks.at(run.task);
         auto& status = statuses.at(run.task);
         status = std::max(status, run.status);
         std::vector<std::string> parents;
         auto sources = json::array();
+        std::set<Port> linkedConditions;
         for (auto index : run.parents) {
             const auto& parent = runs.at(index);
             if (parent.status == Status::DELETED) continue;
-            parents.push_back(parent.id);
+            const auto& id = jobId(parent);
+            if (parent.results.empty() || !std::ranges::contains(parents, id)) parents.push_back(id);
             if (!parent.results.empty()) {
-                for (const auto& source : routedTo(parent, run))
-                    sources.push_back({{"runId", parent.id}, {"conditionId", source.id}, {"name", source.name}});
+                for (const auto& source : routedTo(parent, run)) {
+                    if (linkedConditions.emplace(id, source.id).second)
+                        sources.push_back({{"runId", id}, {"conditionId", source.id}, {"name", source.name}});
+                }
             }
         }
-        result["runs"].push_back({{"id", run.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
+        result["runs"].push_back({{"id", jobRun.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
             {"flowVersion", run.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
-            {"output", run.output}, {"unread", run.unread && notifies(run)}, {"canResume", actions[i].canResume},
+            {"output", run.output}, {"unread", run.unread && delivery(run).inbox}, {"canResume", actions[i].canResume},
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
         auto& job = result["runs"].back();
         if (!sources.empty()) job["conditionSources"] = std::move(sources);
-        if (revision(run).find(run.agentId)->isSwitch())
-            job.update({{"switchNode", true}, {"results", run.results}});
-        if (validation(run)) {
+        const auto& agent = *revision(run).find(run.agentId);
+        if (agent.isSwitch()) {
+            job.update({{"switchNode", true}, {"results", run.results}, {"switchActivation", run.id},
+                {"canReevaluate", canReevaluate(jobRun)}});
+            if (run.switchJob) job["switchMessage"] = run.switchMessage;
+            for (auto index : jobRun.activations) {
+                const auto& previous = runs.at(index);
+                if (&previous == &run) break;
+                auto& entry = job["switchHistory"].emplace_back(json{{"id", previous.id}, {"status", previous.status},
+                    {"output", previous.output}, {"results", previous.results}});
+                if (previous.switchJob) entry["message"] = previous.switchMessage;
+            }
+        }
+        if (agent.humanValidation) {
             job["humanValidation"] = true;
+            job["humanValidationEnabled"] = agent.humanValidationEnabled;
             job["sourceName"] = runs.at(run.parents.at(0)).agentName;
-            if (!run.legacyValidation) job["validationContext"] = validationContext(run);
+            if (agent.humanValidationEnabled && !run.legacyValidation) job["validationContext"] = validationContext(run);
+            if (!run.decisionText.empty()) job["decisionText"] = run.decisionText;
             job["awaitingDecision"] = run.status == Status::WAITING || run.status == Status::RUNNING;
         } else if (!run.parents.empty()) {
             // Share the output bodies already in the snapshot instead of copying them into every descendant.
@@ -1151,7 +1245,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
             for (auto index : lineage(run)) {
                 const auto& source = runs.at(index);
                 previous.push_back(source.id);
-                if (source.status == Status::DELETED || source.legacyValidation) {
+                if (source.status == Status::DELETED || source.legacyValidation || source.switchJob || source.activations.size() > 1) {
                     auto& outputs = result["contextOutputs"];
                     if (!outputs.contains(source.id)) outputs[source.id] = contextOutput(source);
                 }
@@ -1219,11 +1313,14 @@ struct FlowStore::State {
         throw std::invalid_argument("Unknown flow job");
     }
     std::pair<Record&, std::size_t> resumable(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-            FollowUp kind) {
+            FollowUp kind, const std::string& switchActivation = {}) {
         auto [record, index] = locate(runId);
         auto& run = record.runs.at(index);
         if (record.workspace != workspace || run.sessionId != sessionId) throw std::invalid_argument("Unknown flow job");
-        if (kind == FollowUp::VALIDATION_CHAT) {
+        if (!switchActivation.empty()) {
+            if (kind != FollowUp::RESUME || !record.canReevaluate(run) || record.current(run).id != switchActivation)
+                throw std::logic_error("Switch evaluation changed or unavailable. Refresh the job before sending.");
+        } else if (kind == FollowUp::VALIDATION_CHAT) {
             if (!record.validation(run) || run.status != Status::WAITING || sessionId.empty())
                 throw std::logic_error("This job is not awaiting a human decision");
         } else if (!record.runActions().at(index).canResume) throw std::logic_error("This flow job cannot be resumed");
@@ -1254,6 +1351,12 @@ struct FlowStore::State {
         if (parents.empty()) return false;
         const auto task = record.runs.at(parents.back()).task;
         enqueue(record, task, agent, std::move(parents));
+        if (agent.humanValidation && !agent.humanValidationEnabled) {
+            // Keep the job and its parents, but add no decision to the lineage.
+            // Only ordinary agents can feed validations, so this cannot recurse further.
+            record.complete(record.runs.back(), Status::SUCCESS, "");
+            route(record, record.runs.size() - 1, now);
+        }
         return true;
     }
     bool reconcilePending(Record& record, std::int64_t now, bool restarting = false) {
@@ -1311,7 +1414,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
         // Earlier revisions cannot contain timers. Do not invent a fresh arrival on restart.
         for (auto& record : data.at("records"))
             for (auto& item : record.at("pending")) item["arrivedMs"] = 0;
-    } else if (schema == 8) {
+    } else if (schema == 8 || schema == 9) {
         data.at("retiredSessions").get_to(state->retiredSessions);
         state->sessionIds.insert(state->retiredSessions.begin(), state->retiredSessions.end());
     } else if (schema < 3 || schema > 7) throw std::runtime_error("Unsupported flow store format");
@@ -1362,8 +1465,11 @@ FlowStore::~FlowStore() = default;
 void FlowStore::commit(State&& next) {
     if (!path.empty()) {
         json data = {{"schema", 7}, {"sequence", next.sequence}, {"records", next.records}};
-        if (!next.retiredSessions.empty()) {
-            data["schema"] = 8;
+        const bool hasReevaluations = std::ranges::any_of(next.records, [](const Record& record) {
+            return std::ranges::any_of(record.runs, [](const Run& run) { return run.switchJob.has_value(); });
+        });
+        if (hasReevaluations || !next.retiredSessions.empty()) {
+            data["schema"] = hasReevaluations ? 9 : 8;
             data["retiredSessions"] = next.retiredSessions;
         }
         writePrivateJson(path, data);
@@ -1400,6 +1506,27 @@ json FlowStore::catalog(const std::string& workspace) const {
     return {{"flows", std::move(flows)}};
 }
 
+std::string FlowStore::exportBlueprint(const std::string& workspace, const std::string& flowId) const {
+    // Serialize the current typed definition, never a record or a client snapshot.
+    json definition = state->findFlow(workspace, flowId)->revisions.back();
+    definition.erase("id");
+    return flow_blueprint::encode(definition);
+}
+
+std::string FlowStore::importBlueprint(const std::string& workspace, const std::string& blueprint) {
+    auto definition = flow_blueprint::decode(blueprint);
+    if (definition.contains("id")) throw std::invalid_argument("A flow string cannot specify a flow ID.");
+    definition["id"] = "";
+    try {
+        // Only accept fields emitted by this format, including inside nodes and model choices.
+        if (json(definition.get<Flow>()) != definition)
+            throw std::invalid_argument("Unsupported settings in the flow definition.");
+    } catch (const json::exception&) {
+        throw std::invalid_argument("Invalid or missing settings in the flow definition.");
+    }
+    return save(workspace, definition);
+}
+
 std::string FlowStore::save(const std::string& workspace, const json& data) {
     auto flow = data.get<Flow>();
     validate(flow);
@@ -1425,8 +1552,12 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
             if (agent.trigger && !edited->trigger && edited->triggerCount())
                 throw std::invalid_argument("Use a trigger-aware editor to change this agent");
             agent.notify = edited->notify;
+            agent.notifyRunning = edited->notifyRunning;
             agent.notifySuccess = edited->notifySuccess;
             agent.notifyFailure = edited->notifyFailure;
+            agent.inboxRunning = edited->inboxRunning;
+            agent.inboxSuccess = edited->inboxSuccess;
+            agent.inboxFailure = edited->inboxFailure;
         }
         if (flow != current) {
             record.revisions.push_back(flow);
@@ -1521,12 +1652,13 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
     commit(std::move(next));
 }
 
-void FlowStore::read(const std::string& workspace, const std::string& runId) {
+void FlowStore::read(const std::string& workspace, const std::string& runId, const std::string& status) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
     if (record.workspace != workspace) throw std::invalid_argument("Unknown flow job");
     auto& run = record.runs.at(index);
-    if (!run.unread) return;
+    // A late acknowledgement of Running must not clear a newer completion on the same job.
+    if (!run.unread || (!status.empty() && json(run.status) != status)) return;
     run.unread = false;
     commit(std::move(next));
 }
@@ -1534,23 +1666,30 @@ void FlowStore::read(const std::string& workspace, const std::string& runId) {
 void FlowStore::deleteRun(const std::string& workspace, const std::string& runId) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
-    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow job");
+    const auto& job = record.runs.at(index);
+    if (record.workspace != workspace || job.switchJob) throw std::invalid_argument("Unknown flow job");
     if (!record.runActions().at(index).canDelete) throw std::logic_error("This flow job cannot be deleted");
-    // Keep the slot and parent links so consumed results stay consumed.
-    auto& run = record.runs.at(index);
-    // Descendants still need each consumed contribution, independently of visible trigger links.
-    if (std::ranges::any_of(record.runs, [&](const Run& child) { return std::ranges::contains(child.parents, index); })) {
-        run.archivedStatus = run.status;
-    } else {
-        run.output.clear();
-        run.resultWorkspace.clear();
-    }
-    run.status = Status::DELETED;
-    run.switchContext.clear();
-    // Descendants still need the activated IDs to reconstruct their join after a restart.
-    for (auto& result : run.results) result.reason.clear();
-    run.unread = false;
-    std::erase_if(record.pending, [index](const Pending& item) { return item.run == index; });
+    // Keep every routing slot and parent link so consumed results stay consumed.
+    std::unordered_set<std::size_t> consumed;
+    for (const auto& child : record.runs) consumed.insert(child.parents.begin(), child.parents.end());
+    auto remove = [&](std::size_t slot) {
+        auto& run = record.runs.at(slot);
+        if (consumed.contains(slot)) run.archivedStatus = run.status;
+        else {
+            run.output.clear();
+            run.resultWorkspace.clear();
+        }
+        run.status = Status::DELETED;
+        run.decisionText.clear();
+        run.switchContext.clear();
+        run.switchMessage.clear();
+        // Descendants still need the activated IDs to reconstruct their join after a restart.
+        for (auto& result : run.results) result.reason.clear();
+        run.unread = false;
+    };
+    if (job.activations.empty()) remove(index);
+    else for (auto slot : job.activations) remove(slot);
+    std::erase_if(record.pending, [&](const Pending& item) { return record.runs.at(item.run).status == Status::DELETED; });
     for (auto& item : record.pending) record.indexPending(item);
     commit(std::move(next));
 }
@@ -1561,7 +1700,7 @@ void FlowStore::deleteFlow(const std::string& workspace, const std::string& flow
     if (!record->canDelete())
         throw std::logic_error("Finish queued and running jobs and resolve human validations before deleting this flow.");
     for (const auto& run : record->runs)
-        if (!run.sessionId.empty()) next.retiredSessions.push_back(run.sessionId);
+        if (!run.switchJob && !run.sessionId.empty()) next.retiredSessions.push_back(run.sessionId);
     next.records.erase(record);
     commit(std::move(next));
 }
@@ -1576,7 +1715,7 @@ std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
     return launches;
 }
 
-bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
+FlowDelivery FlowStore::start(const std::string& runId, const std::string& sessionId) {
     if (blank(sessionId)) throw std::invalid_argument("Missing flow session ID");
     auto next = *state;
     auto [record, index] = next.locate(runId);
@@ -1589,31 +1728,65 @@ bool FlowStore::start(const std::string& runId, const std::string& sessionId) {
         run.anchor = "flow_validation_" + sessionId;
         run.resultWorkspace = parent.resultWorkspace;
         run.status = Status::WAITING;
-        run.unread = record.notifies(run);
     } else run.status = Status::RUNNING;
-    const bool notify = run.unread;
+    const auto notify = record.updateNotification(run);
     commit(std::move(next));
     return notify;
 }
 
 FlowStore::ResumeSettings FlowStore::resumeSettings(const std::string& workspace, const std::string& runId,
-        const std::string& sessionId, FollowUp kind) const {
-    auto [record, index] = state->resumable(workspace, runId, sessionId, kind);
+        const std::string& sessionId, FollowUp kind, const std::string& switchActivation) const {
+    auto [record, index] = state->resumable(workspace, runId, sessionId, kind, switchActivation);
     const auto& run = record.runs.at(index);
     const auto& source = kind == FollowUp::VALIDATION_CHAT ? record.runs.at(run.parents.at(0)) : run;
     const auto& flow = record.revision(source);
     return record.tasks.at(run.task).settings(flow, *flow.find(source.agentId));
 }
 
-void FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {
+FlowDelivery FlowStore::resume(const std::string& workspace, const std::string& runId, const std::string& sessionId, FollowUp kind) {
     auto next = *state;
     auto [record, index] = next.resumable(workspace, runId, sessionId, kind);
     auto& run = record.runs.at(index);
     run.status = Status::RUNNING;
+    FlowDelivery notify;
     if (kind == FollowUp::RESUME) {
         run.output.clear();
-        run.unread = false;
+        notify = record.updateNotification(run);
     }
+    commit(std::move(next));
+    return notify;
+}
+
+FlowStore::SwitchTurn FlowStore::reevaluateSwitch(const std::string& workspace, const std::string& runId,
+        const std::string& sessionId, const std::string& previousActivation, const std::string& message) {
+    if (blank(previousActivation) || blank(message)) throw std::invalid_argument("Expected a Switch activation and message");
+    auto next = *state;
+    auto [record, index] = next.resumable(workspace, runId, sessionId, FollowUp::RESUME, previousActivation);
+    const auto& job = record.runs.at(index);
+    // Reuse the frozen inputs, not the last decision. Descendants and pending batches
+    // keep their exact parent indices, even across a restart during this evaluation.
+    record.runs.push_back({next.id("run-"), job.task, job.version, job.agentId, job.agentName, job.parents,
+        Status::RUNNING, job.sessionId, job.anchor});
+    auto& run = record.runs.back();
+    run.switchJob = index;
+    run.switchMessage = message;
+    run.manual = job.manual;
+    record.indexRun(run, record.runs.size() - 1);
+    SwitchTurn turn{run.id, record.revision(job).find(job.agentId)->conditions};
+    commit(std::move(next));
+    return turn;
+}
+
+// Only the synchronous launch path can retract an unjournaled activation. No
+// worker or other request has had a chance to observe the new slot yet.
+void FlowStore::discardSwitchTurn(const std::string& activation) {
+    auto next = *state;
+    auto [record, index] = next.locate(activation);
+    const auto& run = record.runs.at(index);
+    if (!run.switchJob || run.status != Status::RUNNING || index + 1 != record.runs.size())
+        throw std::logic_error("Cannot retract this Switch activation");
+    record.runs.at(*run.switchJob).activations.pop_back();
+    record.runs.pop_back();
     commit(std::move(next));
 }
 
@@ -1622,7 +1795,7 @@ void FlowStore::requireWaitingValidation(const std::string& workspace, const std
 }
 
 void FlowStore::decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        bool approved, const std::string& discussion) {
+        bool approved, const std::string& discussion, const std::string& decisionText) {
     auto next = *state;
     auto [record, index] = next.resumable(workspace, runId, sessionId, FollowUp::VALIDATION_CHAT);
     auto& run = record.runs.at(index);
@@ -1630,6 +1803,11 @@ void FlowStore::decide(const std::string& workspace, const std::string& runId, c
     run.status = approved ? Status::SUCCESS : Status::FAILURE;
     if (run.legacyValidation) run.output += discussion;
     else run.output = std::string(approved ? "Approved" : "Rejected") + discussion;
+    // Keep the final message with the verdict, not in a separate chat transaction.
+    if (!blank(decisionText)) {
+        run.decisionText = decisionText;
+        run.output += "\n\nUser: " + decisionText;
+    }
     next.route(record, index, now());
     commit(std::move(next));
 }
@@ -1644,7 +1822,7 @@ void FlowStore::setAnchor(const std::string& runId, const std::string& userId) {
     commit(std::move(next));
 }
 
-bool FlowStore::finish(const std::string& runId, std::optional<bool> success, const std::string& output,
+FlowDelivery FlowStore::finish(const std::string& runId, std::optional<bool> success, const std::string& output,
         const std::string& resultWorkspace) {
     auto next = *state;
     auto [record, index] = next.locate(runId);
@@ -1655,18 +1833,18 @@ bool FlowStore::finish(const std::string& runId, std::optional<bool> success, co
     if (run.status == Status::RUNNING && record.validation(run)) {
         run.status = Status::WAITING;
         commit(std::move(next));
-        return false;
+        return {};
     }
     if (success && record.revision(run).find(run.agentId)->isSwitch())
         throw std::logic_error("A Switch cannot return an agent verdict");
     run.resultWorkspace = resultWorkspace;
+    FlowDelivery notify;
     if (!success || blank(output)) {
-        record.complete(run, Status::ERROR, blank(output) ? "Agent returned no output." : output);
+        notify = record.complete(run, Status::ERROR, blank(output) ? "Agent returned no output." : output);
     } else {
-        record.complete(run, *success ? Status::SUCCESS : Status::FAILURE, output);
+        notify = record.complete(run, *success ? Status::SUCCESS : Status::FAILURE, output);
         next.route(record, index, now());
     }
-    const bool notify = run.unread;
     commit(std::move(next));
     return notify;
 }

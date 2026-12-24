@@ -62,7 +62,7 @@
   .actions { margin-left: auto; gap: var(--space-2); }
   .details, .live { font-size: var(--text-control); }
   .details { justify-content: space-between; font-variant-numeric: tabular-nums; }
-  .live { color: var(--color-success); gap: var(--space-2); }
+  .live { color: var(--color-connected); gap: var(--space-2); }
   .live::before { content: ''; width: var(--space-3); height: var(--space-3); border-radius: 50%; background: currentColor; }
   .screen { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; flex: 1; min-height: 0; background: var(--color-code); }
   img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; }

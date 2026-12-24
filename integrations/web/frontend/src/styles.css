@@ -23,7 +23,7 @@
   .notice.success strong { color: var(--color-success); }
   .notice.attention { border-color: var(--color-attention); }
   .notice.attention strong { color: var(--color-attention); }
-  .notice.error { border-color: var(--color-error); }
+  .notice.error { border-color: var(--color-error); background: var(--color-on-accent); }
   .notice.error strong { color: var(--color-error); }
 
   .composer { display: grid; gap: var(--space-3); }

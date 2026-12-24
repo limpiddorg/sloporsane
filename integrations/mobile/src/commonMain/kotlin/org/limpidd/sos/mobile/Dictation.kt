@@ -1,5 +1,7 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -8,6 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -18,6 +22,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlin.math.sin
 
 internal interface VoiceModel {
     val name: String
@@ -31,10 +36,13 @@ internal interface VoiceModel {
 internal class Microphone(val voice: VoiceModel, val dictate: suspend (Recording) -> String)
 
 internal class Recording {
+    enum class Phase(val label: String) {
+        Opening("Opening microphone…"), Listening("Listening…"), Finishing("Finishing…")
+    }
+
     val stop = CompletableDeferred<Unit>()
-    var seconds by mutableIntStateOf(-1)
+    var phase by mutableStateOf(Phase.Opening)
     var level by mutableFloatStateOf(0f)
-    var finishing by mutableStateOf(false)
     var transcript by mutableStateOf(Transcript())
 }
 
@@ -116,18 +124,31 @@ internal fun Dictation.LiveDraft(input: TextFieldValue) {
                 addStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant), end - transcript.tentative.length, end)
             }
         }, Modifier.heightIn(max = 132.dp).verticalScroll(scroll), style = MaterialTheme.typography.bodyLarge)
-        if (live.finishing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else LinearProgressIndicator(progress = { live.level }, modifier = Modifier.fillMaxWidth()
-            .semantics { contentDescription = "Microphone level" }, color = Mint)
+        val phase = live.phase
+        if (phase == Recording.Phase.Finishing) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(when {
-                live.finishing -> "Finishing…"
-                live.seconds < 0 -> "Opening microphone…"
-                else -> "Recording · ${live.seconds}s / 60s"
-            }, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (phase == Recording.Phase.Listening) MicrophoneWaveform(live, Modifier.weight(1f, fill = false))
+                Text(phase.label, style = MaterialTheme.typography.labelLarge)
+            }
             TextButton(onClick = cancel) { Text("Cancel") }
-            if (!live.finishing && live.seconds >= 0) Button(onClick = { live.stop.complete(Unit) },
+            if (phase == Recording.Phase.Listening) Button(onClick = { live.stop.complete(Unit) },
                 shape = CompactShape, modifier = Modifier.semantics { contentDescription = "Stop and transcribe" }) { Text("Stop") }
+        }
+    }
+}
+
+@Composable
+private fun MicrophoneWaveform(live: Recording, modifier: Modifier) {
+    val phase = if (LocalReducedMotion.current) null else rememberInfiniteTransition().animateFloat(
+        0f, 6.283f, infiniteRepeatable(tween(850, easing = LinearEasing)))
+    Canvas(modifier.size(64.dp, 24.dp).semantics { contentDescription = "Microphone level" }) {
+        val amplitude = 2.dp.toPx() + 8.5.dp.toPx() * live.level
+        val step = size.width / 13
+        repeat(13) { i ->
+            val x = step * (i + .5f)
+            val half = amplitude * (.65f + .35f * sin(i * 1.5f - (phase?.value ?: 0f)))
+            drawLine(Mint, Offset(x, center.y - half), Offset(x, center.y + half), step * .6f, StrokeCap.Round)
         }
     }
 }

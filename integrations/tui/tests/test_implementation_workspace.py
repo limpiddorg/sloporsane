@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
 from sos_tui.implementation_workspace import ImplementationWorkspace, ReviewInput
 from sos_tui.message_input import MessageInput
+from sos_tui.objective_workspace import ImplementationPlanDrawer
 from sos_tui.question_screen import QuestionScreen
 from sos_tui.implementation_code import HistoricalCode, change_zones
 from textual.widgets import Button, Static, OptionList, Tree
-from sos_tui.config import ALGAE_MD, BOLD_MD, SLOP_COLOR
+from sos_tui.config import ALGAE_MD, BOLD_MD, SANE_COLOR, SLOP_COLOR
 from sos_tui.agent_info_bar import AgentInfoBar
 from sos_tui.mode_button import ModeButton
 from sos_tui.implementation_changes_tree import ImplementationChangesTree
@@ -143,6 +144,9 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.workspace.query_one("#implementation-auto-spinner").display)
         self.assertTrue(self.workspace.query_one("#implementation-show-plan", Button).disabled)
         self.assertTrue(self.app.busy)
+        previous = {"id": "previous", "content": [{"type": "text", "text": "Previous plan"}]}
+        self.app.update_agent_info({"implementation_plan": previous})
+        self.assertFalse(self.app.query_one(ImplementationPlanDrawer).display)
         for key in ("tab", "shift+tab", "tab"):
             await self.pilot.press(key)
             self.assertFalse(self.workspace.chat_open)
@@ -219,6 +223,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         status = self.workspace.query_one("#implementation-status", Static)
         self.assertTrue(status.display)
         self.assertEqual(str(status.content), error)
+        self.assertEqual(status.styles.color.hex, SLOP_COLOR.upper())
         self.assertEqual(str(view.action.label), "Continue")
         self.assertTrue(view.action.display)
         self.assertEqual(self.workspace.selection, (0, -1))
@@ -238,6 +243,17 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.workspace.focus()
         await self.pilot.press("enter")
         self.assertIsInstance(self.app.screen, QuestionScreen)
+
+    async def test_permission_popup_colors_and_refusal(self):
+        self.app.handle_event({"type": "permission.requested", "sessionId": "branch", "permissionId": "p",
+                               "permission": "edit", "tool": "write", "patterns": ["foo"]})
+        await self.pilot.pause()
+        choices = self.app.screen.query_one(OptionList)
+        for index, color in enumerate((SANE_COLOR, SANE_COLOR, SLOP_COLOR)):
+            label = next(segment for segment in choices.render_line(index) if segment.text.strip())
+            self.assertEqual(label.style.color.get_truecolor().hex.upper(), color.upper())
+        await self.pilot.press("down", "down", "enter")
+        self.assertEqual(self.app.client.send.call_args.args[0]["decision"], "no")
 
     async def test_rework_confirmation_authorizes_current_proposal_only(self):
         from sos_tui.implementation_proposal_card import ImplementationProposalCard
@@ -268,6 +284,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await wait_until(self.pilot, lambda: not card.focus_pending and card.owns_button_focus(),
                          "proposal's initial button focus")
         self.assertTrue(card.query_one("#permission-yes").has_focus)
+        self.assertEqual(card.query_one("#permission-no").styles.color.hex, SLOP_COLOR.upper())
         entry = self.workspace.query_one(ReviewInput)
         entry.text = ""
         # Drain the initial reveal and its deferred focus callbacks before the
@@ -282,6 +299,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await wait_until(self.pilot, lambda: card.query_one("#permission-no").has_focus,
                          "proposal's decline focus after revealing the choice")
         self.assertEqual(card.selected_button, "permission-no")
+        self.assertEqual(card.query_one("#permission-yes").styles.color.hex, SANE_COLOR.upper())
         self.assertEqual(self.workspace.diff_index, before)
         await self.pilot.press("left")
         await wait_until(self.pilot, lambda: card.query_one("#permission-yes").has_focus,
@@ -2041,7 +2059,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.workspace.display)
         self.assertFalse(self.app.query_one("#chat").display)
         self.assertFalse(self.app.query_one("#composer").display)
-        self.assertFalse(self.app.query_one("#implementation-plan-panel").display)
+        self.assertFalse(self.app.query_one(ImplementationPlanDrawer).display)
         self.assertTrue(self.workspace.query_one("#implementation-accepted-plan").display)
         self.assertEqual(self.workspace.query_one(ImplementationChangesTree).files, {})
         plan_view = self.workspace.query_one("#implementation-accepted-plan")
@@ -3279,19 +3297,16 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.press("slash")
         entry = self.workspace.query_one(ReviewInput)
         entry.text = ""
-        button = self.workspace.query_one("#implementation-review-composer .dictate")
-        button.can_focus = False
-        button.display = True
         await self.pilot.pause()
         with (patch("sos_tui.voice.Microphone") as microphone,
               patch("sos_tui.voice.preferences") as preferences,
               patch("sos_tui.voice.installed", return_value=True),
+              patch("sos_tui.voice.whisper"),
               patch("sos_tui.voice.transcribe", return_value="/model")):
             preferences.return_value.read_text.return_value = '{"model":"base"}'
             microphone.return_value.data = b"\x00\x01"
             microphone.return_value.level = 1
-            await self.pilot.click(button)
-            await self.pilot.press("f8")
+            await self.pilot.press("f8", "f8")
         await self.pilot.pause()
         self.assertEqual(entry.text, "/model")
         self.assertFalse(entry.command_text)

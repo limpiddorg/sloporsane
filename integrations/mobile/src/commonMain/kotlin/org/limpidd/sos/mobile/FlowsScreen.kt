@@ -7,40 +7,77 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.job_success
 import org.limpidd.sos.mobile.resources.job_torn
+import org.limpidd.sos.mobile.resources.session_anchor
 import org.limpidd.sos.mobile.resources.session_hand
 
 internal data class FlowIndicators(val running: Int, val awaitingDecision: Boolean)
 
 // A waiting job still needs attention if the daemon omitted the action flag.
-private val FlowRun.showHand get() = awaitingDecision || status == "waiting"
+private val FlowRun.needsDecision get() = awaitingDecision || status == "waiting"
 
-// Only running activity depends on notify. A decision is needed even after the job is read.
+// Only graph nodes show decisions. The open flow's header filters activity by the agents' activity preference.
 internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null): FlowIndicators {
     val enabled = notifyFlows?.associate { flow ->
         flow.id to flow.stages.flatten().filter { !it.input && it.notify }.map { it.id }.toSet()
     }
     val running = runs.count { !it.humanValidation && it.status == "running" && (enabled == null || enabled[it.flowId]?.contains(it.agentId) == true) }
-    val awaitingDecision = runs.any { it.showHand && (enabled == null || it.flowId in enabled) }
+    val awaitingDecision = notifyFlows == null && runs.any { it.needsDecision }
     return FlowIndicators(running, awaitingDecision)
 }
 
+// A validator answering a follow-up is running while its decision is still pending.
+private fun List<FlowRun>.menuIndicators() = FlowIndicators(count { it.status == "running" }, any { it.needsDecision })
+
+internal fun FlowState.menuIndicators(): FlowIndicators {
+    val visible = flows.mapTo(mutableSetOf()) { it.id }
+    return runs.filter { it.flowId in visible }.menuIndicators()
+}
+
 @Composable
-private fun ValidationHand(modifier: Modifier) {
+private fun FlowBuoy(modifier: Modifier, label: String = "Running") {
+    LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, modifier.semantics { contentDescription = label })
+}
+
+@Composable
+internal fun FlowMenuIcon(running: Boolean) {
+    val icon = Modifier.size(28.dp)
+    if (running) FlowBuoy(icon) else ChatIcon.Flows.Draw(LocalContentColor.current, icon.padding(4.dp))
+}
+
+@Composable
+internal fun ValidationHand(modifier: Modifier) {
     AnimatedSignal(Res.drawable.session_hand, Coral, modifier.semantics { contentDescription = "Awaiting decision" }, true)
+}
+
+@Composable
+internal fun InboxSignals(state: FlowState) {
+    val icon = Modifier.size(28.dp)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.inbox.any { (_, jobs) -> jobs.any { it.awaitingDecision } }) ValidationHand(icon)
+        if (state.clearableNotifications.isNotEmpty()) AnimatedSignal(Res.drawable.session_anchor, Sand,
+            icon.semantics { contentDescription = "Unread results" }, active = true)
+    }
 }
 
 @Composable
@@ -49,9 +86,7 @@ internal fun FlowSignals(runs: List<FlowRun>, notifyFlows: List<Flow>? = null) {
     if (running == 0 && !awaitingDecision) return
     val icon = Modifier.size(if (notifyFlows == null) 24.dp else 28.dp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (running > 0) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, icon.semantics {
-            contentDescription = if (notifyFlows == null) "$running running" else "Running"
-        })
+        if (running > 0) FlowBuoy(icon, if (notifyFlows == null) "$running running" else "Running")
         if (awaitingDecision) ValidationHand(icon)
     }
 }
@@ -69,8 +104,8 @@ internal fun JobStatusSignal(status: String, label: String) {
         "queued", "waiting" -> ChatIcon.Clock.Draw(muted, icon.padding(3.dp))
         "running" -> RunningJobBuoy()
         "blocked" -> AnimatedSignal(Res.drawable.session_hand, Coral, icon, active = true)
-        "success" -> AnimatedSignal(Res.drawable.job_success, Color(0xFF64DF9F), icon, active = true)
-        "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, Color(0xFFFF7482), icon, active = true)
+        "success" -> AnimatedSignal(Res.drawable.job_success, flowStatusColor(status), icon, active = true)
+        "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, flowStatusColor(status), icon, active = true)
         "cancelled" -> ChatIcon.Close.Draw(muted, icon.padding(3.dp))
         else -> Muted(status)
     }
@@ -80,7 +115,6 @@ internal fun JobStatusSignal(status: String, label: String) {
 internal fun JobSignal(run: FlowRun) {
     val icon = Modifier.size(24.dp)
     when {
-        run.showHand -> ValidationHand(icon)
         run.status == "queued" && run.humanValidation -> Unit
         run.switchNode && run.status == "success" -> Box(icon.semantics { stateDescription = run.statusLabel }, contentAlignment = Alignment.Center) {
             FlowAgentIcon(FlowAgent(icon = "diamond"))
@@ -97,13 +131,16 @@ private fun FlowBack(back: () -> Unit) {
 }
 
 @Composable
-private fun FlowHeader(index: FlowActivityIndex?, onSessions: () -> Unit, back: () -> Unit, actions: @Composable RowScope.() -> Unit) {
+private fun FlowHeader(live: FlowState, index: FlowActivityIndex?, onSessions: () -> Unit, back: () -> Unit,
+    actions: @Composable RowScope.() -> Unit) {
     val flow = index?.flow
+    val menu = if (index == null) remember(live) { live.menuIndicators() } else null
     Row(Modifier.fillMaxWidth().padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (flow == null) ConversationMenu(onSessions) else FlowBack(back)
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (menu != null && menu.running > 0) FlowBuoy(Modifier.size(28.dp))
             Text(flow?.name ?: "Flows", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             flow?.version?.let { Muted("v$it") }
@@ -116,7 +153,7 @@ private fun FlowHeader(index: FlowActivityIndex?, onSessions: () -> Unit, back: 
 internal val MobileState.flowUnavailable get() = flowBusy || !connected || !agentFlows
 
 private fun MobileController.openJob(run: FlowRun, open: (String) -> Unit) {
-    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run.id)
+    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run)
 }
 
 @Composable
@@ -152,19 +189,17 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
         if (live.flows.isEmpty()) item { if (state.flowUnavailable) Progress("Loading flows…") else Muted("No flows yet.") }
         items(live.flows, key = { it.id }) { item ->
             val runs = grouped[item.id].orEmpty()
+            val indicators = remember(runs) { runs.menuIndicators() }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clickable { select(item.id) }.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ChatIcon.Flows.Draw(LocalContentColor.current)
+                    FlowMenuIcon(indicators.running > 0)
                     Column(Modifier.weight(1f)) {
                         Text(item.name, style = MaterialTheme.typography.titleMedium)
-                        if (!item.canDelete) Muted(when {
-                            runs.any { it.showHand } -> "Deletion locked: awaiting human validation."
-                            runs.any { it.status == "running" || it.status == "queued" } -> "Deletion locked: jobs running or queued."
-                            else -> "Update the daemon to delete flows."
-                        })
+                        if (!item.canDelete && !indicators.awaitingDecision && indicators.running == 0 && runs.none { it.status == "queued" }) {
+                            Muted("Update the daemon to delete flows.")
+                        }
                     }
-                    FlowSignals(runs, listOf(item))
                     ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DeleteButton("Delete flow ${item.name}", item.canDelete && !state.flowUnavailable) { removing = item }
@@ -173,30 +208,78 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
     }
 }
 
+@Composable
+private fun FlowSharingDialog(state: MobileState, controller: MobileController, flowId: String, close: () -> Unit, select: (String) -> Unit) {
+    val importing = flowId.isEmpty()
+    val submitting = state.flowOperation == "flow.import"
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun export() {
+        error = null
+        controller.exportFlow(flowId, { error = it }) { text = it }
+    }
+    LaunchedEffect(flowId) { if (!importing) export() }
+    AlertDialog(onDismissRequest = { if (!submitting) close() }, title = {
+        Text(if (importing) "Import flow" else "Export flow")
+    }, text = {
+        Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (importing) "Paste a flow string to create a new flow in this workspace. No tasks will start."
+                else "This string includes instructions and settings. It is not encrypted.")
+            if (importing || text.isNotEmpty()) {
+                OutlinedTextField(text, { text = it; error = null }, Modifier.fillMaxWidth(),
+                    label = { Text("Flow string") }, textStyle = MaterialTheme.typography.bodySmall,
+                    minLines = 7, maxLines = 7, readOnly = !importing || submitting, isError = error != null,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false))
+            } else if (state.flowBusy) Progress("Exporting flow…")
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }, dismissButton = {
+        TextButton(onClick = close, enabled = !submitting) { Text(if (importing) "Cancel" else "Close") }
+    }, confirmButton = {
+        when {
+            importing -> TextButton(enabled = !state.flowUnavailable && text.isNotBlank(), onClick = {
+                error = null
+                controller.importFlow(text, { error = it }, select)
+            }) { Text("Import") }
+            text.isEmpty() -> TextButton(enabled = !state.flowUnavailable, onClick = ::export) { Text("Retry") }
+            else -> {
+                @Suppress("DEPRECATION") val clipboard = LocalClipboardManager.current
+                var copied by remember { mutableStateOf(false) }
+                LaunchedEffect(copied) { if (copied) { delay(1_400); copied = false } }
+                TextButton(onClick = {
+                    runCatching { clipboard.setText(AnnotatedString(text)) }
+                        .onSuccess { copied = true; error = null }
+                        .onFailure { error = "Could not copy. Select and copy the flow string manually." }
+                }) { Text(if (copied) "Copied" else "Copy") }
+            }
+        }
+    })
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, onSessions: () -> Unit, open: (String) -> Unit) {
     var selected by remember(initialFlow) { mutableStateOf(initialFlow) }
     var editing by remember(selected) { mutableStateOf<Flow?>(null) }
     var adding by remember(selected) { mutableStateOf(false) }
+    var sharingFlowId by remember(selected, state.flowSharing) { mutableStateOf<String?>(null) }
     var nodeId by remember(selected) { mutableStateOf(state.flowRun?.takeIf {
         it.humanValidation && selected == initialFlow && it.flowId == selected
     }?.agentId.orEmpty()) }
-    var selectedJobs by remember(selected, nodeId) { mutableStateOf<Set<String>?>(null) }
-    var deleteIds by remember(selected, nodeId) { mutableStateOf(emptySet<String>()) }
+    var jobs by remember { mutableStateOf(FlowJobSelection()) }
     var confirming by remember(selected) { mutableStateOf<FlowBatch?>(null) }
     val live = state.flowState
     val current = live.flows.find { it.id == selected }
     val busy = state.flowUnavailable
     if (selected.isNotEmpty() && current == null && !busy && state.flowError == null) SideEffect { selected = "" }
     fun back() {
-        if (state.updatingFlow && (editing != null || adding || deleteIds.isNotEmpty())) return
+        if (state.updatingFlow && (editing != null || adding || jobs.confirming)) return
         when {
             confirming != null -> confirming = null
-            deleteIds.isNotEmpty() -> deleteIds = emptySet()
+            jobs.confirming -> jobs = jobs.copy(confirming = false)
             adding -> adding = false
             editing != null -> editing = null
-            selectedJobs != null -> selectedJobs = null
+            jobs.ids != null -> jobs = jobs.copy(ids = null)
             else -> selected = ""
         }
     }
@@ -216,19 +299,26 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             modelController = controller.takeIf { state.flowModelSelection })
         return
     }
+    sharingFlowId?.let { flowId ->
+        FlowSharingDialog(state, controller, flowId, { sharingFlowId = null }) { id ->
+            sharingFlowId = null
+            selected = id
+        }
+    }
     val graph = remember(current) { current?.asGraph() }
     val index = remember(live, graph, state.flowTriggers) { graph?.let { FlowActivityIndex(live, it, state.flowTriggers) } }
     if (confirming != null && index == null) SideEffect { confirming = null }
     val node = index?.nodes?.get(nodeId) ?: index?.firstInput
     if (index != null && nodeId.isNotEmpty() && nodeId !in index.nodes) SideEffect { nodeId = "" }
-    fun eligible(id: String) = index?.byId?.get(id)?.takeIf { it.agentId == node?.id && it.canDelete }
-    val jobs = if (node?.input == false) selectedJobs?.filterTo(mutableSetOf()) { eligible(it) != null } else null
-    val deleting = deleteIds.mapNotNull(::eligible)
-    if (jobs != selectedJobs) SideEffect { selectedJobs = jobs }
-    if (deleting.size != deleteIds.size) SideEffect { deleteIds = deleting.mapTo(mutableSetOf()) { it.id } }
+    val tabs = remember(index, node) { index?.jobTabs(node).orEmpty() }
+    val active = jobs.active(tabs)
+    val selection = jobs.forTab(active)
+    if (selection != jobs) SideEffect { jobs = selection }
+    val deleting = if (selection.confirming) selection.ids.orEmpty() else emptySet()
     Column(Modifier.fillMaxSize()) {
-        FlowHeader(index, onSessions, ::back) {
+        FlowHeader(live, index, onSessions, ::back) {
             if (index == null) {
+                if (state.flowSharing) TextButton(onClick = { sharingFlowId = "" }, enabled = !busy) { Text("Import") }
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             }
         }
@@ -241,13 +331,19 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         FlowGraphViewport(flow.id) { vertical ->
             Column {
                 // Leave the overlay aligned under Back without adding a row above the graph.
-                FlowRow(Modifier.fillMaxWidth().padding(start = 48.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                FlowRow(Modifier.fillMaxWidth().padding(start = 48.dp, end = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     itemVerticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { editing = flow }, enabled = !busy) { Text("Edit flow") }
-                    if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape) { Text("Add task") }
+                    if (state.flowSharing) TextButton(onClick = { sharingFlowId = flow.id }, enabled = !busy) { Text("Export") }
+                    SecondaryButton("Edit flow", !busy, ChatIcon.Pencil) { editing = flow }
+                    if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape,
+                        modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        ChatIcon.Plus.Draw(LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Add task")
+                    }
                 }
-                FlowActivity(index, node, busy, vertical, jobs, selectJobs = { selectedJobs = it }, confirm = { confirming = it },
-                    delete = { deleteIds = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
+                FlowActivity(index, node, busy, vertical, tabs, active, selection, select = { jobs = it },
+                    confirm = { confirming = it }, onSelect = { nodeId = it }, open = { controller.openJob(it, open) })
             }
         }
         confirming?.let { batch ->
@@ -261,7 +357,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                     if (currentBatch == null) Failure("This batch changed. Cancel and review the pending results.")
                 }
             }, dismissButton = { TextButton(onClick = ::back) { Text("Cancel") } }, confirmButton = {
-                Button(enabled = !busy && currentBatch != null, onClick = {
+                Button(enabled = !busy && currentBatch != null, shape = CompactShape, onClick = {
                     confirming = null
                     currentBatch?.let(controller::triggerFlow)
                 }) { Text("Trigger now") }
@@ -271,16 +367,16 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             val label = if (deleting.size == 1) "Delete job" else "Delete ${deleting.size} jobs"
             AlertDialog(onDismissRequest = ::back, title = { Text("$label?") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    deleting.forEach { Text("${it.label} · ${it.statusLabel}") }
+                    deleting.forEach { id ->
+                        val run = index.byId.getValue(id)
+                        Text(verdictSuffix("${run.label} · ${run.statusLabel}", run.statusLabel, run.verdictColor))
+                    }
                     Muted("This removes the selected jobs and their waiting results from the flow. Tasks and conversation history are kept.")
                     state.flowError?.let { Failure(it) }
                 }
             }, dismissButton = { TextButton(onClick = ::back, enabled = !state.updatingFlow) { Text("Cancel") } }, confirmButton = {
                 DeleteButton(label, !busy) {
-                    controller.deleteFlowRuns(deleteIds) {
-                        deleteIds = emptySet()
-                        selectedJobs = null
-                    }
+                    controller.deleteFlowRuns(deleting, selection::visibleRuns) { jobs = FlowJobSelection(selection.key) }
                 }
             })
         }
@@ -292,7 +388,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                     state.flowError?.let { Failure(it) }
                 }
             }, dismissButton = { TextButton(onClick = ::back, enabled = !busy) { Text("Cancel") } }, confirmButton = {
-                Button(enabled = !busy && request.isNotBlank(), onClick = {
+                Button(enabled = !busy && request.isNotBlank(), shape = CompactShape, onClick = {
                     controller.submitFlow(flow.id, request) {
                         adding = false
                         nodeId = ""
@@ -311,6 +407,14 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val tasks = live.tasks.asReversed().filter { it.flowId == flow.id }
     val requests = tasks.associate { it.id to it.request }
     val byId = runs.associateBy { it.id }
+    // Keep the job ID for navigation, but display the exact result waiting in the batch.
+    val pendingById = buildMap {
+        for (run in runs) {
+            put(run.switchActivation.ifBlank { run.id }, run)
+            for (previous in run.switchHistory) put(previous.id, run.copy(
+                status = previous.status, output = previous.output, results = previous.results))
+        }
+    }
     val byTask = runs.groupBy { it.taskId }
     val byAgent = runs.groupBy { it.agentId }
     val batches = live.batches.filter { flowTriggers && it.flowId == flow.id }.groupBy { it.agentId }
@@ -328,31 +432,54 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean, vertical: Boolean,
-                         jobs: Set<String>?, selectJobs: (Set<String>?) -> Unit,
-                         confirm: (FlowBatch) -> Unit, delete: (Set<String>) -> Unit, onSelect: (String) -> Unit,
-                         open: (FlowRun) -> Unit) {
-    val agent = node?.takeUnless { it.input }
-    val runs = remember(index, agent) {
-        agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.awaitingDecision || it.status == "running" }
+private fun JobTabs(tabs: List<FlowJobTab>, selection: FlowJobSelection, select: (FlowJobSelection) -> Unit) {
+    FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (tab in tabs) {
+            val selected = tab.key == selection.key
+            Box(Modifier.clip(CompactShape)
+                .then(if (selected) Modifier.background(SelectedSurface) else Modifier)
+                .selectable(selected, role = Role.Tab) { if (!selected) select(selection.forTab(tab)) }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center) {
+                val color = flowVerdictColor(tab.key.filter) ?:
+                    if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                Text("${tab.label} ${tab.runs.size}", Modifier.verdictContrast(color), style = MaterialTheme.typography.labelLarge, color = color)
+            }
+        }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-        item { FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts, vertical = vertical) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boolean, vertical: Boolean,
+                         tabs: List<FlowJobTab>, active: FlowJobTab?, selection: FlowJobSelection, select: (FlowJobSelection) -> Unit,
+                         confirm: (FlowBatch) -> Unit, onSelect: (String) -> Unit, open: (FlowRun) -> Unit) {
+    val agent = node?.takeUnless { it.input }
+    val all = index.byAgent[agent?.id].orEmpty()
+    val runs = active?.runs.orEmpty()
+    val jobs = selection.ids
+    val divider = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        item {
+            HorizontalDivider(color = divider)
+            FlowGraph(index.flow, index.runs, node?.id, onSelect, pendingCounts = index.pendingCounts, vertical = vertical)
+            HorizontalDivider(color = divider)
+        }
         item {
             FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 itemVerticalAlignment = Alignment.CenterVertically) {
                 Column {
-                    val count = if (agent == null) index.tasks.count { it.status == "running" } else runs.count { it.status == "running" }
-                    Text("Jobs ${if (agent == null) index.tasks.size else runs.size}", Modifier.semantics { stateDescription = "$count running" },
+                    val count = if (agent == null) index.tasks.count { it.status == "running" } else all.count { it.status == "running" }
+                    Text(if (agent == null) "Tasks ${index.tasks.size}" else "Jobs ${all.size}", Modifier.semantics { stateDescription = "$count running" },
                         style = MaterialTheme.typography.titleMedium)
                     if (jobs != null) Muted("${jobs.size} selected")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (agent != null) {
                         SelectionButton(jobs != null, !busy && (jobs != null || runs.any { it.canDelete })) {
-                            selectJobs(if (jobs == null) emptySet() else null)
+                            select(selection.copy(ids = if (jobs == null) emptySet() else null))
                         }
-                        if (jobs != null) DeleteButton("Delete selected jobs", !busy && jobs.isNotEmpty()) { delete(jobs) }
+                        if (jobs != null) DeleteButton("Delete selected jobs", !busy && jobs.isNotEmpty()) { select(selection.copy(confirming = true)) }
                     }
                 }
             }
@@ -360,7 +487,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
         val pending = if (agent == null) index.previousBatches else index.batches[agent.id].orEmpty()
         for (batch in pending) {
             item { PendingBatch(batch, busy, confirm) }
-            items(batch.runIds, key = { "pending:${batch.agentId}:$it" }) { id -> index.byId[id]?.let { PendingJob(it, open) } }
+            items(batch.runIds, key = { "pending:${batch.agentId}:$it" }) { id -> index.pendingById[id]?.let { PendingJob(it, open) } }
         }
         if (agent == null) {
             if (index.tasks.isEmpty()) item { Muted("No tasks yet.") }
@@ -368,23 +495,25 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                 val related = index.byTask[task.id].orEmpty()
                 val target = related.firstOrNull { it.status == "running" && it.sessionId.isNotEmpty() }
                     ?: related.firstOrNull { it.sessionId.isNotEmpty() }
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.padding(vertical = 10.dp)) {
+                HorizontalDivider(color = divider)
+                Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (task.status == "running") RunningJobBuoy() else Muted(task.statusLabel)
+                    if (target != null) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                TaskRuns(related, open)
+                TaskRuns(task, related, open)
             }
         } else {
             item { WaitingResults(agent, index, open) }
-            if (runs.isEmpty()) item { Muted("No jobs yet.") }
+            item { JobTabs(tabs, selection, select) }
+            if (runs.isEmpty()) item { Muted(if (all.isEmpty()) "No jobs yet." else "No jobs in this tab.") }
             items(runs, key = { it.id }) { run ->
-                HorizontalDivider()
+                HorizontalDivider(color = divider)
                 val checked = jobs?.contains(run.id)
                 FlowRunRow(run, index.requests[run.taskId].orEmpty(), busy, checked) {
                     if (jobs == null) open(run)
-                    else selectJobs(if (checked == true) jobs - run.id else jobs + run.id)
+                    else select(selection.copy(ids = if (checked == true) jobs - run.id else jobs + run.id))
                 }
                 if (run.sessionId.isEmpty()) {
                     if (run.switchNode) FlowJobOutput(run)
@@ -411,11 +540,12 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
                 Text(request.ifBlank { "Task #${run.taskId}" }, style = MaterialTheme.typography.titleMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Muted("${run.numberLabel} · ${run.sourceName}")
-                Text(run.statusLabel, style = MaterialTheme.typography.bodyMedium, color = run.validationColor)
+                FlowStatus(run)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(run.agentName, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium)
-                    if (run.status == "queued" || run.switchNode) Muted(run.statusLabel.replaceFirstChar { it.uppercase() })
+                    Text(run.agentName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FlowStatus(run)
                 }
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -425,17 +555,23 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
 }
 
 @Composable
-private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
-    if (runs.isEmpty()) return
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Muted("Jobs", Modifier.width(84.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+private fun TaskRuns(task: FlowTask, runs: List<FlowRun>, open: (FlowRun) -> Unit) {
+    Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.widthIn(min = 108.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (task.status == "running") RunningJobBuoy()
+            FlowStatus(task.status, task.statusLabel)
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             runs.forEach { run ->
-                TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead) {
+                TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead, shape = CompactShape,
+                    colors = ButtonDefaults.textButtonColors(containerColor = ButtonSurface)) {
                     JobSignal(run)
                     Text(run.label.replace('\n', ' ').replace('\r', ' '), Modifier.padding(start = 4.dp), maxLines = 1)
-                    if (run.humanValidation || run.switchNode) Text(" · ${run.statusLabel}")
-                    else if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
+                    if (run.humanValidation || run.switchNode || run.status == "failure" || run.status == "error") {
+                        val color = run.verdictColor ?: LocalContentColor.current
+                        Text(" · ${run.statusLabel}", Modifier.verdictContrast(color), color = color)
+                    }
                 }
             }
         }
@@ -467,13 +603,13 @@ private fun PendingJob(run: FlowRun, open: (FlowRun) -> Unit) {
             .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             JobSignal(run)
-            Box(Modifier.weight(1f).padding(start = 4.dp)) { FlowVerdict(run.statusLabel, run.label) }
+            Box(Modifier.weight(1f).padding(start = 4.dp)) { FlowVerdict(run.statusLabel, run.label, run.verdictColor) }
             if (run.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (run.output.isNotBlank() || run.results.isNotEmpty()) {
             var expanded by remember(run.id) { mutableStateOf(false) }
             TextButton(onClick = { expanded = true }) { Text("Output") }
-            if (expanded) AlertDialog(onDismissRequest = { expanded = false }, title = { FlowVerdict(run.statusLabel, run.label) },
+            if (expanded) AlertDialog(onDismissRequest = { expanded = false }, title = { FlowVerdict(run.statusLabel, run.label, run.verdictColor) },
                 text = { Column(Modifier.verticalScrollCompat()) { FlowJobOutput(run) } },
                 confirmButton = { TextButton(onClick = { expanded = false }) { Text("Close") } })
         }
@@ -489,10 +625,10 @@ private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (Fl
         Muted("Oldest first")
         for (source in agent.rules.filterNot { it.event == "input" }.map { it.agentId }.toSet() + pending.keys) {
             val ids = pending[source].orEmpty()
-            val name = index.agents[source]?.name ?: index.byId[ids.firstOrNull()]?.agentName ?: source
+            val name = index.agents[source]?.name ?: index.pendingById[ids.firstOrNull()]?.agentName ?: source
             Muted("$name · ${ids.size} waiting")
             Row(Modifier.horizontalScroll(rememberScrollState())) {
-                ids.mapNotNull { index.byId[it] }.forEach { run ->
+                ids.mapNotNull { index.pendingById[it] }.forEach { run ->
                     TextButton(enabled = run.sessionId.isNotBlank(), onClick = { open(run) }) {
                         JobSignal(run)
                         Text(run.numberLabel, Modifier.padding(start = 4.dp))

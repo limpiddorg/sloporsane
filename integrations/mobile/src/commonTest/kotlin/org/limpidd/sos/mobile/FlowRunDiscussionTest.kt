@@ -66,6 +66,28 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun switchReevaluationRequiresAFlagAndTheCurrentActivationInTheOriginalTerminalJob() {
+        val job = obj("id" to "route", "sessionId" to "s3", "anchor" to "work", "status" to "error",
+            "switchNode" to true, "canResume" to true, "switchActivation" to "a1")
+        fun attached(vararg fields: Pair<String, Any?>) = state.copy(flowState = obj("flows" to emptyList<Record>(),
+            "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(), "runs" to listOf(Record(job + obj(*fields)))).flowState())
+        assertNull(attached().resumableFlowRun)
+        assertNull(attached("canReevaluate" to "true").resumableFlowRun)
+        for (invalid in listOf(null, 4, "")) {
+            assertNull(attached("canReevaluate" to true, "switchActivation" to invalid).resumableFlowRun)
+        }
+        for (status in listOf("running", "queued", "failure")) {
+            assertNull(attached("canReevaluate" to true, "status" to status).resumableFlowRun)
+        }
+        for (status in listOf("success", "error", "cancelled")) {
+            val eligible = attached("canReevaluate" to true, "status" to status)
+            assertEquals("a1", eligible.resumableFlowRun?.switchActivation)
+            assertNull(eligible.copy(session = obj("id" to "fork")).resumableFlowRun)
+            assertNull(eligible.copy(work = Work.RUNNING).resumableFlowRun)
+        }
+    }
+
+    @Test
     fun workAndTriggerLinksShowOnlyTheFrozenPortsUsedByEachChild() {
         val route = obj("id" to "r", "agentName" to "Route", "runNumber" to 1, "sessionId" to "s1",
             "switchNode" to true, "status" to "success", "results" to listOf(
@@ -173,6 +195,17 @@ class FlowRunDiscussionTest {
         assertTrue(discussion.workInputs.isEmpty())
         assertTrue(discussion.results.isEmpty())
         assertEquals(history, discussion.visibleRows(history))
+
+        val decided = discussion.copy(source = discussion.source.copy(status = "failure", awaitingDecision = false,
+            decisionText = "Add the year to the date range."))
+        val displayed = decided.visibleRows(history)
+        assertEquals(history, displayed.dropLast(1))
+        val note = assertIs<MessageRow>(displayed.last())
+        assertEquals("user", note.record.str("role"))
+        assertEquals(decided.source.decisionText, note.text)
+        assertEquals(history, decided.visibleRows(history, latest = false))
+        assertEquals(history, decided.copy(attached = false).visibleRows(history))
+        assertEquals(history, decided.copy(source = decided.source.copy(decisionText = "")).visibleRows(history))
     }
 
     @Test

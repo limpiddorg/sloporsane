@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -29,8 +30,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -41,12 +44,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-private val FlowOutput.color get() = when (event) {
-    "success" -> Mint
-    "failure" -> Coral
-    "condition" -> Lagoon
-    else -> SosColors.onSurfaceVariant
-}
+internal val FlowOutput.color get() = flowVerdictColor(event) ?: if (event == "condition") Lagoon else SosColors.onSurfaceVariant
 
 internal fun diamondPath(size: Size) = Path().apply {
     moveTo(size.width / 2, 0f)
@@ -63,7 +61,8 @@ internal fun FlowGraphViewport(flowId: String, vertical: MutableState<Boolean> =
         content(vertical.value)
         val action = if (vertical.value) "Switch to horizontal layout" else "Switch to vertical layout"
         IconButton(onClick = { vertical.value = !vertical.value }, modifier = Modifier.semantics { contentDescription = action }) {
-            ChatIcon.Up.Draw(LocalContentColor.current, Modifier.size(22.dp).rotate(if (vertical.value) 90f else 180f))
+            val icon = Modifier.size(22.dp)
+            ChatIcon.RotateLayout.Draw(LocalContentColor.current, if (vertical.value) icon.rotate(90f).scale(1f, -1f) else icon)
         }
     }
 }
@@ -82,7 +81,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
     val reduced = LocalReducedMotion.current
     @Composable fun motion(value: Dp) = if (reduced) value else animateDpAsState(value, tween(240)).value
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    @Composable fun Diagram() = BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Keep the ports aligned and clear of wrapped signals, even with larger text.
         val type = MaterialTheme.typography
         val labelHeight = with(LocalDensity.current) { type.labelMedium.lineHeight.toDp() }
@@ -142,6 +141,32 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
             }
         }
     }
+
+    Column {
+        val divider = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f)
+        if (editing) HorizontalDivider(color = divider)
+        Diagram()
+        if (editing) {
+            HorizontalDivider(color = divider)
+            ConnectionGuide(source, pending)
+        }
+    }
+}
+
+@Composable
+private fun ConnectionGuide(source: FlowAgent?, output: FlowOutput?) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val label = if (output == null) null else source?.outputLabel(output)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 24.dp)
+        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ChatIcon.Flows.Draw(if (label == null) muted else Lagoon, Modifier.size(20.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (source == null || output == null || label == null) Text("Connections", style = MaterialTheme.typography.titleMedium)
+            else Text(verdictSuffix("${source.label} / $label", label, flowVerdictColor(output.event)), style = MaterialTheme.typography.titleMedium)
+            Text(if (label == null) "Select an output, then a destination to change a connection."
+                else "Choose a highlighted input. Tap $label again to cancel.", style = MaterialTheme.typography.bodyMedium, color = muted)
+        }
+    }
 }
 
 private fun DrawScope.connection(start: DpOffset, end: DpOffset, vertical: Boolean, color: Color, lane: Dp?, trailing: Dp) {
@@ -194,11 +219,15 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val line = muted.copy(alpha = .24f)
     val node = nodes[agent.id]
+    val input = pending?.takeIf { canSelect }
+    val target = input != null && input.source != agent.id
+    val selected = active && pending == null
     Box(modifier) {
         val body = Modifier.fillMaxSize().then(if (vertical) Modifier.padding(vertical = 24.dp) else Modifier.padding(horizontal = 24.dp))
         val outputSpace = if (vertical) Modifier.padding(bottom = controls) else Modifier.padding(end = controls)
         Column(body.clip(CompactShape)
-            .background(if (active) SelectedSurface else Slate).border(1.dp, if (active) muted else line, CompactShape)
+            .background(if (selected || target) SelectedSurface else Slate)
+            .border(1.dp, if (target) Lagoon else if (selected) muted else line, CompactShape)
             .selectable(active, enabled && canSelect && (node == null || node.job != null), role = Role.Button, onClick = select)
             .then(if (node == null) Modifier else Modifier.semantics {
                 contentDescription = node.description(nodes)
@@ -219,14 +248,15 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 if (node != null) Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     JobStatusSignal(node.status, node.statusLabel)
-                    Text(node.statusLabel, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val color = flowVerdictColor(node.status) ?: muted
+                    Text(node.statusLabel, Modifier.verdictContrast(color), style = MaterialTheme.typography.labelMedium,
+                        color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (pendingCount > 0) Text("$pendingCount pending", style = MaterialTheme.typography.labelSmall, color = muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (editing && vertical && !agent.switchNode) HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = line)
         }
-        val input = pending?.takeIf { canSelect }
         val linked = pending != null && agent.rules.any { it.agentId == pending.source && it.conditionId == pending.conditionId &&
             (it.event == pending.event || it.event == "finished" || it.event == "contains") }
         val direction = if (vertical) 0f else -90f
@@ -235,7 +265,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
             .semantics { contentDescription = "Input to ${agent.label}" }
             .clickable(enabled, onClickLabel = if (linked) "Disconnect" else "Connect", role = Role.Button, onClick = select)),
             contentAlignment = Alignment.Center) {
-            Port(input?.color ?: muted, input != null, input != null) { if (linked) ChatIcon.Close.Draw(it) else Chevron(it, direction) }
+            Port(if (input == null) muted else Lagoon, input != null, input != null) { if (linked) ChatIcon.Close.Draw(it) else Chevron(it, direction) }
         }
         val ports = if (node == null) agent.outputs else agent.outputs.filter { it in outputs }
         @Composable fun Output(output: FlowOutput, modifier: Modifier) {
@@ -245,7 +275,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 .selectable(output == pending, enabled, role = Role.Button) { choose(output) }
             @Composable fun Label(modifier: Modifier) {
                 if (editing || agent.switchNode) Text(label, color = output.color, style = MaterialTheme.typography.labelMedium,
-                    modifier = modifier.padding(horizontal = 2.dp), textAlign = if (agent.switchNode && !vertical) TextAlign.End else TextAlign.Center,
+                    modifier = modifier.padding(horizontal = 2.dp).verdictContrast(output.color), textAlign = if (agent.switchNode && !vertical) TextAlign.End else TextAlign.Center,
                     maxLines = if (agent.switchNode) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
             @Composable fun Socket() {
@@ -278,8 +308,9 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
 
 @Composable
 private fun Port(color: Color, filled: Boolean, highlight: Boolean, content: @Composable (Color) -> Unit) {
-    val halo = if (highlight) color.copy(alpha = .24f) else MaterialTheme.colorScheme.background
-    Box(Modifier.size(if (highlight) 32.dp else 26.dp).background(halo, CircleShape), contentAlignment = Alignment.Center) {
+    val halo = if (highlight) Modifier.size(36.dp).background(color.copy(alpha = .23f), CircleShape).border(1.dp, color, CircleShape)
+        else Modifier.size(26.dp).background(MaterialTheme.colorScheme.background, CircleShape)
+    Box(halo, contentAlignment = Alignment.Center) {
         Box(Modifier.size(21.dp).background(if (filled) color else Slate, CircleShape).border(1.dp, color, CircleShape),
             contentAlignment = Alignment.Center) { content(if (filled) Ink else color) }
     }
