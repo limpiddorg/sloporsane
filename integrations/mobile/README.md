@@ -58,9 +58,12 @@ to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit.
-Each active agent shows a gray buoy regardless of the selected
-node or notification settings. Enable **Running** to show it on the flow and
-in the drawer too. Each finished job keeps its green success flag or red
+Each active agent shows a gray buoy regardless of the selected node or
+notification settings. In the list, a buoy replaces the icon of each working
+flow. It also appears beside **Flows** in the list and drawer until the last
+working flow stops. A queued job or pending validation alone shows no buoy.
+Enable **Running** to show activity in the open flow’s header too.
+Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its notification is cleared.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it

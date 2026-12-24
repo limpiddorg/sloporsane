@@ -5492,6 +5492,54 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(entry).to_have_attribute('aria-pressed', 'true')
         await expect(page.get_by_role('button', name='Jobs Builder')).to_have_count(2)
 
+    async def test_flow_sidebar_tracks_running_jobs_independently_of_notifications_and_decisions(self):
+        agent = dict(id='build', name='Builder', rules=[], notify=False)
+        flow = dict(id='f', name='Delivery', stages=[[agent]])
+        first = dict(id='r1', flowId='f', agentId='build', status='running', parents=[])
+        second = dict(first, id='r2', flowId='g')
+        state = dict(flows=[flow, dict(flow, id='g', name='Docs')], runs=[first, second], tasks=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        heading = self.page.locator('#flows-heading')
+        menu = self.page.get_by_role('navigation', name='Flows')
+        delivery = menu.get_by_role('button', name='Delivery')
+        docs = menu.get_by_role('button', name='Docs')
+        for target in (heading, delivery, docs):
+            buoy = target.locator('.loading-buoy')
+            await expect(buoy).to_be_visible()
+            await expect(buoy).not_to_have_css('mask-position', '0% 0%')
+            title = target.locator('.recent-session-title')
+            self.assertLess((await buoy.bounding_box())['x'], (await title.bounding_box())['x'])
+        await expect(menu.locator('.recent-session .ds-icon')).to_have_count(0)
+
+        first['status'] = 'success'
+        validation = dict(first, id='v', agentId='check', humanValidation=True,
+                          status='waiting', awaitingDecision=True, parents=['r1'])
+        state['runs'].append(validation)
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        await expect(delivery.locator('.ds-icon')).to_be_visible()
+        await expect(delivery.locator('.loading-buoy')).to_have_count(0)
+        await expect(docs.locator('.loading-buoy')).to_be_visible()
+        await expect(heading.locator('.loading-buoy')).to_be_visible()
+        await expect(heading.get_by_role('img', name='Awaiting decision')).to_be_visible()
+
+        second['status'] = 'success'
+        state['runs'].append(dict(second, id='r3', status='queued'))
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
+        await expect(heading.locator('.loading-buoy')).to_have_count(0)
+        await expect(menu.locator('.loading-buoy')).to_have_count(0)
+        await expect(docs.locator('.ds-icon')).to_be_visible()
+        await expect(heading.get_by_role('img', name='Awaiting decision')).to_be_visible()
+
+        # A reply in the validation chat runs without dismissing the decision.
+        validation['status'] = 'running'
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        for target in (heading, delivery):
+            await expect(target.locator('.loading-buoy')).to_be_visible()
+            await expect(target.get_by_role('img', name='Awaiting decision')).to_be_visible()
+        await self.page.emulate_media(reduced_motion='reduce')
+        for target in (heading, delivery):
+            await expect(target.locator('.loading-buoy')).to_have_css('mask-position', '0% 0%')
+
     async def test_unread_flow_jobs_use_inbox_without_anchors_and_keep_status_on_read(self):
         page = self.page
         build = dict(id='a', name='Build', rules=[], notify=True, notifyFailure=True, notifySuccess=True)
@@ -5537,7 +5585,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(page.get_by_role('button', name='Show Review jobs').locator('.flow-signals')).to_have_count(0)
 
         await aggregates(True)
-        await expect(delivery.locator(':scope > .ds-icon')).to_be_visible()
+        await expect(delivery.locator('.ds-icon')).to_have_count(0)
         await expect(node).to_have_text('Build')
         await expect(node).to_have_attribute('title', re.compile('1 running'))
         rows = page.locator('.row .run')
@@ -5586,9 +5634,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(alerts).to_have_count(0)
         build['notify'] = False
         await self.emit(dict(type='flow.state', flowRevision=5, state=state))
-        for scope in (menu, page.locator('#flows-heading'), page.locator('.flow-panel h1')):
-            await expect(scope.locator('.flow-signals')).to_have_count(0)
-        await expect(node.locator('.loading-buoy')).to_be_visible()
+        await expect(page.locator('.flow-panel h1 .flow-signals')).to_have_count(0)
+        for scope in (delivery, page.locator('#flows-heading'), node):
+            await expect(scope.locator('.loading-buoy')).to_be_visible()
 
     async def test_flow_sessionless_error_and_long_names_fit_without_hiding_signals(self):
         page = self.page
