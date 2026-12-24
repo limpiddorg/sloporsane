@@ -52,7 +52,16 @@
 <!-- The parent conversation is hidden during Read. Keep its layout and horizontal position. -->
 <div class="flow-graph" role="group" aria-label="Flow nodes" bind:clientWidth={null, (next) => { if (next) width = next; }}>
   <button type="button" class="icon-control orientation" title={switchLayout} aria-label={switchLayout}
-    onclick={() => vertical = !vertical}><Icon name={vertical ? 'arrowRight' : 'arrowDown'} /></button>
+    onclick={() => vertical = !vertical}>
+    <span class="ds-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke-width)">
+        <g transform={vertical ? 'matrix(0 1 1 0 0 0)' : undefined}>
+          <rect x="2.25" y="12.75" width="12" height="7.5" rx="1.5" />
+          <path d="M3 7.5C4.8 5 7.1 3.75 10.5 3.75C15.47 3.75 19.5 7.78 19.5 12.75 M16 9.25L19.5 12.75L22.75 9.25" />
+        </g>
+      </svg>
+    </span>
+  </button>
   <div class="diagram" class:vertical={graph.vertical} class:connecting={!!active} bind:this={diagram}
     style:width="{graph.width}px" style:height="{graph.height}px">
     <!-- Animate edits, but never interpolate paths across different coordinate systems. -->
@@ -151,7 +160,7 @@
   .orientation { position: sticky; left: var(--space-1); z-index: 1; display: flex; width: var(--control-height-compact);
     height: var(--control-height-compact); min-height: var(--control-height-compact); margin-bottom: calc(-1 * var(--control-height-compact)); }
   .diagram { position: relative; margin-inline: auto; }
-  svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; stroke: var(--color-text-muted);
+  .diagram > svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; stroke: var(--color-text-muted);
     stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; fill: none; }
   path.success { stroke: var(--color-skill); }
   path.failure { stroke: var(--color-failure); }

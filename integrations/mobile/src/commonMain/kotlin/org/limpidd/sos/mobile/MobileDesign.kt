@@ -72,6 +72,10 @@ private fun sosTypography(): Typography {
 
 internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f) {
     Flows("M2 6Q7 2 12 6T22 6 M2 12Q7 8 12 12T22 12 M2 18Q7 14 12 18T22 18", strokeWidth = 1.5f),
+    RotateLayout(
+        "M3.75 12.75H12.75a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1 -1.5 1.5h-9a1.5 1.5 0 0 1 -1.5 -1.5v-4.5a1.5 1.5 0 0 1 1.5 -1.5Z " +
+            "M3 7.5C4.8 5 7.1 3.75 10.5 3.75C15.47 3.75 19.5 7.78 19.5 12.75 M16 9.25L19.5 12.75L22.75 9.25",
+    ),
     Triggers(
         "M5 3H9A2 2 0 0 1 11 5V9A2 2 0 0 1 9 11H5A2 2 0 0 1 3 9V5A2 2 0 0 1 5 3Z " +
             "M7 11V15A2 2 0 0 0 9 17H13 " +
