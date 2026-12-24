@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 from sos_tui.app import SosApp
 from sos_tui.implementation_workspace import ImplementationWorkspace, ReviewInput
 from sos_tui.message_input import MessageInput
+from sos_tui.objective_workspace import ImplementationPlanDrawer
 from sos_tui.question_screen import QuestionScreen
 from sos_tui.implementation_code import HistoricalCode, change_zones
 from textual.widgets import Button, Static, OptionList, Tree
@@ -143,6 +144,9 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.workspace.query_one("#implementation-auto-spinner").display)
         self.assertTrue(self.workspace.query_one("#implementation-show-plan", Button).disabled)
         self.assertTrue(self.app.busy)
+        previous = {"id": "previous", "content": [{"type": "text", "text": "Previous plan"}]}
+        self.app.update_agent_info({"implementation_plan": previous})
+        self.assertFalse(self.app.query_one(ImplementationPlanDrawer).display)
         for key in ("tab", "shift+tab", "tab"):
             await self.pilot.press(key)
             self.assertFalse(self.workspace.chat_open)
@@ -2055,7 +2059,7 @@ class ImplementationWorkspaceTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.workspace.display)
         self.assertFalse(self.app.query_one("#chat").display)
         self.assertFalse(self.app.query_one("#composer").display)
-        self.assertFalse(self.app.query_one("#implementation-plan-panel").display)
+        self.assertFalse(self.app.query_one(ImplementationPlanDrawer).display)
         self.assertTrue(self.workspace.query_one("#implementation-accepted-plan").display)
         self.assertEqual(self.workspace.query_one(ImplementationChangesTree).files, {})
         plan_view = self.workspace.query_one("#implementation-accepted-plan")

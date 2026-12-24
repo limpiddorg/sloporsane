@@ -224,14 +224,15 @@ async def smoke():
                 touch.on('pageerror', lambda error: errors.append(str(error)))
                 await check_touch_attachments(touch, url)
                 await touch.goto(url + '/__screens?screen=sane-planning')
+                await touch.get_by_role('button', name='Implementation plan', exact=True).tap(timeout=20000)
                 implement = touch.locator('.planning-actions > button')
                 await expect(implement).to_be_enabled(timeout=20000)
                 await implement.scroll_into_view_if_needed()
                 assert await touch.evaluate("matchMedia('(pointer: coarse)').matches")
                 heights = await touch.locator('.planning-actions').evaluate("node => [...node.querySelectorAll('.pace-picker, .pace-choice, button')].map(control => control.getBoundingClientRect().height)")
                 assert heights == [48, 48, 48, 48], heights
-                await touch.locator('.live-plan .pace-picker').get_by_text('Everything', exact=True).tap()
-                await expect(touch.get_by_role('radio', name='Everything', exact=True)).to_be_checked()
+                await touch.locator('.live-plan .pace-picker').get_by_text('Step by step', exact=True).tap()
+                await expect(touch.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()
                 assert await touch.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 await touch.screenshot(path=str(ARTIFACTS / 'planning-controls-touch.png'))
                 # Check both toolbar rows and the external workspace on narrow screens.

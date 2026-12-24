@@ -52,7 +52,7 @@ from .mode_button import ModeButton
 from .response_markdown import ChangeExplanation, ResponseMarkdown
 from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
-from .objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
+from .objective_workspace import ObjectiveWorkspace, ImplementationPlanDrawer
 from .implementation import ImplementationConversations
 from .discussion_preview import DiscussionPreview
 from .implementation_plan import ImplementationPlan
@@ -112,6 +112,7 @@ class UndoSend(CompactActionButton):
 
 class SosApp(App[None]):
     busy = reactive(False, init=False, repaint=False)
+    connected = reactive(False, init=False, repaint=False)
     TITLE = "sloporsane"
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (32, "-with-mic")]
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
@@ -166,7 +167,7 @@ class SosApp(App[None]):
     .conversation-history > .generation-retry, .conversation-history > .generation-error { margin: 0 1; }
     .conversation-history > ResponseMarkdown.chat-message { margin: 0 1; }
     .conversation-history > ObjectivePlan { margin-left: 0; margin-right: 0; }
-    .conversation-history > ObjectivePlanDrawer.chat-message { margin-left: 0; margin-right: 0; }
+    .conversation-history > PlanDrawer.chat-message { margin-left: 0; margin-right: 0; }
     .conversation-history > UserMessage.next-turn { margin-top: 1; }
     .conversation-history .read-call { padding-left: 2; margin-bottom: 0; }
     .conversation-history ToolView.skill-call > CollapsibleTitle,
@@ -282,7 +283,6 @@ class SosApp(App[None]):
         self.observed_session_id: str | None = None
         self.observed_discussion_id: str | None = None
         self.observed_permission_id: str | None = None
-        self.connected = False
         self.starting = True
         self.startup_message: dict[str, Any] | None = None
         self.request_number = 0
@@ -389,7 +389,6 @@ class SosApp(App[None]):
                     yield Button("F8 Mic", classes="dictate", compact=True)
             yield DiscussionPreview()
             yield ObjectiveWorkspace()
-            yield ImplementationPlanWorkspace()
         yield ImplementationWorkspace()
         with Horizontal(id="session-bar"):
             workspace = WorkspacePath(id="workspace", markup=False)
@@ -509,6 +508,8 @@ class SosApp(App[None]):
             return
         if isinstance(self.focused, Button) and self.focused.has_class("explain-changes"):
             return
+        if self.focused is not None and self.focused.has_class("plan-control"):
+            return
         if isinstance(self.focused, (FlowGraph, FlowToggle)):
             return
         workspace = self.query_one(ImplementationWorkspace)
@@ -532,13 +533,17 @@ class SosApp(App[None]):
         if not entry.disabled and not entry.has_focus:
             self.set_focus(entry, scroll_visible=False)
 
+    def watch_connected(self, connected: bool) -> None:
+        if self.is_mounted:
+            for drawer in self.query(ImplementationPlanDrawer):
+                drawer.sync()
+
     def watch_busy(self, busy: bool) -> None:
         if self.recap_request is None:
             self.recap_idle.activity()
         if self.is_mounted:
             self.query_one(DiscussionPreview).sync()
             self.query_one(ObjectiveWorkspace).show_version()
-            self.query_one(ImplementationPlanWorkspace).sync()
             self.active_info_bar().query_one(ModeButton).set_busy(busy and self.recap_request is None)
             workspace = self.query_one(ImplementationWorkspace)
             if workspace.display:
@@ -694,6 +699,11 @@ class SosApp(App[None]):
         if entry.has_focus and not entry.disabled and entry.suggestions is not None and entry.suggestions.display:
             entry.suggestions.select_next(direction)
             return
+        if (self.runtime_info.get("implementation_view") and not isinstance(self.screen, ModalScreen)
+                and self.permission_card is None and self.screen.query(ImplementationPlanDrawer)):
+            controls = ".plan-control, #message"
+            self.screen.focus_next(controls) if direction > 0 else self.screen.focus_previous(controls)
+            return
         if direction < 0:
             if self.permission_card is not None and self.permission_card.owns_button_focus():
                 self.permission_card.action_previous_choice()
@@ -737,7 +747,6 @@ class SosApp(App[None]):
         for drawer in self.query(ObjectivePlanDrawer):
             drawer.sync()
         self.query_one(ObjectiveWorkspace).sync()
-        self.query_one(ImplementationPlanWorkspace).sync()
         indicator = self.query_one("#mode-indicator", Static)
         indicator.styles.background = MODE_COLORS[self.mode]
         workspace = self.query_one(ImplementationWorkspace)
@@ -1127,7 +1136,6 @@ class SosApp(App[None]):
             self.update_workspace_path()
         self.implementation.sync_history_plans()
         self.query_one(ObjectiveWorkspace).sync()
-        self.query_one(ImplementationPlanWorkspace).sync()
         self.active_info_bar().query_one(ModeButton).set_plan_ready(bool(self.runtime_info.get("objective_plan_ready")))
         if implementation_changed:
             self.sync_implementation()

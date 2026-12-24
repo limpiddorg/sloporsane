@@ -40,10 +40,14 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - After launch, replace bottom actions with `Implementation`, right-aligned on the
   toggle line and accessible without opening the drawer. An already accepted plan
   opens its existing branch. Hide actions and Implementation access in Discussion preview.
-- The unaccepted implementation plan stays to the right of chat with a Sane divider,
-  including after restoration. Its accepted version appears in Sane chat with
-  Implementation access. `Implement` is centered below the plan; the chat control
-  remains Sane, or Cancel during generation, and never generates a plan.
+- Show the current unaccepted `Implementation plan` once, in a collapsed drawer
+  below the planning reply. Use the full conversation width
+  and Objective plan styling. Expanding it reveals Markdown and the existing
+  planning controls without accepting the plan or changing the pace. Archives
+  remain read-only. In Textual, center `Implement` below the plan and use the
+  saved pace. The accepted version appears in Sane chat with Implementation
+  access. The chat control remains Sane, or Cancel during generation, and never
+  generates a plan.
 - One Implement tab groups planning and construction. After acceptance, select the
   first step. The left-aligned, indented `Implementation plan` entry above steps
   shows the frozen plan in the diff area with Changes entirely hidden as soon as

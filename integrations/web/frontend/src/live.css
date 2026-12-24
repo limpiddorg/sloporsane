@@ -274,7 +274,6 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .plain-message { white-space: pre-wrap; }
 .conversation-record + .turn-start { margin-top: var(--conversation-turn-gap); }
 .live-shell .workspace-header { min-height: 0; padding: 0 var(--space-5); }
-.live-plan > .ds-panel-scroll > h2 { font-size: var(--text-description); line-height: var(--leading-description); font-weight: var(--font-weight-medium); color: var(--color-text-secondary); margin-bottom: var(--space-7); }
 .planning-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-5); margin-top: var(--space-8); padding-top: var(--space-3); }
 .planning-actions > .control { height: var(--control-height); min-height: var(--control-height); padding-block: 0; padding-inline: var(--space-5); }
 .version-controls { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; margin: var(--space-5) var(--space-4) var(--space-3); background: var(--color-control); border-radius: var(--radius-sm); }
@@ -282,12 +281,12 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .version-controls .ds-select > button { width: 100%; justify-content: center; color: var(--color-info); font-weight: var(--font-weight-semibold); }
 .version-controls .ds-select > button:disabled { opacity: 1; }
 .version-controls > :is(p, .control) { grid-column: 1 / -1; }
-.live-objective { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-top: var(--border-width) solid var(--border-subtle); margin-block: var(--space-5); }
-.live-objective > div { grid-column: 1 / -1; }
+.live-objective, .live-plan { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-top: var(--border-width) solid var(--border-subtle); margin-block: var(--space-5); }
+:is(.live-objective, .live-plan) > div { grid-column: 1 / -1; }
 .live-objective .plan-actions::before { content: ''; width: var(--control-height); }
 .live-objective.updated { border-color: var(--color-sane); }
-.live-objective > .ds-disclosure-toggle { color: var(--color-sane); }
-.live-objective .ds-disclosure-body { border-left: var(--space-1) solid var(--color-sane); background: color-mix(in srgb, var(--color-sane) 5%, var(--color-background)); }
+:is(.live-objective, .live-plan) > .ds-disclosure-toggle { color: var(--color-sane); }
+:is(.live-objective, .live-plan) .ds-disclosure-body { border-left: var(--space-1) solid var(--color-sane); background: color-mix(in srgb, var(--color-sane) 5%, var(--color-background)); }
 .live-diff { margin-block: var(--space-3); }
 .conversation-record > div.conversation-message:has(+ .live-activity),
 .conversation-record:has(> :is(.live-activity, .live-compaction):last-child) { padding-bottom: 0; }
@@ -364,8 +363,6 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
 .validation-part.reviewed { color: var(--color-success); }
 .live-diff { background: var(--color-inspection); border-radius: var(--radius-sm); }
 .live-diff > .ds-disclosure-toggle { color: var(--color-info); font-family: var(--font-code); font-size: var(--text-description); }
-.live-plan { --panel-min-width: var(--planning-min-width); --panel-max-width: var(--planning-max-width); --panel-sibling-min-width: var(--planning-chat-min-width); width: var(--planning-width); flex: none; border-left: var(--space-1) solid var(--color-sane); }
-.live-plan > .ds-panel-scroll { padding: var(--panel-padding); }
 .image-dock { --panel-min-width: var(--review-min-width); --panel-max-width: var(--review-max-width); --panel-sibling-min-width: var(--planning-chat-min-width); width: clamp(var(--panel-min-width), 45%, var(--panel-max-width)); border-left: var(--border-width) solid var(--border-subtle); background: var(--color-inspection); }
 .image-dock > .ds-panel-scroll { overflow: hidden; }
 .live-implementation-content.inspecting { flex: 1; display: flex; padding: 0; overflow: hidden; }
@@ -496,8 +493,7 @@ button.composer-model:hover, .composer-model[aria-expanded='true'] { background:
   .live-shell .session-sidebar.sidebar-open { display: flex; position: absolute; inset: 0 auto 0 0; width: min(var(--sidebar-expanded-width), 90vw); z-index: var(--z-popover); box-shadow: var(--shadow-lg); }
   .live-shell .chat-composer-host { --composer-bottom-space: var(--space-3); padding-top: var(--space-3); }
   .composer-input-region, .composer-status { --composer-inset: var(--space-3); }
-  .workspace-body:has(.live-plan), .implementation-workspace { flex-direction: column; }
-  .live-plan { border-left: 0; border-top: var(--space-1) solid var(--color-sane); flex-basis: 45%; max-height: none; }
+  .implementation-workspace { flex-direction: column; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { flex-direction: row; padding: var(--space-3); border-right: 0; border-bottom: var(--border-width) solid var(--border-subtle); }
   .settings-nav > button { flex: 1; text-align: center; padding-inline: var(--space-3); }

@@ -22,6 +22,7 @@ from .history_detail import ActivityDetailRequested, HistoryToolView, HistoryRea
 from .response_markdown import GenerationFooter, ResponseMarkdown
 from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
+from .objective_workspace import ImplementationPlanDrawer
 from .implementation_plan import ImplementationPlan
 from .tool_view import ReadView, ToolView, compact_read
 from .turn_activity import ActivityToggle, TurnActivity
@@ -265,9 +266,37 @@ class HistoryViewport(StableScroll):
                     result.append(footer)
         return result
 
-    def sync_objective_plans(self):
+    def sync_implementation_plan(self):
+        if self.id != "chat":
+            return
+        info = getattr(self.app, "runtime_info", {})
+        plan = info.get("implementation_plan") if info.get("implementation_view") else None
+        drawer = next((child for child in self.children if isinstance(child, ImplementationPlanDrawer)), None)
+        # The journal supplies the position, not the version. Info may arrive
+        # before the live record, or the record may be outside the latest page.
+        anchor = None
+        if plan:
+            anchor = next((widget for record, widget in reversed(self.rendered)
+                           if isinstance(widget, ImplementationPlan) and record["id"] == plan["id"]), None)
+        if not plan or (not self.window.latest and anchor is None):
+            if drawer is not None:
+                drawer.remove()
+            return
+        if drawer is None:
+            drawer = ImplementationPlanDrawer(plan)
+            mounted = self.mount(drawer, after=anchor) if anchor else self.mount_live(drawer)
+            self.follow_response(drawer, mounted)
+        elif anchor is not None:
+            if self.children.index(drawer) != self.children.index(anchor) + 1:
+                self.move_child(drawer, after=anchor)
+        elif drawer.plan != plan:
+            self.move_child(drawer, after=self.children[-1])
+        drawer.sync()
+
+    def sync_plan_drawers(self):
         if self.replacing:
             return
+        self.sync_implementation_plan()
         session_id = self.window.session_id or (getattr(self.app, "session_id", None) if self.id == "chat" else None)
         widgets = self.objective_widgets(self.rendered, session_id)
         for index, widget in enumerate(widgets):
@@ -419,6 +448,8 @@ class HistoryViewport(StableScroll):
         self.rendered.append((record, widget))
         if record['role'] == 'assistant':
             self.move_running_drawer(widget)
+        if isinstance(widget, ImplementationPlan):
+            self.sync_implementation_plan()
         self._grow_extent()
         self.call_later(self.trim_live_window)
 
@@ -454,7 +485,7 @@ class HistoryViewport(StableScroll):
                 self.post_message(self.Navigate("latest"))
         if "total" in page:
             page["end"] = page["total"] = page.get("start", 0) + len(self.rendered)
-        self.sync_objective_plans()
+        self.sync_plan_drawers()
 
     def register_activity(self, drawer):
         if not drawer.group_id or any(widget is drawer for _, widget in self.rendered):
@@ -595,6 +626,7 @@ class HistoryViewport(StableScroll):
                 if group_id not in retained_groups:
                     task.cancel()
             self.window.page["hasOlder"] = True
+            self.sync_implementation_plan()
         self.window.page.update(first=ids[0], last=ids[-1])
 
     def boundary(self, direction: str, input_time: float | None = None) -> None:
@@ -793,8 +825,9 @@ class HistoryViewport(StableScroll):
             anchor = self.find_scroll_anchor(widgets) if direction != "latest" and preview is None else None
             self.workers.cancel_group(self, "history-activity")
             with self.app.batch_update():
+                retained = (PermissionCard, QueuedMessage, ImplementationPlanDrawer)
                 await self.remove_children([child for child in self.children
-                                             if child not in widgets and not isinstance(child, (PermissionCard, QueuedMessage))])
+                                             if child not in widgets and not isinstance(child, retained)])
                 for index, widget in enumerate(widgets):
                     self.move_child(widget, before=index)
                     widget.display = widget.show_in_history if isinstance(widget, ObjectivePlan) else True
@@ -812,6 +845,7 @@ class HistoryViewport(StableScroll):
                                     if record["role"] in ("user", "assistant") and not record.get("compaction")
                                     and not isinstance(widget, HistoryCompaction)}
                 self.window.install(result)
+                self.sync_implementation_plan()
                 if not same_session or self.window.latest:
                     self.remember_reply(result["messages"], replace=True)
                 for queued in self.query(QueuedMessage):
@@ -832,7 +866,7 @@ class HistoryViewport(StableScroll):
             self.replacing = False
             self.navigation_pending = False
             self.ignore_scroll_before = events.Event().time
-        self.sync_objective_plans()
+        self.sync_plan_drawers()
 
     def find_scroll_anchor(self, widgets: list[Widget]) -> tuple[Widget, int] | None:
         retained = [widget for _, widget in self.rendered

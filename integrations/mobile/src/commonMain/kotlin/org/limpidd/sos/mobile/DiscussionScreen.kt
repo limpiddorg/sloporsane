@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -46,11 +47,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -134,6 +137,15 @@ internal fun DiscussionScreen(
     val projected = remember(flow, projectedHistory, state.latest) { flow?.visibleRows(projectedHistory, state.latest) ?: projectedHistory }
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error") projected.lastVisibleActivityIndex() else -1
+    val planning = state.implementationView && !state.constructing
+    val plan = if (planning) state.info.obj("implementation_plan") else emptyRecord
+    // The journal gives the plan its position; info owns the current version and readiness.
+    val planIndex = remember(projected, plan) {
+        if (plan.isEmpty()) -1 else projected.indexOfLast {
+            it is MessageRow && it.record["implementation_plan"] is JsonObject && it.record.str("id") == plan.str("id")
+        }
+    }
+    val appendPlan = state.latest && plan.isNotEmpty() && planIndex < 0
     val runComposer = resumeRun != null || state.flowQueueActive || run?.awaitingDecision == true
     val drawers = rememberTurnDrawers(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
@@ -167,7 +179,7 @@ internal fun DiscussionScreen(
     val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
-    val endIndex = 1 + rows.size + extras + (parentDesktop?.rowCount ?: 0) + if (liveCompaction) 1 else 0
+    val endIndex = 1 + rows.size + extras + (parentDesktop?.rowCount ?: 0) + (if (appendPlan) 1 else 0) + if (liveCompaction) 1 else 0
     // A fresh validation starts at the top of the output, even when it spans several screens.
     val followLatest = state.latest && (validationContext == null || rows.isNotEmpty())
     val list = key(state.sessionId) { rememberLazyListState(initialFirstVisibleItemIndex = if (followLatest) endIndex else 0) }
@@ -307,7 +319,8 @@ internal fun DiscussionScreen(
                     }
                 }
                 itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row is ActivityRow }) { index, row ->
-                    TimelineGap(rows.getOrNull(index - 1), row)
+                    val planMessage = state.implementationView && row is MessageRow && row.record["implementation_plan"] is JsonObject
+                    if (!planMessage || index == planIndex) TimelineGap(rows.getOrNull(index - 1), row)
                     when (row) {
                         is MessageRow -> {
                             val parent = !state.implementationView
@@ -316,7 +329,8 @@ internal fun DiscussionScreen(
                                     WorkspaceLinks(rows.turnExports(index, unavailable)) { link -> open(row.key, link.offset, null) }
                                 }
                             } else null
-                            if (!state.implementationView || row.record["implementation_plan"] !is JsonObject) MessageCard(row, markdown, openFile = openFile, flow = flow,
+                            if (index == planIndex) ImplementationPlanDrawer(plan, state, controller)
+                            else if (!planMessage) MessageCard(row, markdown, openFile = openFile, flow = flow,
                                 files = files.takeIf { chatVisible }, openImage = { number -> open(row.key, number, null) },
                                 explanation = state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
@@ -374,6 +388,10 @@ internal fun DiscussionScreen(
                         }
                     }
                 }
+                if (appendPlan) item(key = "implementation-plan:${plan.str("id")}") {
+                    Spacer(Modifier.height(12.dp))
+                    ImplementationPlanDrawer(plan, state, controller)
+                }
                 if (liveCompaction) item(key = "pending:compaction") {
                     CompactionDrawer(rows.lastOrNull()?.mode.orEmpty(), attempt = state.compactionAttempt)
                 }
@@ -418,22 +436,10 @@ internal fun DiscussionScreen(
                 }
             }
         }
-        if (state.implementationView && !state.constructing) {
-            val plan = state.info.obj("implementation_plan")
-            if (plan.isNotEmpty() || !state.busy) Box(Modifier.padding(horizontal = 12.dp)) {
+        if (planning && plan.isEmpty() && !state.busy && !state.archive) {
+            Box(Modifier.padding(horizontal = 12.dp)) {
                 Panel(color = MaterialTheme.colorScheme.primaryContainer) {
-                    if (plan.isNotEmpty()) {
-                        var showPlan by remember { mutableStateOf(false) }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { showPlan = true }, modifier = Modifier.weight(1f)) { Text("Read implementation plan") }
-                            if (!state.archive) Button(onClick = { controller.task { controller.acceptPlan() } },
-                                enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy,
-                                colors = decisionButtonColors(approved = true)) { Text("Implement") }
-                        }
-                        if (showPlan) AlertDialog(onDismissRequest = { showPlan = false }, title = { Text("Implementation plan") },
-                            text = { Column(Modifier.heightIn(max = 460.dp).verticalScrollCompat()) { Markdown(plan.text()) } },
-                            confirmButton = { TextButton(onClick = { showPlan = false }) { Text("Done") } })
-                    } else if (!state.archive) TextButton(onClick = { controller.requestPlan() }, enabled = state.canCompose) { Text("Generate implementation plan") }
+                    TextButton(onClick = { controller.requestPlan() }, enabled = state.canCompose) { Text("Generate implementation plan") }
                 }
             }
         }
@@ -602,30 +608,52 @@ internal fun FollowLatest(list: LazyListState, latest: Boolean, lastKey: String?
 }
 
 @Composable
+private fun PlanDrawer(title: String, plan: Record, stack: String = "", modifier: Modifier = Modifier,
+                       access: @Composable () -> Unit = {}, actions: @Composable ColumnScope.() -> Unit) {
+    Panel(modifier, color = SaneModeColor.copy(alpha = .08f)) {
+        Folding(title, color = SaneModeColor) {
+            Column(Modifier.drawBehind {
+                drawLine(SaneModeColor, Offset.Zero, Offset(0f, size.height), 3.dp.toPx())
+            }.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Markdown(plan.text())
+                if (stack.isNotBlank()) { Section("Stack"); Markdown(stack) }
+            }
+            actions()
+        }
+        access()
+    }
+}
+
+@Composable
+private fun ImplementationPlanDrawer(plan: Record, state: MobileState, controller: MobileController) {
+    val input = LocalInputModeManager.current
+    PlanDrawer("Implementation plan", plan, modifier = Modifier.focusProperties { canFocus = input.inputMode != InputMode.Touch }) {
+        if (!state.archive) Button(onClick = { controller.task { controller.acceptPlan() } },
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy,
+            colors = decisionButtonColors(approved = true)) { Text("Implement") }
+    }
+}
+
+@Composable
 internal fun ObjectiveAt(message: String, state: MobileState, controller: MobileController, readonly: Boolean = false, settings: () -> Unit = {}) {
     val turn = state.info.items("objective_plan_turns").find { it.str("message_id") == message } ?: return
     val id = turn.str("objective_id")
     val plan = state.info.items("objective_plans").find { it.str("id") == id } ?: return
     val branch = state.info.items("implementation_branches").find { it.str("objective_id") == id }
-    Panel(color = SaneModeColor.copy(alpha = .08f)) {
-        Folding(if (turn.flag("updated")) "Objective plan · updated" else "Objective plan", color = SaneModeColor) {
-            Column(Modifier.drawBehind {
-                drawLine(SaneModeColor, Offset.Zero, Offset(0f, size.height), 3.dp.toPx())
-            }.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Markdown(plan.text())
-                if (plan.str("objective_stack").isNotBlank()) { Section("Stack"); Markdown(plan.str("objective_stack")) }
-            }
-            if (!readonly && branch == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically) {
-                val available = state.sessionReady && !state.busy && state.explainingTurn.isEmpty() && state.info.str("active_implementation_id").isEmpty()
-                Button(onClick = { controller.openImplementation(id) }, enabled = available,
-                    colors = ButtonDefaults.buttonColors(containerColor = SaneModeColor, contentColor = Ink)) { Text("Implement") }
-                IconButton(onClick = settings, modifier = Modifier.semantics { contentDescription = "Implementation settings" }) {
-                    ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
-                }
+    val title = if (turn.flag("updated")) "Objective plan · updated" else "Objective plan"
+    PlanDrawer(title, plan, plan.str("objective_stack"), access = {
+        if (!readonly && branch != null) TextButton(onClick = { controller.openImplementation(id, branch.str("id")) }, enabled = state.connected && !state.busy) { Text("Implementation${if (branch.flag("frozen")) " archive" else ""}") }
+    }) {
+        if (!readonly && branch == null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically) {
+            val available = state.sessionReady && !state.busy && state.explainingTurn.isEmpty() && state.info.str("active_implementation_id").isEmpty()
+            Button(onClick = { controller.openImplementation(id) }, enabled = available,
+                colors = ButtonDefaults.buttonColors(containerColor = SaneModeColor, contentColor = Ink)) { Text("Implement") }
+            IconButton(onClick = settings, modifier = Modifier.semantics { contentDescription = "Implementation settings" }) {
+                ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
             }
         }
-        if (!readonly && branch != null) TextButton(onClick = { controller.openImplementation(id, branch.str("id")) }, enabled = state.connected && !state.busy) { Text("Implementation${if (branch.flag("frozen")) " archive" else ""}") }
     }
 }
 

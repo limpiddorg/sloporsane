@@ -2894,6 +2894,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='execution.completed', info=info))
         accepted = page.locator('[data-message-id="accepted"] .live-objective')
         await expect(accepted.get_by_role('button', name='Objective plan')).to_have_attribute('aria-expanded', 'false')
+        await expect(page.locator('.live-plan')).to_have_count(0)
         await accepted.get_by_role('button', name='Implementation', exact=True).click()
         view = await self.next_request('implementation.view')
         self.assertEqual(view['branchId'], 'saved-branch')
@@ -3674,6 +3675,62 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(attention).to_have_count(0)
         await expect(draft).to_have_value('Keep this next question.')
 
+    async def test_planning_drawer_tracks_the_current_plan_and_start_restrictions(self):
+        page = self.page
+        branch = dict(self.session, id='b' * 32, title='Planning session')
+        records = [dict(id='answer', role='assistant', content=[dict(type='text', text='Planning history')])]
+        info = dict(implementation_view=True, discussion_id=self.session['id'])
+        await self.send_history('open-planning', branch, records, info=info)
+        draft = page.get_by_label('Planning draft', exact=True)
+        await draft.fill('Unsent feedback')
+        plan = page.locator('.live-plan')
+        await expect(plan).to_have_count(0)
+
+        def proposal(identity, title):
+            return dict(id=identity, role='assistant', content=[dict(type='text', text=f'## {title}')],
+                        implementation_plan=dict(steps=[dict(title=title)]))
+
+        first = proposal('first', 'First proposal')
+        info.update(implementation_plan_ready=False, implementation_plan=first)
+        await self.emit(dict(type='session.updated', info=info))
+        toggle = plan.get_by_role('button', name='Implementation plan', exact=True)
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await expect(draft).to_be_focused()
+        await toggle.click()
+        await expect(plan.get_by_role('heading')).to_have_text('First proposal')
+        start = plan.get_by_role('button', name='Implement', exact=True)
+        await expect(start).to_be_disabled()
+        info.update(implementation_plan_ready=True)
+        await self.emit(dict(type='session.updated', info=info))
+        await expect(start).to_be_enabled()
+        await plan.get_by_text('Step by step', exact=True).click()
+        await self.emit(dict(type='execution.preparing'))
+        await expect(start).to_be_disabled()
+        await expect(page.get_by_role('button', name='Cancel execution')).to_be_visible()
+
+        revised = proposal('second', 'Revised proposal')
+        info.update(implementation_plan=revised)
+        reply = dict(id='reply', role='assistant', content=[dict(type='text', text='The revision is ready.')])
+        followup = dict(id='followup', role='user', content=[dict(type='text', text='Explain step one.')])
+        self.histories[branch['id']] = (branch, [*records, first, reply, revised, followup])
+        await self.emit(dict(type='execution.completed', info=info))
+        await expect(page.get_by_text('The revision is ready.', exact=True)).to_be_visible()
+        await expect(page.locator('[data-message-id="reply"] + :has(> .live-plan) + [data-message-id="followup"]')).to_have_count(1)
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await expect(page.get_by_text('First proposal', exact=True)).to_have_count(0)
+        await expect(page.get_by_text('Revised proposal', exact=True)).to_have_count(0)
+        await toggle.click()
+        await expect(plan.get_by_role('heading')).to_have_text('Revised proposal')
+        await expect(plan).to_have_count(1)
+        await expect(plan.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()
+        await expect(start).to_be_enabled()
+        await expect(draft).to_have_value('Unsent feedback')
+        await self.emit(dict(type='session.updated', info=dict(info, implementation_archive=True)))
+        await expect(start).to_be_disabled()
+        await expect(plan.get_by_role('radio', name='Everything', exact=True)).to_be_disabled()
+        await expect(draft).to_have_count(0)
+        self.assertFalse(any(item['type'] in ('message.send', 'implementation.start') for item in self.requests))
+
     async def test_planning_and_discussion_keep_separate_drafts_and_selected_history(self):
         page = self.page
         parent = self.session
@@ -3699,14 +3756,19 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('tab', name='Discussion', exact=True).click()
         await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
         await expect(planning).to_have_count(0)
+        info.update(implementation_plan_ready=True, implementation_plan=dict(
+            id='plan', role='assistant', content=[dict(type='text', text='## Planning result')]))
         await self.emit({'type': 'execution.completed', 'info': info})
         await expect(page.get_by_role('tab', name='Discussion', exact=True)).to_have_attribute('aria-selected', 'true')
         await expect(page.get_by_text('Discussion history', exact=True)).to_be_visible()
         await expect(page.get_by_text('Planning history', exact=True)).to_have_count(0)
+        await expect(page.locator('.live-plan')).to_have_count(0)
         await expect(page.locator('#live-draft')).to_have_count(0)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
         await page.get_by_role('tab', name='Implement', exact=True).click()
         await expect(planning).to_have_value('Only the Planning text')
+        toggle = page.get_by_role('button', name='Implementation plan', exact=True)
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
         await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_be_visible()
         await planning.press('Enter')
         sent = await self.next_request('message.send')
@@ -3723,6 +3785,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_have_count(0)
         await self.send_history('reopen-planning', branch, records, info=info)
         await expect(planning).to_have_value('Only the Planning text')
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await toggle.click()
+        await expect(page.locator('.live-plan h2')).to_have_text('Planning result')
         await expect(page.get_by_role('button', name='Remove planning.txt', exact=True)).to_be_visible()
 
     async def test_first_send_shows_a_centered_buoy_until_the_title_arrives(self):

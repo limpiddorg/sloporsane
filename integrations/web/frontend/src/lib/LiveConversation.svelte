@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
@@ -27,7 +28,7 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, flowWork, validationContext, decisionText, onresume }: {
+    compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, flowWork, validationContext, decisionText, onresume }: {
     validationContext?: FlowRun['validationContext'];
     decisionText?: string;
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
@@ -38,6 +39,7 @@
     onpreview?: (preview: TurnPreview) => void;
     onobjective?: (id: string, branch: string) => void;
     onsettings?: () => void;
+    planDrawer?: Snippet;
     animate?: boolean; generating?: boolean; startedAt?: number; bundleActivities?: boolean; groupAssistant?: boolean;
     compaction?: Payload | null; permissions?: Record<string, Payload[]>;
     threads?: Record<string, SideThread>; expandedThreads?: string[]; onbtw?: (id: string) => void;
@@ -251,7 +253,9 @@
       class:flow-turn={runSession || row.turnId === flowWork?.run.anchor} data-message-id={row.sources.length ? record.id : undefined}
       data-text-part={record.textPart ?? record.legacyPart} aria-label={active && !row.sources.length ? 'Assistant generating' : undefined}>
       {#if row.heading && !row.message}<div class="conversation-message"><strong>{#if row.mode}<ModeGlyph mode={row.mode} />{/if}{assistantName}</strong></div>{/if}
-      {#if record.compaction}
+      {#if planDrawer && record.id === info.implementation_plan?.id}
+        {@render planDrawer()}
+      {:else if record.compaction}
         {@render compactionDrawer(record)}
       {:else if record.role === 'system' && record.backgroundDone}
         <p class="secondary" role="status">Background command finished · {record.backgroundDone}</p>

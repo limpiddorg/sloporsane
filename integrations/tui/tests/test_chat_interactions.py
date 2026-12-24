@@ -22,6 +22,7 @@ from sos_tui.response_markdown import ResponseMarkdown
 from sos_tui.user_message import UserMessage
 from sos_tui.mode_button import ModeButton
 from sos_tui.objective_plan import ObjectivePlan
+from sos_tui.objective_workspace import ImplementationPlanDrawer
 from sos_tui.implementation_plan import ImplementationPlan
 from sos_tui.question_screen import QuestionScreen
 from sos_tui.tool_view import ToolView
@@ -124,11 +125,13 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.app.query(ImplementationPlan))
         self.assertFalse(any(call.args[0]["type"] == "message.send" for call in self.app.client.send.await_args_list))
 
-    async def test_implementation_plan_is_only_on_right_until_accepted_and_implement_is_below_it(self):
+    async def test_live_implementation_plan_is_collapsed_until_opened_and_never_starts_implicitly(self):
         self.app.session_id = "branch"
         self.app.update_agent_info({"discussion_id": "discussion", "implementation_view": True,
                                     "active_implementation_id": "branch", "implementation_plan_ready": False})
         await self.pilot.pause()
+        self.assertFalse(any(drawer.display for drawer in self.viewport.query(ImplementationPlanDrawer)))
+        self.assertGreater(self.viewport.size.width, 90)
         self.entry.text = "Unsent implementation notes"
         await self.pilot.click(self.app.query_one(ModeButton))
         self.app.client.send.assert_not_awaited()
@@ -138,20 +141,26 @@ class ChatInteractionsTest(unittest.IsolatedAsyncioTestCase):
                 {"title": "State", "intention": "Represent transitions", "changes": "Define transition rules"}],
              "validation": ["Run transition tests"]}]},
             "content": [{"type": "text", "text": "## Step 1: Foundation\n\n### 1.1 State\n\nRepresent transitions"}]}
-        self.app.handle_event({"type": "execution.completed", "sessionId": "branch", "messages": [message],
+        reply = {"id": "reply", "role": "assistant", "content": [{"type": "text", "text": "Review the plan."}]}
+        self.app.handle_event({"type": "execution.completed", "sessionId": "branch", "messages": [reply, message],
                                "info": {"implementation_plan_ready": True, "implementation_plan": message}})
         await self.pilot.pause()
         self.assertEqual(str(self.app.query_one(ModeButton).label), "Sane")
-        plan = self.app.query_one(ImplementationPlan)
-        self.assertEqual(plan.query_one(".plan-heading").render(), "Implementation Plan")
-        self.assertEqual(plan.styles.border_left[0], "outer")
-        self.assertEqual(plan.styles.border_left[1], Color.parse("#A675DB"))
-        self.assertFalse(plan.display)
-        self.assertEqual(str(plan.query_one(Button).label), "Implementation")
-        await self.viewport.replace({"session": {"id": "branch", "mode": "sane"}, "page": {}, "messages": [message]})
-        self.assertEqual(self.app.query_one(ImplementationPlan).query_one(".plan-heading").render(), "Implementation Plan")
-        self.assertFalse(self.app.query_one(ImplementationPlan).display)
-        await self.pilot.click("#implementation-plan-start")
+        self.assertFalse(self.viewport.query_one(ImplementationPlan).display)
+        drawer = self.viewport.query_one(ImplementationPlanDrawer)
+        self.assertTrue(drawer.display)
+        self.assertTrue(drawer.collapsed)
+        response = next(view for record, view in self.viewport.rendered if record["id"] == "reply")
+        self.assertGreaterEqual(drawer.region.y, response.region.bottom)
+        await self.pilot.click(drawer.query_one("CollapsibleTitle"))
+        self.assertIn("Represent transitions", drawer.query_one(ResponseMarkdown)._markdown)
+        self.assertEqual(self.entry.text, "Unsent implementation notes")
+        self.assertTrue(self.entry.has_focus)
+        self.app.client.send.assert_not_awaited()
+        start = drawer.query_one("#implementation-plan-start", Button)
+        start.scroll_visible(animate=False, immediate=True)
+        await self.pilot.pause()
+        self.assertTrue(await self.pilot.click(start))
         self.assertNotIsInstance(self.app.screen, ModalScreen)
         self.assertEqual(self.app.client.send.call_args.args[0]["type"], "implementation.start")
         self.app.handle_event({"type": "execution.completed", "sessionId": "branch", "info": {"implementation_plan_ready": False}})
