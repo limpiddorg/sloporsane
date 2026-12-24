@@ -62,6 +62,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -2176,6 +2177,7 @@ class MobileUiTest {
         val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
         list.performScrollToIndex(1)
         compose.onNodeWithText("All 4").performClick()
+        list.performScrollToKey(queued.id)
         compose.onNode(withStatus("Queued")).assertIsDisplayed()
         val failedJob = hasText("Build") and withStatus("Failure")
         val successfulJob = hasText("Build") and withStatus("Success")
@@ -3156,9 +3158,9 @@ class MobileUiTest {
             humanValidation = true, sourceName = "Implement", awaitingDecision = true, status = "waiting")
         val history = List(25) { n -> obj("role" to "assistant", "id" to "reply$n",
             "content" to listOf(obj("type" to "text", "text" to "The check returned $n."))) }
-        fun show(job: FlowRun, work: Work = Work.IDLE, text: String = "") = showDiscussion(MobileState(Endpoints(), connected = true,
+        fun show(job: FlowRun, work: Work = Work.IDLE) = showDiscussion(MobileState(Endpoints(), connected = true,
             session = obj("id" to "s2"), agentFlows = true, flowHumanValidation = true, work = work, records = history,
-            flowDecisionText = true, draft = Draft(text),
+            flowDecisionText = true,
             flowState = FlowState(tasks = listOf(task), runs = listOf(job))), Modifier.requiredWidth(320.dp))
         show(run)
         compose.onNodeWithText("Human validation #2").assertIsDisplayed()
@@ -3175,13 +3177,13 @@ class MobileUiTest {
         assertTrue(approve.getUnclippedBoundsInRoot().bottom <= composer.getUnclippedBoundsInRoot().top)
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(1)
         assertEquals(initial, bar.assertIsDisplayed().getUnclippedBoundsInRoot())
-        show(run, text = "Add the year.")
+        composer.performTextReplacement("Add the year.")
         approve.assertDoesNotExist()
         reject.assertDoesNotExist()
         compose.onNodeWithText("Send and refuse").assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithText("Send and Accept").assertIsDisplayed().assertIsEnabled()
         compose.onNodeWithContentDescription("Send message").assertIsEnabled()
-        show(run, text = " \n ")
+        composer.performTextReplacement(" \n ")
         approve.assertIsEnabled()
         reject.assertIsEnabled()
         show(run.copy(status = "running"), Work.RUNNING)
