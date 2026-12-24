@@ -44,12 +44,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
-private val FlowOutput.color get() = when (event) {
-    "success" -> Mint
-    "failure" -> Rose
-    "condition" -> Lagoon
-    else -> SosColors.onSurfaceVariant
-}
+internal val FlowOutput.color get() = flowVerdictColor(event) ?: if (event == "condition") Lagoon else SosColors.onSurfaceVariant
 
 internal fun diamondPath(size: Size) = Path().apply {
     moveTo(size.width / 2, 0f)
@@ -166,7 +161,8 @@ private fun ConnectionGuide(source: FlowAgent?, output: FlowOutput?) {
         .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         ChatIcon.Flows.Draw(if (label == null) muted else Lagoon, Modifier.size(20.dp))
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (label == null) "Connections" else "${source?.label} / $label", style = MaterialTheme.typography.titleMedium)
+            if (source == null || output == null || label == null) Text("Connections", style = MaterialTheme.typography.titleMedium)
+            else Text(verdictSuffix("${source.label} / $label", label, flowVerdictColor(output.event)), style = MaterialTheme.typography.titleMedium)
             Text(if (label == null) "Select an output, then a destination to change a connection."
                 else "Choose a highlighted input. Tap $label again to cancel.", style = MaterialTheme.typography.bodyMedium, color = muted)
         }
@@ -252,7 +248,9 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 if (node != null) Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     JobStatusSignal(node.status, node.statusLabel)
-                    Text(node.statusLabel, style = MaterialTheme.typography.labelMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val color = flowVerdictColor(node.status) ?: muted
+                    Text(node.statusLabel, Modifier.verdictContrast(color), style = MaterialTheme.typography.labelMedium,
+                        color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (pendingCount > 0) Text("$pendingCount pending", style = MaterialTheme.typography.labelSmall, color = muted,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -277,7 +275,7 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 .selectable(output == pending, enabled, role = Role.Button) { choose(output) }
             @Composable fun Label(modifier: Modifier) {
                 if (editing || agent.switchNode) Text(label, color = output.color, style = MaterialTheme.typography.labelMedium,
-                    modifier = modifier.padding(horizontal = 2.dp), textAlign = if (agent.switchNode && !vertical) TextAlign.End else TextAlign.Center,
+                    modifier = modifier.padding(horizontal = 2.dp).verdictContrast(output.color), textAlign = if (agent.switchNode && !vertical) TextAlign.End else TextAlign.Center,
                     maxLines = if (agent.switchNode) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
             @Composable fun Socket() {

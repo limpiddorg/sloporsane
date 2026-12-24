@@ -104,7 +104,7 @@ internal fun JobStatusSignal(status: String, label: String) {
         "queued", "waiting" -> ChatIcon.Clock.Draw(muted, icon.padding(3.dp))
         "running" -> RunningJobBuoy()
         "blocked" -> AnimatedSignal(Res.drawable.session_hand, Coral, icon, active = true)
-        "success" -> AnimatedSignal(Res.drawable.job_success, Mint, icon, active = true)
+        "success" -> AnimatedSignal(Res.drawable.job_success, flowStatusColor(status), icon, active = true)
         "failure", "error" -> AnimatedSignal(Res.drawable.job_torn, flowStatusColor(status), icon, active = true)
         "cancelled" -> ChatIcon.Close.Draw(muted, icon.padding(3.dp))
         else -> Muted(status)
@@ -369,7 +369,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     deleting.forEach { id ->
                         val run = index.byId.getValue(id)
-                        Text("${run.label} · ${run.statusLabel}")
+                        Text(verdictSuffix("${run.label} · ${run.statusLabel}", run.statusLabel, run.verdictColor))
                     }
                     Muted("This removes the selected jobs and their waiting results from the flow. Tasks and conversation history are kept.")
                     state.flowError?.let { Failure(it) }
@@ -433,8 +433,9 @@ private fun JobTabs(tabs: List<FlowJobTab>, selection: FlowJobSelection, select:
                 .selectable(selected, role = Role.Tab) { if (!selected) select(selection.forTab(tab)) }
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center) {
-                Text("${tab.label} ${tab.runs.size}", style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                val color = flowVerdictColor(tab.key.filter) ?:
+                    if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                Text("${tab.label} ${tab.runs.size}", Modifier.verdictContrast(color), style = MaterialTheme.typography.labelLarge, color = color)
             }
         }
     }
@@ -531,12 +532,12 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
                 Text(request.ifBlank { "Task #${run.taskId}" }, style = MaterialTheme.typography.titleMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Muted("${run.numberLabel} · ${run.sourceName}")
-                FlowStatus(if (run.awaitingDecision) "waiting" else run.status, run.statusLabel)
+                FlowStatus(run)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(run.agentName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    FlowStatus(run.status, run.statusLabel)
+                    FlowStatus(run)
                 }
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -559,8 +560,10 @@ private fun TaskRuns(task: FlowTask, runs: List<FlowRun>, open: (FlowRun) -> Uni
                     colors = ButtonDefaults.textButtonColors(containerColor = ButtonSurface)) {
                     JobSignal(run)
                     Text(run.label.replace('\n', ' ').replace('\r', ' '), Modifier.padding(start = 4.dp), maxLines = 1)
-                    if (run.humanValidation || run.switchNode) Text(" · ${run.statusLabel}")
-                    else if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = flowStatusColor(run.status))
+                    if (run.humanValidation || run.switchNode || run.status == "failure" || run.status == "error") {
+                        val color = run.verdictColor ?: LocalContentColor.current
+                        Text(" · ${run.statusLabel}", Modifier.verdictContrast(color), color = color)
+                    }
                 }
             }
         }
@@ -592,13 +595,13 @@ private fun PendingJob(run: FlowRun, open: (FlowRun) -> Unit) {
             .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             JobSignal(run)
-            Box(Modifier.weight(1f).padding(start = 4.dp)) { FlowVerdict(run.statusLabel, run.label) }
+            Box(Modifier.weight(1f).padding(start = 4.dp)) { FlowVerdict(run.statusLabel, run.label, run.verdictColor) }
             if (run.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (run.output.isNotBlank() || run.results.isNotEmpty()) {
             var expanded by remember(run.id) { mutableStateOf(false) }
             TextButton(onClick = { expanded = true }) { Text("Output") }
-            if (expanded) AlertDialog(onDismissRequest = { expanded = false }, title = { FlowVerdict(run.statusLabel, run.label) },
+            if (expanded) AlertDialog(onDismissRequest = { expanded = false }, title = { FlowVerdict(run.statusLabel, run.label, run.verdictColor) },
                 text = { Column(Modifier.verticalScrollCompat()) { FlowJobOutput(run) } },
                 confirmButton = { TextButton(onClick = { expanded = false }) { Text("Close") } })
         }

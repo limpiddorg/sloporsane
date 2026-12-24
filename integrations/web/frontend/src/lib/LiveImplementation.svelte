@@ -253,7 +253,7 @@
     const whole = substep === built?.substeps.length;
     if (!current || !canMutate || !eligible || (whole ? !humanValidation || reviewBusy : !inspectedPart?.diffs?.length || inspectedPart.unnecessary)) return;
     const revision = current.revision, step = selected;
-    if (whole && !await confirmAction('Validate and import this step into your workspace? This is human validation, separate from technical checks.')) return;
+    if (whole && !await confirmAction('Validate and import this step into your workspace? This is human validation, separate from technical checks.', 'approve')) return;
     if (revision !== current?.revision || step !== selected || substep !== selectedPart || !canMutate || !eligible || (whole && reviewBusy)) return;
     const result = await action(reviewed ? 'implementation.unvalidate' : 'implementation.validate', { step, substep, revision });
     if (!whole || !result?.implementation?.steps?.[step]?.whole.reviewed) return;
@@ -300,7 +300,7 @@
     if (!current || !canMutate || !canReview || reviewBusy) return;
     if (revisionPreparing && !accept) return;
     const revision = current.revision;
-    if (!await confirmAction(accept ? 'Accept these corrections? Construction will resume with current permissions.' : 'Decline this proposal?')) return;
+    if (!await confirmAction(accept ? 'Accept these corrections? Construction will resume with current permissions.' : 'Decline this proposal?', accept ? 'approve' : 'reject')) return;
     if (revision !== current?.revision || !canMutate || !canReview || reviewBusy) return;
     await action(accept ? current.proposed_plan_markdown && !revisionPreparing ? 'implementation.revision.open' : 'implementation.rework' : 'implementation.rework.reject', { revision: current.revision });
   }
@@ -484,7 +484,7 @@
              <Button variant="ghost" onclick={() => select(selected)}>Step overview</Button>
              <Select label="Changed file" variant="inline" value={String(diffSelection.diff)} options={diffOptions}
                onchange={value => inspect(selectedPart, Number(value))} />
-             {#if eligible && inspectedPart?.diffs?.length && !inspectedPart.unnecessary}<Button variant="ghost" class="substep-review-action" disabled={!canMutate} onclick={() => validate(selectedPart, !!inspectedPart.reviewed)}>{inspectedPart.reviewed ? 'Clear validation indicator' : 'Mark reviewed'}</Button>{/if}
+             {#if eligible && inspectedPart?.diffs?.length && !inspectedPart.unnecessary}<Button variant="ghost" class={inspectedPart.reviewed ? 'substep-review-action' : 'substep-review-action approve'} disabled={!canMutate} onclick={() => validate(selectedPart, !!inspectedPart.reviewed)}>{inspectedPart.reviewed ? 'Clear validation indicator' : 'Mark reviewed'}</Button>{/if}
             {#if canReview}<Button variant="ghost" id={reviewToggleId} disabled={!ready} aria-expanded={reviewOpen} onclick={toggleReview}>Discuss changes</Button>{/if}
           </header>
           {#if diff?.lazy}
@@ -507,7 +507,7 @@
            {/each}
            <div class="live-controls">
              {#if canReview}<Button variant="ghost" id={reviewToggleId} disabled={!ready} aria-expanded={reviewOpen} onclick={toggleReview}>Toggle review</Button>{/if}
-             {#if eligible}<Button variant="ghost" implementGlow disabled={!canMutate || reviewBusy} onclick={() => validate(selectedPart, false)}>Validate step</Button>{/if}
+             {#if eligible}<Button variant="ghost" class="approve" implementGlow disabled={!canMutate || reviewBusy} onclick={() => validate(selectedPart, false)}>Validate step</Button>{/if}
            </div>
          </div>
        {:else if built && definition && inspectedPart}
@@ -568,20 +568,20 @@
           <div class="review-proposal">
             <SafeContent html={renderMarkdown(current.proposed_plan_markdown || current.proposed_rework)} />
             <div class="review-actions">
-              <Button disabled={!canMutate || reviewBusy} onclick={() => proposal(true)}>{revisionPreparing ? 'Retry accepting corrections' : current.proposed_plan_markdown ? 'Discuss revised plan' : 'Accept corrections'}</Button>
-              <Button variant="ghost" disabled={!canMutate || reviewBusy || revisionPreparing} onclick={() => proposal(false)}>Decline</Button>
+              <Button class={current.proposed_plan_markdown && !revisionPreparing ? '' : 'approve'} disabled={!canMutate || reviewBusy} onclick={() => proposal(true)}>{revisionPreparing ? 'Retry accepting corrections' : current.proposed_plan_markdown ? 'Discuss revised plan' : 'Accept corrections'}</Button>
+              <Button class="reject" disabled={!canMutate || reviewBusy || revisionPreparing} onclick={() => proposal(false)}>Decline</Button>
             </div>
           </div>
         {/if}
         {#if revisionPlanning}
           <div class="review-proposal">
             <SafeContent html={renderMarkdown(current.proposed_plan_markdown ?? '')} />
-            <div class="review-actions"><Button disabled={!canMutate || reviewBusy} onclick={async () => {
+            <div class="review-actions"><Button class="approve" disabled={!canMutate || reviewBusy} onclick={async () => {
               const revision = current.revision;
-              if (await confirmAction('Accept the revised plan and resume construction?') && revision === current?.revision && revisionPlanning && canMutate && !reviewBusy)
+              if (await confirmAction('Accept the revised plan and resume construction?', 'approve') && revision === current?.revision && revisionPlanning && canMutate && !reviewBusy)
                 void action('implementation.rework', { revision });
             }}>{revisionPreparing ? 'Retry accepting revised plan' : 'Accept revised plan'}</Button>
-            <Button variant="ghost" disabled={!canMutate || reviewBusy || revisionPreparing} onclick={() => proposal(false)}>Decline</Button></div>
+            <Button class="reject" disabled={!canMutate || reviewBusy || revisionPreparing} onclick={() => proposal(false)}>Decline</Button></div>
           </div>
         {/if}
         </ReadingPane>

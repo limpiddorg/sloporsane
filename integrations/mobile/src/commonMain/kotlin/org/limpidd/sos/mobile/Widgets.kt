@@ -89,6 +89,23 @@ internal val SosColors = darkColorScheme(
     errorContainer = Color(0xFF421F2C), onErrorContainer = Color(0xFFFFD8E0), outline = Color(0xFF8595A5),
 )
 
+internal fun decisionColor(approved: Boolean) = if (approved) SaneModeColor else SlopModeColor
+
+@Composable
+internal fun decisionButtonColors(approved: Boolean) = ButtonDefaults.buttonColors(
+    containerColor = if (approved) SaneModeColor else Ink,
+    contentColor = if (approved) Ink else SlopModeColor,
+)
+
+// Small verdict labels need a darker backing than Slate, especially on selected rows.
+internal fun Modifier.verdictContrast(color: Color) =
+    if (color == SlopModeColor || color == SaneModeColor) background(Ink) else this
+
+internal fun verdictSuffix(text: String, label: String, color: Color?) = buildAnnotatedString {
+    append(text)
+    if (color != null && text.endsWith(label)) addStyle(SpanStyle(color = color, background = Ink), text.length - label.length, text.length)
+}
+
 @Composable
 internal fun Panel(modifier: Modifier = Modifier, color: Color = Slate, content: @Composable ColumnScope.() -> Unit) {
     Surface(modifier.fillMaxWidth(), shape = CompactShape, color = color) {
@@ -235,9 +252,11 @@ internal fun Folding(title: String, caption: String = "", enabled: Boolean = tru
 }
 
 @Composable
-internal fun Confirm(title: String, text: String, accept: String, close: () -> Unit, run: () -> Unit) {
+internal fun Confirm(title: String, text: String, accept: String, close: () -> Unit,
+                     approval: Boolean = false, run: () -> Unit) {
+    val colors = if (approval) decisionButtonColors(approved = true) else ButtonDefaults.buttonColors()
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = { Text(text) },
-        confirmButton = { Button(onClick = { close(); run() }) { Text(accept) } },
+        confirmButton = { Button(onClick = { close(); run() }, colors = colors) { Text(accept) } },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
 }
 

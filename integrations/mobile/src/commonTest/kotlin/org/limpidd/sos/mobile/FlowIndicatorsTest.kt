@@ -1,7 +1,9 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.graphics.Color
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class FlowIndicatorsTest {
     private val agent = FlowAgent(id = "a", notify = true)
@@ -10,6 +12,31 @@ class FlowIndicatorsTest {
     private val queued = running.copy(id = "next", status = "queued", unread = true)
     private val success = running.copy(id = "ok", status = "success", unread = true)
     private val failure = running.copy(id = "failed", status = "failure", unread = true)
+
+    @Test
+    fun graphAndJobVerdictsFollowTheEventAcrossModesAndHumanLabels() {
+        val positive = Color(0xFF05B07D)
+        val negative = Color(0xFFF51D53)
+        val colors = listOf(positive, negative)
+        for (mode in listOf("sane", "slop")) for (human in listOf(false, true)) {
+            val source = agent.copy(mode = mode, humanValidation = human)
+            val target = FlowAgent(id = "b", rules = listOf(FlowRule(source.id, "finished")))
+            assertEquals(colors, source.outputs.map { it.color })
+            assertEquals(colors, FlowGraphLayout(listOf(source, target)).links.map { it.output.color })
+            assertEquals(positive, success.copy(humanValidation = human).verdictColor)
+            assertEquals(negative, failure.copy(humanValidation = human).verdictColor)
+        }
+        assertEquals(positive, flowStatusColor("success"))
+        assertEquals(negative, flowStatusColor("failure"))
+        assertEquals(negative, flowStatusColor("error"))
+        assertEquals(positive, success.copy(humanValidation = true, humanValidationEnabled = false).verdictColor)
+        assertNull(success.copy(switchNode = true).verdictColor)
+        assertEquals(Lagoon, FlowOutput(agent.id, "condition", "failure").color)
+        assertEquals(Lagoon, flowStatusColor("running"))
+        assertEquals(Coral, flowStatusColor("waiting"))
+        assertNull(flowVerdictColor("finished"))
+        assertNull(flowVerdictColor("cancelled"))
+    }
 
     @Test
     fun inboxGroupsOnlyUnreadResultsByFlowNewestFirstWithinEachGroup() {

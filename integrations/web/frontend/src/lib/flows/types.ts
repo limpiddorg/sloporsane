@@ -158,6 +158,11 @@ export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: 
   return names?.length ? ` / ${names.join(', ')}` : '';
 }
 
+export function runStatusTone(run: Pick<FlowRun, 'status' | 'switchNode' | 'awaitingDecision'>) {
+  if (run.awaitingDecision) return 'waiting';
+  return run.switchNode && run.status === 'success' ? 'evaluated' : run.status;
+}
+
 export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'humanValidationEnabled' | 'awaitingDecision'>) {
   if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
@@ -169,8 +174,8 @@ export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'hum
 }
 
 export function jobTabs(agent: Agent, runs: FlowRun[]) {
-  function tab(id: string, name: string, jobs: FlowRun[]) {
-    return { id, label: `${name} ${jobs.length}`, runs: jobs };
+  function tab(id: string, name: string, jobs: FlowRun[], verdict?: 'success' | 'failure') {
+    return { id, label: `${name} ${jobs.length}`, runs: jobs, verdict };
   }
   const { humanValidation } = agent;
   const current = humanValidation
@@ -185,7 +190,7 @@ export function jobTabs(agent: Agent, runs: FlowRun[]) {
   } else {
     for (const status of ['success', 'failure'] as const) {
       const verdicts = runs.filter(run => run.status === status && !run.awaitingDecision);
-      tabs.push(tab(status, runStatusLabel({ status, humanValidation }), verdicts));
+      tabs.push(tab(status, runStatusLabel({ status, humanValidation }), verdicts, status));
     }
   }
   tabs.push(tab('all', 'All', runs));

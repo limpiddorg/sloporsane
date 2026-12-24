@@ -13,7 +13,7 @@
   import FlowSignals from './FlowSignals.svelte';
   import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
-  import { flowVersionLabel, isUnreadResult, jobTabs, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
+  import { flowVersionLabel, isUnreadResult, jobTabs, runNumberLabel, runStatusLabel, runStatusTone, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
@@ -117,7 +117,8 @@
     const source = run.humanValidation ? ` · ${run.sourceName} ·` : '';
     return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''}${source} ${requests.get(run.taskId) ?? ''}`;
   }
-  function runLabel(run: FlowRun) { return `${run.agentName} · ${runSummary(run)} · ${runStatusLabel(run)}`; }
+  function runTitle(run: FlowRun) { return `${run.agentName} · ${runSummary(run)}`; }
+  function runLabel(run: FlowRun) { return `${runTitle(run)} · ${runStatusLabel(run)}`; }
   function batchLabel(batch: FlowBatch) {
     return `${batch.taskId ? `Task #${batch.taskId}` : 'Across tasks'} · Version ${batch.version} · ${batch.provider}`;
   }
@@ -191,7 +192,7 @@
         <span class="clip">{item.agentName}</span>
         <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
         {#if item.humanValidation || item.switchNode || item.status === 'failure' || item.status === 'error'}
-          <span class="flow-status" data-status={item.awaitingDecision ? 'waiting' : item.status}>{runStatusLabel(item)}</span>
+          <span class="flow-status" data-status={runStatusTone(item)}>{runStatusLabel(item)}</span>
         {/if}
       </Button>
     {:else}<span class="secondary">–</span>{/each}
@@ -285,7 +286,7 @@
                   <Disclosure class="pending-job">
                     {#snippet title()}
                       <FlowSignals {run} />
-                      <strong>{run.agentName} {runNumberLabel(run)}</strong>{run.manual ? ' · Manual' : ''} · <span class="flow-status" data-status={run.status}>{runStatusLabel(run)}</span> · Output
+                      <strong>{run.agentName} {runNumberLabel(run)}</strong>{run.manual ? ' · Manual' : ''} · <span class="flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</span> · Output
                     {/snippet}
                     {#snippet actions()}
                       <Button variant="ghost" title={runLabel(run)} aria-label="Open conversation: {runLabel(run)}"
@@ -353,7 +354,7 @@
                       <span class="clip sub">{runSummary(run)}</span>
                     </span>
                   {/if}
-                  <span class="decision flow-status" data-status={run.awaitingDecision ? 'waiting' : run.status}>{runStatusLabel(run)}</span>
+                  <span class="decision flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</span>
                 {/snippet}
                 {#if selecting}
                   <label class="control ghost run" title={runLabel(run)}>
@@ -390,7 +391,7 @@
       {:else if deleting && chosen.length}
         {@const action = chosen.length === 1 ? 'Delete job' : `Delete ${chosen.length} jobs`}
         <FeatureDialog title="{action}?" {busy} showClose={false} onclose={closeDelete}>
-          {#each chosen as run (run.id)}<p>{runLabel(run)}</p>{/each}
+          {#each chosen as run (run.id)}<p>{runTitle(run)} · <span data-verdict={runStatusTone(run)}>{runStatusLabel(run)}</span></p>{/each}
           {#if chosen.length === 1}
             <p class="secondary">This removes the job and its waiting results from the flow. The task and conversation history are kept.</p>
           {:else}

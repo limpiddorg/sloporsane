@@ -25,6 +25,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -949,6 +950,65 @@ class MobileUiTest {
 
     private fun withStatus(label: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label)
 
+    private val positive = Color.rgb(5, 176, 125)
+    private val negative = Color.rgb(245, 29, 83)
+
+    private fun assertLabelColor(label: String, expected: Int, matcher: SemanticsMatcher = hasText(label)) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNode(matcher, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(label, expected, layouts.single().layoutInput.style.color.toArgb())
+    }
+
+    private fun assertDecisionColor(label: String, expected: Int) {
+        val button = compose.onNodeWithText(label).assertIsEnabled().captureToImage().asAndroidBitmap()
+        val ink = Color.rgb(16, 18, 21)
+        assertEquals(label, if (expected == positive) positive else ink, button.getPixel(button.width / 2, button.height / 10))
+        assertLabelColor(label, if (expected == positive) ink else negative)
+    }
+
+    @Test
+    fun agentAndValidationPortsKeepTheirVerdictInBothLayouts() {
+        val vertical = mutableStateOf(false)
+        val human = mutableStateOf(false)
+        val linked = mutableStateOf(false)
+        compose.runOnIdle {
+            compose.activity.setContent {
+                val source = FlowAgent(id = "source", name = "Source", humanValidation = human.value)
+                val destination = FlowAgent(id = "destination", name = "Destination", rules = listOf(FlowRule(source.id, "finished")))
+                val nodes = if (linked.value) listOf(source, destination) else listOf(source)
+                CompositionLocalProvider(LocalReducedMotion provides true) {
+                    SosTheme {
+                        FlowGraph(Flow("f", "Fixture", listOf(nodes)), emptyList(), source.id, {},
+                            onConnect = { _, _ -> }, vertical = vertical.value)
+                    }
+                }
+            }
+        }
+        for (validation in listOf(false, true)) for (down in listOf(false, true)) for (connected in listOf(false, true)) {
+            compose.runOnIdle { human.value = validation; vertical.value = down; linked.value = connected }
+            for ((label, color) in listOf((if (validation) "Approved" else "Success") to positive,
+                (if (validation) "Rejected" else "Failure") to negative)) {
+                val port = compose.onNodeWithContentDescription("$label from Source").performScrollTo()
+                assertLabelColor(label, color, hasText(label) and hasAnyAncestor(hasContentDescription("$label from Source")))
+                val bitmap = port.captureToImage().asAndroidBitmap()
+                // The socket is centered in the trailing 48 dp. Sample inside the rim but clear of the icon.
+                fun px(dp: Int) = with(compose.density) { dp.dp.roundToPx() }
+                val x = if (down) bitmap.width / 2 else bitmap.width - px(24)
+                val y = if (down) bitmap.height - px(24) else bitmap.height / 2
+                assertEquals("$label fill", if (connected) color else Slate.toArgb(), bitmap.getPixel(x + px(6), y + px(3)))
+                fun hasTint(left: Int, top: Int, right: Int, bottom: Int) = (left until right).any { column ->
+                    (top until bottom).any { row -> bitmap.getPixel(column, row) == color }
+                }
+                assertTrue("$label socket", hasTint(x - px(11), y - px(11), x + px(11), y + px(11)))
+                // Only a connected edge continues beyond the socket's halo.
+                val edge = if (down) hasTint(0, y + px(15), bitmap.width, bitmap.height)
+                    else hasTint(x + px(15), 0, bitmap.width, bitmap.height)
+                assertEquals("$label edge", connected, edge)
+            }
+        }
+    }
+
     @Test
     fun discussionFlowOpensOneJobDirectlyAndReturnsToTheGraph() {
         fun node(name: String, status: String, vararg sources: String) = obj("id" to name, "name" to name,
@@ -1185,12 +1245,10 @@ class MobileUiTest {
             assertTrue(bounds.right < summary.left)
             val still = flag.captureToImage().asAndroidBitmap()
             val cloth = still.getPixel(still.width / 5, still.height / 3)
-            val green = Color.green(cloth) - Color.red(cloth)
-            assertTrue(when (result) {
-                "Success" -> green > 50
-                "Failure" -> green in -90..-40
-                else -> green < -150
-            })
+            val expected = if (result == "Success") positive else negative
+            assertEquals(result, expected, cloth)
+            assertLabelColor(result, expected)
+            if (result != "Error") assertLabelColor("$result 1", expected)
             compose.mainClock.advanceTimeBy(600)
             assertTrue(still.sameAs(flag.captureToImage().asAndroidBitmap()))
         }
@@ -2448,6 +2506,8 @@ class MobileUiTest {
     fun inboxApprovalWaitsForSuccessThenReturnsToEmptyInboxAndOriginalDraft() = withInboxJobs {
         compose.runOnIdle { controller.editDraft("Unsent draft") }
         openDrawerPage("Inbox")
+        assertDecisionColor("Reject", negative)
+        assertDecisionColor("Approve", positive)
         compose.onNodeWithText("Review #1").performClick()
         compose.onNodeWithContentDescription("Back to Inbox").assertIsDisplayed()
         val approve = compose.onNodeWithText("Approve")
@@ -2788,6 +2848,7 @@ class MobileUiTest {
             }
         }
         val verdict = compose.onNodeWithText("Success").getUnclippedBoundsInRoot()
+        assertLabelColor("Success", positive)
         assertEquals(verdict.left, compose.onNodeWithText("05:00").getUnclippedBoundsInRoot().left)
         compose.onNodeWithText("5 min").assertIsDisplayed()
         compose.onNodeWithContentDescription("Remove timer: 5 min").assertDoesNotExist()
@@ -3159,6 +3220,7 @@ class MobileUiTest {
         assertTrue(fold.getUnclippedBoundsInRoot().bottom <= heading.getUnclippedBoundsInRoot().top)
         compose.onNodeWithText(task.request).assertIsDisplayed()
         compose.onNodeWithText("Failure").assertIsDisplayed()
+        assertLabelColor("Failure", negative)
         compose.onNodeWithText(job.output).assertIsDisplayed()
         compose.onNodeWithText("Restored.").assertDoesNotExist()
         compose.onNodeWithText(gate.output).assertDoesNotExist()
@@ -3167,6 +3229,8 @@ class MobileUiTest {
         compose.onNodeWithText("Success").assertIsDisplayed()
         compose.onNodeWithText("Release gate").assertIsDisplayed()
         compose.onNodeWithText("Approved").assertIsDisplayed()
+        assertLabelColor("Success", positive)
+        assertLabelColor("Approved", positive)
         val first = compose.onNodeWithText("Restored.").getUnclippedBoundsInRoot()
         val second = compose.onNodeWithText(gate.output).getUnclippedBoundsInRoot()
         assertTrue(first.bottom <= second.top && second.bottom <= heading.getUnclippedBoundsInRoot().top)
@@ -3267,6 +3331,8 @@ class MobileUiTest {
         val composer = compose.onNode(hasSetTextAction())
         val initial = bar.assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(reject.assertIsEnabled().getUnclippedBoundsInRoot().right <= approve.assertIsEnabled().getUnclippedBoundsInRoot().left)
+        assertDecisionColor("Reject", negative)
+        assertDecisionColor("Approve", positive)
         assertTrue(approve.getUnclippedBoundsInRoot().bottom <= composer.getUnclippedBoundsInRoot().top)
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(1)
         assertEquals(initial, bar.assertIsDisplayed().getUnclippedBoundsInRoot())
@@ -3275,6 +3341,7 @@ class MobileUiTest {
         reject.assertDoesNotExist()
         for (label in listOf("Send and refuse", "Send and Accept")) {
             val button = compose.onNodeWithText(label).assertIsDisplayed().assertIsEnabled()
+            assertDecisionColor(label, if (label == "Send and refuse") negative else positive)
             assertTrue(button.getUnclippedBoundsInRoot().bottom <= composer.getUnclippedBoundsInRoot().top)
         }
         compose.onNodeWithContentDescription("Send message").assertIsEnabled()
@@ -3291,6 +3358,7 @@ class MobileUiTest {
         bar.assertDoesNotExist()
         composer.assertDoesNotExist()
         compose.onNodeWithText("Rejected").assertIsDisplayed()
+        assertLabelColor("Rejected", negative)
         compose.onNodeWithText("Back to jobs").assertIsEnabled()
     }
 

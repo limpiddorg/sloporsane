@@ -68,7 +68,7 @@ private fun InboxJob(run: FlowRun, request: String, state: MobileState, controll
                     if (run.awaitingDecision) ValidationHand(Modifier.size(24.dp)) else JobSignal(run)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(run.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        FlowStatus(if (run.awaitingDecision) "waiting" else run.status, run.statusLabel)
+                        FlowStatus(run)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(detail, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis)

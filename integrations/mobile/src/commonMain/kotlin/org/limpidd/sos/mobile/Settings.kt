@@ -173,7 +173,8 @@ internal fun ConnectionItem(name: String, status: String, tint: Color, detail: S
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text(status, Modifier.background(tint.copy(alpha = .10f), CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
+            val background = if (tint == SlopModeColor) Ink else tint.copy(alpha = .10f)
+            Text(status, Modifier.background(background, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
                 color = tint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
         }
         if (detail.isNotBlank()) Muted(detail)

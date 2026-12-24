@@ -11,6 +11,17 @@ import unittest
 from playwright.async_api import async_playwright, expect
 from native_transport import NativeWebServer, ROOT
 
+FLOW_SUCCESS = 'rgb(5, 176, 125)'
+FLOW_FAILURE = 'rgb(245, 29, 83)'
+FLOW_INFO = 'rgb(129, 216, 208)'
+
+
+async def expect_validation_colors(approve, reject):
+    await expect(approve).to_have_css('background-color', FLOW_SUCCESS)
+    await expect(approve).to_have_css('color', 'rgb(16, 18, 21)')
+    await expect(reject).to_have_css('color', FLOW_FAILURE)
+    await expect(reject).to_have_css('background-color', 'rgb(16, 18, 21)')
+
 
 class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -1328,6 +1339,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         graph = page.get_by_role('group', name='Flow nodes')
         await expect(graph.locator('button.node')).to_have_count(5)
         await expect(graph.locator('svg > g > path.success')).to_have_count(5)
+        await expect(graph.locator('path.success').first).to_have_css('stroke', FLOW_SUCCESS)
+        web = graph.get_by_role('button', name='Read Web · Success')
+        await expect(web.locator('.job-flag')).to_have_css('background-color', FLOW_SUCCESS)
+        await expect(web.locator('.job-status')).to_have_css('color', FLOW_SUCCESS)
         await expect(graph.get_by_role('button', name='Integration · Waiting · Depends on Web, Mobile')).to_be_disabled()
         await expect(graph.get_by_role('button', name='Read Mobile · Running')).to_be_enabled()
         self.assertFalse(any(r['type'] == 'session.subsession' for r in self.requests))
@@ -2832,12 +2847,16 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(refused).not_to_contain_text('PRIVATE INPUT')
         await expect(refused.get_by_role('button', name='Approve')).to_have_count(0)
         await self.emit(dict(type='execution.completed'))
+        await expect(refused.locator('.ds-disclosure-toggle').first).to_have_css('color', FLOW_FAILURE)
+        await expect(refused.get_by_role('button', name='Approve')).to_have_css('background-color', FLOW_SUCCESS)
         await refused.get_by_role('button', name='Approve').click()
         request = await self.next_request('permission.manual')
         self.assertEqual(request['refusedMessageId'], 'denied')
         self.assertNotIn('arguments', request)
         await self.emit(dict(type='permission.manual_updated', requestId=request['requestId']))
         await expect(drawer).to_contain_text('Manually approved')
+        await expect(drawer.locator('.activity-approved > .ds-disclosure-toggle')).to_have_css('color', FLOW_SUCCESS)
+        await expect(drawer.get_by_role('button', name='Revoke approval')).to_have_css('color', FLOW_FAILURE)
         await drawer.get_by_role('button', name='edit • AI 10% • Failed · b.txt').click()
         await expect(drawer).to_contain_text('Action not executed: refused by AI verification.')
         await drawer.get_by_role('button', name='edit · Completed · old').click()
@@ -4363,6 +4382,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         async def check_ports(axis):
             vertical = axis == 'top'
             await expect(graph.locator('.diagram.vertical')).to_have_count(int(vertical))
+            await expect(switch_card.locator('.output.condition').first).to_have_css('color', FLOW_INFO)
+            await expect(graph.locator('path.condition').first).to_have_css('stroke', FLOW_INFO)
             # Measure resting ports, not a dot still scaling after the last click.
             await page.mouse.move(0, 0)
             await page.wait_for_function('''() => [...document.querySelectorAll('.switch-node .dot')]
@@ -4457,6 +4478,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await previous.click()
         await expect(history).to_contain_text(re.compile(
             r'Builder · Failure.*Missing tests.*Sign-off · Approved.*Looks fine.*Areas · Evaluated.*Tests matched.*SOS · New work', re.S))
+        context = history.locator('.flow-input')
+        await expect(context.get_by_text('Failure', exact=True)).to_have_css('color', FLOW_FAILURE)
+        await expect(context.get_by_text('Approved', exact=True)).to_have_css('color', FLOW_SUCCESS)
+        await expect(context.get_by_text('Evaluated', exact=True)).not_to_have_css('color', FLOW_SUCCESS)
         await expect(history.locator('.flow-input p strong')).to_have_text('tests')
         await expect(history.locator('.flow-input img')).to_have_count(0)
         await expect(history.get_by_text('Tests matched.', exact=True)).to_have_count(1)
@@ -4505,6 +4530,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(jobs).to_have_text([re.compile('#4')])
         await page.get_by_role('tab', name='Tests 1').click()
         await expect(jobs).to_have_text([re.compile('#2')])
+        await expect(jobs.get_by_text('Evaluated', exact=True)).not_to_have_css('color', FLOW_SUCCESS)
+        await expect(page.get_by_role('tab', name='Tests 1')).to_have_css('color', 'rgb(230, 237, 243)')
+        await expect(jobs.locator('.job-flag')).to_have_count(0)
         await page.get_by_role('tab', name='Docs 2').click()
         await expect(jobs).to_have_text([re.compile('#2'), re.compile('#1')])
 
@@ -4663,6 +4691,19 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(notify).to_be_checked()
         await settings.get_by_role('button', name='Done').click()
         await expect(graph.get_by_role('button', name='Approved from Human validation')).to_be_visible()
+        for vertical in (False, True):
+            if vertical:
+                await graph.get_by_role('button', name='Switch to vertical layout').click()
+            await expect(graph.locator('.diagram.vertical')).to_have_count(int(vertical))
+            for event, node, decision, color in [('success', 'Implement', 'Approved', FLOW_SUCCESS),
+                                                 ('failure', 'Review', 'Rejected', FLOW_FAILURE)]:
+                port = graph.get_by_role('button', name=f'{event.title()} from {node}')
+                await expect(port.locator('.label')).to_have_css('color', color)
+                await expect(port.locator('.dot')).to_have_css('background-color', color)
+                await expect(graph.locator(f'path.{event}')).to_have_css('stroke', color)
+                output = graph.get_by_role('button', name=f'{decision} from Human validation')
+                await expect(output.locator('.label')).to_have_css('color', color)
+                await expect(output.locator('.dot')).to_have_css('border-color', color)
         await graph.get_by_role('button', name='Rejected from Human validation').click()
         await expect(inlet).to_have_count(0)
         await graph.get_by_role('button', name='Input of Implement').click()
@@ -4721,6 +4762,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('tab', name='All 2', exact=True).click()
         await expect(page.get_by_role('button', name=re.compile('Sign-off .*Approved'))).to_be_enabled()
         await expect(page.get_by_role('button', name=re.compile('Sign-off .*Automatic success'))).to_be_disabled()
+        await expect(page.get_by_text('Automatic success', exact=True)).to_have_css('color', FLOW_SUCCESS)
         await edit.click()
         await graph.get_by_role('button', name='Sign-off', exact=True).click()
         await expect(enable).not_to_be_checked()
@@ -4898,6 +4940,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Clear all', exact=True)).to_be_disabled()
         approve = delivery.get_by_role('button', name='Approve')
         reject = release.get_by_role('button', name='Reject')
+        await expect_validation_colors(approve, reject)
+        await expect(delivery.locator('.flow-status')).to_have_css('color', 'rgb(244, 163, 138)')
         jobs[1]['status'] = 'running'
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
         await expect(reject).to_be_disabled()
@@ -5151,7 +5195,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         info = dict(agent_flows=True, flow_human_validation=True, flow_message_queue=True, flow_decision_text=True)
         records = [dict(id='work', role='user', content=[dict(type='text', text='Original user message')]),
                    dict(id='reply', role='assistant', metadata=dict(flow_success=True), content=[dict(type='text', text='Patch ready')])]
-        self.histories['second'] = (dict(self.session, id='second'), records)
+        self.histories['second'] = (dict(self.session, id='second', mode='slop'), records)
         self.histories['validation'] = (dict(self.session, id='validation'), [])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         delivery = page.get_by_role('button', name='Delivery')
@@ -5194,12 +5238,16 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(history).to_contain_text(re.compile(
             r'Original task.*Restore unsent drafts.*Plan · Success.*Preserve the draft.*Check · Rejected.*'
             r'Keep drafts on reconnect\..*Model Output · Implement · Success.*Patch ready', re.S))
+        await expect(history.locator('.flow-input').get_by_text('Rejected', exact=True)).to_have_css('color', FLOW_FAILURE)
+        latest = history.locator('[data-preview-turn="model-output"]')
+        await expect(latest.get_by_text('Success', exact=True)).to_have_css('color', FLOW_SUCCESS)
         await expect(page.get_by_text('Patch ready')).to_have_count(1)
         await expect(page.locator('.run-heading .session-sprite')).to_have_count(0)
         await previous.click()
         draft = page.get_by_placeholder('Message validator…')
         approve = page.get_by_role('button', name='Approve', exact=True)
         reject = page.get_by_role('button', name='Reject', exact=True)
+        await expect_validation_colors(approve, reject)
         composer = page.locator('.run-composer')
         await expect(composer.locator('.run-target')).to_contain_text('Validator')
         await expect(composer).to_contain_text('Ask a question')
@@ -5211,6 +5259,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         refuse = page.get_by_role('button', name='Send and refuse', exact=True)
         await draft.fill('Why?')
         await expect(refuse).to_be_enabled()
+        await expect_validation_colors(accept, refuse)
         await page.get_by_role('button', name='Send', exact=True).click()
         refused = await self.next_request('flow.chat')
         await expect(accept).to_be_disabled()
@@ -5277,7 +5326,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await expect(page.get_by_text('Patch ready')).to_have_count(1)
                 await self.emit(dict(type='flow.state', flowRevision=8, state=state, info=info))
                 draft = page.get_by_placeholder('Message Implement…')
+                await expect_validation_colors(approve, reject)
                 await draft.fill(note)
+                await expect_validation_colors(accept, refuse)
             await (refuse if index else accept).click()
             decision = await self.next_request('flow.decide')
             self.assertEqual(decision, dict(type='flow.decide', requestId=decision['requestId'], runId=job['id'],
@@ -5289,6 +5340,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=7+index*2, state=state))
             await expect(page.locator('.run-composer')).to_have_count(0)
             await expect(page.locator('.validation-bar')).to_contain_text('Rejected' if index else 'Approved')
+            color = FLOW_FAILURE if index else FLOW_SUCCESS
+            await expect(page.locator('.validation-bar').get_by_role('status')).to_have_css('color', color)
+            await expect(page.locator('.run-heading .job-flag')).to_have_css('background-color', color)
             await expect(history.locator('.conversation-record').last.locator('.user-message')).to_have_text(note)
             await expect(page.locator('.run-draft')).to_have_count(index)
             if index:
@@ -5302,10 +5356,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('No jobs in this tab.', exact=True)).to_be_visible()
         await page.get_by_role('tab', name='Rejected 1').click()
         await expect(jobs).to_have_text([re.compile('Pin favorite workspaces.*Rejected')])
+        await expect(page.get_by_role('tab', name='Rejected 1')).to_have_css('color', FLOW_FAILURE)
+        await expect(jobs.locator('.flow-status')).to_have_css('color', FLOW_FAILURE)
         await page.get_by_role('tab', name='All 2').click()
         await expect(jobs).to_have_text([re.compile('Approved'), re.compile('Rejected')])
         await page.get_by_role('tab', name='Approved 1').click()
         await expect(jobs).to_have_text([re.compile('Restore unsent drafts.*Approved')])
+        await expect(page.get_by_role('tab', name='Approved 1')).to_have_css('color', FLOW_SUCCESS)
+        await expect(jobs.locator('.flow-status')).to_have_css('color', FLOW_SUCCESS)
         self.assertEqual([r['type'] for r in self.requests if r['type'] in ('flow.chat', 'flow.decide', 'message.send')],
                          ['flow.chat'] * 3 + ['flow.decide'] * 4)
         await jobs.first.click()
@@ -5337,15 +5395,22 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for port in [*(f'Success from {name}' for name in names[:-1]), 'Failure from Build']:
             await graph.get_by_role('button', name=port).click()
             await graph.get_by_role('button', name='Input of Ship').click()
+        for event, color in [('success', FLOW_SUCCESS), ('failure', FLOW_FAILURE)]:
+            output = graph.get_by_role('button', name=f'{event.title()} from Build')
+            await expect(output.locator('.dot')).to_have_css('background-color', color)
+            await expect(graph.locator(f'path.{event}').first).to_have_css('stroke', color)
         await ship.click()
         section = page.get_by_role('region', name='When to trigger')
         await expect(section.get_by_role('button', name='Add condition')).to_have_count(0)
         operators = section.get_by_role('button', name=re.compile('between'))
         await expect(operators).to_have_text(['OR', 'OR', 'OR'])
         await expect(section.get_by_role('button', name='Verdict from Tests: Success')).to_be_disabled()
+        await expect(section.get_by_role('button', name='Verdict from Tests: Success').get_by_text('Success')).to_have_css('color', FLOW_SUCCESS)
         await expect(section.get_by_role('button', name='Decrease results from Tests')).to_be_disabled()
         await section.get_by_role('button', name='Verdict from Build: Either').click()
+        await expect(page.get_by_role('option', name='Failure').get_by_text('Failure')).to_have_css('color', FLOW_FAILURE)
         await page.get_by_role('option', name='Failure').click()
+        await expect(section.get_by_role('button', name='Verdict from Build: Failure').get_by_text('Failure')).to_have_css('color', FLOW_FAILURE)
         await section.get_by_role('button', name='Increase results from Tests').click()
         scope = section.get_by_role('button', name=re.compile('Trigger scope|Same task|Across tasks'))
         await expect(scope).to_have_count(0)
@@ -5431,6 +5496,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await add.click()
         await expect(section.get_by_role('menuitem')).to_have_text(['Timer', 'Build / Success', 'Review / Rejected'])
         restore = section.get_by_role('menuitem', name='Build / Success')
+        await expect(restore.get_by_text('Success', exact=True)).to_have_css('color', FLOW_SUCCESS)
+        await expect(section.get_by_role('menuitem', name='Review / Rejected').get_by_text('Rejected')).to_have_css('color', FLOW_FAILURE)
         await expect(restore.locator('svg.lucide-code-xml')).to_be_visible()
         await restore.click()
         await expect(trash).to_have_count(2)
@@ -5619,6 +5686,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(local.get_by_role('timer')).to_have_text('00:00')
         self.assertFalse(any(request['type'] == 'flow.trigger' for request in self.requests))
         await expect(local).to_contain_text('2/1 · Satisfied')
+        await expect(local.locator('.outcome').first).to_have_css('color', FLOW_SUCCESS)
         await expect(local).to_contain_text('Need Review or Audit.')
         await expect(local.locator('.bracket')).to_have_count(1)
         await expect(batches.filter(has_text='Task #3 · Version 2 · remote')).not_to_contain_text('Trigger now')
@@ -5696,6 +5764,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await expect(selected).to_be_focused()
 
         await press('ArrowRight', 'Success 0')
+        await expect(selected).to_have_css('color', FLOW_SUCCESS)
         await expect(page.get_by_text('No jobs in this tab.', exact=True)).to_be_visible()
         runs[0]['status'] = 'success'
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
@@ -5710,6 +5779,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await press('End', 'All 2')
         await expect(jobs).to_have_text([re.compile('#2'), re.compile('#1')])
         await press('ArrowLeft', 'Failure 1')
+        await expect(selected).to_have_css('color', FLOW_FAILURE)
         await expect(jobs).to_have_text([re.compile('#2')])
         await press('Home', 'Running 0')
 
@@ -5965,6 +6035,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('group', name='Flow nodes')).to_have_count(0)
         await expect(alerts.locator('.job-flag.success')).to_have_count(1)
         await expect(alerts.locator('.job-flag:not(.success)')).to_have_count(1)
+        for status, color in [('Success', FLOW_SUCCESS), ('Failure', FLOW_FAILURE)]:
+            await expect(alerts.get_by_text(status, exact=True)).to_have_css('color', color)
         await expect(inbox.locator(anchor)).to_have_css('mask-image', re.compile('session_anchor'))
         await page.get_by_role('button', name='Back to flow').click()
         await expect(rows.locator('.job-flag')).to_have_count(3)
@@ -6053,6 +6125,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         result = page.locator('.flow-panel .result')
         await expect(result).to_contain_text('No session')
         await expect(result).to_contain_text('Missing provider')
+        await expect(result.locator('.flow-status')).to_have_css('color', FLOW_FAILURE)
         await expect(result).to_be_disabled()
         await result.click(force=True)
         self.assertFalse(any(r['type'] == 'flow.read' for r in self.requests))
@@ -6244,6 +6317,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_flow_job_flags_keep_exact_status_and_respect_reduced_motion(self):
         page = self.page
+        await self.finish_workspace_turn()
+        toggle = page.get_by_role('switch', name='Slop mode')
+        await toggle.click()
+        await expect(toggle).to_be_checked()
         flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]])
         task = dict(id='1', flowId='f', request='Build changes', status='running')
         runs = [dict(id=status, flowId='f', taskId='1', agentId='build', agentName='Builder',
@@ -6255,6 +6332,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Show Builder jobs').click()
         await self.expect_job_tabs(5, 'Running 1', 'Success 1', 'Failure 1')
         await page.get_by_role('tab', name='All 5').click()
+        await expect(page.get_by_role('tab', name='Success 1')).to_have_css('color', FLOW_SUCCESS)
+        await expect(page.get_by_role('tab', name='Failure 1')).to_have_css('color', FLOW_FAILURE)
 
         def job(number, status):
             return page.get_by_role('button', name=f'Builder · #{number} Build changes · {status}', exact=True)
@@ -6263,11 +6342,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             row = job(number, status)
             flag = row.locator('.job-flag')
             sprite = 'job_success' if status == 'Success' else 'job_torn'
-            color = await row.locator('.flow-status').evaluate('el => getComputedStyle(el).color')
-            if status == 'Error':
-                self.assertEqual(color, 'rgb(245, 29, 83)')
-            elif status == 'Success':
-                self.assertEqual(color, 'rgb(138, 212, 161)')
+            color = FLOW_SUCCESS if status == 'Success' else FLOW_FAILURE
+            await expect(row.locator('.flow-status')).to_have_css('color', color)
             await expect(row.locator('.session-signal > *')).to_have_count(1)
             await expect(flag).to_have_css('mask-image', re.compile(rf'{sprite}.*\.png'))
             await expect(flag).to_have_css('background-color', color)
@@ -6276,7 +6352,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(job(3, 'Error')).to_be_disabled()
         await expect(job(4, 'Running').locator('.loading-buoy')).to_be_visible()
         await expect(job(4, 'Running')).to_contain_text('Running')
+        await expect(job(4, 'Running').locator('.flow-status')).to_have_css('color', FLOW_INFO)
         await expect(job(5, 'Queued')).to_contain_text('Queued')
+        await expect(job(5, 'Queued').locator('.flow-status')).to_have_css('color', 'rgb(230, 237, 243)')
         flags = page.locator('.run .job-flag')
         await expect(flags).to_have_count(3)
 
@@ -6315,12 +6393,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='flow.state', flowRevision=8, state=state))
         await expect(self.page.get_by_role('heading', name='Reviewer #1 · Flow v1', exact=True)).to_be_visible()
         await expect(self.page.locator('.flow-input strong')).to_have_text('Builder #2 · Flow v1')
+        await expect(self.page.locator('.flow-input').get_by_text('Success', exact=True)).to_have_css('color', FLOW_SUCCESS)
         state['runs'].append(dict(parent, id='next', parents=['run'], status='running', runNumber=3))
         await self.emit(dict(type='flow.state', flowRevision=9, state=state))
         await self.page.set_viewport_size(dict(width=360, height=800))
         await self.page.get_by_role('button', name='Triggers', exact=True).click()
         result = self.page.get_by_role('menuitem', name='Builder #2 · Flow v1 · success')
         await expect(result.locator('.job-flag.success')).to_be_visible()
+        await expect(result.locator('.job-flag')).to_have_css('background-color', FLOW_SUCCESS)
         active = self.page.get_by_role('menuitem', name='Builder #3 · Flow v1 · running')
         await expect(active.locator('.loading-buoy')).to_be_visible()
         await expect(active.get_by_text('Builder #3 · Flow v1', exact=True)).to_be_visible()
@@ -6365,25 +6445,31 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='harness.message_arrived', sessionId=session, messages=records[:1]))
         await self.emit(dict(type='provider.message_arrived', sessionId=session, messages=records[1:2]))
         failed = self.page.locator('[data-message-id="failed"]')
-        await expect(failed.locator('strong.failure')).to_have_text('Failure')
+        failure = failed.locator('.run-verdict strong')
+        await expect(failure).to_have_text('Failure')
+        await expect(failure).to_have_css('color', FLOW_FAILURE)
         await expect(failed.locator('p strong')).to_have_text('context')
         await self.emit(dict(type='harness.message_arrived', sessionId=session, messages=records[2:3]))
         await self.emit(dict(type='provider.message_arrived', sessionId=session, messages=records[3:]))
         passed = self.page.locator('[data-message-id="passed"]')
-        await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
+        success = passed.get_by_text('Success', exact=True)
+        await expect(success).to_be_visible()
         await expect(passed.locator('.run-verdict')).to_have_text('Reviewer · Success')
+        await expect(success).to_have_css('color', FLOW_SUCCESS)
         await expect(passed.locator('p strong')).to_have_text('good')
         await expect(self.page.locator('[data-message-id="progress"]')).not_to_contain_text(re.compile('Success|Failure'))
-        await expect(failed.locator('strong.failure')).to_have_text('Failure')
+        await expect(failure).to_have_text('Failure')
 
         run.update(status='success', output='Looks **good**')
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
         self.history_records = [*records[:-1], dict(records[-1], textPart=0)]
         await self.emit(dict(type='execution.completed'))
         await expect(passed).to_have_attribute('data-text-part', '0')
-        await expect(failed.locator('strong.failure')).to_have_text('Failure')
+        await expect(failure).to_have_text('Failure')
+        await expect(failure).to_have_css('color', FLOW_FAILURE)
         await expect(failed.locator('p strong')).to_have_text('context')
-        await expect(passed.get_by_text('Success', exact=True)).to_be_visible()
+        await expect(success).to_be_visible()
+        await expect(success).to_have_css('color', FLOW_SUCCESS)
 
     async def test_flow_sharing_empty_catalog_cancel_and_retry(self):
         page = self.page
@@ -6878,6 +6964,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
         async def check_resume_position():
             await expect(page.get_by_role('alert')).to_have_text(state['runs'][0]['output'])
+            await expect(page.locator('.run-heading .job-flag')).to_have_css('background-color', FLOW_FAILURE)
             await expect(page.locator('.activity-label')).to_have_count(2)
             await expect(page.locator('[data-message-id="first"] .activity-label')).to_be_visible()
             await expect(quick).to_have_count(1)
@@ -6990,7 +7077,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='flow.state', flowRevision=1, state=state))
         draft = self.page.get_by_label('Resume message', exact=True)
         send = self.page.get_by_role('button', name='Resume job')
-        await expect(self.page.locator('[data-message-id="failed"] strong.failure')).to_have_text('Failure')
+        failure = self.page.locator('[data-message-id="failed"] .run-verdict strong')
+        await expect(failure).to_have_text('Failure')
         await expect(draft).to_have_count(0)
         run['canResume'] = True
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
@@ -7038,9 +7126,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(previous).to_have_attribute('aria-expanded', 'false')
         await previous.click()
         await expect(self.page.locator('.flow-input')).to_contain_text('Patch ready')
-        await expect(self.page.locator('[data-message-id="failed"] strong.failure')).to_have_text('Failure')
-        await expect(self.page.locator('[data-message-id="echo"] strong.failure')).to_have_count(0)
-        await expect(self.page.locator('[data-message-id="tagged"] strong.failure')).to_have_count(0)
+        await expect(failure).to_have_text('Failure')
+        await expect(failure).to_have_css('color', FLOW_FAILURE)
+        await expect(self.page.locator('[data-message-id="echo"] .run-verdict')).to_have_count(0)
+        await expect(self.page.locator('[data-message-id="tagged"] .run-verdict')).to_have_count(0)
 
     async def test_rejected_send_removes_preview_and_restores_draft(self):
         await self.emit({'type': 'execution.completed'})
@@ -7263,6 +7352,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             proposed_rework='Revise the plan', proposed_revision={'plan': {}}, proposed_plan_markdown='Revised plan')
         await self.emit({'type': 'implementation.updated', 'implementation': self.implementation})
         await expect(review.get_by_role('button', name='Accept revised plan', exact=True)).to_be_enabled()
+        await expect_validation_colors(review.get_by_role('button', name='Accept revised plan', exact=True),
+                                       review.get_by_role('button', name='Decline', exact=True))
         draft = review.get_by_label('Review draft', exact=True)
         await draft.fill('Keep this revision question')
         await review.get_by_role('button', name='Accept revised plan', exact=True).click()
@@ -7321,6 +7412,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(patch).to_contain_text('+b')
         mark = self.page.get_by_role('button', name='Mark reviewed', exact=True)
         await expect(mark).to_be_enabled()
+        await expect(mark).to_have_css('background-color', FLOW_SUCCESS)
         await mark.click()
         request = await self.next_request('implementation.validate')
         self.assertEqual(request['substep'], 0)
@@ -7350,7 +7442,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 await self.emit({'type': 'implementation.updated', 'requestId': request['requestId'], 'implementation': self.implementation})
         await expect(step).to_have_attribute('aria-expanded', 'false')
         await expect(step).to_have_attribute('data-state', 'reviewed')
-        await expect(step.locator('span').last).to_have_css('color', 'rgb(138, 212, 161)')
+        await expect(step.locator('span').last).to_have_css('color', FLOW_SUCCESS)
         next_step = self.page.get_by_role('button', name='2. Next step', exact=True)
         await expect(next_step).to_have_attribute('aria-pressed', 'true')
         await expect(next_step).to_be_focused()
@@ -7824,6 +7916,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(card.get_by_label('Proposed changes', exact=True)).to_contain_text('+[package]')
         await expect(card.locator('.permission-scope')).to_contain_text('not just this file')
         await expect(card.get_by_label('Request details', exact=True)).to_have_count(0)
+        await expect_validation_colors(card.get_by_role('button', name='Allow once'), card.get_by_role('button', name='Deny and cancel'))
         await self.page.screenshot(path=str(ROOT / 'build-ai/permission-file.png'))
         await self.page.set_viewport_size({'width': 390, 'height': 800})
         for button in await card.locator('.actions button').all():
@@ -7833,6 +7926,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await remember.click()
         dialog = self.page.get_by_role('dialog', name='Confirm action')
         await expect(dialog).to_contain_text('Shell commands and access outside the workspace require separate permissions.')
+        await expect(dialog.get_by_role('button', name='Continue')).to_have_css('background-color', FLOW_SUCCESS)
         await expect(dialog).not_to_contain_text('["*"]')
         await dialog.get_by_role('button', name='Cancel', exact=True).click()
         self.assertFalse(any(request['type'] == 'permission.reply' for request in self.requests))

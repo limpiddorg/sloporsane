@@ -427,7 +427,8 @@ internal fun DiscussionScreen(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { showPlan = true }, modifier = Modifier.weight(1f)) { Text("Read implementation plan") }
                             if (!state.archive) Button(onClick = { controller.task { controller.acceptPlan() } },
-                                enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy) { Text("Implement") }
+                                enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy,
+                                colors = decisionButtonColors(approved = true)) { Text("Implement") }
                         }
                         if (showPlan) AlertDialog(onDismissRequest = { showPlan = false }, title = { Text("Implementation plan") },
                             text = { Column(Modifier.heightIn(max = 460.dp).verticalScrollCompat()) { Markdown(plan.text()) } },
@@ -1052,7 +1053,7 @@ private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Bo
                 }
             }
             if (confirmRedo) Confirm("Redo last turn?", "Replace your current draft and attachments and restore the next undone turn?",
-                "Redo", { confirmRedo = false }, redo)
+                "Redo", { confirmRedo = false }, run = redo)
         }
     }
 }

@@ -3,7 +3,7 @@
   import type { Snippet } from 'svelte';
   import SafeContent from '../SafeContent.svelte';
   import { renderMarkdown } from '../markdown';
-  import { runStatusLabel, type FlowContextOutput, type FlowRun } from './types';
+  import { runStatusLabel, runStatusTone, type FlowContextOutput, type FlowRun } from './types';
 
   let { validation, previous = [], children }: {
     validation?: FlowRun['validationContext']; previous?: FlowContextOutput[]; children?: Snippet<[FlowContextOutput]>;
@@ -13,7 +13,7 @@
 </script>
 
 {#snippet output(item: FlowContextOutput)}
-  <strong>{item.agentName}</strong> · <span class:failure={item.status === 'failure'}>{runStatusLabel(item)}</span>
+  <strong>{item.agentName}</strong> · <span data-verdict={runStatusTone(item)}>{runStatusLabel(item)}</span>
   {#if children}
     {@render children(item)}
   {:else}

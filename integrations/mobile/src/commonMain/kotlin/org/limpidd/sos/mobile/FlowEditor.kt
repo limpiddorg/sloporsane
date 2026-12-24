@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -365,7 +366,8 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
             val source = draft.flow.stages.single().first { it.id == rule.agentId }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FlowAgentIcon(source)
-                Text("${source.label} / ${source.outputLabel(FlowOutput(source.id, rule.event))}", style = MaterialTheme.typography.bodyMedium)
+                val label = source.outputLabel(FlowOutput(source.id, rule.event))
+                Text(verdictSuffix("${source.label} / $label", label, flowVerdictColor(rule.event)), style = MaterialTheme.typography.bodyMedium)
             }
         }
         if (agent.humanValidationEnabled) Muted("Each matching result creates a separate job for you to approve or reject.")
@@ -396,14 +398,14 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
     Text("Push notifications", style = MaterialTheme.typography.titleMedium)
     FlowActions {
         AgentCheck("Running", agent.notifyRunning, enabled) { draft.update(agent.copy(notifyRunning = it)) }
-        AgentCheck("Success", agent.notifySuccess, enabled) { draft.update(agent.copy(notifySuccess = it)) }
-        AgentCheck("Failure", agent.notifyFailure, enabled) { draft.update(agent.copy(notifyFailure = it)) }
+        AgentCheck("Success", agent.notifySuccess, enabled, SaneModeColor) { draft.update(agent.copy(notifySuccess = it)) }
+        AgentCheck("Failure", agent.notifyFailure, enabled, SlopModeColor) { draft.update(agent.copy(notifyFailure = it)) }
     }
     Text("Receive in Inbox", style = MaterialTheme.typography.titleMedium)
     FlowActions {
         AgentCheck("Running", agent.inboxRunning, enabled) { draft.update(agent.copy(inboxRunning = it)) }
-        AgentCheck("Success", agent.inboxSuccess, enabled) { draft.update(agent.copy(inboxSuccess = it)) }
-        AgentCheck("Failure", agent.inboxFailure, enabled) { draft.update(agent.copy(inboxFailure = it)) }
+        AgentCheck("Success", agent.inboxSuccess, enabled, SaneModeColor) { draft.update(agent.copy(inboxSuccess = it)) }
+        AgentCheck("Failure", agent.inboxFailure, enabled, SlopModeColor) { draft.update(agent.copy(inboxFailure = it)) }
     }
     HorizontalDivider()
     AgentCheck("Show activity while running", agent.notify, enabled) { draft.update(agent.copy(notify = it)) }
@@ -468,11 +470,12 @@ private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Bool
 }
 
 @Composable
-private fun AgentCheck(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+private fun AgentCheck(label: String, checked: Boolean, enabled: Boolean, tint: Color = Color.Unspecified, change: (Boolean) -> Unit) {
     Row(Modifier.heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = change),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Checkbox(checked, null, Modifier.size(20.dp), enabled = enabled)
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        val color = if (enabled) tint else Color.Unspecified
+        Text(label, Modifier.verdictContrast(color), style = MaterialTheme.typography.bodyMedium, color = color)
     }
 }
 

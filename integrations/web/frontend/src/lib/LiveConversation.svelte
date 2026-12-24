@@ -23,7 +23,7 @@
   import { renderMarkdown, textContent, workspacePath } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread } from './daemon';
   import type { Mode } from './protocol';
-  import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './flows/types';
+  import { conditionSuffix, runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './flows/types';
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
@@ -261,9 +261,9 @@
           {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
             {#if verdict}
-              <span class="run-verdict" class:success={verdict.success}>
+              <span class="run-verdict" data-verdict={verdict.success ? 'success' : 'failure'}>
                 {#if row.heading && row.mode}<ModeGlyph mode={row.mode} />{/if}
-                {flowWork?.run.sourceName || flowWork?.run.agentName} · <strong class:failure={!verdict.success}>{verdict.success ? 'Success' : 'Failure'}</strong>
+                {flowWork?.run.sourceName || flowWork?.run.agentName} · <strong>{verdict.success ? 'Success' : 'Failure'}</strong>
               </span>
             {:else if !row.assistant || row.heading}<strong>
               {#if record.role === 'user'}{#if record.metadata?.mode}<ModeGlyph mode={record.metadata.mode} />{/if}{child ? 'Parent' : work ? 'SOS · New work' : 'You'}
@@ -286,7 +286,7 @@
                 <p class="plain-message">{flowWork.run.humanValidation ? textContent(record) : flowWork.request}</p>
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
-                    <strong>{input.agentName} {runNumberLabel(input)}{conditionSuffix(flowWork.sources, input.id)}</strong> · <span class:failure={input.status === 'failure'}>{runStatusLabel(input)}</span>
+                    <strong>{input.agentName} {runNumberLabel(input)}{conditionSuffix(flowWork.sources, input.id)}</strong> · <span data-verdict={runStatusTone(input)}>{runStatusLabel(input)}</span>
                     <JobOutput run={input} />
                   </div>
                 {/each}
@@ -317,7 +317,7 @@
           </article>
           {#if work && flowWork?.run.switchNode}
             <article class="conversation-message">
-              <strong>{flowWork.run.agentName} · {runStatusLabel(flowWork.run)}</strong>
+              <strong>{flowWork.run.agentName} · <span data-verdict={runStatusTone(flowWork.run)}>{runStatusLabel(flowWork.run)}</span></strong>
               {#if flowWork.run.status === 'success'}<JobOutput run={flowWork.run} />
               {:else if flowWork.run.status === 'cancelled' || (!runSession && flowWork.run.status === 'error')}
                 <p class="plain-message">{flowWork.run.output}</p>
@@ -404,8 +404,7 @@
 <style>
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
   .resume-run { display: flex; padding-block: var(--space-1); }
-  .run-verdict { color: var(--color-failure); font-weight: var(--font-weight-semibold); }
-  .run-verdict.success { color: var(--color-success); }
+  .run-verdict { font-weight: var(--font-weight-semibold); }
   .flow-turn :global(.mode-glyph) { width: .6em; height: .6em; vertical-align: .025em; }
   .conversation :global([data-workspace-preview]:not(.conversation-image, .conversation-video)) { display: inline; padding: 0; border: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: var(--space-2); overflow-wrap: anywhere; }
   .conversation :global(.video-poster) {

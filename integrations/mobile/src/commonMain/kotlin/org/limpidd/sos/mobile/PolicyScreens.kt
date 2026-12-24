@@ -269,7 +269,8 @@ internal fun McpsScreen(state: MobileState, controller: MobileController) {
         }, confirmButton = { Button(onClick = {
             approval = null
             scope.launch { action.run { manage(item, "trust", "accepted" to true); connect(item) } }
-        }, enabled = online && !action.busy) { Text("Approve and connect") } }, dismissButton = { TextButton(onClick = { approval = null }) { Text("Cancel") } })
+        }, enabled = online && !action.busy, colors = decisionButtonColors(approved = true)) { Text("Approve and connect") } },
+            dismissButton = { TextButton(onClick = { approval = null }) { Text("Cancel") } })
     }
     tokenFor?.let { item ->
         var secret by remember(item) { mutableStateOf("") }
@@ -298,7 +299,7 @@ internal fun McpServer(server: Record, interactive: Boolean, onConnection: () ->
         "connecting" -> "Connecting…" to Lagoon
         "needs_trust" -> "Approval needed" to Sand
         "needs_auth" -> "Sign-in needed" to Sand
-        "failed" -> "Connection failed" to Sand
+        "failed" -> "Connection failed" to SlopModeColor
         else -> "Disconnected" to MaterialTheme.colorScheme.onSurfaceVariant
     }
     val detail = buildList {

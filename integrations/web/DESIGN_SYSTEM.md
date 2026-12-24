@@ -35,8 +35,9 @@ roles rather than mode colors for ordinary actions, success or errors.
 | Background / surface / control | `#181B1B` / `#242A31` / `#303A48` |
 | Primary / secondary text | `#E6EDF3` / `#B2BFCC` |
 | Sane / Slop | `#05B07D` / `#F51D53` |
-| Skills / success | Algae `#8AD4A1` |
-| Error | Slop red `#F51D53` on ink `#101215` |
+| Skills | Algae `#8AD4A1` |
+| Success / approval | Sane green `#05B07D` |
+| Failure / refusal / error | Slop red `#F51D53` on ink `#101215` |
 | Activity / progress | TUI coral tools, turquoise reasoning/progress, yellow reads, algae skills, red refused-action indicators |
 | Radius | 0, 2, **10**, 12, 14, 18px; full radius for circular indicators and the segmented pace pill |
 | Space | 0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48px |
@@ -54,12 +55,14 @@ Borders are neutral and low contrast; keyboard
 focus has its own stronger outline. Disabled controls retain their shape and use
 an explicit disabled state, not a dashed alternate design.
 
-Success uses algae. Technical errors use Slop red on ink; a negative job verdict
-or rejection uses the lighter failure color. Diff additions/removals use separate
+Verdict and decision roles use the exact mode colors regardless of the active mode.
+Use ink behind small red labels and for text on filled mode buttons. Keep technical
+errors distinct from negative verdicts through their labels, details and available
+actions. Switch conditions are not verdicts. Diff additions/removals use separate
 semantic roles derived from the palette, retain their `+`/`-` signs, and never rely
 on color alone. Error messages have text and an alert role. Implementation selection
 uses a muted blue surface; selected step numbers are yellow, active numbers turquoise,
-and human-reviewed numbers algae. Ordinary text remains neutral.
+and human-reviewed numbers Sane green. Ordinary text remains neutral.
 
 Live step summaries use turquoise and their numbered step/substep headings use
 yellow. Substep content is ordered title, compact Activity, then explanation;
