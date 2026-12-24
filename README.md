@@ -47,19 +47,14 @@ it's for people who don't want to ship code they don't understand.
 
 ## How it works
 
-<table>
-  <tr>
-    <th align="left">Video demo: the Sane workflow</th>
-  </tr>
-  <tr>
-    <td>
-      <a href="https://www.limpidd.com/video.mp4"><img src="docs/images/sane-implementation.png" alt="Video preview: watch the Sane workflow walkthrough" width="100%"></a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center"><a href="https://www.limpidd.com/video.mp4"><strong>Watch the video</strong></a></td>
-  </tr>
-</table>
+![Sane code review showing the implementation plan, a Python diff and a discussion about negative limits](docs/images/sos-code-review.png)
+
+<p align="center">
+  <strong>Video demos:</strong>
+  <a href="https://www.limpidd.com/video.mp4">Sane mode</a> ·
+  <a href="https://www.limpidd.com/parallel-agents.mp4">Parallel agents</a> ·
+  <a href="https://www.limpidd.com/flows.mp4">Flows</a>
+</p>
 
 SOS has two modes:
 
