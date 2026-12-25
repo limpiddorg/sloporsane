@@ -625,12 +625,16 @@ class MobileUiTest {
                 compose.runOnIdle { ViewCompat.getRootWindowInsets(window)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
             }
         }
-        fold.performScrollTo().assertIsDisplayed().performTouchInput { click(center) }
+        // With the keyboard open, Jump to latest messages can overlap the center of the row.
+        fun tapChevron() = fold.performScrollTo().assertIsDisplayed().performTouchInput {
+            click(center.copy(x = right - 12.dp.toPx()))
+        }
+        tapChevron()
         compose.onNode(isDialog()).assertDoesNotExist()
         body.assertExists()
         start.assertIsNotEnabled()
         composer.assertIsFocused().assertTextEquals("Keep this draft")
-        fold.performClick()
+        tapChevron()
         body.assertDoesNotExist()
         start.assertDoesNotExist()
         composer.assertIsFocused().performTextInput(".")
