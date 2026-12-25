@@ -12,6 +12,21 @@ class FlowIndicatorsTest {
     private val failure = running.copy(id = "failed", status = "failure", unread = true)
 
     @Test
+    fun historyStacksConsecutiveSiblingsByTheTriggeringResult() {
+        val parallel = success.copy(id = "parallel", agentId = "b")
+        val review = running.copy(agentId = "review", parents = listOf("parallel"))
+        val join = queued.copy(agentId = "tests", parents = listOf("ok", "parallel"))
+        val retry = failure.copy(agentId = "review", parents = review.parents)
+        val manual = join.copy(id = "manual", manual = true)
+        val revised = review.copy(id = "v2", flowVersion = 2L)
+        val orphan = parallel.copy(id = "orphan", previousContext = listOf("deleted"))
+        val jobs = listOf(success, parallel, review, join, retry, manual, revised, orphan, running)
+        assertEquals(listOf(listOf(success, parallel), listOf(review, join), listOf(retry), listOf(manual),
+            listOf(revised), listOf(orphan), listOf(running)), taskTriggerGroups(jobs))
+        assertEquals(emptyList(), taskTriggerGroups(emptyList()))
+    }
+
+    @Test
     fun inboxGroupsOnlyUnreadResultsByFlowNewestFirstWithinEachGroup() {
         val review = FlowAgent(id = "review")
         val delivery = flow.copy(stages = listOf(listOf(agent, review)))

@@ -83,6 +83,7 @@ internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f
     Lock("M5 11H19V21H5ZM8 11V7A4 4 0 0 1 16 7V11M12 15V17"),
     Up("M12 20V4M5 11L12 4L19 11"),
     Right("M9 6L15 12L9 18"),
+    Last("M6 6L12 12L6 18 M18 6V18"),
     File("M5 3H14L19 8V21H5ZM14 3V8H19"),
     Copy("M9 11Q9 9 11 9H19Q21 9 21 11V19Q21 21 19 21H11Q9 21 9 19Z M5 15Q3 15 3 13V5Q3 3 5 3H13Q15 3 15 5"),
     Check("M4 12L9 17L20 6"),

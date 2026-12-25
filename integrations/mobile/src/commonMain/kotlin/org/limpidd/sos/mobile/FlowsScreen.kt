@@ -9,8 +9,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -311,7 +313,7 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val tasks = live.tasks.asReversed().filter { it.flowId == flow.id }
     val requests = tasks.associate { it.id to it.request }
     val byId = runs.associateBy { it.id }
-    val byTask = runs.groupBy { it.taskId }
+    val byTask = runs.asReversed().groupBy { it.taskId }
     val byAgent = runs.groupBy { it.agentId }
     val batches = live.batches.filter { flowTriggers && it.flowId == flow.id }.groupBy { it.agentId }
     // Older daemons may still report batches for agents removed from the current graph.
@@ -333,6 +335,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                          confirm: (FlowBatch) -> Unit, delete: (Set<String>) -> Unit, onSelect: (String) -> Unit,
                          open: (FlowRun) -> Unit) {
     val agent = node?.takeUnless { it.input }
+    var expandedTask by rememberSaveable(index.flow.id, agent?.id) { mutableStateOf<String?>(null) }
     val runs = remember(index, agent) {
         agent?.let { index.byAgent[it.id] }.orEmpty().sortedByDescending { it.awaitingDecision || it.status == "running" }
     }
@@ -366,15 +369,8 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
             if (index.tasks.isEmpty()) item { Muted("No tasks yet.") }
             items(index.tasks, key = { "task:${it.id}" }) { task ->
                 val related = index.byTask[task.id].orEmpty()
-                val target = related.firstOrNull { it.status == "running" && it.sessionId.isNotEmpty() }
-                    ?: related.firstOrNull { it.sessionId.isNotEmpty() }
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.padding(vertical = 10.dp)) {
-                    Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (task.status == "running") RunningJobBuoy() else Muted(task.statusLabel)
-                }
-                TaskRuns(related, open)
+                val expanded = expandedTask == task.id && related.isNotEmpty()
+                TaskRow(task, related, expanded, open) { expandedTask = if (expanded) null else task.id }
             }
         } else {
             item { WaitingResults(agent, index, open) }
@@ -424,21 +420,77 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
     }
 }
 
+internal fun taskTriggerGroups(runs: List<FlowRun>): List<List<FlowRun>> {
+    val groups = mutableListOf<MutableList<FlowRun>>()
+    for (run in runs) {
+        val group = groups.lastOrNull()
+        val first = group?.first()
+        // A join may also consume older results. Only the last parent triggered these siblings.
+        if (group != null && first != null && !first.manual && !run.manual && first.flowVersion == run.flowVersion &&
+            first.parents.lastOrNull() == run.parents.lastOrNull() &&
+            (run.parents.isNotEmpty() || (first.previousContext.isNullOrEmpty() && run.previousContext.isNullOrEmpty())) &&
+            group.none { it.agentId == run.agentId }) {
+            group.add(run)
+        } else groups.add(mutableListOf(run))
+    }
+    return groups
+}
+
 @Composable
-private fun TaskRuns(runs: List<FlowRun>, open: (FlowRun) -> Unit) {
-    if (runs.isEmpty()) return
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Muted("Jobs", Modifier.width(84.dp))
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            runs.forEach { run ->
-                TextButton(onClick = { open(run) }, enabled = run.canOpenOrRead) {
-                    JobSignal(run)
-                    Text(run.label.replace('\n', ' ').replace('\r', ' '), Modifier.padding(start = 4.dp), maxLines = 1)
-                    if (run.humanValidation || run.switchNode) Text(" · ${run.statusLabel}")
-                    else if (run.status == "failure" || run.status == "error") Text(" · ${run.status}", color = Rose)
+private fun TaskRow(task: FlowTask, runs: List<FlowRun>, expanded: Boolean, open: (FlowRun) -> Unit, toggle: () -> Unit) {
+    HorizontalDivider()
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = runs.isNotEmpty(),
+        onClickLabel = if (expanded) "Collapse job history" else "Expand job history", onClick = toggle),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        when {
+            runs.any { it.showHand } -> ValidationHand(Modifier.size(24.dp))
+            runs.any { it.status == "running" } -> RunningJobBuoy()
+            runs.any { it.status == "queued" } -> JobStatusSignal("queued", "Queued")
+        }
+        Muted(when (runs.size) { 0 -> "No jobs"; 1 -> "1 job"; else -> "${runs.size} jobs" })
+        if (runs.isNotEmpty()) Chevron(MaterialTheme.colorScheme.onSurfaceVariant, if (expanded) 0f else -90f)
+    }
+    if (!expanded) return
+    val groups = remember(runs) { taskTriggerGroups(runs) }
+    var anchor by rememberSaveable(task.flowId, task.id) { mutableStateOf<String?>(null) }
+    val page = groups.indexOfFirst { it.first().id == anchor }.takeIf { it >= 0 } ?: groups.lastIndex
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).background(Slate, CompactShape)) {
+        if (groups.size > 1) TriggerNavigation(page, groups.lastIndex) { target ->
+            anchor = if (target == groups.lastIndex) null else groups[target].first().id
+        }
+        groups[page].forEach { run ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = run.canOpenOrRead,
+                onClickLabel = if (run.sessionId.isNotBlank()) "Open conversation" else "Mark as read") { open(run) }
+                .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JobSignal(run)
+                Column(Modifier.weight(1f)) {
+                    FlowVerdict(run.statusLabel, run.label.replace('\n', ' ').replace('\r', ' '))
+                    if (run.output.isNotBlank()) Text(run.output, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (run.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+@Composable
+private fun TriggerNavigation(page: Int, last: Int, goTo: (Int) -> Unit) {
+    @Composable fun arrow(label: String, icon: ChatIcon, target: Int, reverse: Boolean = false) {
+        IconButton(onClick = { goTo(target) }, enabled = target in 0..last && target != page,
+            modifier = Modifier.semantics { contentDescription = label }) {
+            icon.Draw(LocalContentColor.current, Modifier.size(20.dp).rotate(if (reverse) 180f else 0f))
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        arrow("First step", ChatIcon.Last, 0, reverse = true)
+        arrow("Previous step", ChatIcon.Right, page - 1, reverse = true)
+        Muted("${page + 1} of ${last + 1}")
+        arrow("Next step", ChatIcon.Right, page + 1)
+        arrow("Latest step", ChatIcon.Last, last)
     }
 }
 

@@ -127,8 +127,11 @@ just that timer, including inside a group. **Done** keeps the draft until you
 choose **Save flow**.
 
 Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
-tasks with their associated jobs. Tap an agent to see only its jobs and waiting
-results in consumption order. The **Jobs** total refers to tasks on an
+tasks with their activity and job counts. Tap a task to browse its jobs, starting
+at the latest step. Jobs triggered together appear one above the other. Each job
+shows its own outcome. Tap it to open its conversation when available.
+Tap an agent to see only its jobs and waiting results in consumption order.
+The **Jobs** total refers to tasks on an
 input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the

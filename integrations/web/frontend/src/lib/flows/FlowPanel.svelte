@@ -12,6 +12,7 @@
   import FlowSignals from './FlowSignals.svelte';
   import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
+  import TaskHistory from './TaskHistory.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
   let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onBack, onMenu, error }: {
@@ -26,6 +27,7 @@
 
   let editing = $state(false), adding = $state(false);
   let agentId = $state(''), request = $state(''), busy = $state(false);
+  let expandedTask = $state('');
   let selecting = $state(false), deleting = $state(false);
   let marked = $state<string[]>([]);
   let selectionError = $state('');
@@ -86,7 +88,8 @@
     !!run?.canDelete && run.agentId === selectedAgentId));
   const runsByTask = $derived.by(() => {
     const byTask = new Map<string, FlowRun[]>();
-    for (const run of runs) {
+    for (const run of live.runs) {
+      if (run.flowId !== flowId) continue;
       const group = byTask.get(run.taskId);
       if (group) group.push(run); else byTask.set(run.taskId, [run]);
     }
@@ -94,14 +97,17 @@
   });
 
   $effect.pre(() => { flowId; editing = adding = false; agentId = initialAgentId; request = ''; confirming = undefined; });
-  $effect.pre(() => { selectedAgentId; editing; cancelSelection(); });
+  $effect.pre(() => { selectedAgentId; editing; expandedTask = ''; cancelSelection(); });
   $effect.pre(() => {
     if (chosen.length !== marked.length) marked = chosen.map(run => run.id);
     if (!chosen.length) deleting = false;
   });
 
   function selectNode(id: string) { agentId = id; }
-  function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
+  function activitySignal(items: FlowRun[]) {
+    return items.find(run => run.awaitingDecision || run.status === 'waiting')
+      ?? items.find(run => run.status === 'running') ?? items.find(run => run.status === 'queued');
+  }
   function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runSummary(run: FlowRun) {
     const source = run.humanValidation ? ` · ${run.sourceName} ·` : '';
@@ -169,23 +175,6 @@
 
 {#snippet menu()}
   <button class="icon-control menu" type="button" aria-label="Saved sessions" aria-controls="session-sidebar" onclick={onMenu}><Icon name="menu" /></button>
-{/snippet}
-
-{#snippet taskRuns(items: FlowRun[])}
-  <div class="related" class:empty={!items.length}>
-    <span class="secondary relation">Jobs</span>
-    {#each items as item (item.id)}
-      <Button title={runLabel(item)} aria-label={`Jobs ${runLabel(item)}`}
-        disabled={!canOpenJob(item)} onclick={() => openJob(item)}>
-        <FlowSignals run={item} />
-        <span class="clip">{item.agentName}</span>
-        <span class="secondary clip">{runNumberLabel(item)}{item.manual ? ' · Manual' : ''}</span>
-        {#if item.humanValidation || item.switchNode || item.status === 'failure' || item.status === 'error'}
-          <span class:failure={item.status === 'failure' || item.status === 'error'}>{runStatusLabel(item)}</span>
-        {/if}
-      </Button>
-    {:else}<span class="secondary">–</span>{/each}
-  </div>
 {/snippet}
 
 {#key flowId}
@@ -286,16 +275,24 @@
           {/each}
         {/if}
         {#if !selected}
-          <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Jobs</span></div>
           {#each tasks as task (task.id)}
             {@const items = runsByTask.get(task.id) ?? []}
-            {@const target = items.find(run => run.status === 'running' && run.sessionId) ?? items.find(run => run.sessionId)}
+            {@const signal = activitySignal(items)}
+            {@const expanded = expandedTask === task.id && items.length > 0}
             <div class="row tasks">
-              {#if target}
-                <Button variant="ghost" class="task" title={taskLabel(task.id)} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
-              {:else}<span class="task clip" title={task.request}>{taskLabel(task.id)}</span>{/if}
-              <span class="sub">{#if task.status === 'running'}<FlowSignals running />{:else}{task.status === 'no runs' ? 'No jobs' : label(task.status)}{/if}</span>
-              {@render taskRuns(items)}
+              <Button variant="ghost" class="task" title={taskLabel(task.id)} aria-expanded={expanded}
+                disabled={!items.length} onclick={() => expandedTask = expanded ? '' : task.id}>
+                <span class="clip">{taskLabel(task.id)}</span>
+                <span class="count sub">
+                  {#if signal?.status === 'queued'}<span role="img" aria-label="Queued"><Icon name="clock" /></span>
+                  {:else if signal}<FlowSignals run={signal} />{/if}
+                  <span>{items.length ? `${items.length} ${items.length === 1 ? 'job' : 'jobs'}` : 'No jobs'}</span>
+                  <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size="sm" />
+                </span>
+              </Button>
+              {#if expanded}
+                <TaskHistory {items} {runLabel} {canOpenJob} {openJob} />
+              {/if}
             </div>
           {:else}<p class="empty-list">No tasks yet.</p>{/each}
         {:else}
@@ -411,7 +408,7 @@
 
 <style>
   .flow-panel { flex: 1; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
-  header, .activity-heading, .related, h1, .name, .queue-title, .batch-actions, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+  header, .activity-heading, .tasks .count, h1, .name, .queue-title, .batch-actions, .fifo { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
   header { padding: var(--space-4) var(--space-6); }
   h1 { flex: 1; }
   h1 .secondary:not(.clip) { flex: none; }
@@ -433,14 +430,11 @@
   .row label.run { cursor: pointer; }
   .row label.run:has(:disabled) { cursor: not-allowed; }
   .row input[type=checkbox] { margin: 0; flex: none; width: 1rem; height: 1rem; accent-color: var(--color-text-primary); }
-  .row.tasks { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr) minmax(0, 1.25fr); }
+  .row.tasks { gap: var(--space-2); }
   .heading { padding-block: var(--space-3); }
   .heading span:first-child { padding-left: var(--space-3); }
   .row :global(.run), .row :global(.task) { padding: var(--space-2) var(--space-3); justify-content: flex-start; text-align: left; font-size: var(--text-body); line-height: var(--leading-body); min-width: 0; }
   .summary { min-width: 0; display: grid; gap: var(--space-1); margin-right: auto; }
-  .related { overflow-x: auto; gap: var(--space-2); }
-  .related :global(button) { flex: none; font-weight: var(--font-weight-regular); padding-inline: var(--space-3); }
-  .relation { display: none; }
   .queue { background: var(--color-surface); padding: var(--panel-padding); border-radius: var(--radius-sm); margin-block: var(--space-5); }
   .queue-title, .batch-actions { flex-wrap: wrap; justify-content: space-between; margin-bottom: var(--space-3); overflow-wrap: anywhere; }
   .batch-actions, .batch p { margin-top: var(--space-3); }
@@ -458,12 +452,8 @@
     header :global(.control) { padding-inline: var(--space-2); gap: var(--space-2); }
     .activity { margin-top: var(--space-2); padding-inline: var(--space-4); }
     .row { gap: var(--space-2); padding-block: var(--space-3); }
-    .row.tasks { grid-template-columns: minmax(0, 1fr) auto; }
-    .related, .fifo { grid-column: 1 / -1; }
-    .heading, .related.empty { display: none; }
-    .related { padding-left: var(--space-3); }
-    .relation { display: block; min-width: 4.75rem; }
-    .related :global(button) { padding-inline: var(--space-2); font-size: var(--text-description); gap: var(--space-2); }
+    .fifo { grid-column: 1 / -1; }
+    .heading { display: none; }
     .source { grid-template-columns: minmax(0, 1fr) auto; }
   }
   @container workspace (max-width: 520px) {
