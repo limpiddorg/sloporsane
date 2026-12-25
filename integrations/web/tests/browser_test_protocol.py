@@ -2950,7 +2950,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         request = await self.next_request('desktop.view')
         self.assertEqual(request, dict(type='desktop.view', requestId=request['requestId'],
                                        sessionId=self.session['id'], action=action, **fields))
-        return {name: value for name, value in request.items() if name != 'action'}
+        return {name: value for name, value in request.items() if name not in ('action', 'afterFrame')}
 
     async def test_desktop_is_a_single_read_only_tail_row_and_side_panel(self):
         page = self.page
@@ -2981,7 +2981,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         before = await viewer.bounding_box()
         await page.get_by_role('button', name='Resize desktop viewer').press('ArrowLeft')
         self.assertGreater((await viewer.bounding_box())['width'], before['width'])
-        pending_frame = await self.desktop_request('frame', desktopId='screen')
+        pending_frame = await self.desktop_request('frame', desktopId='screen', afterFrame=frame['requestId'])
         await self.emit(dict(type='message.queue_changed', sessionId=self.session['id'], queued=dict(requestId='q', text='Pending')))
         await page.locator('#live-draft').fill('Keep typing')
         for i in range(3):
@@ -3006,6 +3006,117 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Cancel execution')).to_be_visible()
         self.assertFalse(any(r['type'] == 'execution.cancel' for r in self.requests))
 
+    async def open_desktop_with_clock(self):
+        page = self.page
+        await page.clock.install()
+        await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        data = await page.evaluate('''() => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 800; canvas.height = 600;
+            return canvas.toDataURL().split(',')[1];
+        }''')
+        await self.emit(dict(type='session.created', session=self.session, info=dict(desktop_view=True)))
+        await self.emit(dict(await self.desktop_request('status'), active=True, desktopId='screen'))
+        await page.get_by_role('button', name='Desktop is open').click()
+        return dict(active=True, width=800, height=600, data=data)
+
+    async def test_desktop_cues_fit_the_pixels_and_keep_clicks_at_their_original_location(self):
+        page = self.page
+        image = await self.open_desktop_with_clock()
+        viewer = page.get_by_role('region', name='Agent desktop')
+        screen, halo, pulses = viewer.locator('.screen'), viewer.locator('.halo'), viewer.locator('.pulse')
+
+        async def at_pixel(marker, x, y):
+            # Sample both rectangles in the same paint during the dialog's entrance transition.
+            box, dot = await marker.evaluate("node => [node.closest('.screen'), node].map(n => n.getBoundingClientRect().toJSON())")
+            scale = min(box['width'] / 800, box['height'] / 600)
+            self.assertAlmostEqual(dot['x'] + dot['width'] / 2, box['x'] + box['width'] / 2 + (x + .5 - 400) * scale, delta=.1)
+            self.assertAlmostEqual(dot['y'] + dot['height'] / 2, box['y'] + box['height'] / 2 + (y + .5 - 300) * scale, delta=.1)
+
+        frame = await self.desktop_request('frame', desktopId='screen')
+        await self.emit(dict(frame, **image, pointer=dict(x=799, y=599)))
+        await expect(halo).to_have_css('stroke', 'rgb(233, 196, 106)')
+        await expect(halo).to_have_css('pointer-events', 'none')
+        await expect(halo).to_have_css('fill', 'none')
+        await expect(screen.locator('svg')).to_have_attribute('aria-hidden', 'true')
+        await at_pixel(halo, 799, 599)
+        await page.get_by_role('button', name='Resize desktop viewer').press('ArrowLeft')
+        await at_pixel(halo, 799, 599)
+        await page.clock.run_for(250)
+        click = dict(x=100, y=150)
+        frame = await self.desktop_request('frame', desktopId='screen', afterFrame=frame['requestId'])
+        await self.emit(dict(frame, **image, pointer=click, clicks=[click, click]))
+        await expect(pulses).to_have_count(1)
+        await expect(pulses.locator('circle').first).to_have_attribute('r', '8')
+        await at_pixel(halo, 100, 150)
+        await page.clock.run_for(160)
+        await expect(pulses).to_have_count(2)
+        await viewer.get_by_role('button', name='Full screen').click()
+        await expect(page.get_by_role('dialog', name='Agent desktop')).to_be_visible()
+        await at_pixel(halo, 100, 150)
+        await page.clock.run_for(100)
+        frame = await self.desktop_request('frame', desktopId='screen', afterFrame=frame['requestId'])
+        await self.emit(dict(frame, **image, pointer=dict(x=0, y=0)))
+        await expect(halo).to_have_attribute('cx', '0.0625%')
+        await at_pixel(halo, 0, 0)
+        for pulse in (pulses.first, pulses.last):
+            await at_pixel(pulse, 100, 150)
+        self.assertLess(float(await pulses.first.get_attribute('opacity')), float(await pulses.last.get_attribute('opacity')))
+        radius = float(await pulses.first.locator('circle').first.get_attribute('r'))
+        self.assertTrue(8 < radius < 24)
+        await page.clock.run_for(160)
+        await expect(pulses).to_have_count(1)
+        await page.keyboard.press('Escape')
+        await page.clock.run_for(140)
+        await expect(pulses).to_have_count(0)
+        await at_pixel(halo, 0, 0)
+
+    async def test_desktop_click_burst_starts_within_one_frame_interval(self):
+        image = await self.open_desktop_with_clock()
+        frame = await self.desktop_request('frame', desktopId='screen')
+        await self.emit(dict(frame, **image))
+        screen = self.page.locator('#agent-desktop .screen')
+        await expect(screen.locator('img')).to_have_attribute('decoding', 'sync')
+        await self.page.clock.run_for(250)
+        frame = await self.desktop_request('frame', desktopId='screen', afterFrame=frame['requestId'])
+        other = dict(x=0, y=0)
+        clicks = [other, *([dict(x=100, y=150)] * 64), None, other]
+        await self.emit(dict(frame, **image, clicks=clicks))
+        pulses = screen.locator('.pulse')
+        await expect(pulses).to_have_count(2)
+        await self.page.clock.run_for(270)
+        await expect(pulses).to_have_count(66)
+        await self.page.clock.run_for(400)
+        await expect(pulses).to_have_count(0)
+
+    async def test_desktop_reduced_motion_separates_static_rings_and_reopen_starts_clean(self):
+        page = self.page
+        await page.emulate_media(reduced_motion='reduce')
+        image = await self.open_desktop_with_clock()
+        invalid = [None, {}, dict(x=-1, y=0), dict(x=0, y=600), dict(x='4', y=1), dict(x=1, y=.5)]
+        click = dict(x=100, y=150)
+        frame = await self.desktop_request('frame', desktopId='screen')
+        await self.emit(dict(frame, **image, pointer=click, clicks='bad'))
+        screen = page.locator('#agent-desktop .screen')
+        await expect(screen.locator('.halo')).to_have_count(1)
+        await page.clock.run_for(250)
+        frame = await self.desktop_request('frame', desktopId='screen', afterFrame=frame['requestId'])
+        await self.emit(dict(frame, **image, pointer=dict(x=800, y=0), clicks=[click, *invalid, click]))
+        await expect(screen.locator('.halo')).to_have_count(0)
+        pulses = screen.locator('.pulse')
+        for elapsed, count in ((0, 1), (100, 1), (80, 0), (65, 1)):
+            await page.clock.run_for(elapsed)
+            await expect(pulses).to_have_count(count)
+            if count:
+                await expect(pulses.locator('circle').first).to_have_attribute('r', '18')
+                await expect(pulses).to_have_attribute('opacity', '1')
+        await page.get_by_role('button', name='Close desktop viewer').click()
+        await self.emit(dict(await self.desktop_request('status'), active=True, desktopId='screen'))
+        await page.get_by_role('button', name='Desktop is open').click()
+        await self.emit(dict(await self.desktop_request('frame', desktopId='screen'), **image))
+        await expect(screen.locator('img')).to_be_visible()
+        await expect(screen.locator('circle')).to_have_count(0)
+
     async def test_desktop_stalled_capture_is_not_displayed_or_overlapped_on_reopen(self):
         page = self.page
         await page.clock.install()
@@ -3015,20 +3126,24 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         row = page.get_by_role('button', name='Desktop is open')
         await row.click()
         frame = await self.desktop_request('frame', desktopId='screen')
-        await self.emit(dict(frame, active=True, data=data, width=300, height=150))
+        await self.emit(dict(frame, active=True, data=data, width=300, height=150, pointer=dict(x=42, y=57)))
         image = page.get_by_role('img', name='Live agent desktop')
         await expect(image).to_be_visible()
-        stalled = await self.desktop_request('frame', desktopId='screen')
+        stalled = await self.desktop_request('frame', desktopId='screen', afterFrame=frame['requestId'])
         await page.clock.fast_forward(5100)
         await expect(image).to_have_count(0)
         await expect(page.get_by_text('Live', exact=True)).to_have_count(0)
+        await self.emit(dict(stalled, active=True, data=data, width=300, height=150, clicks=[dict(x=10, y=12)]))
+        retry = await self.desktop_request('frame', desktopId='screen')
+        await expect(image).to_have_count(0)
+        await expect(page.locator('#agent-desktop .screen circle')).to_have_count(0)
         await row.click()
         status = await self.desktop_request('status')
         await row.click()
         await self.emit(dict(status, active=False))
         await expect(row).to_have_attribute('aria-expanded', 'true')
-        self.assertEqual(sum(r.get('action') == 'frame' for r in self.requests), 2)
-        await self.emit(dict(stalled, active=True, data=data, width=300, height=150))
+        self.assertEqual(sum(r.get('action') == 'frame' for r in self.requests), 3)
+        await self.emit(dict(retry, active=True, data=data, width=300, height=150))
         current = await self.desktop_request('frame', desktopId='screen')
         await expect(image).to_have_count(0)
         await self.emit(dict(current, active=False))
@@ -3050,7 +3165,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             request = await self.desktop_request('frame', desktopId=step)
             await self.emit(dict(request, active=True, data=data, width=300, height=150))
             await expect(image).to_be_visible()
-            next_frame = await self.desktop_request('frame', desktopId=step)
+            next_frame = await self.desktop_request('frame', desktopId=step, afterFrame=request['requestId'])
             if step == 'replaced':
                 await self.emit(dict(next_frame, active=True, desktopId='another', data=data, width=300, height=150))
             elif step == 'hidden':

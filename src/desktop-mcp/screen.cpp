@@ -31,7 +31,7 @@ auto capture(xcb_connection_t* x, xcb_window_t root, int left, int top, int widt
     return frame;
 }
 
-void drawCursor(xcb_connection_t* x, uint8_t* pixels, int left, int top, int width, int height) {
+std::pair<int, int> drawCursor(xcb_connection_t* x, uint8_t* pixels, int left, int top, int width, int height) {
     auto cursor = reply(xcb_xfixes_get_cursor_image_reply(x, xcb_xfixes_get_cursor_image(x), nullptr));
     const auto* image = xcb_xfixes_get_cursor_image_cursor_image(cursor.get());
     const int dx = cursor->x - cursor->xhot - left, dy = cursor->y - cursor->yhot - top;
@@ -44,6 +44,7 @@ void drawCursor(xcb_connection_t* x, uint8_t* pixels, int left, int top, int wid
                 pixel[i] = ((argb >> (8 * i)) & 255) + pixel[i] * (255 - (argb >> 24)) / 255;
         }
     }
+    return {cursor->x, cursor->y};
 }
 
 struct Key { uint8_t code; bool shift; };
@@ -273,13 +274,13 @@ uint64_t Screen::digest() const {
     return std::hash<std::string_view>{}(std::string_view(data, width() * height() * 4)) ^ width();
 }
 
-std::string Screen::screenshot(int left, int top, int w, int h, int zoom, bool cursor) const {
+std::string Screen::screenshot(int left, int top, int w, int h, int zoom, std::pair<int, int>* cursor) const {
     if (left < 0 || top < 0 || w < 1 || h < 1 || w > width() - left || h > height() - top ||
         zoom < 1 || zoom > 4)
         throw std::invalid_argument("Invalid screenshot region or zoom");
     auto frame = capture(connection.get(), root->root, left, top, w, h);
     auto* pixels = xcb_get_image_data(frame.get());
-    if (cursor) drawCursor(connection.get(), pixels, left, top, w, h);
+    if (cursor) *cursor = drawCursor(connection.get(), pixels, left, top, w, h);
     png_image image{};
     image.version = PNG_IMAGE_VERSION;
     image.width = w * zoom;

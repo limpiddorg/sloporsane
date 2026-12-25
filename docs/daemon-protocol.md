@@ -136,6 +136,21 @@ requesting peer. There is no background subscription, public endpoint or replay.
   frame from its replacement. These replies omit the general `info` envelope.
   The viewer permits neither tool arguments nor human input, including in Slop.
   The previous `take`, `input` and `release` actions are rejected.
+- A live frame can include `pointer: {x, y}` (the hotspot sampled with the
+  composited cursor) and `clicks: [{x, y}, ...]`. Coordinates are zero-based
+  pixel indices from the top left of the PNG. Fit the image first, then map
+  pixel centers through the same local zoom and pan. Draw a halo, **not** a
+  second pointer. Each entry is one controller-confirmed click, including two
+  equal entries for a double click. Keep pulses at their own coordinates;
+  neither wheel events nor dragging produce entries. Missing fields mean no
+  corresponding effect. These fields are live only, not part of `desktop.image`.
+- To receive intervening clicks, include `afterFrame` equal to the preceding
+  successful frame's `requestId` on the same connection and desktop. Omit it on
+  first open, reopen, switch, timeout or reconnect. Each viewer's pending batch
+  is drained once before sampling; clicks during capture go to the next frame.
+  A status query, mismatched or absent `afterFrame`, or five seconds without a
+  frame request discards pending delivery. There is no replay or event history.
+  Older daemons ignore `afterFrame`; older viewers need not send it.
 - Both actions default to the attached agent. To watch a live subsession, include
   **both** `anchor` (parent turn ID) and `groupId` (child ID); both are echoed.
   Only the in-memory child of that turn qualifies, never a journal reader,

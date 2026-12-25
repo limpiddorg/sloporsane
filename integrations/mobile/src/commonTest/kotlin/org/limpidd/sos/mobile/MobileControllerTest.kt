@@ -2,6 +2,12 @@
 
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.async
@@ -3606,6 +3612,111 @@ class MobileControllerTest {
     }
 
     @Test
+    fun desktopMapsPixelCentersThroughLetterboxingZoomAndPan() {
+        val portrait = Size(400f, 700f).desktopBounds(800, 600, 1f, Offset.Zero)
+        assertEquals(Rect(0f, 200f, 400f, 500f), portrait)
+        assertEquals(Offset(.25f, 200.25f), portrait.desktopPoint(Offset(.5f / 800, .5f / 600)))
+        assertEquals(Offset(399.75f, 499.75f), portrait.desktopPoint(Offset(799.5f / 800, 599.5f / 600)))
+        val landscape = Size(1000f, 600f).desktopBounds(800, 600, 1f, Offset.Zero)
+        assertEquals(Rect(100f, 0f, 900f, 600f), landscape)
+        val zoom = Size(1000f, 600f).desktopBounds(800, 600, 2f, Offset(150f, -50f))
+        assertEquals(Rect(-150f, -350f, 1450f, 850f), zoom)
+        assertEquals(Offset(51f, -49f), zoom.desktopPoint(Offset(100.5f / 800, 150.5f / 600)))
+    }
+
+    @Test
+    fun desktopClicksStayAtTheirPixelAndExpireAcrossFramesAndFullScreen() = runTest {
+        withController { controller, (wire) ->
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(), info = obj("desktop_view" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val viewer = DesktopViewer(testScheduler.timeSource) { DesktopImage }
+            val target = assertNotNull(controller.state.value.desktopTarget(null))
+            val watch = controller.task { viewer.watch(controller, target) }
+            fun request(action: String, previous: Record? = null) = wire.take("desktop.view").also {
+                assertEquals(action, it.str("action"))
+                if (previous == null) assertFalse("afterFrame" in it)
+                else assertEquals(previous["requestId"], it["afterFrame"])
+            }
+            fun reply(request: Record, vararg fields: Pair<String, Any?>) {
+                wire.reply(request, "desktop.view", "sessionId" to "s1", "active" to true, "desktopId" to "desk",
+                    "width" to 800, "height" to 600, *fields)
+                runCurrent()
+            }
+            fun rings(reduced: Boolean = false) = assertNotNull(viewer.frame).pulses.mapNotNull { it.ring(reduced) }
+            runCurrent()
+            reply(request("status"))
+            viewer.toggle()
+            runCurrent()
+            val first = request("frame")
+            reply(first)
+            assertNull(viewer.frame?.pointer)
+            assertTrue(rings().isEmpty())
+            advanceTimeBy(250); runCurrent()
+            val second = request("frame", first)
+            val click = obj("x" to 100, "y" to 150)
+            val center = Offset(100.5f / 800, 150.5f / 600)
+            reply(second, "pointer" to obj("x" to 799, "y" to 599), "clicks" to listOf(click, click,
+                obj("x" to -1, "y" to 2), obj("x" to 800, "y" to 0), obj("x" to 1, "y" to 600),
+                obj("x" to "100", "y" to 0), obj("x" to 0, "y" to .5), obj("x" to 1), null, false))
+            assertEquals(Offset(799.5f / 800, 599.5f / 600), viewer.frame?.pointer)
+            assertEquals(DesktopRing(center, 8f, 1f), rings().single())
+            val still = rings(reduced = true).single()
+            viewer.fullScreen = true
+            advanceTimeBy(140)
+            assertEquals(still, rings(reduced = true).single())
+            assertEquals(2, rings().size)
+            advanceTimeBy(60)
+            assertTrue(rings(reduced = true).isEmpty())
+            assertTrue(rings().first().radius in 8f..24f)
+            assertTrue(rings().first().alpha < rings().last().alpha)
+            advanceTimeBy(50); runCurrent()
+            val third = request("frame", second)
+            reply(third, "pointer" to obj("x" to 0, "y" to 0))
+            assertEquals(Offset(.5f / 800, .5f / 600), viewer.frame?.pointer)
+            assertEquals(listOf(center, center), rings().map { it.center })
+            assertEquals(still, rings(reduced = true).single())
+            advanceTimeBy(150)
+            assertTrue(rings(reduced = true).isEmpty())
+            assertEquals(center, rings().single().center)
+            advanceTimeBy(140)
+            viewer.fullScreen = false
+            assertTrue(rings().isEmpty())
+            val fourth = request("frame", third)
+            reply(fourth, "pointer" to obj("x" to 800, "y" to 10), "clicks" to click)
+            assertNull(viewer.frame?.pointer)
+            assertTrue(assertNotNull(viewer.frame).pulses.isEmpty())
+            advanceTimeBy(250); runCurrent()
+            val stale = request("frame", fourth)
+            viewer.toggle()
+            viewer.toggle()
+            reply(stale, "pointer" to click, "clicks" to listOf(click))
+            assertNull(viewer.frame)
+            val other = obj("x" to 10, "y" to 15)
+            reply(request("frame"), "clicks" to List(64) { click } + listOf(other, other))
+            assertEquals(2, rings().size)
+            advanceTimeBy(125)
+            assertEquals(32, rings().count { it.center == center })
+            assertEquals(1, rings().count { it.center != center })
+            advanceTimeBy(125); runCurrent()
+            assertEquals(66, rings().size)
+            advanceTimeBy(150)
+            assertTrue(rings(reduced = true).isEmpty())
+            advanceTimeBy(250)
+            assertTrue(rings().isEmpty())
+            val pending = wire.take("desktop.view")
+            viewer.toggle()
+            reply(pending)
+            assertNull(viewer.frame)
+            runCurrent()
+            reply(request("status"))
+            watch.cancel()
+        }
+    }
+
+    @Test
     fun desktopReaderRequiresBothEchoesAndDropsHistoryAfterFollowUp() = runTest {
         withController { controller, (wire) ->
             val summary = obj("turn" to "u", "items" to listOf(obj("id" to "child")))
@@ -3676,6 +3787,17 @@ class MobileControllerTest {
             wire.assertNoRequest()
         }
     }
+}
+
+private object DesktopImage : ImageBitmap {
+    override val width = 800
+    override val height = 600
+    override val colorSpace = ColorSpaces.Srgb
+    override val hasAlpha = false
+    override val config = ImageBitmapConfig.Argb8888
+    override fun prepareToDraw() = Unit
+    override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int, bufferOffset: Int, stride: Int) =
+        error("Desktop cues must not inspect image pixels")
 }
 
 private val queueInfo = obj("message_queue" to true, "workspace" to "/fixture")
