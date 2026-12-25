@@ -2121,6 +2121,16 @@ class MobileControllerTest {
             wire.finishBtwList()
             val highlight = assertNotNull(controller.state.value.unseenReply)
             assertEquals("**Done**", project(controller.state.value.records).filterIsInstance<MessageRow>().single { highlight.matches("away", it) }.text)
+            controller.task { controller.loadPage("before") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("away"), records.take(1))
+            runCurrent()
+            assertEquals(highlight, controller.state.value.unseenReply)
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("away"), records)
+            runCurrent()
+            assertEquals(highlight, controller.state.value.unseenReply)
             assertTrue(highlight.start())
             wire.emit("session.updated", "session" to session("away"))
             runCurrent()
@@ -2137,6 +2147,19 @@ class MobileControllerTest {
             wire.history(wire.take("session.attach"), session("away"), records)
             runCurrent()
             assertNull(controller.state.value.unseenReply)
+            wire.finishBtwList()
+            connectSession(controller, wire)
+            controller.task { controller.attach("away") }
+            runCurrent()
+            val next = textRecord("next", "assistant", "Another reply")
+            wire.history(wire.take("session.attach"), unseen, records + textRecord("u2", "user", "More") + next)
+            runCurrent()
+            val second = assertNotNull(controller.state.value.unseenReply)
+            val row = project(controller.state.value.records).last() as MessageRow
+            assertTrue(second.matches("away", row))
+            assertFalse(highlight.matches("away", row))
+            assertTrue(second.start())
+            assertFalse(second.start())
         }
     }
 
@@ -2176,13 +2199,15 @@ class MobileControllerTest {
     }
 
     @Test
-    fun onlyAnimatedLightFadesInTheFinal1100Milliseconds() {
-        assertEquals(1f, replyLight(3400))
-        assertEquals(.5f, replyLight(3950))
-        assertEquals(0f, replyLight(4500))
-        assertEquals(.13f, replyLight(0, reduced = true))
-        assertEquals(.13f, replyLight(4499, reduced = true))
-        assertEquals(0f, replyLight(4500, reduced = true))
+    fun bothMotionPreferencesFadeToZeroAfterThreeSeconds() {
+        for (reduced in listOf(false, true)) {
+            val peak = if (reduced) .13f else 1f
+            assertEquals(peak, replyLight(0, reduced))
+            assertEquals(peak, replyLight(1900, reduced))
+            assertEquals(peak / 2, replyLight(2450, reduced))
+            assertEquals(0f, replyLight(3000, reduced))
+            assertEquals(0f, replyLight(3100, reduced))
+        }
     }
 
     @Test

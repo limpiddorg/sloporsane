@@ -646,6 +646,15 @@ test('only a committed opening arms its own final reply, independently of the ca
   transfer(socket.sent.find(item => item.type === 'session.attach'), records);
   const first = connection.state.unseenReply;
   assert.deepEqual(first, { sessionId: a, key: 'answer:2' });
+  // The target may still be offscreen when a history page replaces its row.
+  const refresh = connection.history();
+  transfer(socket.sent.at(-1), [record], false);
+  await refresh;
+  assert.equal(connection.state.unseenReply, first);
+  const latest = connection.history();
+  transfer(socket.sent.at(-1), records, false);
+  await latest;
+  assert.equal(connection.state.unseenReply, first);
   const other = await open(b);
   connection.dismissReply(first); // The first timer must not dismiss the second session's matching ID.
   assert.deepEqual(connection.state.unseenReply, { sessionId: b, key: 'answer:2' });
@@ -662,7 +671,12 @@ test('only a committed opening arms its own final reply, independently of the ca
     assert.equal(await open(a, [...records, record, tail]), undefined);
   }
   const next = [record, { ...reply, id: 'next' }, { ...record, role: 'system', backgroundDone: 'finished' }];
-  assert.deepEqual(await open(a, next), { sessionId: a, key: 'next:2' });
+  const second = await open(a, next);
+  assert.deepEqual(second, { sessionId: a, key: 'next:2' });
+  connection.dismissReply(first);
+  assert.equal(connection.state.unseenReply, second);
+  connection.dismissReply(second);
+  assert.equal(await open(a, next, false), undefined);
 });
 
 test('managed retries identify only the original page and order attempts outside the URL', t => {

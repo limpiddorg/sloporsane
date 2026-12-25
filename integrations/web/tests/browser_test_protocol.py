@@ -832,13 +832,32 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(waves).to_have_count(1)
         await expect(final.locator('.completion-waves.visible')).to_have_attribute('aria-hidden', 'true')
         bounds = await final.bounding_box()
-        animations = 'node => node.getAnimations({subtree: true}).length'
-        self.assertGreater(await waves.evaluate(animations), 0)
-        await page.emulate_media(reduced_motion='reduce')
-        self.assertEqual(await waves.evaluate(animations), 0)
-        await expect(waves).not_to_have_css('background-color', 'rgba(0, 0, 0, 0)')
-        await page.clock.run_for(4499)
-        await expect(waves).to_be_visible()
+        await expect(waves).to_have_css('pointer-events', 'none')
+        await expect(waves).to_have_css('color', 'rgb(39, 123, 227)')
+        currents = waves.locator('svg')
+        await expect(currents).to_have_count(2)
+        for current in await currents.all():
+            await expect(current.locator('path').first).to_have_css('fill', 'rgb(39, 123, 227)')
+            await expect(current.locator('.glint')).to_have_css('stroke', 'rgb(39, 123, 227)')
+        # Compare actual pixels without scrolling the target into view or touching the page.
+        clip = await waves.bounding_box()
+        offsets = 'nodes => nodes.map(n => n.getBoundingClientRect().left)'
+        before = await currents.evaluate_all(offsets)
+        initial = await page.screenshot(clip=clip)
+        await page.clock.run_for(600)
+        after = await currents.evaluate_all(offsets)
+        self.assertGreater(after[0], before[0])
+        self.assertLess(after[1], before[1])
+        self.assertNotEqual(await page.screenshot(clip=clip), initial)
+        await page.clock.run_for(1300)
+        await expect(waves).to_have_css('opacity', '1')
+        await page.clock.run_for(550)
+        opacity = 'node => Number(getComputedStyle(node).opacity)'
+        self.assertAlmostEqual(await waves.evaluate(opacity), .5, delta=.04)
+        await final.locator('code').select_text()
+        self.assertEqual(await page.evaluate('getSelection().toString()'), 'npm test')
+        await page.clock.run_for(549)
+        self.assertLess(await waves.evaluate(opacity), .01)
         await page.clock.run_for(1)
         await expect(waves).to_have_count(0)
         await expect(final.locator('code')).to_have_text('npm test')
@@ -850,6 +869,86 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await first.click()
         await expect(final.locator('code')).to_have_text('npm test')
         await expect(waves).to_have_count(0)
+
+        # Another completion in the same conversation gets its own three seconds.
+        await second.click()
+        await expect(second).to_have_attribute('aria-current', 'page')
+        self.session['unseenCompletion'] = True
+        self.history_records.append(dict(id='next', role='assistant', content=[dict(type='text', text='Next answer.')]))
+        await page.emulate_media(reduced_motion='reduce')
+        await first.click()
+        await expect(page.locator('[data-message-id="next"] .completion-waves.visible')).to_have_count(1)
+        await expect(currents).to_have_count(0)
+        self.assertTrue(await waves.evaluate('''node => {
+            const probe = document.createElement('span');
+            probe.style.background = 'color-mix(in srgb, var(--palette-depth) 13%, transparent)';
+            node.append(probe);
+            const matches = getComputedStyle(node).backgroundColor === getComputedStyle(probe).backgroundColor;
+            probe.remove();
+            return matches;
+        }'''))
+        clip = await waves.bounding_box()
+        initial = await page.screenshot(clip=clip)
+        await page.clock.run_for(1900)
+        self.assertEqual(await page.screenshot(clip=clip), initial)
+        await page.clock.run_for(550)
+        self.assertAlmostEqual(await waves.evaluate(opacity), .5, delta=.04)
+        await page.clock.run_for(550)
+        await expect(waves).to_have_count(0)
+
+    async def test_unseen_completion_waits_for_visible_text_without_moving_the_reader(self):
+        page = self.page
+        pane = page.locator('.reading-pane')
+        waves = page.locator('.completion-waves.visible')
+        self.history_records = [dict(id='old', role='assistant', content=[dict(type='text', text='Earlier.\n\n' * 40)])]
+        await self.emit(dict(type='execution.completed', messages=self.history_records))
+        await self.next_request('session.history')
+        await expect(page.locator('[data-message-id="old"]')).to_be_visible()
+        await pane.evaluate('node => { node.scrollTop = 90; node.dispatchEvent(new Event("scroll")); }')
+        other = dict(self.session, id='b' * 32, title='Another conversation')
+        self.histories[other['id']] = (other, [])
+        await self.emit(dict(type='session.listed', sessions=[self.session, other], activity={}))
+        second = page.locator('.recent-session').filter(has_text=other['title'])
+        await second.click()
+        await expect(second).to_have_attribute('aria-current', 'page')
+        self.history_records.append(dict(id='last', role='assistant', content=[dict(type='text', text='Last answer.')]))
+        self.session['unseenCompletion'] = True
+        await page.clock.install()
+        await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        await page.locator('.recent-session').filter(has_text=self.session['title']).click()
+        final = page.locator('[data-message-id="last"] .rich-content')
+        await expect(final).to_have_text('Last answer.')
+        await expect(final).not_to_be_in_viewport()
+        await page.clock.run_for(3100)
+        await expect(final.locator('.completion-waves')).to_be_hidden()
+        self.assertEqual(await pane.evaluate('node => node.scrollTop'), 90)
+
+        async def hide(hidden):
+            await page.evaluate('''hidden => {
+                if (hidden) Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+                else delete document.hidden;
+                document.dispatchEvent(new Event('visibilitychange'));
+            }''', hidden)
+
+        await hide(True)
+        await pane.evaluate('node => node.scrollTop = node.scrollHeight')
+        await expect(final).to_be_in_viewport()
+        await page.clock.run_for(3100)
+        await expect(waves).to_have_count(0)
+        await hide(False)
+        await expect(waves).to_have_count(1)
+        await page.clock.run_for(2000)
+        await pane.evaluate('node => node.scrollTop = 0')
+        await expect(final).not_to_be_in_viewport()
+        await pane.evaluate('node => node.scrollTop = node.scrollHeight')
+        await expect(final).to_be_in_viewport()
+        await page.clock.run_for(450)
+        self.assertAlmostEqual(await waves.evaluate('node => Number(getComputedStyle(node).opacity)'), .5, delta=.04)
+        # Unmounting mid-fade consumes only this reply, not the next one.
+        await hide(True)
+        await expect(page.locator('.completion-waves')).to_have_count(0)
+        await hide(False)
+        await expect(page.locator('.completion-waves')).to_have_count(0)
 
     async def test_shared_send_pulses_without_resizing_the_composer(self):
         draft = self.page.get_by_label('Discussion draft', exact=True)
