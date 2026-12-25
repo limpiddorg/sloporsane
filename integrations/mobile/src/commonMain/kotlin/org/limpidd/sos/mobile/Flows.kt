@@ -146,6 +146,7 @@ internal data class FlowRun(
     val label get() = "$agentName $numberLabel"
     val statusLabel get() = if (humanValidation && !humanValidationEnabled && status == "success") "Automatic success"
         else flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
+    val waitingForDecision get() = humanValidation && awaitingDecision && status == "waiting"
     val unreadResult get() = unread && (humanValidation || status == "running" || status == "success" || status == "failure" || status == "error")
     val clearable get() = unreadResult && !awaitingDecision
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
@@ -166,7 +167,7 @@ internal data class FlowState(
     val contextOutputs: Map<String, FlowContextOutput> = emptyMap(),
 ) {
     val inbox by lazy {
-        val entries = runs.asReversed().filter { it.unreadResult || it.awaitingDecision }.groupBy { it.flowId }
+        val entries = runs.asReversed().filter { it.clearable || it.waitingForDecision }.groupBy { it.flowId }
         flows.mapNotNull { flow -> entries[flow.id]?.let { flow to it } }
     }
     val clearableNotifications by lazy {

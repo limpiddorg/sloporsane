@@ -4987,7 +4987,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         settings = page.get_by_role('dialog', name='Node settings')
         await expect(settings.get_by_label('Name', exact=True)).to_have_value('Human validation')
         await expect(settings.get_by_role('checkbox', name='Enable', exact=True)).to_be_checked()
-        await expect(settings).to_contain_text('Pending decisions always appear in Inbox.')
+        await expect(settings).to_contain_text('When a decision is needed, it appears in Inbox even if push is off.')
         notify = settings.get_by_label('Push notifications')
         await expect(notify).not_to_be_checked()
         await notify.check()
@@ -5186,6 +5186,42 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
         await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
 
+    async def test_flow_inbox_hides_only_the_validator_answering_a_question(self):
+        page = self.page
+        state, info = await self.validation_inbox()
+        result, job = state['runs']
+        result.update(status='success', humanValidation=False, awaitingDecision=False, agentId='impl', agentName='Implement')
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state))
+        inbox = page.get_by_role('button', name='Flow Inbox', exact=True)
+        hand = inbox.get_by_role('img', name='Awaiting decision')
+        await inbox.click()
+        await expect(hand).to_be_visible()
+        await page.get_by_role('button', name='Human validation #2').click()
+        read = await self.next_request('flow.read')
+        job['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=3, state=state, info=info))
+        await page.locator('.run-composer textarea').fill('Why?')
+        await page.get_by_role('button', name='Send', exact=True).click()
+        chat = await self.next_request('flow.chat')
+        await expect(hand).to_have_count(0)
+        await expect(page.locator('.validation-bar')).to_have_count(0)
+        await self.emit(dict(type='message.accepted', requestId=chat['requestId']))
+        job['status'] = 'running'
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state))
+        await page.get_by_role('button', name='Back to Inbox').click()
+        await expect(page.locator('.result')).to_have_count(1)
+        await expect(page.get_by_role('button', name='Implement #1')).to_be_visible()
+        await expect(inbox.locator('.anchor')).to_be_visible()
+        await expect(hand).to_have_count(0)
+        await self.emit(dict(type='execution.completed', sessionId=job['sessionId']))
+        job['status'] = 'waiting'
+        await self.emit(dict(type='flow.state', flowRevision=5, state=state))
+        await expect(hand).to_be_visible()
+        await expect(page.locator('.result')).to_have_count(2)
+        await expect(page.get_by_role('button', name='Reject', exact=True)).to_be_enabled()
+        await expect(page.get_by_role('button', name='Approve', exact=True)).to_be_enabled()
+        self.assertFalse(any(r['type'] == 'flow.decide' for r in self.requests))
+
     async def test_flow_inbox_active_job_manual_back_and_reopen_from_node(self):
         page = self.page
         state, info = await self.validation_inbox()
@@ -5201,13 +5237,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('heading', name='Delivery v2')).to_be_visible()
         await self.expect_job_tabs(2, 'Awaiting decision 2', 'Approved 0', 'Rejected 0')
         await expect(page.locator('.row .run')).to_have_count(2)
+        await expect(page.get_by_role('button', name='Show Human validation jobs · 1 awaiting decision')).to_be_visible()
         job['status'] = 'waiting'
         await page.get_by_role('button', name='Flow Inbox').click()
+        await expect(page.locator('.result')).to_have_count(1)
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state))
+        await expect(page.locator('.result')).to_have_count(2)
         await page.locator('.result').first.click()
         read = await self.next_request('flow.read')
         self.assertEqual(read['runId'], job['id'])
         job['unread'] = False
-        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=3, state=state))
+        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=4, state=state))
         await page.get_by_role('button', name='Back to Inbox').click()
         await expect(page.locator('.result')).to_have_count(2)
         await page.get_by_role('button', name='Back to flow').click()
@@ -5217,7 +5257,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Approve', exact=True).click()
         decision = await self.next_request('flow.decide')
         job.update(status='success', awaitingDecision=False)
-        await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=4, state=state))
+        await self.emit(dict(type='flow.state', requestId=decision['requestId'], flowRevision=5, state=state))
         await page.get_by_role('button', name='Back to jobs').click()
         await self.expect_job_tabs(2, 'Awaiting decision 1', 'Approved 1', 'Rejected 0')
         await expect(page.locator('.row .run')).to_have_count(1)
@@ -5297,8 +5337,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(delivery.locator('.flow-status')).to_have_css('color', 'rgb(244, 163, 138)')
         jobs[1]['status'] = 'running'
         await self.emit(dict(type='flow.state', flowRevision=2, state=state))
-        await expect(reject).to_be_disabled()
-        await expect(release.get_by_role('button', name='Approve')).to_be_disabled()
+        await expect(release).to_have_count(0)
+        await expect(inbox.get_by_role('img', name='Awaiting decision')).to_be_visible()
         await approve.evaluate('button => { button.click(); button.click(); }')
         refused = await self.next_request('flow.decide')
         await expect(delivery.get_by_role('button', name='Reject')).to_be_disabled()
@@ -5615,10 +5655,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect_validation_colors(accept, refuse)
         await page.get_by_role('button', name='Send', exact=True).click()
         refused = await self.next_request('flow.chat')
-        await expect(accept).to_be_disabled()
+        await expect(page.locator('.validation-bar')).to_have_count(0)
         await self.emit(dict(type='request.failed', requestId=refused['requestId'], error='Chat refused'))
         await expect(page.get_by_text('Chat refused')).to_be_visible()
         await expect(draft).to_have_value('Why?')
+        await expect(accept).to_be_enabled()
+        await expect(refuse).to_be_enabled()
         for index, text in enumerate(('Why?', 'Fix it.')):
             await draft.fill(text)
             await draft.press('Enter')
@@ -5629,11 +5671,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='flow.state', flowRevision=3+index*2, state=state))
             await expect(draft).to_have_value('')
             await expect(page.locator('.run-heading .loading-buoy')).to_be_visible()
-            await expect(reject).to_be_disabled()
+            await expect(page.locator('.validation-bar')).to_have_count(0)
             await expect(composer.get_by_role('button', name='Cancel execution')).to_be_enabled()
             await expect(composer.get_by_role('button', name='Send', exact=True)).to_be_disabled()
             await expect(composer.get_by_role('button', name='Queue message')).to_have_count(0)
-            await expect(page.get_by_text('Awaiting your decision')).to_be_visible()
             self.histories['validation'][1].extend([
                 dict(id=f'question{index}', role='user', content=[dict(type='text', text=text)]),
                 dict(id=f'answer{index}', role='assistant', content=[dict(type='text', text='Explanation. ' * 100)])])
@@ -5642,6 +5683,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await self.emit(dict(type='flow.state', flowRevision=4+index*2, state=state))
             await expect(page.locator(f'[data-message-id="answer{index}"]')).to_be_visible()
             await expect(approve).to_be_enabled()
+            await expect(reject).to_be_enabled()
         await expect(history).to_contain_text(re.compile(r'Patch ready.*You.*Why\?.*Validator.*Explanation', re.S))
         await page.locator('.reading-pane').evaluate('el => el.scrollTop = 0')
         await expect(reject).to_be_in_viewport()
@@ -6316,16 +6358,19 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(hand).to_be_visible()
         await expect(heading.get_by_role('img', name='Awaiting decision')).to_have_count(0)
 
-        # A reply in the validation chat runs without dismissing the decision.
+        # A reply shows activity instead of a request for intervention.
         validation['status'] = 'running'
         await self.emit(dict(type='flow.state', flowRevision=4, state=state))
         for target in (heading, delivery):
             await expect(target.locator('.loading-buoy')).to_be_visible()
             await expect(target.get_by_role('img', name='Awaiting decision')).to_have_count(0)
-        await expect(hand).to_be_visible()
+        await expect(hand).to_have_count(0)
         await self.page.emulate_media(reduced_motion='reduce')
         for target in (heading, delivery):
             await expect(target.locator('.loading-buoy')).to_have_css('mask-position', '0% 0%')
+        validation['status'] = 'waiting'
+        await self.emit(dict(type='flow.state', flowRevision=5, state=state))
+        await expect(hand).to_be_visible()
 
     async def test_unread_flow_jobs_show_anchor_only_on_inbox_and_keep_status_on_read(self):
         page = self.page

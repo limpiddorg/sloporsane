@@ -372,7 +372,7 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
         }
         if (agent.humanValidationEnabled) Muted("Each matching result creates a separate job for you to approve or reject.")
         AgentCheck("Push notifications", agent.notifyArrival, enabled) { draft.update(agent.copy(notifyArrival = it)) }
-        Muted("Pending decisions always appear in Inbox.")
+        Muted("When a decision is needed, it appears in Inbox even if push is off.")
         return
     }
     Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

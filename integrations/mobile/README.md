@@ -87,7 +87,7 @@ Older daemons show results only.
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result
 creates a separate job. Connect **Approved** and **Rejected** to downstream agents.
-**Push notifications** is off by default. Pending decisions always appear in
+**Push notifications** is off by default. Decisions still appear in
 **Inbox**. A waving hand marks Inbox and the validation node in the graph,
 not the flow or its title. Reading is not a decision.
 
@@ -100,6 +100,9 @@ Select the validation node and open a job to read the latest **Model Output**.
 Expand **Previous context** for the **Original task**, earlier agent outputs and
 prior decisions. Use the send arrow to ask a follow-up in the validator’s own
 chat without deciding. The source chat stays separate.
+While the validator replies, its Inbox entry, hand and decision buttons disappear.
+They return when the validator is waiting for you again. You can still open
+the discussion from **Jobs**.
 
 With `flow_decision_text`, typing a message changes **Reject** and **Approve**
 to **Send and refuse** and **Send and Accept**. Either action sends the text with

@@ -309,6 +309,12 @@ internal data class MobileState(
     val flowBusy get() = flowOperation.isNotEmpty()
     val updatingFlow get() = flowBusy && flowOperation != "flow.list"
     val flowRun get() = if (sessionId.isBlank()) null else flowState.runs.firstOrNull { it.sessionId == sessionId }
+    // A local chat starts before flow.state catches up. Keep the daemon snapshot intact for acknowledgements.
+    val flowDashboard: FlowState get() {
+        if (!busy) return flowState
+        val chatting = flowRun?.takeIf { it.waitingForDecision } ?: return flowState
+        return flowState.copy(runs = flowState.runs.map { if (it === chatting) it.copy(status = "running") else it })
+    }
     val pendingTitle get() = sessionId.isEmpty() && unconfirmed != null
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
     val implementationView get() = info.flag("implementation_view")
@@ -325,13 +331,13 @@ internal data class MobileState(
         else it.canResume && (it.status == "failure" || it.status == "error")
     }
     val waitingValidation get() = flowRun?.takeIf {
-        flowHumanValidation && it.humanValidation && it.awaitingDecision && it.status == "waiting" &&
+        flowHumanValidation && it.waitingForDecision &&
             sessionReady && !restoring && !archive && !busy && !sendingChange &&
             question.isEmpty() && permission.isEmpty() && !answering
     }
     fun decisionDraft(input: Draft = draft) = input.takeIf { flowDecisionText && it.text.isNotBlank() && it.attachments.isEmpty() }
     fun canDecideFromInbox(run: FlowRun) = connected && !restoring && !historyBusy && flowHumanValidation &&
-        run.id.isNotBlank() && run.humanValidation && run.awaitingDecision && run.status == "waiting" && run.sessionId.isNotBlank() &&
+        run.id.isNotBlank() && run.waitingForDecision && run.sessionId.isNotBlank() &&
         (run.sessionId != sessionId || waitingValidation == run)
     val flowQueueActive get() = flowRun?.let { !it.humanValidation && !it.switchNode && it.status == "running" } == true && work == Work.RUNNING &&
         info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering

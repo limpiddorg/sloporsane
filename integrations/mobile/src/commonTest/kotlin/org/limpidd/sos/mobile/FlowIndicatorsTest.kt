@@ -72,19 +72,19 @@ class FlowIndicatorsTest {
     }
 
     @Test
-    fun validationKeepsItsHandThroughReadingChatAndOtherDecisions() {
+    fun validationSignalsOnlyWaitingJobsEvenWithAnUnreadChatOrAnotherDecision() {
         val validation = FlowAgent(id = "validation", humanValidation = true)
         val delivery = flow.copy(stages = listOf(listOf(agent, validation)))
         val waiting = running.copy(id = "first", agentId = validation.id, humanValidation = true,
             status = "waiting", awaitingDecision = true, unread = true)
         val read = waiting.copy(unread = false)
-        val chat = read.copy(id = "second", status = "running")
+        val chat = waiting.copy(id = "second", status = "running")
         val decided = read.copy(status = "success", awaitingDecision = false)
         val jobs = listOf(waiting, chat, running, failure)
         val state = FlowState(flows = listOf(delivery), runs = jobs)
         val index = FlowActivityIndex(state, delivery)
         assertEquals(listOf(chat, waiting), index.byAgent[validation.id])
-        assertEquals(listOf(delivery to listOf(failure, chat, waiting)), state.inbox)
+        assertEquals(listOf(delivery to listOf(failure, waiting)), state.inbox)
         assertEquals(listOf(failure), state.clearableNotifications)
         val pendingOnly = state.copy(runs = listOf(read))
         assertEquals(listOf(delivery to listOf(read)), pendingOnly.inbox)
@@ -93,7 +93,8 @@ class FlowIndicatorsTest {
         assertEquals(FlowIndicators(0, true), flowIndicators(listOf(waiting.copy(awaitingDecision = false))))
         assertEquals(FlowIndicators(1, false), flowIndicators(jobs, listOf(delivery)))
         assertEquals(FlowIndicators(0, false), flowIndicators(listOf(read), listOf(delivery)))
-        assertEquals(FlowIndicators(0, true), flowIndicators(listOf(decided, chat)))
+        assertEquals(FlowIndicators(0, false), flowIndicators(listOf(decided, chat)))
+        assertEquals(emptyList(), state.copy(runs = listOf(decided, chat)).inbox)
         assertEquals(FlowIndicators(0, false), flowIndicators(listOf(decided, failure), listOf(delivery)))
         assertEquals(FlowIndicators(0, false), flowIndicators(jobs, listOf(flow.copy(id = "other"))))
     }
@@ -108,7 +109,7 @@ class FlowIndicatorsTest {
         assertEquals(FlowIndicators(2, true), menu(running, other, waiting))
         assertEquals(FlowIndicators(1, true), menu(success, other, waiting))
         assertEquals(FlowIndicators(0, true), menu(success, queued, waiting))
-        assertEquals(FlowIndicators(1, true), menu(waiting.copy(status = "running")))
+        assertEquals(FlowIndicators(1, false), menu(waiting.copy(status = "running")))
         assertEquals(FlowIndicators(0, false), menu(queued, failure, running.copy(flowId = "missing")))
     }
 

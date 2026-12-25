@@ -2,14 +2,14 @@
   import Button from '../Button.svelte';
   import Icon from '../ui/Icon.svelte';
   import ValidationActions from './ValidationActions.svelte';
-  import { runStatusLabel, type FlowRun } from './types';
+  import { needsDecision, runStatusLabel, type FlowRun } from './types';
 
   let { run, disabled, fromInbox, withText, onDecide, onBack }: {
     run: FlowRun; disabled: boolean; fromInbox: boolean; withText?: boolean; onDecide: (approved: boolean) => void; onBack: () => void;
   } = $props();
 </script>
 
-{#if run.awaitingDecision}
+{#if needsDecision(run)}
   <div class="validation-bar" role="group" aria-label="Human validation">
     <strong>Awaiting your decision</strong>
     <ValidationActions {disabled} {withText} {onDecide} />

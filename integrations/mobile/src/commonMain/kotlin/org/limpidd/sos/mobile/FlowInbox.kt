@@ -20,7 +20,7 @@ import kotlin.math.abs
 
 @Composable
 internal fun FlowInbox(state: MobileState, controller: MobileController, open: (String) -> Unit) {
-    val groups = state.flowState.inbox
+    val groups = state.flowDashboard.inbox
     val tasks = remember(state.flowState.tasks) { state.flowState.tasks.associate { (it.flowId to it.id) to it.request } }
     Column(Modifier.fillMaxSize()) {
         FlowError(state, controller)

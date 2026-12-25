@@ -2394,7 +2394,7 @@ class MobileUiTest {
         for (setting in listOf("Mode", "Model", "Instructions", "What counts as success?", "Receive in Inbox", "Show activity while running")) {
             compose.onNodeWithText(setting).assertDoesNotExist()
         }
-        compose.onNodeWithText("Pending decisions always appear in Inbox.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("When a decision is needed, it appears in Inbox even if push is off.").performScrollTo().assertIsDisplayed()
         val notification = compose.onNodeWithText("Push notifications")
         notification.performScrollTo().assertIsOff().performClick().assertIsOn()
         compose.onNodeWithText("Done").performClick()
@@ -2408,7 +2408,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun validationKeepsItsHandWithoutUnreadAnchorsAtNarrowWidths() {
+    fun validationHandsDisappearDuringChatAndReturnWithoutUnreadAnchorsAtNarrowWidths() {
         val validation = FlowAgent(id = "v", name = "Human validation", humanValidation = true)
         val flow = Flow("f", "Delivery", listOf(listOf(validation, FlowAgent(id = "a"))))
         val run = mutableStateOf(FlowRun(flowId = "f", agentId = "v", humanValidation = true,
@@ -2430,7 +2430,10 @@ class MobileUiTest {
         hands.assertCountEquals(2)
         anchors.assertCountEquals(0)
         repeat(2) { hands[it].assertIsDisplayed() }
-        compose.runOnIdle { run.value = run.value.copy(status = "running", awaitingDecision = true, unread = false) }
+        compose.runOnIdle { run.value = run.value.copy(status = "running") }
+        hands.assertCountEquals(0)
+        anchors.assertCountEquals(0)
+        compose.runOnIdle { run.value = run.value.copy(status = "waiting", unread = false) }
         hands.assertCountEquals(2)
         anchors.assertCountEquals(0)
         compose.runOnIdle { run.value = run.value.copy(status = "success", awaitingDecision = false) }
@@ -3028,7 +3031,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun inboxKeepsPendingDecisionsVisibleUntilConfirmedAndNeverOpensOnAction() {
+    fun inboxHidesRunningValidationsAndKeepsWaitingDecisionsUntilConfirmed() {
         val wire = FixtureWire(obj("agent_flows" to true, "flow_human_validation" to true))
         val controller = wire.controller
         var opened = ""
@@ -3055,15 +3058,17 @@ class MobileUiTest {
             val reject = compose.onNodeWithText("Reject")
             val approve = compose.onNodeWithText("Approve")
             val body = compose.onNodeWithText("Human validation #4")
+            body.assertDoesNotExist()
+            reject.assertDoesNotExist()
+            approve.assertDoesNotExist()
+            compose.onNodeWithText("No notifications.").assertIsDisplayed()
+            compose.runOnIdle { controller.listFlows() }
+            reply(2, "waiting")
             body.assert(hasContentDescription("Awaiting decision")).assert(hasText("Awaiting decision"))
             compose.onNodeWithText("Clear").assertDoesNotExist()
             compose.onNodeWithText("Review · Restore chat drafts").assertIsDisplayed()
-            reject.assertIsNotEnabled()
-            approve.assertIsNotEnabled()
             body.performClick()
-            compose.runOnIdle { assertEquals("validator", opened); opened = ""; controller.listFlows() }
-            reply(2, "waiting")
-            body.assert(hasContentDescription("Awaiting decision")).assert(hasText("Awaiting decision"))
+            compose.runOnIdle { assertEquals("validator", opened); opened = "" }
             body.performTouchInput { swipeLeft() }
             compose.runOnIdle { assertEquals("flow.list", wire.request.kind) }
             for (action in listOf(reject, approve)) {
@@ -3617,7 +3622,7 @@ class MobileUiTest {
     }
 
     @Test
-    fun validationBarStaysAboveTheComposerWhileScrollingAndChatting() {
+    fun validationBarStaysAboveTheComposerExceptWhileChatting() {
         val task = FlowTask(id = "1", request = "Deliver the release")
         val run = FlowRun(id = "job", taskId = task.id, agentName = "Human validation", sessionId = "s2", runNumber = 2,
             humanValidation = true, sourceName = "Implement", awaitingDecision = true, status = "waiting")
@@ -3657,12 +3662,19 @@ class MobileUiTest {
         composer.performTextReplacement(" \n ")
         approve.assertIsEnabled()
         reject.assertIsEnabled()
-        show(run.copy(status = "running"), Work.RUNNING)
+        for ((job, work) in listOf(run to Work.SENDING, run.copy(status = "running") to Work.RUNNING,
+            run.copy(status = "running") to Work.IDLE)) {
+            show(job, work)
+            bar.assertDoesNotExist()
+            approve.assertDoesNotExist()
+            reject.assertDoesNotExist()
+            composer.assertIsDisplayed()
+            compose.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+        }
+        show(run)
         bar.assertIsDisplayed()
-        approve.assertIsNotEnabled()
-        reject.assertIsNotEnabled()
-        composer.assertIsDisplayed()
-        compose.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+        approve.assertIsEnabled()
+        reject.assertIsEnabled()
         show(run.copy(status = "failure", awaitingDecision = false))
         bar.assertDoesNotExist()
         composer.assertDoesNotExist()

@@ -51,7 +51,7 @@
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
   import FlowContext from './lib/flows/FlowContext.svelte';
-  import { isUnreadResult, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
+  import { isUnreadResult, needsDecision, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -201,17 +201,23 @@
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
   const inChat = $derived(!!inboxVisit || (flowId === null && !inboxParent));
-  const flowMenu = $derived(live.flows.flows.map(flow => {
-    const runs = live.flows.runs.filter(run => run.flowId === flow.id);
+  const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
+  const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
+  // The local send and execution events can precede the running flow snapshot.
+  const flowDashboard = $derived.by(() => {
+    const state = live.flows;
+    if (!working || !run || !needsDecision(run)) return state;
+    return { ...state, runs: state.runs.map(item => item === run ? { ...item, status: 'running' as const } : item) };
+  });
+  const flowMenu = $derived(flowDashboard.flows.map(flow => {
+    const runs = flowDashboard.runs.filter(run => run.flowId === flow.id);
     const running = runs.some(run => run.status === 'running');
-    const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
+    const alerts = runs.filter(run => run.awaitingDecision ? needsDecision(run) : isUnreadResult(run)).reverse();
     return { flow, running, alerts };
   }));
   const inbox = $derived(flowMenu.filter(item => item.alerts.length));
   const inboxPending = $derived(inbox.some(group => group.alerts.some(run => run.awaitingDecision)));
   const inboxUnread = $derived(inbox.some(group => group.alerts.some(run => !run.awaitingDecision)));
-  const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
-  const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
   const fromInbox = $derived(!!inboxVisit && inboxVisit.runId === run?.id);
   // Forks keep the original message IDs, but never inherit run navigation or execution.
   const historyRun = $derived.by(() => {
@@ -287,8 +293,7 @@
     else if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
   }
   function canDecide(item: FlowRun) {
-    return live.info.flow_human_validation === true && item.humanValidation === true && item.awaitingDecision === true &&
-      !!item.sessionId && item.status === 'waiting' &&
+    return live.info.flow_human_validation === true && needsDecision(item) && !!item.sessionId &&
       (item.sessionId !== live.session?.id || (!working && !live.question && !live.permission));
   }
   const decisionDraft = $derived(live.info.flow_decision_text === true && composer.text.trim() ? composer.text : undefined);
@@ -1703,7 +1708,7 @@
   </Sidebar>
   <div class="native-workspace" bind:this={workspaceRoot} bind:clientWidth={workspaceWidth}>
     {#if (inboxParent || flowId !== null) && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!inboxVisit} {connection}
+      <FlowPanel state={flowDashboard} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!inboxVisit} {connection}
         {ready} {canDecide} onDecide={(item, approved) => decide(approved, item)}
         onExport={canShareFlows ? id => sharingFlowId = id : undefined}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
@@ -1809,7 +1814,7 @@
                   </StatusBox>
                 {/if}
                 {#if canQueueRun}{@render pendingMessage()}{/if}
-                {#if run.humanValidation}
+                {#if run.humanValidation && !working}
                   <ValidationBar {run} {fromInbox} withText={!!decisionDraft} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
                 {/if}
                 {#if !runAction && !working && composer.text.trim()}
@@ -1870,7 +1875,6 @@
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
-                    {#if run?.humanValidation}<ValidationBar {run} {fromInbox} disabled onDecide={decide} onBack={backFromRun} />{/if}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
                     {#if run}{@render jobModel()}{/if}
                   {/key}
