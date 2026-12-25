@@ -5,6 +5,7 @@
 #include "content.hpp"
 #include <agent-runtime/core/cancellation.hpp>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -29,7 +30,8 @@ struct ToolDefinition {
 // must explicitly create a new connection. Tool-level errors do not close it.
 class Client {
 public:
-    Client(std::unique_ptr<Transport> transport, int requestTimeoutMs);
+    using Notification = std::function<void(const std::string&, const nlohmann::json&)>;
+    Client(std::unique_ptr<Transport> transport, int requestTimeoutMs, Notification notification = {});
     ~Client();
     void initialize(int startupTimeoutMs, core::CancellationCheck cancelled = {});
     std::vector<ToolDefinition> tools(core::CancellationCheck cancelled = {});
@@ -50,6 +52,7 @@ private:
     std::mutex mutex;
     std::uint64_t nextId = 0;
     std::chrono::milliseconds timeout;
+    Notification notification;
     enum class State { NEW, READY, CLOSED };
     State state = State::NEW;
     bool hasTools = false;

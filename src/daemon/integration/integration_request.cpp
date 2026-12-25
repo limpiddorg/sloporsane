@@ -53,6 +53,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         else {
             json.at("action").get_to(request.desktopAction);
             request.desktopId = json.value("desktopId", "");
+            request.afterFrame = json.value("afterFrame", "");
             request.anchor = json.value("anchor", "");
             request.groupId = json.value("groupId", "");
             if (json.contains("tool") || json.contains("arguments") ||

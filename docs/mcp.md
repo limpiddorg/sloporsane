@@ -144,6 +144,14 @@ connection to that agent's display. No spectator input reaches MCP and no live
 frames are added to the journal or sent to the model. The same applies in a
 live subsession's **Read** view, independently of its parent's desktop.
 
+Only the agent's private controller is launched with `SOS_DESKTOP_CLICKS=1`.
+It emits `notifications/sos/desktop/click` with `{x, y, count}` on its existing
+stdio channel after XTEST confirms a `click`, including each executed step in
+`actions`. This is independent of visual changes, later waits and tool results.
+The daemon passes pending clicks to each [live viewer](daemon-protocol.md#desktop-viewer)
+once, separately from the PNG. The halo and click rings are client overlays;
+they do not appear in desktop captures, exported files or recordings.
+
 Start accepts optional paired `width` and `height` (800–1920 by 600–1200,
 default 1440 × 900). `status` and screenshots report the actual root size;
 coordinates are zero-based pixels from the top left. `status` also includes the
