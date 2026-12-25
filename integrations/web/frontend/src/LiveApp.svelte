@@ -1740,14 +1740,16 @@
     <div class="session-heading">
       <div class="mobile-toolbar">
         <button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button>
+        <span>SOS</span>
+      </div>
+      <div class="session-title-row">
+        {#if title && !runHeader}<h1 class="session-title" {title}>{title}</h1>{/if}
         {#if !run && !child && !implementing && !archived}
           {#key live.session?.id}
             <MemoryMode {connection} {ready} mode={live.info.memoryMode} onmanage={() => openSettings('memory')} />
           {/key}
         {/if}
-        <span>SOS</span>
       </div>
-      {#if title && !runHeader}<h1 class="session-title" {title}>{title}</h1>{/if}
       {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
     </div>
     {#if run && runHeader}

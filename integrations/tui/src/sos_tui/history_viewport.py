@@ -24,7 +24,7 @@ from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
 from .objective_workspace import ImplementationPlanDrawer
 from .implementation_plan import ImplementationPlan
-from .tool_view import ReadView, ToolView, compact_read
+from .tool_view import ReadView, ToolView, compact_read, tool_activity_kind
 from .turn_activity import ActivityToggle, TurnActivity
 from .user_message import UserMessage
 from .conversation_recap import ConversationRecap
@@ -82,6 +82,7 @@ class HistoryActivity(TurnActivity):
         self.toggle.step_count = record.get("count", len(record.get("activities", []))) - len(self.background_results)
         for kind in record["kinds"]:
             self.toggle.record_activity(kind)
+        self.record_memory_calls(record)
         if record.get("metadata"):
             self.toggle.finish_generation(record["metadata"])
         if record.get("generation"):
@@ -92,6 +93,16 @@ class HistoryActivity(TurnActivity):
         if not self.toggle.is_terminal and record.get("duration_ms") is not None:
             self.toggle.duration_ms = record["duration_ms"]
             self.toggle.update_elapsed()
+
+    def record_memory_calls(self, record: dict[str, Any]) -> None:
+        # Older aggregates classified memory as tools. Use only rows already received.
+        if self.toggle.has_memory or not record.get("activities"):
+            return
+        kinds = {tool_activity_kind(item["toolName"], item.get("skill_script"))
+                 for item in record["activities"] if "toolName" in item}
+        if "memory" in kinds:
+            self.toggle.has_tools = "tools" in kinds
+            self.toggle.record_activity("memory")
 
     def compose(self):
         yield from super().compose()
@@ -119,6 +130,7 @@ class HistoryActivity(TurnActivity):
             self.post_message(self.Requested(self))
 
     async def populate(self, record: dict[str, Any]) -> None:
+        self.record_memory_calls(record)
         widgets = []
         await self.refusals.remove_children()
         self.refused_views.clear()

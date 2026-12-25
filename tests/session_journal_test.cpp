@@ -976,6 +976,33 @@ TEST_F(SessionJournalTest, SkillSquaresAreDistinctWithoutReadingBodiesOrSummarie
     EXPECT_EQ(reference.record(mixed, 1, false)["kinds"], Json::array({"tools", "skill"}));
 }
 
+TEST_F(SessionJournalTest, MemorySquaresAreDistinctWithoutReadingBodiesOrSummaries) {
+    const std::vector<Message> history{text("user"),
+        {"calls", MessageRole::ASSISTANT, {ToolCallContent{"r", "memory_read", {}}, ToolCallContent{"s", "memory_save", {}},
+            ToolCallContent{"u", "memory_update", {}}, ToolCallContent{"d", "memory_delete", {}}}},
+        {"result", MessageRole::TOOL, {ToolResultContent{"r", "details", false}}},
+        text("mixed"),
+        {"other", MessageRole::ASSISTANT, {ToolCallContent{"m", "memory_read", {}}, ToolCallContent{"f", "read", {}},
+            ToolCallContent{"t", "memory_unknown", {}}}},
+        text("next")};
+    SessionJournal(directory).append(history, 1);
+    auto journal = std::make_shared<SessionJournal>(directory);
+    SessionHistoryService service(journal);
+    const auto page = service.page();
+    const auto memory = page.record(1);
+    const auto mixed = page.record(3);
+    EXPECT_EQ(memory["count"], 4);
+    EXPECT_EQ(memory["kinds"], Json::array({"memory"}));
+    EXPECT_EQ(mixed["kinds"], Json::array({"tools", "read", "memory"}));
+    EXPECT_EQ(journal->summaryRowsRead(), 0);
+    EXPECT_EQ(journal->bytesRead(), 0);
+
+    SessionHistoryView reference;
+    reference.update(history);
+    EXPECT_EQ(reference.record(history, 1, false), memory);
+    EXPECT_EQ(reference.record(history, 3, false), mixed);
+}
+
 TEST_F(SessionJournalTest, LatestPageReadsNoGlobalSummariesRegardlessOfHistoryLength) {
     std::uintmax_t expectedBytes = 0;
     for (const auto length : {30, 3000}) {

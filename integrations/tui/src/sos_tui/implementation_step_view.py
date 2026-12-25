@@ -12,7 +12,7 @@ from .chat_collapsible import ChatCollapsible, CompactionDrawer, compaction_reco
 from .config import TITLE_MD, MISC_MD
 from .response_markdown import ResponseMarkdown
 from .scan_animation import validation_sweep
-from .tool_view import ReadView, ToolView, compact_read
+from .tool_view import ReadView, ToolView, compact_read, tool_activity_kind
 from .turn_activity import TurnActivity, format_duration
 
 
@@ -82,7 +82,7 @@ class SubstepActivity(TurnActivity):
         if part["type"] == "tool_call":
             tool = part["toolName"]
             if tool not in ("report_implementation_progress", "complete_implementation_step"):
-                return "read" if tool == "read" else "skill" if tool == "skill" else "tools"
+                return tool_activity_kind(tool)
         return None
 
     def on_activity_toggle_toggled(self, event):
