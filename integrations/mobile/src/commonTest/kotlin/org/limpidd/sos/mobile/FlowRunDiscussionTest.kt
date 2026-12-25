@@ -285,7 +285,7 @@ class FlowRunDiscussionTest {
         assertEquals("Deliver the fixture.", discussion.request)
         val index = FlowActivityIndex(snapshot, Flow())
         assertEquals(listOf("Compile #2", "Build #1"), index.byAgent.getValue("build").map { it.label })
-        assertEquals(listOf("c", "b"), index.byTask.getValue("9").map { it.id })
+        assertEquals(listOf("b", "c"), index.byTask.getValue("9").map { it.id })
     }
 
     @Test

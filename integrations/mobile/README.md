@@ -159,9 +159,12 @@ With `flow_timers`, choose **+ → Timer** to add a **1 min** timer. Choose **5 
 A timer can be the only condition. It starts when a routed result arrives.
 **Done** keeps the draft until you choose **Save flow**.
 
-Opening or switching flows selects the first **Input**. **Tasks** counts tasks
-and shows their associated jobs. Tap an agent to see its **Jobs** count and
-waiting results in consumption order. Tap any input to return to the tasks and use **Add task**.
+Opening or switching flows selects the first **Input**. **Tasks** lists the flow's
+tasks with their activity and job counts. Tap a task to browse its jobs, starting
+at the latest step. Jobs triggered together appear one above the other. Each job
+shows its own outcome. Tap it to open its conversation when available.
+Tap an agent to see its **Jobs** count and waiting results in consumption order.
+Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the job was queued.

@@ -76,7 +76,7 @@ class FlowJobTabsTest {
         val index = FlowActivityIndex(FlowState(tasks = listOf(task), runs = history + otherNode + running.copy(flowId = "other")), flow)
         assertTrue(index.jobTabs(input).isEmpty())
         assertEquals(listOf(task), index.tasks)
-        assertEquals((history + otherNode).reversed(), index.byTask[task.id])
+        assertEquals(history + otherNode, index.byTask[task.id])
         assertEquals(listOf(0, 0, 0, 3), index.jobTabs(agent).map { it.runs.size })
         assertEquals(history.reversed(), index.jobTabs(agent).last().runs)
         assertEquals(listOf(0, 0, 0, 0), tabs(agent).map { it.runs.size })
