@@ -2,6 +2,7 @@
 #define SOS_INTEGRATION_HPP
 
 #include "../session/session_registry.hpp"
+#include "../flows/flow_store.hpp"
 #include "../walkthrough/walkthrough.hpp"
 #include "../session/session_title.hpp"
 #include "../transport/connection_socket.hpp"
@@ -21,10 +22,7 @@
 #include <functional>
 #include <future>
 #include <map>
-struct FlowLaunch;
-struct FlowDelivery;
 class Desktop;
-enum class FlowSelectionSource;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -94,6 +92,7 @@ struct IntegrationRequest {
     bool validationChat = false, flowApproved = false, inboxDecision = false;
     std::vector<std::string> flowRunIds;
     nlohmann::json flowDefinition;
+    std::optional<FlowRetention> flowRetention;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;

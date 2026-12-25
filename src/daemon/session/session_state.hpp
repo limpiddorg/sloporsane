@@ -63,6 +63,7 @@ struct SessionInfo {
     bool ephemeral = false;
     AgentWorktree::Location linkedWorktree;
     bool flowSwitch = false;
+    bool flowJob = false; // Hide even if binding the new journal fails or the flow store is offline.
     std::filesystem::path worktreeFallback(const std::filesystem::path& launch) const;
     void moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location = {});
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }

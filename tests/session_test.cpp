@@ -1,3 +1,4 @@
+#include "daemon/legacy_flow_fixture.hpp"
 #include <daemon/session/session_registry.hpp>
 #include <daemon/flows/flow_store.hpp>
 #include <daemon/session/subsessions.hpp>
@@ -1865,6 +1866,69 @@ TEST_F(SessionTest, RetractSlopBeforeWriteDiscardsTheQueuedFollowUpWithoutDispat
     EXPECT_FALSE(journal.canRedo());
 }
 
+TEST_F(SessionTest, FlowActivityRequiresTheOriginalJournalAndAConsistentLastMessageTime) {
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto ordinary = registry.create(info())->getInfo().id;
+    EXPECT_FALSE(registry.flowActivity(ordinary));
+    const auto run = registry.create(info(), "Job instructions")->getInfo();
+    const auto path = registry.storageDirectory() / run.id;
+    const auto activity = run.updatedAt + 1000;
+    {
+        SessionJournal journal(path);
+        journal.append({Message{"work", MessageRole::USER, {TextContent{"Task"}}}}, activity);
+    }
+    // Neither creation nor the stale readable cache determines expiry.
+    EXPECT_EQ(registry.flowActivity(run.id), activity);
+    const auto validation = registry.createValidation(run.id, "Check", "Evidence")->getInfo();
+    EXPECT_EQ(registry.flowActivity(validation.id), validation.updatedAt);
+    const auto fork = registry.createFork(*registry.load(run.id), "work")->getInfo().id;
+    EXPECT_FALSE(registry.flowActivity(fork));
+    {
+        SessionDatabase journal(path / "session.sqlite");
+        journal.execute("UPDATE messages SET updated_at='invalid' WHERE id='work'");
+        EXPECT_FALSE(registry.flowActivity(run.id));
+        journal.execute("UPDATE messages SET updated_at=1 WHERE id='work'");
+        EXPECT_FALSE(registry.flowActivity(run.id));
+    }
+    fs::rename(path, directory / "linked");
+    fs::create_directory_symlink(directory / "linked", path);
+    EXPECT_FALSE(registry.flowActivity(run.id));
+    fs::remove(path);
+    fs::create_directory(path);
+    EXPECT_FALSE(registry.flowActivity(run.id));
+    EXPECT_FALSE(fs::exists(path / "session.sqlite"));
+}
+
+TEST_F(SessionTest, FlowPurgeWaitsForAttachmentsWorkersAndDetachedSessions) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto run = registry.create(info(), "Job instructions");
+    const auto id = run->getInfo().id;
+    EXPECT_FALSE(registry.canPurgeFlowSession(id));
+    run.reset();
+    auto attachment = registry.claimAttachment(id);
+    EXPECT_FALSE(registry.canPurgeFlowSession(id));
+    attachment.reset();
+    {
+        SessionRegistry::CatalogRead reading(registry);
+        EXPECT_FALSE(registry.canPurgeFlowSession(id));
+    }
+    EXPECT_TRUE(registry.canPurgeFlowSession(id));
+    asio::io_context io;
+    std::promise<void> release;
+    auto loading = asio::co_spawn(io, registry.loadAsync(id, {}, [gate = release.get_future().share()] {
+        return gate.wait_for(std::chrono::seconds(3)) != std::future_status::ready;
+    }), asio::use_future);
+    io.poll();
+    EXPECT_TRUE(registry.isLoading(id));
+    EXPECT_FALSE(registry.canPurgeFlowSession(id));
+    release.set_value();
+    io.run();
+    run = loading.get();
+    EXPECT_FALSE(registry.canPurgeFlowSession(id));
+    run.reset();
+    EXPECT_TRUE(registry.canPurgeFlowSession(id));
+}
+
 TEST_F(SessionTest, FlowInstructionsRemainPrivateAcrossResumeAndAreNotInheritedByForks) {
     SessionRegistry registry(directory / "sessions", factory());
     auto initial = info();
@@ -2460,6 +2524,216 @@ json timedBuildFlow() {
     return definition;
 }
 
+namespace {
+constexpr std::int64_t DAY_MS = 86400000;
+
+void appendActivity(const fs::path& sessions, const std::string& id, const std::string& message, std::int64_t at) {
+    SessionJournal(sessions / id).append({Message{message, MessageRole::USER, {TextContent{"Job activity"}}}}, at);
+}
+}
+
+TEST_F(SessionTest, FlowRetentionUsesLatestActivityAcrossFlowsAndProtectsIndependentHistories) {
+    const auto sessions = directory / "sessions";
+    SessionRegistry registry(sessions, factory());
+    const auto workspace = directory.string();
+    const auto ordinary = registry.create(info())->getInfo();
+    const std::int64_t now = ordinary.updatedAt + 60 * DAY_MS;
+    FlowStore store(sessions, [&] { return now; });
+    const auto first = store.save(workspace, buildFlow("First"));
+    const auto second = store.save("/other", buildFlow("Second"));
+    auto add = [&](const std::string& flow, int days) {
+        const auto launch = flow == first ? workspace : "/other";
+        store.submit(launch, flow, "Task");
+        const auto run = store.ready(launch).front();
+        const auto id = registry.create(info(), run.instructions)->getInfo().id;
+        appendActivity(sessions, id, "work", now - days * DAY_MS);
+        store.start(run.runId, id);
+        store.finish(run.runId, true, "OK");
+        return id;
+    };
+    const auto busy = add(first, 50);
+    auto attached = registry.load(busy);
+    const auto changed = add(first, 40);
+    const auto exact = add(first, 30);
+    const auto older = add(first, 31);
+    const auto other = add(second, 31);
+    const auto retired = add(second, 35);
+    const auto retiredFlow = store.save("/other", buildFlow("Removed"));
+    const auto removed = add(retiredFlow, 45);
+    const auto fork = registry.createFork(*registry.load(older), "work")->getInfo().id;
+    store.deleteRun("/other", store.list("/other")["runs"][1]["id"]);
+    store.deleteFlow("/other", retiredFlow);
+    EXPECT_TRUE(fs::exists(sessions / retired));
+    EXPECT_TRUE(fs::exists(sessions / removed));
+    FlowStore restored(sessions, [&] { return now; });
+    restored.initializeRetention(registry);
+    appendActivity(sessions, changed, "recent", now - DAY_MS); // After indexing.
+    restored.beforeLaunch(registry);
+    EXPECT_TRUE(fs::exists(sessions / older));
+    EXPECT_EQ(restored.purge(registry, {30, "days"}), 4u);
+    EXPECT_EQ(restored.purge(registry, {30, "days"}), 0u);
+    for (const auto& id : {ordinary.id, fork, busy, changed, exact}) EXPECT_TRUE(fs::exists(sessions / id / "session.sqlite"));
+    for (const auto& id : {older, other, retired, removed}) {
+        EXPECT_FALSE(fs::exists(sessions / id));
+        EXPECT_FALSE(restored.ownsSession(id));
+    }
+    EXPECT_EQ(restored.list(workspace).at("tasks").size(), 4u);
+    EXPECT_EQ(restored.list(workspace).at("runs").size(), 3u);
+    EXPECT_TRUE(restored.list("/other").at("runs").empty());
+    EXPECT_EQ(registry.load(fork)->lastUserMessage(), "Job activity");
+    restored.saveRetention({30, "days", true});
+    attached.reset();
+    EXPECT_TRUE(fs::exists(sessions / busy)); // Save never purges.
+    FlowStore automatic(sessions, [&] { return now; });
+    automatic.initializeRetention(registry);
+    EXPECT_TRUE(automatic.list("/other")["retention"]["automatic"]);
+    automatic.beforeLaunch(registry);
+    EXPECT_FALSE(fs::exists(sessions / busy));
+    EXPECT_TRUE(fs::exists(sessions / exact));
+    EXPECT_TRUE(fs::exists(sessions / changed));
+    EXPECT_EQ(FlowStore(sessions).list(workspace), automatic.list(workspace));
+}
+
+TEST_F(SessionTest, FlowRetentionKeepsDependenciesUntilReleaseAndRollsBackFailedPublication) {
+    const auto sessions = directory / "sessions";
+    SessionRegistry registry(sessions, factory());
+    const auto source = registry.create(info(), "Build")->getInfo();
+    const std::int64_t now = source.updatedAt + 40 * DAY_MS;
+    FlowStore store(sessions, [&] { return now; });
+    const auto id = store.save("/project", timedBuildFlow());
+    store.submit("/project", id, "Request");
+    const auto parent = store.ready("/project").front().runId;
+    store.start(parent, source.id);
+    store.initializeRetention(registry);
+    EXPECT_EQ(store.purge(registry, {}), 0u);
+    store.finish(parent, true, "Shared context");
+    EXPECT_EQ(store.purge(registry, {}), 0u); // Pending trigger.
+    store.trigger("/project", id, "join", {parent});
+    EXPECT_EQ(store.purge(registry, {}), 0u); // Queued child.
+    const auto child = store.readyTriggeredJobs().front();
+    const auto recent = registry.create(info(), "Join")->getInfo().id;
+    appendActivity(sessions, recent, "work", now - DAY_MS);
+    store.start(child.runId, recent);
+    EXPECT_EQ(store.purge(registry, {}), 0u);
+    store.finish(child.runId, true, "Done");
+    SessionDatabase db(sessions / "flows.sqlite");
+    db.execute("CREATE TRIGGER fail BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'disk error'); END;");
+    EXPECT_THROW(store.purge(registry, {}), std::runtime_error);
+    EXPECT_TRUE(fs::exists(sessions / source.id / "session.sqlite"));
+    EXPECT_TRUE(store.ownsSession(source.id));
+    EXPECT_EQ(FlowStore(sessions).list("/project"), store.list("/project"));
+    db.execute("DROP TRIGGER fail");
+    EXPECT_EQ(store.purge(registry, {}), 1u);
+    EXPECT_FALSE(fs::exists(sessions / source.id));
+    const auto kept = FlowStore(sessions).list("/project");
+    EXPECT_EQ(kept["contextOutputs"][parent]["output"], "Shared context");
+    EXPECT_EQ(kept["runs"][0]["previousContext"], json::array({parent}));
+    EXPECT_TRUE(kept["runs"][0]["parents"].empty());
+    EXPECT_TRUE(kept["queues"].empty());
+    EXPECT_EQ(kept["runs"][0]["sessionId"], recent);
+}
+
+TEST_F(SessionTest, FlowRetentionRecoversStagingOnEitherSideOfTheCommit) {
+    const auto sessions = directory / "sessions";
+    SessionRegistry registry(sessions, factory());
+    const auto job = registry.create(info(), "Job")->getInfo();
+    auto& store = registry.flows();
+    store.submit("/project", store.save("/project", buildFlow("Build")), "Request");
+    const auto run = store.ready("/project").front().runId;
+    store.start(run, job.id);
+    store.finish(run, true, "Done");
+    store.deleteRun("/project", run);
+    const auto tomb = sessions / (".flow-cleanup-" + job.id);
+    for (bool committed : {false, true}) {
+        SessionDatabase db(sessions / "flows.sqlite");
+        SessionDatabase::Statement stage(db, "INSERT INTO cleanup VALUES(?)");
+        stage.bind(1, job.id);
+        stage.step();
+        fs::rename(sessions / job.id, tomb);
+        if (committed) db.execute("DELETE FROM sessions");
+        FlowStore restored(sessions);
+        EXPECT_EQ(restored.ownsSession(job.id), !committed);
+        EXPECT_EQ(fs::exists(sessions / job.id), !committed);
+        EXPECT_FALSE(fs::exists(tomb));
+        EXPECT_FALSE(SessionDatabase::Statement(db, "SELECT id FROM cleanup").step());
+    }
+}
+
+TEST_F(SessionTest, FlowRetentionRunsOnDownstreamDispatchWithoutANewSubmission) {
+    const auto sessions = directory / "sessions";
+    const auto workspace = directory.string();
+    SessionRegistry registry(sessions, factory());
+    const auto old = registry.create(info(), "Previous job")->getInfo();
+    appendActivity(sessions, old.id, "work", old.updatedAt - 31 * DAY_MS);
+    {
+        FlowStore store(sessions);
+        const auto first = store.save(workspace, buildFlow("Previous job"));
+        store.submit(workspace, first, "Previous");
+        const auto job = store.ready(workspace).front();
+        store.start(job.runId, old.id);
+        store.finish(job.runId, true, "OK");
+        const auto other = store.save(workspace, timedBuildFlow());
+        store.submit(workspace, other, "Prepare");
+        const auto parent = store.ready(workspace).front();
+        store.start(parent.runId, "build-session");
+        store.finish(parent.runId, true, "Package built");
+        store.trigger(workspace, other, "join", {parent.runId});
+        store.saveRetention({30, "days", true});
+    }
+    provider->responseText = R"({"success":true,"output":"Report ready"})";
+    asio::io_context io;
+    Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+    ASSERT_TRUE(fs::exists(sessions / old.id));
+    ASSERT_EQ(registry.flows().readyTriggeredJobs().size(), 1u);
+    EXPECT_TRUE(fs::exists(sessions / old.id));
+    dispatcher.dispatchTriggeredJobs();
+    EXPECT_FALSE(fs::exists(sessions / old.id));
+    io.run_for(std::chrono::seconds(5));
+    EXPECT_EQ(provider->inputs.size(), 1u);
+    EXPECT_TRUE(FlowStore(sessions).readyTriggeredJobs().empty());
+}
+
+TEST_F(SessionTest, FlowRetentionChecksOnlyTheOldestBoundaryWhenNothingHasExpired) {
+    const auto sessions = directory / "sessions";
+    SessionRegistry registry(sessions, factory());
+    auto ids = json::array();
+    for (int i = 0; i < 10000; ++i) ids.push_back("retired-" + std::to_string(i));
+    std::ofstream(sessions / "flows.json") << json{{"schema", 8}, {"records", json::array()}, {"retiredSessions", ids}, {"sequence", 10000}};
+    const std::int64_t now = 1'700'000'000'123;
+    FlowStore store(sessions, [&] { return now; });
+    for (const auto& id : ids) store.noteActivity(id.get<std::string>(), now - DAY_MS);
+    store.saveRetention({1, "days", true});
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 10000; ++i) store.beforeLaunch(registry);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    RecordProperty("ten_thousand_checks_us", std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+    EXPECT_FALSE(store.list("/project").contains("retentionError"));
+    EXPECT_TRUE(store.ownsSession("retired-9999"));
+}
+
+TEST_F(SessionTest, FlowRetentionProtocolRequiresConfirmationAndPublishesTheGlobalSavedPolicy) {
+    const auto workspace = directory.string();
+    const json policy{{"amount", 3}, {"unit", "months"}, {"automatic", true}};
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "sane"}, {"kind", "web"}});
+        const auto configured = co_await discussionEvent(client, "integration.configured");
+        EXPECT_TRUE(configured.at("info").at("flow_retention"));
+        co_await client.send({{"type", "flow.retention"}, {"amount", 3}, {"unit", "months"}, {"automatic", true}});
+        const auto saved = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(saved.at("state").at("retention"), policy);
+        co_await client.send({{"type", "flow.purge"}, {"amount", 7}, {"unit", "days"}, {"confirmed", false}});
+        co_await discussionEvent(client, "request.failed");
+        co_await client.send({{"type", "flow.purge"}, {"amount", 7}, {"unit", "days"}, {"confirmed", true}});
+        const auto clean = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(clean.at("deleted"), 0);
+        EXPECT_EQ(clean.at("state").at("retention"), policy);
+        EXPECT_GT(clean.at("flowRevision"), saved.at("flowRevision"));
+        co_await client.send({{"type", "integration.close"}});
+    });
+    EXPECT_EQ(FlowStore(directory / "sessions").list("/other").at("retention"), policy);
+}
+
 TEST_F(SessionTest, FlowRemovalDisarmsTheLastPendingTimer) {
     const auto workspace = directory.string();
     asio::io_context io;
@@ -2593,7 +2867,7 @@ TEST_F(SessionTest, FlowStartupDispatchesAnAlreadyCompleteCrossTaskBatchWithoutA
     }
     // Represent three results left pending by an older task-scoped trigger.
     const auto path = sessions / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(sessions);
     auto& join = saved["records"][0]["revisions"][0]["stages"][0][1];
     join["scope"] = "task";
     auto& conditions = join["trigger"]["children"];
@@ -2686,6 +2960,34 @@ json draftValidationFlow() {
     revise.update({{"id", "revise"}, {"name", "Revise"}, {"rules", from("validate", "failure")}});
     implement["selection"] = {{"provider", "openai"}, {"model", "gpt-5.4"}};
     return {{"id", ""}, {"name", "Drafts"}, {"graph", true}, {"stages", json::array({json::array({input, implement, validation, review, revise})})}};
+}
+
+TEST_F(SessionTest, FlowRetentionProtectsHumanDecisionAndItsRemovedSourceUntilDownstreamFinishes) {
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto source = registry.create(info(), "Build")->getInfo();
+    const std::int64_t now = source.updatedAt + 60 * DAY_MS;
+    FlowStore store(registry.storageDirectory(), [&] { return now; });
+    const auto flow = store.save("/project", draftValidationFlow());
+    store.submit("/project", flow, "Review", {}, "brief");
+    const auto job = store.ready("/project").front();
+    store.start(job.runId, source.id);
+    store.finish(job.runId, true, "Ready");
+    const auto pending = store.readyTriggeredJobs().front();
+    const auto validation = registry.createValidation(source.id, "Check", pending.prompt)->getInfo();
+    store.start(pending.runId, validation.id);
+    store.initializeRetention(registry);
+    store.deleteRun("/project", job.runId);
+    EXPECT_EQ(store.purge(registry, {}), 0u);
+    store.decide("/project", pending.runId, validation.id, true, "");
+    EXPECT_EQ(store.purge(registry, {}), 0u);
+    const auto review = store.readyTriggeredJobs().front();
+    store.start(review.runId, "review");
+    store.finish(review.runId, true, "Verified");
+    EXPECT_EQ(store.purge(registry, {}), 2u);
+    auto kept = FlowStore(registry.storageDirectory()).list("/project");
+    EXPECT_EQ(kept["runs"].size(), 1u);
+    EXPECT_EQ(kept["contextOutputs"][job.runId]["output"], "Ready");
+    EXPECT_EQ(kept["contextOutputs"][pending.runId]["output"], "Approved");
 }
 
 asio::awaitable<json> startDraftValidation(ConnectionSocket& client, json definition = draftValidationFlow()) {

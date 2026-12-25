@@ -40,6 +40,9 @@ public:
     void startFlowTimers(asio::io_context& io, std::function<void()> dispatch);
     void publishFlows();
     std::uint64_t flowRevision() const { return flowsVersion; }
+    std::optional<std::int64_t> flowActivity(const std::string& id) const;
+    // Check on the owner thread immediately before staging a verified job directory.
+    bool canPurgeFlowSession(const std::string& id) const;
     std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
     std::shared_ptr<Session> createValidation(const std::string& sourceId, const std::string& title,
         const std::string& context);
@@ -61,6 +64,14 @@ public:
     bool hasExecutions() const { return !executions.empty(); }
     std::vector<SessionInfo> list(bool authoritative = false) const;
     asio::awaitable<std::vector<SessionInfo>> worktreeSessions(bool authoritative) const;
+    // A worker may open any journal while resolving worktree or walkthrough history.
+    struct CatalogRead {
+        explicit CatalogRead(const SessionRegistry& registry) : registry(registry) { ++registry.catalogReaders; }
+        CatalogRead(const CatalogRead&) = delete;
+        ~CatalogRead() { --registry.catalogReaders; }
+    private:
+        const SessionRegistry& registry;
+    };
     std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
@@ -108,6 +119,7 @@ private:
     std::function<void()> dispatchTriggeredJobs;
     std::uint64_t flowsVersion = 0;
     std::string catalogId;
+    mutable std::size_t catalogReaders = 0;
     std::string epoch;
     SessionAgentFactory factory;
     CheckoutPreparationSettings checkout;

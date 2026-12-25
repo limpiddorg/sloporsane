@@ -7,11 +7,24 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <set>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
+
+class SessionRegistry;
+
+struct FlowRetention {
+    std::int64_t amount = 30;
+    std::string unit = "days";
+    bool automatic = false;
+    bool operator==(const FlowRetention&) const = default;
+    std::int64_t cutoff(std::int64_t now) const;
+};
 
 enum class FlowSelectionSource { TASK, AGENT_MODEL, AGENT_MODEL_AND_REASONING };
 struct FlowDelivery { bool push = false, inbox = false; };
@@ -50,6 +63,11 @@ public:
     void read(const std::string& workspace, const std::string& runId, const std::string& status = {});
     void deleteRun(const std::string& workspace, const std::string& runId);
     void deleteFlow(const std::string& workspace, const std::string& flowId);
+    void saveRetention(const FlowRetention& policy);
+    void initializeRetention(SessionRegistry& registry);
+    void noteActivity(const std::string& id, std::int64_t timestamp);
+    std::size_t purge(SessionRegistry& registry, const FlowRetention& threshold);
+    void beforeLaunch(SessionRegistry& registry);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
@@ -83,6 +101,14 @@ private:
     std::filesystem::path path;
     Clock now;
     std::unique_ptr<State> state;
+    std::map<std::string, std::int64_t> activity;
+    std::set<std::pair<std::int64_t, std::string>> oldest;
+    std::string retentionError;
+    bool cleanupPending = false;
+    void recoverCleanup();
+    const std::unordered_set<std::string>& ownedSessions() const;
+    std::unordered_set<std::string> neededSessions() const;
+    void forgetSessions(const std::vector<std::string>& ids);
 };
 
 class OneOffFlow {

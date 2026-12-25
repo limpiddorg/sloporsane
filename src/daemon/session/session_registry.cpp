@@ -151,6 +151,7 @@ std::shared_ptr<Session> SessionRegistry::create(SessionInfo info, const std::st
         if (!agent) throw std::invalid_argument("Session factory returned no agent");
         Message system{"system_" + info.id, MessageRole::SYSTEM, {discussionPrompt(info)}};
         if (!flowInstructions.empty()) {
+            info.flowJob = true;
             // Compaction keeps the first message verbatim. Keep the run-only part separable for forks.
             system.id = "flow_system_" + info.id;
             system.content.push_back(TextContent{flowInstructions});
@@ -305,6 +306,7 @@ std::shared_ptr<Session> SessionRegistry::createJournal(SessionInfo info, std::v
                 }
         }
         if (validation) {
+            info.flowJob = true;
             snapshot.front().id = "flow_system_" + info.id;
             snapshot.back().id = "flow_validation_" + info.id;
         }
@@ -398,6 +400,27 @@ SessionInfo SessionRegistry::inspect(const std::string& id) const {
     const auto info = journal.info();
     if (!info || info->id != id) throw std::runtime_error("Session metadata not found");
     return *info;
+}
+
+std::optional<std::int64_t> SessionRegistry::flowActivity(const std::string& id) const {
+    if (!validId(id)) return {};
+    try {
+        const auto path = directory / id;
+        if (!fs::is_directory(fs::symlink_status(path)) || !fs::is_regular_file(fs::symlink_status(path / "session.sqlite")))
+            return {};
+        return SessionJournal(path, {}, true).flowActivity();
+    } catch (const std::exception&) {
+        // A missing or unreadable journal is not evidence that a job has expired.
+        return {};
+    }
+}
+
+bool SessionRegistry::canPurgeFlowSession(const std::string& id) const {
+    return validId(id) && !catalogReaders && deletingWorktrees.empty() && !loading.contains(id) &&
+        !recoveredDrafts.contains(id) && !expiryTimers.contains(id) &&
+        (!active.contains(id) || active.at(id).expired()) &&
+        (!attachments.contains(id) || attachments.at(id).expired()) &&
+        (!checkoutPreparations.contains(id) || checkoutPreparations.at(id).expired()) && !familyExecution(id, nullptr);
 }
 
 std::string SessionRegistry::renameSession(const std::string& id, std::string title, Session* current) {
@@ -648,6 +671,7 @@ std::string SessionRegistry::catalogVersion() const {
 
 asio::awaitable<std::vector<SessionInfo>> SessionRegistry::worktreeSessions(bool authoritative) const {
     // Never open the entire catalog on the daemon thread or recreate an expired journal.
+    CatalogRead reading(*this);
     auto scan = std::async(std::launch::async, [root = directory, authoritative] {
         std::map<std::string, SessionInfo> saved;
         for (const auto& entry : fs::directory_iterator(root)) {

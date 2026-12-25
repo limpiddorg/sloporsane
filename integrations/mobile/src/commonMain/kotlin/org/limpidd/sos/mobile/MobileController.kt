@@ -481,6 +481,22 @@ internal class MobileController(
         flowRequest("flow.remove", "flowId" to flow.id)
     }
 
+    fun saveFlowRetention(policy: FlowRetention, onSaved: () -> Unit) {
+        if (!s.flowRetention || s.flowBusy || s.flowState.retention == null || !policy.age.valid) return
+        flowRequest("flow.retention", "amount" to policy.age.amount, "unit" to policy.age.unit, "automatic" to policy.automatic) { onSaved() }
+    }
+
+    fun purgeFlowConversations(age: JobAge, onDeleted: (Int) -> Unit) {
+        if (!s.flowRetention || s.flowBusy || s.flowState.retention == null || !age.valid) return
+        flowOperation("flow.purge") { source ->
+            val reply = requestFlowState(source, "flow.purge", "amount" to age.amount, "unit" to age.unit, "confirmed" to true)
+                ?: return@flowOperation
+            val deleted = reply.int("deleted")
+            require(deleted != null && deleted >= 0 && reply["deleted"] == JsonPrimitive(deleted)) { "Missing deletion count." }
+            onDeleted(deleted)
+        }
+    }
+
     fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
 
     fun deleteFlowRuns(runIds: Set<String>, visible: (FlowState) -> List<FlowRun> = { it.runs }, onDeleted: () -> Unit = {}) {
@@ -589,8 +605,9 @@ internal class MobileController(
                     if (watchedFlowRevision > flowRevision) {
                         val error = s.flowError
                         if (error == null) listFlows()
-                        // Another client may have started a job before removal reached the daemon.
-                        else if (kind == "flow.remove") flowRequest("flow.list") { update { it.copy(flowError = error) } }
+                        // Refresh concurrent changes even when our edit failed, without replaying it.
+                        else if (kind == "flow.remove" || kind == "flow.retention" || kind == "flow.purge")
+                            flowRequest("flow.list") { update { it.copy(flowError = error) } }
                     }
                 }
             }
@@ -738,6 +755,7 @@ internal class MobileController(
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
                 flowDecisionText = info.flag("agent_flows") && info["flow_decision_text"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
+                flowRetention = info.flag("agent_flows") && info["flow_retention"] == JsonPrimitive(true),
                 flowSharing = info.flag("agent_flows") && info["flow_sharing"] == JsonPrimitive(true),
                 flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
@@ -839,7 +857,7 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowHumanValidation = false, flowDecisionText = false, flowSwitch = false, flowSharing = false,
+            flowHumanValidation = false, flowDecisionText = false, flowSwitch = false, flowRetention = false, flowSharing = false,
             flowState = FlowState(), flowOperation = "", flowError = null, submittedSwitch = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1552,7 +1570,7 @@ internal class MobileController(
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
             flowHumanValidation = it.flowHumanValidation, flowDecisionText = it.flowDecisionText, flowSwitch = it.flowSwitch,
-            flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
+            flowRetention = it.flowRetention, flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError, submittedSwitch = it.submittedSwitch,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

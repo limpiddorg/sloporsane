@@ -58,6 +58,8 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .sidebar-sessions .pinned-sessions { flex: 0 1 auto; max-height: 33%; }
 .flow-heading { display: flex; align-items: center; padding-top: var(--space-5); }
 .flow-heading .recents-heading { display: flex; align-items: center; gap: var(--space-2); flex: 1; padding: var(--space-2) var(--control-padding-x); }
+.flow-heading:has(.control + .control) .control { padding-inline: var(--space-2); font-size: var(--text-description); }
+.flow-heading:has(.control + .control) .recents-heading:has(.flow-signals) { padding-inline: 0; }
 .trash.icon-control { color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
 .trash.icon-control:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
 .flow-input { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border-default); overflow-wrap: anywhere; }

@@ -43,6 +43,7 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
@@ -196,6 +197,8 @@
   let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
   let inboxVisit = $state.raw<{ runId: string; sessionId: string }>();
   const inboxOpen = $derived(!!inboxParent && !inboxVisit);
+  let retentionOpen = $state(false);
+  const retention = $derived(live.info.flow_retention === true ? live.flows.retention : undefined);
   const canShareFlows = $derived(live.info.agent_flows && live.info.flow_sharing === true);
   let sharingFlowId = $state<string | null>(null); // Empty for import, like creation.
   let removingFlowId = $state('');
@@ -708,6 +711,7 @@
     else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
     if (inboxVisit && id !== inboxVisit.sessionId) selectFlow(null);
+    if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
@@ -1349,6 +1353,9 @@
 <main class="native-shell live-shell" class:switching-session={switchingSession}
   class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if retentionOpen && retention}
+    <RetentionDialog {connection} {ready} saved={retention} automaticError={live.flows.retentionError} onclose={() => retentionOpen = false} />
+  {/if}
   {#if sharingFlowId !== null}
     <FlowSharingDialog flowId={sharingFlowId} {connection} {ready} onclose={() => sharingFlowId = null} onImported={selectFlow} />
   {/if}
@@ -1553,6 +1560,9 @@
             <FlowSignals running={flowMenu.some(item => item.running)} />
             <span class="recent-session-title">Flows</span>
           </h2>
+          {#if retention}
+            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => retentionOpen = true}>Retention</Button>
+          {/if}
           {#if canShareFlows}
             <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => sharingFlowId = ''}>Import</Button>
           {/if}

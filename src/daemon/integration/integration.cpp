@@ -146,6 +146,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     static const bool desktopView = Desktop::supported();
     if (desktopView) result["desktop_view"] = true;
     result["agent_flows"] = true;
+    result["flow_retention"] = true;
     result["flow_model_selection"] = true;
     result["flow_triggers"] = true;
     result["flow_timers"] = true;
@@ -800,7 +801,13 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
     try { flows = &registry.flows(); }
     catch (const std::exception& error) { std::cerr << "[sosd] Could not identify flow sessions: " << error.what() << '\n'; }
     for (const auto& info : registry.list()) {
-        if (flows && flows->ownsSession(info.id)) continue;
+        if (info.flowJob || (flows && flows->ownsSession(info.id))) continue;
+        if (!flows) {
+            // Legacy journals predate the catalog flag. Never expose a private
+            // job as an ordinary Discussion when its ownership cannot be read.
+            try { if (SessionJournal(registry.storageDirectory() / info.id, {}, true).isFlowJob()) continue; }
+            catch (const std::exception&) { continue; }
+        }
         nlohmann::json item = info;
         item.erase("terminalOpenings");
         for (const auto& opening : info.terminalOpenings)
@@ -822,7 +829,12 @@ void Integration::detachSession() {
     turnCompleted = false;
     attachment.reset();
     pendingPermission = pendingQuestion = nullptr;
-    if (session) session->setEventHandler({});
+    if (session) {
+        session->setEventHandler({});
+        const auto& info = session->getInfo();
+        try { registry.flows().noteActivity(info.id, info.updatedAt); }
+        catch (const std::exception& error) { std::cerr << "[sosd] Cannot index job activity: " << error.what() << '\n'; }
+    }
     session.reset();
     providerConnection.restoreSelection(std::nullopt);
     discussion.reset();

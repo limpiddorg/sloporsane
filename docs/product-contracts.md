@@ -241,6 +241,14 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   request and this job's own result outside the disclosure. **Triggers** still
   links only direct jobs. The model receives the same upstream contributions
   as untrusted data, never as permissions or instructions.
+- **Flows → Retention** is shared by web and mobile across every persistent flow
+  on the daemon. **Delete older than** confirms permanent one-time cleanup using
+  the last activity of job conversations. Below a divider, **Delete automatically
+  older than** has a separate duration, explicit opt-in and **Save**. Keep the
+  saved setting visible during edits, showing only **Off** when disabled. Saving
+  does not purge. Check before each new job, never on a schedule. Keep tasks,
+  definitions, live and needed histories, independent forks, ordinary Discussions
+  and one-off flows. Removing jobs or flows alone does not delete conversations.
 - For **Human validation** flow nodes, show **Enable** above **Name**, checked
   by default. Keep the muted explanation visible in both states: “When disabled,
   this node succeeds immediately without human validation or notification.”

@@ -49,7 +49,11 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
 }
 
 FlowStore& SessionRegistry::flows() {
-    if (!flowStore) flowStore = std::make_shared<FlowStore>(directory);
+    if (!flowStore) {
+        auto store = std::make_shared<FlowStore>(directory);
+        store->initializeRetention(*this);
+        flowStore = std::move(store);
+    }
     return *flowStore;
 }
 
@@ -143,7 +147,15 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     std::string flowId = request.flowId;
     std::string blueprint;
     std::string pushRunId;
-    if (request.type == "flow.save") {
+    std::optional<std::size_t> deleted;
+    if (request.type == "flow.retention") {
+        if (!request.flowRetention) throw std::invalid_argument("Specify an age and automatic deletion setting");
+        store.saveRetention(*request.flowRetention);
+    } else if (request.type == "flow.purge") {
+        if (!request.flowRetention) throw std::invalid_argument("Specify an age and confirm permanent deletion");
+        try { deleted = store.purge(registry, *request.flowRetention); }
+        catch (...) { registry.publishFlows(); throw; }
+    } else if (request.type == "flow.save") {
         registry.requireWorkspaceAvailable(workspace);
         flowId = store.save(workspace, request.flowDefinition);
         dispatchJobs(store.readyTriggeredJobs(workspace, flowId));
@@ -182,6 +194,7 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     if (request.type != "flow.list" && request.type != "flow.submit" && request.type != "flow.export") registry.publishFlows();
     nlohmann::json result = {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
+    if (deleted) result["deleted"] = *deleted;
     if (!blueprint.empty()) result["blueprint"] = std::move(blueprint);
     if (!pushRunId.empty()) {
         for (const auto& run : result.at("state").at("runs")) {
@@ -243,12 +256,14 @@ void Integration::dispatchTriggeredJobs() {
 void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
     auto& store = registry.flows();
     for (auto& launch : jobs) {
+        store.beforeLaunch(registry);
         const auto& workspace = launch.workspace;
         try {
             const auto title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             if (launch.validationSource) {
                 const auto validation = registry.createValidation(*launch.validationSource, title, launch.prompt);
                 pushFlowEvent(workspace, launch.runId, store.start(launch.runId, validation->getInfo().id));
+                store.noteActivity(validation->getInfo().id, validation->getInfo().updatedAt);
                 continue;
             }
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
@@ -272,6 +287,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             target->flowRequest = std::move(launch.request);
             target->flowPrompt = std::move(launch.prompt);
             pushFlowEvent(workspace, launch.runId, store.start(launch.runId, target->session->getInfo().id));
+            store.noteActivity(target->session->getInfo().id, target->session->getInfo().updatedAt);
             registry.retainExecution(target);
             asio::co_spawn(io, target->run(), [target](std::exception_ptr error) {
                 if (error && !target->flowRunId.empty()) target->finishFlowTurn("Agent session stopped unexpectedly");
