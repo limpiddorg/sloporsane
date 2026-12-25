@@ -1,5 +1,6 @@
 """Exercise scoped memory through sosd, two viewers and an untrusted provider."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 from pathlib import Path
@@ -113,8 +114,12 @@ def main():
             mode(viewer, 'off')
             update = receive(writer, 'session.updated')
             assert 'requestId' not in update and update['info']['memoryMode'] == 'off'
-            provider.release.set()
-            receive(writer, 'execution.completed')
+            # Drain both peers: a full viewer socket on macOS blocks the next broadcast.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                viewed = pool.submit(receive, viewer, 'execution.completed')
+                provider.release.set()
+                receive(writer, 'execution.completed')
+                assert viewed.result()['info']['memoryMode'] == 'off'
             tools, catalogs, results = provider.inputs[-1]
             assert not tools and not catalogs and all('disabled' in r for r in results[-2:]), provider.inputs
             assert listing(writer, 'repository') == [entry]
