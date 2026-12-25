@@ -265,6 +265,12 @@ std::optional<fs::path> GitSnapshot::discover(const fs::path& directory, const P
     return fs::canonical(root);
 }
 
+fs::path GitSnapshot::commonDirectory(const fs::path& worktree) {
+    const auto common = line(success(runGit(worktree, {"rev-parse", "--git-common-dir"})));
+    if (common.empty()) throw std::runtime_error("Git returned an empty common directory");
+    return fs::canonical(worktree / common);
+}
+
 GitSnapshot::GitSnapshot(const fs::path& directory, PreparationDeadline deadline) : deadline(deadline) {
     const auto found = discover(directory, deadline);
     if (!found) throw std::invalid_argument("Snapshots require a Git worktree");

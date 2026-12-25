@@ -100,8 +100,18 @@ asio::awaitable<json> Integration::desktopRequest(const IntegrationRequest& requ
         if (capture && id == request.desktopId) {
             // Keep the session mailbox free for messages, cancellation and agent tool results.
             if (peer->readingDesktop) throw std::logic_error("Desktop frame already requested");
-            asio::co_spawn(io, [desktop, id]() -> asio::awaitable<json> {
-                auto job = std::async(std::launch::async, &Desktop::frame, desktop, id);
+            // A collapsed or stalled viewer must not accumulate clicks. Keep
+            // this independent of the desktop's agent-only idle deadline.
+            if (peer->viewerTimeout.expiry() <= std::chrono::steady_clock::now()) peer->desktopViewer.reset();
+            peer->desktopViewer = desktop->watch(id, request.requestId, request.afterFrame, std::move(peer->desktopViewer));
+            peer->viewerTimeout.expires_after(std::chrono::seconds(5));
+            peer->viewerTimeout.async_wait([weak = target.source](const asio::error_code& error) {
+                if (error) return;
+                if (auto client = weak.lock(); client && client->viewerTimeout.expiry() <= std::chrono::steady_clock::now())
+                    client->desktopViewer.reset();
+            });
+            asio::co_spawn(io, [desktop, id, viewer = peer->desktopViewer]() -> asio::awaitable<json> {
+                auto job = std::async(std::launch::async, &Desktop::frame, desktop, id, viewer);
                 co_await awaitFuture(job);
                 co_return job.get();
             }, [weak = weak_from_this(), target = std::move(target)](std::exception_ptr error, json image) mutable {
@@ -114,6 +124,7 @@ asio::awaitable<json> Integration::desktopRequest(const IntegrationRequest& requ
             peer->readingDesktop = true;
             co_return nullptr;
         }
+        peer->desktopViewer.reset();
         result = {{"active", !capture && !id.empty()}};
         if (!capture && !id.empty()) result["desktopId"] = id;
         if (!request.groupId.empty()) result.update({{"anchor", request.anchor}, {"groupId", request.groupId}});

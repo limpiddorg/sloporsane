@@ -124,9 +124,11 @@ dictation or switch models before pressing Delete on an installed model.
 The TUI stores models in `$XDG_DATA_HOME/sos/tui/voice` and settings in
 `$XDG_CONFIG_HOME/sos/tui-voice.json`, independent of the selected daemon.
 
-Press F8 in Discussion, Planning or Review to start recording. F8 again stops and
-transcribes; the recording also stops at 60 seconds. Escape discards the recording
-or cancels a pending transcription. Check the editable text before submitting it.
+Press F8 in Discussion, Planning or Review to start listening. A live preview
+shows recent speech; the last words may change. Press F8 again to finish.
+An internal safety stop also finishes the recording after five minutes.
+Escape discards the recording or cancels transcription. Only the final text
+is inserted into the editable draft, without sending it.
 The microphone must be available to the process running the TUI, not to `sosd`.
 On macOS, grant microphone access to the terminal. With SSH the TUI runs on
 the SSH host, not the terminal emulator's machine. Audio is piped in memory to
@@ -516,8 +518,9 @@ success/error/disconnection; timer is suspended at rest. Renderer:
 `src/sos_tui/mode_button.py`.
 
 The ratio is followed by percentage in brackets, rounded to nearest integer
-(`[13%]` for 12.5%). As width shrinks, hide ratio, reasoning, percentage, then
-model; button stays prioritized. Fields return as width grows. Values come from
+(`[13%]` for 12.5%). As width shrinks, hide the memory shortcut hint, ratio,
+reasoning, percentage, model, then memory mode; the button stays prioritized.
+Fields return as width grows. Values come from
 the daemon; unknown context is `—`. Counter is input + output tokens of the last
 discussion call, not cumulative calls or later additions.
 
@@ -528,6 +531,14 @@ Selection is global and saved immediately in `config.json`, even before the firs
 message, remaining after `/new`, `/resume` and restart. During generation it
 applies to the next message: the bar shows the new selection, Activity keeps the
 current turn's. Available reasoning is collapsed in clickable `▸ Reasoning`.
+
+Ctrl+R cycles conversation memory through `Off`, `Read only` and `Read & Write`.
+The bar changes after the daemon confirms the new mode. `/memory` opens shared
+memories even when the conversation mode is Off. Use left/right to switch between
+Global and Repository, up/down to select a memory and Enter to open it. Choose Edit
+or Delete memory with left/right. In the editor Tab moves between fields,
+Shift+Enter inserts a newline in Content and Enter saves. Deletion requires a
+separate Enter confirmation. Escape cancels or returns to the previous screen.
 
 ### Composer and commands
 
@@ -562,7 +573,7 @@ history intact. Canceled/failed turns are covered unless a hard crash prevented
 final-state verification. See [limits](../../docs/git-snapshots.md).
 
 A leading `/` shows commands above the composer alphabetically: `/btw`, `/compact`,
-`/connect`, `/daemon`, `/mcps`, `/model`, `/new`, `/permissions`, `/recap`, `/redo`,
+`/connect`, `/daemon`, `/mcps`, `/memory`, `/model`, `/new`, `/permissions`, `/recap`, `/redo`,
 `/resume`, `/undo`, `/voice`, `/worktree`.
 Prefix filtering applies (`/mo` shows only `/model`). Initially nothing is selected,
 even with one result. Up/down selects without leaving input; Tab selects first

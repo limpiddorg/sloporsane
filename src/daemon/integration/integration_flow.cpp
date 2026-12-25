@@ -35,8 +35,10 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"icon", router ? "diamond" : "bot"}, {"color", "mist"}, {"instructions", router ? json("") : agent.at("instructions")},
             {"criterion", router ? json("") : agent.at("criterion")}, {"onSuccess", router ? json("") : agent.at("onSuccess")},
             {"onFailure", router ? json("") : agent.at("onFailure")},
+            {"notifyRunning", agent.value("notifyRunning", false)}, {"inboxRunning", agent.value("inboxRunning", false)},
+            {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", !router)},
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
-            {"notifyFailure", agent.value("notifyFailure", false)}, {"scope", "flow"}, {"policy", policy},
+            {"notifyFailure", agent.value("notifyFailure", !router)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
         if (router) nodes.back().update({{"switchNode", true}, {"conditions", agent.at("conditions")}});
         if (agent.contains("selection")) nodes.back()["selection"] = agent.at("selection");
@@ -47,7 +49,11 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
 }
 
 FlowStore& SessionRegistry::flows() {
-    if (!flowStore) flowStore = std::make_shared<FlowStore>(directory);
+    if (!flowStore) {
+        auto store = std::make_shared<FlowStore>(directory);
+        store->initializeRetention(*this);
+        flowStore = std::move(store);
+    }
     return *flowStore;
 }
 
@@ -129,7 +135,8 @@ asio::awaitable<void> Integration::decideFlow(const IntegrationRequest& request,
         throw std::logic_error("Open the validation session before deciding");
     registry.requireWorkspaceAvailable(workspace);
     registry.requireWorkspaceAvailable(target->getInfo().executionDirectory());
-    store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved, target->validationDiscussion());
+    store.decide(workspace, request.flowRunId, request.sessionId, request.flowApproved,
+        target->validationDiscussion(), request.text);
 }
 
 asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest& request) {
@@ -138,12 +145,27 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     const auto workspace = peer->launchWorkspace.string();
     auto& store = registry.flows();
     std::string flowId = request.flowId;
-    if (request.type == "flow.save") {
+    std::string blueprint;
+    std::string pushRunId;
+    std::optional<std::size_t> deleted;
+    if (request.type == "flow.retention") {
+        if (!request.flowRetention) throw std::invalid_argument("Specify an age and automatic deletion setting");
+        store.saveRetention(*request.flowRetention);
+    } else if (request.type == "flow.purge") {
+        if (!request.flowRetention) throw std::invalid_argument("Specify an age and confirm permanent deletion");
+        try { deleted = store.purge(registry, *request.flowRetention); }
+        catch (...) { registry.publishFlows(); throw; }
+    } else if (request.type == "flow.save") {
         registry.requireWorkspaceAvailable(workspace);
         flowId = store.save(workspace, request.flowDefinition);
         dispatchJobs(store.readyTriggeredJobs(workspace, flowId));
+    } else if (request.type == "flow.export") {
+        blueprint = store.exportBlueprint(workspace, flowId);
+    } else if (request.type == "flow.import") {
+        registry.requireWorkspaceAvailable(workspace);
+        flowId = store.importBlueprint(workspace, request.text);
     } else if (request.type == "flow.read") {
-        store.read(workspace, request.flowRunId);
+        store.read(workspace, request.flowRunId, request.flowReadStatus);
     } else if (request.type == "flow.decide") {
         co_await decideFlow(request, workspace);
         dispatchFlows(workspace);
@@ -162,13 +184,27 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
         });
         dispatchFlows(workspace);
     } else if (request.type == "flow.list") {
-        if (peer->isRemote() && request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
+        if (peer->isRemote()) {
+            if (request.flowPush) registry.flowPushes.subscribe(workspace, *request.flowPush);
+            if (!request.flowPushReference.empty()) pushRunId = registry.flowPushes.resolve(workspace, request.flowPushReference);
+        }
     } else {
         throw std::invalid_argument("Unknown flow request");
     }
-    if (request.type != "flow.list" && request.type != "flow.submit") registry.publishFlows();
-    co_return nlohmann::json{{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
+    if (request.type != "flow.list" && request.type != "flow.submit" && request.type != "flow.export") registry.publishFlows();
+    nlohmann::json result = {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
+    if (deleted) result["deleted"] = *deleted;
+    if (!blueprint.empty()) result["blueprint"] = std::move(blueprint);
+    if (!pushRunId.empty()) {
+        for (const auto& run : result.at("state").at("runs")) {
+            if (run.at("id") == pushRunId && run.at("sessionId") != "") {
+                result["flowPushRunId"] = pushRunId;
+                break;
+            }
+        }
+    }
+    co_return result;
 }
 
 std::string Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {
@@ -220,13 +256,14 @@ void Integration::dispatchTriggeredJobs() {
 void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
     auto& store = registry.flows();
     for (auto& launch : jobs) {
+        store.beforeLaunch(registry);
         const auto& workspace = launch.workspace;
         try {
             const auto title = launch.agentName + " · #" + std::to_string(launch.runNumber);
             if (launch.validationSource) {
                 const auto validation = registry.createValidation(*launch.validationSource, title, launch.prompt);
-                if (store.start(launch.runId, validation->getInfo().id))
-                    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+                pushFlowEvent(workspace, launch.runId, store.start(launch.runId, validation->getInfo().id));
+                store.noteActivity(validation->getInfo().id, validation->getInfo().updatedAt);
                 continue;
             }
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
@@ -249,7 +286,8 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             target->flowWorkspace = workspace;
             target->flowRequest = std::move(launch.request);
             target->flowPrompt = std::move(launch.prompt);
-            store.start(launch.runId, target->session->getInfo().id);
+            pushFlowEvent(workspace, launch.runId, store.start(launch.runId, target->session->getInfo().id));
+            store.noteActivity(target->session->getInfo().id, target->session->getInfo().updatedAt);
             registry.retainExecution(target);
             asio::co_spawn(io, target->run(), [target](std::exception_ptr error) {
                 if (error && !target->flowRunId.empty()) target->finishFlowTurn("Agent session stopped unexpectedly");
@@ -281,8 +319,12 @@ asio::awaitable<void> Integration::launchFlowTurn() {
 void Integration::recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict,
                                    const std::string& output) {
     const auto resultWorkspace = verdict && session ? session->getInfo().executionDirectory().string() : std::string{};
-    if (!registry.flows().finish(runId, verdict, output, resultWorkspace)) return;
-    for (auto& push : registry.flowPushes.take(workspace)) notifyReply(std::move(push));
+    pushFlowEvent(workspace, runId, registry.flows().finish(runId, verdict, output, resultWorkspace));
+}
+
+void Integration::pushFlowEvent(const std::string& workspace, const std::string& runId, FlowDelivery channels) {
+    if (!channels.push) return;
+    for (auto& push : registry.flowPushes.take(workspace, channels.inbox ? std::string{} : runId)) notifyReply(std::move(push));
 }
 
 void Integration::finishFlowTurn(std::string error, bool cancelled) {

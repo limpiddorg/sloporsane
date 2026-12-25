@@ -271,6 +271,20 @@ void ProviderConnections::select(const ProviderSelection& selection) {
     writePrivateJson(config, data);
 }
 
+MemoryMode ProviderConnections::defaultMemoryMode() const {
+    const auto data = readPrivateJson(config);
+    const auto mode = data.value("memoryMode", nlohmann::json{});
+    if (mode == "read_only") return MemoryMode::READ_ONLY;
+    if (mode == "read_write") return MemoryMode::READ_WRITE;
+    return MemoryMode::OFF;
+}
+
+void ProviderConnections::setDefaultMemoryMode(MemoryMode mode) {
+    auto data = readPrivateJson(config);
+    data["memoryMode"] = memoryModeName(mode);
+    writePrivateJson(config, data);
+}
+
 void ProviderConnections::setReasoning(const std::string& reasoning) {
     if (reasoning.empty()) throw std::invalid_argument("Reasoning effort must not be empty");
     const auto current = selection();

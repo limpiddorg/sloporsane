@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "../memory/memory_tools.hpp"
 #include "../walkthrough/walkthrough.hpp"
 #include "subsessions.hpp"
 #include "../prompts.hpp"
@@ -88,6 +89,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json = info.context;
     json.update({{"version", 1}, {"id", info.id}, {"title", info.title}, {"workspace", info.workspace.string()},
         {"model", info.model}, {"reasoning", info.reasoning}, {"mode", executionModeName(info.mode)},
+        {"memoryMode", memoryModeName(info.memoryMode)},
         {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastUserMessageAt", info.lastUserMessageAt},
         {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
         {"provider_context_start", info.providerContextStart}, {"terminalOpenings", info.terminalOpenings}});
@@ -100,6 +102,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.unseenCompletion) json["unseenCompletion"] = true;
     if (info.ephemeral) json["ephemeral"] = true;
     if (info.flowSwitch) json["flowSwitch"] = true;
+    if (info.flowJob) json["flowJob"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -121,6 +124,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("updatedAt").get_to(info.updatedAt);
     info.lastUserMessageAt = json.value("lastUserMessageAt", info.updatedAt);
     json.at("reasoning").get_to(info.reasoning);
+    info.memoryMode = parseMemoryMode(json.value("memoryMode", "off"));
     info.mode = parseExecutionMode(json.at("mode").get<std::string>());
     info.context = json.get<ContextUsage>();
     json.at("provider").get_to(info.provider);
@@ -130,6 +134,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.unseenCompletion = json.value("unseenCompletion", false);
     info.ephemeral = json.value("ephemeral", false);
     info.flowSwitch = json.value("flowSwitch", false);
+    info.flowJob = json.value("flowJob", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -630,6 +635,15 @@ void Session::setBashPromptHandler(BashPromptHandler handler) {
     if (agentReady()) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
 }
 
+void Session::setMemoryMode(MemoryMode mode) {
+    if (state.info.frozen || state.info.flowSwitch) throw std::logic_error("This conversation is read-only");
+    const auto previous = state.info.memoryMode;
+    state.info.memoryMode = mode;
+    try { save(); } catch (...) { state.info.memoryMode = previous; throw; }
+    // The executing worker must observe revocations even between calls in one batch.
+    memoryAccess->store(mode);
+}
+
 void Session::setReasoningEffort(const std::string& effort) {
     if (executing) {
         auto selection = pendingSelection.value_or(ProviderSelection{state.info.provider, state.info.model, state.info.reasoning, contextLimit});
@@ -742,6 +756,9 @@ std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase 
     saneTurn = mode == ExecutionMode::SANE && state.info.discussionId.empty();
     implementationTurn = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
     constructionTurn = phase == ImplementationPhase::EXECUTION;
+    const bool implementation = !state.info.discussionId.empty();
+    state.discussionAgent->setMemorySource(memoryTools(memoryAccess, state.info.id, state.info.workspace,
+        implementation, phase != ImplementationPhase::REVIEW && (!implementation || constructionTurn)));
     completedImplementation.reset();
     submittedImplementationPlan.reset();
     finalizedImplementationPlan.reset();
@@ -807,7 +824,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
     std::string flowPrompt, nlohmann::json switchConditions) {
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
-        throw std::logic_error("Switch jobs only accept their initial read-only evaluation");
+        throw std::logic_error("Switch jobs only accept read-only evaluations");
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
     if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
@@ -900,6 +917,10 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
         runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions));
     } catch (...) {
         cancel();
+        if (state.info.flowSwitch && factory) {
+            pending.clear();
+            state.discussionAgent.reset();
+        }
         throw;
     }
     return {turnId, std::move(message.id)};
@@ -1152,6 +1173,9 @@ asio::awaitable<void> Session::finishExecution() {
     }
     publishInfo();
     if (agentReady()) state.discussionAgent->setContextPreparation({});
+    // Rebuild from the validated journal, just as on reattach. A rejected raw
+    // answer or private provider replay must not become the next Switch input.
+    if (state.info.flowSwitch && factory) state.discussionAgent.reset();
 }
 
 asio::awaitable<void> Session::prepareTurn(ExecutionMode mode, ImplementationPhase phase) {

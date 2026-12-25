@@ -21,6 +21,7 @@ constexpr int START_TIMEOUT_MS = 60000;
 constexpr int VIEWER_TIMEOUT_MS = 10000;
 constexpr int REQUEST_TIMEOUT_MS = 45000;
 constexpr std::size_t FRAME_LIMIT = 8 * 1024 * 1024; // 5 MiB PNG plus base64 and metadata.
+constexpr std::size_t MAX_PENDING_CLICKS = 256; // More than five seconds of back-to-back double clicks.
 fs::path launcher() {
     return PathResolution::desktopController().parent_path() / "sos-desktop.sh";
 }
@@ -34,8 +35,8 @@ const Json& checked(const Json& response) {
 }
 
 std::unique_ptr<mcp::Client> Desktop::connect(Channel channel, std::unique_ptr<mcp::Transport> transport,
-                                              core::CancellationCheck cancelled) {
-    auto client = std::make_unique<mcp::Client>(std::move(transport), REQUEST_TIMEOUT_MS);
+                                              core::CancellationCheck cancelled, mcp::Client::Notification notification) {
+    auto client = std::make_unique<mcp::Client>(std::move(transport), REQUEST_TIMEOUT_MS, std::move(notification));
     // Only the first controller waits for Xvnc and XFCE to start.
     client->initialize(channel == Channel::CONTROLLER ? START_TIMEOUT_MS : VIEWER_TIMEOUT_MS, cancelled);
     return client;
@@ -58,6 +59,13 @@ bool Desktop::supported() {
 #endif
 }
 
+// One pending delivery per watching peer. Only the screen's cue lock protects
+// pending; the peer advances requestId on the daemon loop.
+struct DesktopViewer {
+    std::string desktopId, requestId;
+    std::vector<std::pair<int, int>> pending;
+};
+
 struct Desktop::Screen {
     explicit Screen(asio::io_context& io) : idle(io) {}
     ~Screen() { shutdown(); }
@@ -65,7 +73,8 @@ struct Desktop::Screen {
     fs::path runtime, workspace;
     std::string id;
     std::unique_ptr<mcp::Client> client;
-    std::mutex input, viewing;
+    std::mutex input, viewing, cues;
+    std::vector<std::weak_ptr<DesktopViewer>> viewers;
     asio::steady_timer idle;
     std::atomic_bool closed = false;
 
@@ -78,11 +87,24 @@ struct Desktop::Screen {
         id = mcp::fingerprint("viewer:" + path);
         workspace = context.directory;
         mcp::Local local{{"/usr/bin/dbus-run-session", "--", "/bin/bash", launcher().string(),
-                          runtime.string(), PathResolution::desktopController().string(), geometry}};
+                          runtime.string(), PathResolution::desktopController().string(), geometry}, {}, {{"SOS_DESKTOP_CLICKS", "1"}}};
         client = connect(Channel::CONTROLLER, stdio(local, workspace), [&] {
             if (context.checkCancelled) context.checkCancelled();
             return false;
+        }, [this](const std::string& method, const Json& params) {
+            if (method == "notifications/sos/desktop/click") publishClick(params);
         });
+    }
+
+    void publishClick(const Json& params) {
+        const auto x = params.at("x").get<int>(), y = params.at("y").get<int>();
+        const auto count = params.at("count").get<int>();
+        if (count != 1 && count != 2) return;
+        std::lock_guard lock(cues);
+        for (const auto& weak : viewers) {
+            if (auto viewer = weak.lock(); viewer && viewer->pending.size() + count <= MAX_PENDING_CLICKS)
+                viewer->pending.insert(viewer->pending.end(), count, {x, y});
+        }
     }
 
     void shutdown() {
@@ -135,6 +157,7 @@ struct Desktop::Screen {
         auto response = observer->call("screenshot", {{"showCursor", true}}, {});
         const auto& info = checked(response);
         Json result{{"active", true}, {"desktopId", id}, {"width", info.at("width")}, {"height", info.at("height")}};
+        if (info.contains("pointer")) result["pointer"] = info.at("pointer");
         result["data"] = std::move(response.at("content").front().at("data"));
         return result;
     }
@@ -186,13 +209,36 @@ std::string Desktop::activeId(const fs::path& workspace) {
     return active && active->workspace == workspace && active->live() ? active->id : std::string{};
 }
 
-Json Desktop::frame(const std::string& id) {
+std::shared_ptr<DesktopViewer> Desktop::watch(const std::string& id, const std::string& requestId,
+        const std::string& afterFrame, std::shared_ptr<DesktopViewer> previous) {
+    const auto active = currentScreen();
+    if (!active || active->id != id) return {};
+    if (!previous || previous->desktopId != id || afterFrame.empty() || previous->requestId != afterFrame) {
+        previous = std::make_shared<DesktopViewer>();
+        previous->desktopId = id;
+        std::lock_guard lock(active->cues);
+        std::erase_if(active->viewers, [](const auto& weak) { return weak.expired(); });
+        active->viewers.push_back(previous);
+    }
+    previous->requestId = requestId;
+    return previous;
+}
+
+Json Desktop::frame(const std::string& id, const std::shared_ptr<DesktopViewer>& viewer) {
     const auto active = currentScreen();
     if (!active || active->id != id) return {{"active", false}};
     std::lock_guard viewing(active->viewing);
     if (!active->live()) return {{"active", false}};
+    // Drain before sampling. Clicks during capture or encoding belong to the
+    // next frame, never to an older image. Don't hold up agent input for PNGs.
+    std::vector<std::pair<int, int>> clicks;
+    if (viewer && viewer->desktopId == id) {
+        std::lock_guard lock(active->cues);
+        clicks.swap(viewer->pending);
+    }
     auto result = active->frame();
     if (active != currentScreen() || !active->live()) return {{"active", false}};
+    for (const auto& [x, y] : clicks) result["clicks"].push_back({{"x", x}, {"y", y}});
     return result;
 }
 

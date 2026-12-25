@@ -2,7 +2,7 @@
   import Button from '../Button.svelte';
   import Icon from '../ui/Icon.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { runNumberLabel, runStatusLabel, type FlowRun } from './types';
+  import { runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './types';
 
   let { items, runLabel, canOpenJob, openJob }: {
     items: FlowRun[]; runLabel: (run: FlowRun) => string;
@@ -54,7 +54,7 @@
         <span class="clip">{run.agentName}</span>
         <span class="secondary">{runNumberLabel(run)}{run.manual ? ' · Manual' : ''}</span>
         {#if run.humanValidation || run.switchNode || run.status === 'failure' || run.status === 'error'}
-          <span class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</span>
+          <span class="flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</span>
         {/if}
         {#if run.output}<span class="clip secondary output">{run.output}</span>{/if}
         {#if run.sessionId}<Icon name="arrowRight" size="sm" />{/if}
@@ -73,7 +73,6 @@
   .jobs :global(.ds-icon) { margin-left: auto; }
   .clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .output { flex: 1; }
-  .failure { color: var(--color-error); }
   @container workspace (max-width: 680px) {
     .history { flex-direction: column; align-items: stretch; gap: var(--space-1); }
     .controls { justify-content: space-between; padding-right: 0; border-right: none; }

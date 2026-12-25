@@ -71,13 +71,24 @@ private fun sosTypography(): Typography {
 }
 
 internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f) {
-    // Match the web client's Lucide Workflow icon.
-    Flows(
+    Flows("M2 6Q7 2 12 6T22 6 M2 12Q7 8 12 12T22 12 M2 18Q7 14 12 18T22 18", strokeWidth = 1.5f),
+    RotateLayout(
+        "M3.75 12.75H12.75a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1 -1.5 1.5h-9a1.5 1.5 0 0 1 -1.5 -1.5v-4.5a1.5 1.5 0 0 1 1.5 -1.5Z " +
+            "M3 7.5C4.8 5 7.1 3.75 10.5 3.75C15.47 3.75 19.5 7.78 19.5 12.75 M16 9.25L19.5 12.75L22.75 9.25",
+    ),
+    Triggers(
         "M5 3H9A2 2 0 0 1 11 5V9A2 2 0 0 1 9 11H5A2 2 0 0 1 3 9V5A2 2 0 0 1 5 3Z " +
             "M7 11V15A2 2 0 0 0 9 17H13 " +
             "M15 13H19A2 2 0 0 1 21 15V19A2 2 0 0 1 19 21H15A2 2 0 0 1 13 19V15A2 2 0 0 1 15 13Z",
         strokeWidth = 1.5f,
     ),
+    Steps("M3 4H21V20H3ZM9 4V20"),
+    Review("M4 4H20Q22 4 22 6V16Q22 18 20 18H9L3 22V18Q2 18 2 16V6Q2 4 4 4ZM7 9H17M7 13H13"),
+    Checks("M9 3H15M10 3V10L4 19Q3 21 6 21H18Q21 21 20 19L14 10V3M7 15H17"),
+    Code("M7 7L2 12L7 17M17 7L22 12L17 17M14 4L10 20"),
+    Flag("M5 21V4Q9 1 13 4T20 4V14Q17 17 13 14T5 14"),
+    Info("M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 11V16M12 7V7.5"),
+    Stop("M6 6H18V18H6Z"),
     Inbox("M2 12L6 4H18L22 12V20H2Z M2 12H8L10 15H14L16 12H22"),
     Branch("M6 3V15M9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18M21 6A3 3 0 1 1 15 6A3 3 0 1 1 21 6M18 9Q18 17 9 18"),
     Lock("M5 11H19V21H5ZM8 11V7A4 4 0 0 1 16 7V11M12 15V17"),
@@ -92,6 +103,11 @@ internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f
     FullScreen("M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"),
     Download("M12 3V15 M7 10L12 15L17 10 M3 15V19Q3 21 5 21H19Q21 21 21 19V15"),
     Pencil("M4 15L16 3Q17.5 1.5 19 3L21 5Q22.5 6.5 21 8L9 20L2 22Z M14 5L19 10 M4 15L9 20"),
+    Book("M2 5Q7 3 12 6Q17 3 22 5V18Q17 16 12 19Q7 16 2 18Z M12 6V19", 1.5f),
+    BookOff("M2 2L22 22 M2 6V18Q7 16 12 19L14 18 M8 4.5L12 6Q17 3 22 5V17 M12 6V8 M12 16V19", 1.5f),
+    BookRead("M22 10V5Q17 3 12 6Q7 3 2 5V18Q6 16.5 9 18 M12 6V13 " +
+        "M11 17Q17 8 23 17Q17 26 11 17Z M18 17A1 1 0 1 1 16 17A1 1 0 1 1 18 17", 1.5f),
+    BookWrite("M22 9V5Q17 3 12 6Q7 3 2 5V18Q7 16 12 19V6 M14.5 19L21 12.5L23 14.5L16.5 21L14 21.5Z M19 14.5L21 16.5", 1.5f),
     Plus("M4 12H20 M12 4V20"),
     Clock("M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2 M12 6V12L17 15"),
     TemporaryChat("M3 16L2 22L8 21 M2 12Q2 10 2.8 8 M5 5Q6 4 8 2.8 M10.5 2.1Q12 1.8 14 2.2 " +

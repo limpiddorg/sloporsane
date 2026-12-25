@@ -26,7 +26,7 @@
     <span class="secondary">• {flow.name} • {flow.completed}/{flow.nodes.length} {flow.nodes.length === 1 ? 'job' : 'jobs'}</span>
     <span class="secondary statistics">• {#if flow.running}{#key startedAt}<ExecutionTiming {startedAt} />{/key}{:else}{statistics(flow.duration_ms, null)}{/if}</span>
     {#if flow.status !== 'running' && flow.status !== 'success'}
-      <span class="secondary status">• {flow.status === 'paused' && blocked ? `Paused at ${blocked}` : statusLabel(flow.status)}</span>
+      <span class="secondary status" data-verdict={flow.status}>• {flow.status === 'paused' && blocked ? `Paused at ${blocked}` : statusLabel(flow.status)}</span>
     {/if}
   {/snippet}
   <FlowGraph {flow} {selected} bind:vertical onSelect={read} />

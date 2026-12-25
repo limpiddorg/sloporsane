@@ -25,6 +25,7 @@ differences rather than letting the two implementations drift.
 | Drawer, workspace and composer | `LiveApp.svelte`, `live.css` | `MobileApp.kt`, `WorkspaceScreens.kt`, `DiscussionScreen.kt`, `WorkspaceWaves.kt` |
 | Slash suggestions and draft colors | `lib/CommandSuggestions.svelte`, `lib/CommandHelp.svelte`, `lib/CommandDraft.svelte`, `lib/commands.ts` | `CommandSuggestions.kt`, `DiscussionScreen.kt`, `ImplementationScreen.kt` |
 | Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
+| Memory | `lib/MemoryMode.svelte`, `lib/MemorySettings.svelte` | `Memory.kt`, `MemoryScreens.kt` |
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
@@ -45,6 +46,12 @@ its caller while running or paused, then stays where it finished. Tap a started
 node to read its job and Activities. **Back** returns to the open graph. These jobs
 do not appear in **Flows**, **Inbox** or **Subsessions**.
 
+With `flow_sharing`, open a saved flow and tap **Export** → **Copy**. In **Flows**
+on mobile or web, tap **Import** and paste the string. Each import creates an
+independent version 1 without starting tasks. The string contains instructions
+and settings, not job history or credentials. It is not encrypted. Review
+instructions before sharing or running a flow.
+
 On a daemon advertising `agent_flows`, open **Flows** in the drawer to create
 or edit a flow and add tasks. Set each agent's mode in the editor:
 **Slop** (the default for new agents) can make changes subject to your permissions;
@@ -58,9 +65,12 @@ to toggle a connection. One output can feed several agents. Each task starts
 each agent directly connected to any input once. Keep at least one such link.
 Older flows show an input connected to their original starting agents. A loop
 starts a fresh job each time it matches, without a limit.
-Each active agent shows a gray buoy regardless of the selected
-node or notification settings. Enable **Running** to show it on the flow and
-in the drawer too. Each finished job keeps its green success flag or red
+Each active agent shows a gray buoy regardless of the selected node or
+notification settings. In the list, a buoy replaces the icon of each working
+flow. It also appears beside **Flows** in the list and drawer until the last
+working flow stops. A queued job or pending validation alone shows no buoy.
+Enable **Show activity while running** to show activity in the open flow’s header too.
+Each finished job keeps its green success flag or red
 torn flag for a failure or error, even after its notification is cleared.
 
 With `flow_switch`, choose **Add node → Switch**. Select a model or inherit it
@@ -70,20 +80,38 @@ each with a **Name** and **Satisfied when**. Tap a named port on the right or bo
 the square Switch, then a destination to connect or disconnect them. Every
 matching output fires, not just the first. In **Jobs**, open the evaluation to
 read the result and reason for every condition. No matches is a completed
-evaluation, not a failure.
+evaluation, not a failure. Send a correction with **Re-evaluate Switch** in
+the same job to check all original conditions again. Earlier results and links
+stay visible. Only the new matches trigger work; upstream jobs do not restart.
+Older daemons show results only.
 
 On a daemon advertising `flow_human_validation`, choose **Add node → Human validation**.
 Connect an agent’s **Success** or **Failure** to its input. Each matching result
 creates a separate job. Connect **Approved** and **Rejected** to downstream agents.
-**Notify me when a job arrives** is off by default. A waving hand marks pending
-decisions, independently of arrival notifications. Reading is not a decision.
+**Push notifications** is off by default. Decisions still appear in
+**Inbox**. A waving hand marks Inbox and the validation node in the graph,
+not the flow or its title. Reading is not a decision.
+
+**Enable** is checked by default. Uncheck it to send new matching results through
+**Approved** immediately, without a session or notification. These jobs show
+**Automatic success**. Existing decisions, pending jobs and the arrival notification
+preference stay unchanged.
 
 Select the validation node and open a job to read the latest **Model Output**.
 Expand **Previous context** for the **Original task**, earlier agent outputs and
-prior decisions. Ask follow-up questions in the validator’s own chat. The source
-chat stays separate. Only **Approve** or **Reject** routes a result.
-After the decision, use **Back to jobs** to return to the node. Reopening the job
-shows its history and decision.
+prior decisions. Use the send arrow to ask a follow-up in the validator’s own
+chat without deciding. The source chat stays separate.
+While the validator replies, its Inbox entry, hand and decision buttons disappear.
+They return when the validator is waiting for you again. You can still open
+the discussion from **Jobs**.
+
+With `flow_decision_text`, typing a message changes **Reject** and **Approve**
+to **Send and refuse** and **Send and Accept**. Either action sends the text with
+the decision, without asking the validator for another reply. The draft stays
+until the daemon confirms the decision. On older daemons the buttons send only
+the decision and leave any draft unsent. Use **Back to jobs** to return to the
+node. Reopening the job shows the decision and any accompanying message at the
+end of the discussion.
 
 With `flow_model_selection`, choose a model in **Node settings** for every agent
 linked directly to an **Input**, even if it also has other sources. Choose one
@@ -91,11 +119,13 @@ when upstream providers or models differ, too. Otherwise **Same as input node**
 follows the upstream model unless you override it. Reasoning still defaults to
 **Inherit from task**. Editing an agent does not change chat or global defaults.
 
-Under **Notify me**, **Running** shows activity only. **Success** and **Failure**
-send matching results to **Inbox** and notify Android phones with notifications
-enabled. **Failure** includes execution errors.
+Choose **Running**, **Success** and **Failure** separately under **Push notifications**
+for Android alerts and **Receive in Inbox** for unread events. Running covers starts
+and resumes. When the job ends, its running entry disappears and the matching result
+appears only if selected. **Failure** includes execution errors.
 
-Open **Inbox** in the drawer to see unread results and pending decisions by
+**Inbox** stays visible in the drawer even when empty. A yellow anchor marks unread
+agent events and can appear alongside the decision hand. Open Inbox to see entries by
 flow. Tap a row to open its session when available. Choose **Reject** or
 **Approve** directly in a waiting validation row to decide without switching
 conversations. Pending decisions stay in the Inbox even after reading.
@@ -111,41 +141,57 @@ acknowledges current results across all flows, never pending decisions or later
 arrivals. Clearing does not delete jobs or history.
 
 With `flow_triggers`, connect an agent's verdict output, then open the receiving
-node's **When to trigger** settings. Each connected agent contributes one
-condition, initially OR with a count of one. Connect both outputs to choose
-**Success**, **Failure** or **Either**.
+node's **When to trigger** settings. Each connected agent or Switch output starts
+with one condition, initially OR with a count of one. Connect both verdicts to
+choose **Success**, **Failure** or **Either**.
 Results count across tasks at every threshold. Adjust the counts and tap the
 operator between two conditions to change that level, **Group both** or **Ungroup**.
 Existing policies stay in use unless you choose **Replace policy**.
 Drag a row by its six-dot handle to reorder conditions without changing the
 graph links. At a bracket edge, move sideways to choose whether the insertion
 line sits inside or outside the group. Swipe anywhere else to scroll.
-With `flow_timers`, tap **Add timer** (plus and clock) below the conditions.
-A timer starts at **1 min**. Choose **5 min**, **15 min**, **1 hour** or
-**Custom…** for a positive whole number of seconds. The red trash button removes
-just that timer, including inside a group. **Done** keeps the draft until you
-choose **Save flow**.
+When there are at least two conditions, the red trash button removes one without
+disconnecting its output. Its results still reach the node. Tap **+** (**Add
+condition**) to restore a connected output at the end of the root group with a
+count of one and the current link's verdict.
+With `flow_timers`, choose **+ → Timer** to add a **1 min** timer. Choose **5 min**,
+**15 min**, **1 hour** or **Custom…** for a positive whole number of seconds.
+A timer can be the only condition. It starts when a routed result arrives.
+**Done** keeps the draft until you choose **Save flow**.
 
-Opening or switching flows selects the first **Input**. **Jobs** shows the flow's
+Opening or switching flows selects the first **Input**. **Tasks** lists the flow's
 tasks with their activity and job counts. Tap a task to browse its jobs, starting
 at the latest step. Jobs triggered together appear one above the other. Each job
 shows its own outcome. Tap it to open its conversation when available.
-Tap an agent to see only its jobs and waiting results in consumption order.
-The **Jobs** total refers to tasks on an
-input and jobs on an agent. Tap any input to return to the tasks and use **Add task**.
+Tap an agent to see its **Jobs** count and waiting results in consumption order.
+Tap any input to return to the tasks and use **Add task**.
 Saving a flow or adding a task returns to the first input.
 The flow header shows the current version. In **Build #2 · Flow v1**, `#2` is the
 agent's job number and `v1` is the flow version when the job was queued.
 Editing the flow does not change it for existing jobs.
 
+**Jobs** opens on **Running** for agents and Switches, or **Awaiting decision**
+for human validation, including during a chat. Filter by **Success** or **Failure**,
+**Approved** or **Rejected**, or by Switch condition. A job appears under every
+condition it satisfied. **All** includes queued, cancelled and errored jobs,
+evaluations without matches and results for removed conditions.
+
 In **Flows**, tap the red trash icon beside a flow to review and confirm deletion.
 This removes the flow, all its jobs, tasks and pending triggers, but keeps conversations.
 Wait for queued and running jobs to finish and resolve any pending human validations first.
 
-On an agent, tap **Select** beside **Jobs**, then tap jobs to mark them
-without opening their conversations. Locked jobs cannot be deleted. **Cancel**
-clears the selection. Use the red trash icon to review and confirm removal from
+On an agent, tap **Select** beside **Jobs**, then tap jobs in the active tab to mark
+them without opening their conversations. Locked jobs cannot be deleted. **Cancel**
+or changing tabs clears the selection. Use the red trash icon to confirm removal from
 the flow. Tasks and conversation history are kept.
+
+With `flow_retention`, **Flows → Retention** manages job conversations across
+all persistent flows, including jobs removed from the dashboard. Age starts
+at the last activity in each conversation. Choose days or months and tap the
+trash icon to review and confirm a one-time permanent deletion. Separately,
+turn on automatic deletion and tap **Save** to apply its threshold at the start
+of each job. It defaults to off with a 30-day threshold. Active conversations,
+those still needed by other jobs, Discussions, forks and one-off flows are kept.
 
 Pending batches show the current conditions, live counts and timer countdowns.
 Compatible results accumulate across tasks and versions, separately by task
@@ -171,7 +217,7 @@ that misses the job's end stays a draft and never starts another turn.
 After a failure or technical error, open the original job and send a message
 to continue in the same session. For a technical error, **Resume** above the
 last Activity sends `Resume` for you. The message field works even without an
-Activity. Results already used or queued downstream
+Activity. Agent results already used or queued downstream
 cannot be resumed. Flow definitions, queues and unread results
 are shared with the web client. The TUI can attach to sessions but does not
 manage flows.
@@ -189,6 +235,13 @@ or off independently. In **Permissions**, **Ask before** applies directly and
 **Danger** requires confirmation. **AI Check** keeps the threshold, model and
 masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
+
+Tap the book in the conversation header to choose **Off**, **Read only** or
+**Read & Write**. The daemon saves the mode for this chat and as the default
+for new chats. **Settings → Memory** opens the shared **Global** and
+**Repository** lists directly. You can inspect, edit and delete entries even
+when the model's memory is off. Deletion affects every chat sharing the entry,
+not their history.
 
 Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
 the daemon needs input, a buoy matching the title means work is in progress, and a yellow
@@ -371,10 +424,11 @@ Hugging Face. It detects the language automatically and processes 320 ms blocks.
 removing the model. Use the trash icon to delete the download.
 Tap the microphone next to Send to start recording immediately. If the model is
 missing, the microphone opens **Voice** settings instead. The model and audio stay on your
-phone, independent of any daemon. Text appears as you speak; dimmed words are
-provisional and can change. Tap **Stop** or record up to 60 seconds to finish
-the last phrase. Only the final text is inserted in your draft, including in
-review, without sending it. Cancel or leave the app to discard the dictation.
+phone, independent of any daemon. A mint waveform next to **Listening…** responds
+to your voice. Text appears as you speak; dimmed words are provisional and can
+change. Tap **Stop** to finish the last phrase, or let recording stop automatically
+after five minutes. Only the final text is inserted in your editable draft,
+including in review, without sending it. Cancel or leave the app to discard the dictation.
 The model stays in memory for 90 seconds of inactivity, not the recording.
 Building the Android app requires
 NDK 27.2.12479018 and CMake 3.22.1. CMake downloads the pinned transcribe.cpp source,

@@ -45,14 +45,14 @@ from .config import ALGAE_MD
 from .btw import BtwConversations
 from .user_message import UserMessage
 from .queued_message import QueuedMessage
-from .agent_info_bar import AgentInfoBar
+from .agent_info_bar import AgentInfoBar, next_memory_mode
 from .confirmation_bar import ConfirmationBar
 from .chat_collapsible import ChatCollapsible
 from .mode_button import ModeButton
 from .response_markdown import ChangeExplanation, ResponseMarkdown
 from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
-from .objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
+from .objective_workspace import ObjectiveWorkspace, ImplementationPlanDrawer
 from .implementation import ImplementationConversations
 from .discussion_preview import DiscussionPreview
 from .implementation_plan import ImplementationPlan
@@ -63,6 +63,7 @@ from .conversation_recap import ConversationRecap
 from .recap_idle import RecapIdle
 from .model_screen import ModelScreen
 from .mcps_screen import McpsScreen
+from .memory_screen import MemoryScreen
 from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
 from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
@@ -112,17 +113,18 @@ class UndoSend(CompactActionButton):
 
 class SosApp(App[None]):
     busy = reactive(False, init=False, repaint=False)
+    connected = reactive(False, init=False, repaint=False)
     TITLE = "sloporsane"
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (32, "-with-mic")]
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
                 Binding("f2", "choose_daemon", "Daemon"),
                 Binding("f6", "retract_send", "Undo send", show=False, priority=True),
-                Binding("f8", "dictate", "Dictate"),
+                Binding("f8", "dictate", "Dictate", show=False),
                 Binding("slash", "implementation_slash", "Review commands", show=False, priority=True),
                 Binding("e,E", "implementation_explanation", "Diff explanation", show=False, priority=True),
                 Binding("ctrl+c", "clear_or_quit", "Clear or quit", show=False, priority=True),
                 Binding("ctrl+g", "edit_external", "Open editor", show=False, priority=True),
                 Binding("ctrl+t", "next_reasoning", "Next reasoning level", show=False, priority=True),
+                Binding("ctrl+r", "next_memory", "Next memory mode", show=False, priority=True),
                 Binding("pageup", "scroll_chat_page(-1)", "Scroll chat up", show=False, priority=True),
                 Binding("pagedown", "scroll_chat_page(1)", "Scroll chat down", show=False, priority=True),
                 Binding("tab", "tab_key", "Next suggestion or toggle mode", show=False, priority=True),
@@ -166,7 +168,7 @@ class SosApp(App[None]):
     .conversation-history > .generation-retry, .conversation-history > .generation-error { margin: 0 1; }
     .conversation-history > ResponseMarkdown.chat-message { margin: 0 1; }
     .conversation-history > ObjectivePlan { margin-left: 0; margin-right: 0; }
-    .conversation-history > ObjectivePlanDrawer.chat-message { margin-left: 0; margin-right: 0; }
+    .conversation-history > PlanDrawer.chat-message { margin-left: 0; margin-right: 0; }
     .conversation-history > UserMessage.next-turn { margin-top: 1; }
     .conversation-history .read-call { padding-left: 2; margin-bottom: 0; }
     .conversation-history ToolView.skill-call > CollapsibleTitle,
@@ -228,9 +230,6 @@ class SosApp(App[None]):
     .conversation-history .tool-code { background: $code-background; padding: 0 1; }
     .conversation-history ToolView ResponseMarkdown { padding: 0; }
     #composer { height: auto; min-height: 1; background: $input-background; }
-    .dictate { display: none; dock: right; height: 1; width: auto; min-width: 0; border: none;
-        padding: 0 1; color: $muted; background: $input-background; }
-    Screen.-with-mic .dictate.connected { display: block; }
     #mode-indicator { dock: left; width: 1; height: 100%; }
     #message { height: 1; border: none; padding: 0 0 0 1; margin: 0;
                background: $input-background; color: $foreground;
@@ -282,7 +281,6 @@ class SosApp(App[None]):
         self.observed_session_id: str | None = None
         self.observed_discussion_id: str | None = None
         self.observed_permission_id: str | None = None
-        self.connected = False
         self.starting = True
         self.startup_message: dict[str, Any] | None = None
         self.request_number = 0
@@ -333,6 +331,7 @@ class SosApp(App[None]):
         self.activity_clock: tuple[str, float, dict[str, Any]] | None = None
         self.runtime_info: dict[str, Any] = {}
         self.reasoning_request: str | None = None
+        self.memory_mode_request: str | None = None
         self.request_started_at: float | None = None
         self.cancel_deadline: float | None = None
         self.cancel_timer: Timer | None = None
@@ -386,10 +385,8 @@ class SosApp(App[None]):
                     yield indicator
                     yield MessageInput(placeholder="Write a message and press Enter", id="message", disabled=False,
                                         compact=True, highlight_cursor_line=False, suggestions=suggestions)
-                    yield Button("F8 Mic", classes="dictate", compact=True)
             yield DiscussionPreview()
             yield ObjectiveWorkspace()
-            yield ImplementationPlanWorkspace()
         yield ImplementationWorkspace()
         with Horizontal(id="session-bar"):
             workspace = WorkspacePath(id="workspace", markup=False)
@@ -509,6 +506,8 @@ class SosApp(App[None]):
             return
         if isinstance(self.focused, Button) and self.focused.has_class("explain-changes"):
             return
+        if self.focused is not None and self.focused.has_class("plan-control"):
+            return
         if isinstance(self.focused, (FlowGraph, FlowToggle)):
             return
         workspace = self.query_one(ImplementationWorkspace)
@@ -532,13 +531,17 @@ class SosApp(App[None]):
         if not entry.disabled and not entry.has_focus:
             self.set_focus(entry, scroll_visible=False)
 
+    def watch_connected(self, connected: bool) -> None:
+        if self.is_mounted:
+            for drawer in self.query(ImplementationPlanDrawer):
+                drawer.sync()
+
     def watch_busy(self, busy: bool) -> None:
         if self.recap_request is None:
             self.recap_idle.activity()
         if self.is_mounted:
             self.query_one(DiscussionPreview).sync()
             self.query_one(ObjectiveWorkspace).show_version()
-            self.query_one(ImplementationPlanWorkspace).sync()
             self.active_info_bar().query_one(ModeButton).set_busy(busy and self.recap_request is None)
             workspace = self.query_one(ImplementationWorkspace)
             if workspace.display:
@@ -579,7 +582,9 @@ class SosApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
-        if action in ("request_cancel", "tab_key") and isinstance(self.screen, ImplementationSettings):
+        if action in ("request_cancel", "tab_key") and isinstance(self.screen, (ImplementationSettings, MemoryScreen)):
+            return False
+        if action in ("next_reasoning", "choose_daemon") and isinstance(self.screen, MemoryScreen):
             return False
         if action == "request_cancel" and isinstance(self.focused, FlowGraph):
             return False
@@ -694,6 +699,11 @@ class SosApp(App[None]):
         if entry.has_focus and not entry.disabled and entry.suggestions is not None and entry.suggestions.display:
             entry.suggestions.select_next(direction)
             return
+        if (self.runtime_info.get("implementation_view") and not isinstance(self.screen, ModalScreen)
+                and self.permission_card is None and self.screen.query(ImplementationPlanDrawer)):
+            controls = ".plan-control, #message"
+            self.screen.focus_next(controls) if direction > 0 else self.screen.focus_previous(controls)
+            return
         if direction < 0:
             if self.permission_card is not None and self.permission_card.owns_button_focus():
                 self.permission_card.action_previous_choice()
@@ -737,7 +747,6 @@ class SosApp(App[None]):
         for drawer in self.query(ObjectivePlanDrawer):
             drawer.sync()
         self.query_one(ObjectiveWorkspace).sync()
-        self.query_one(ImplementationPlanWorkspace).sync()
         indicator = self.query_one("#mode-indicator", Static)
         indicator.styles.background = MODE_COLORS[self.mode]
         workspace = self.query_one(ImplementationWorkspace)
@@ -814,6 +823,22 @@ class SosApp(App[None]):
     def on_text_area_changed(self, event: MessageInput.Changed) -> None:
         if self.quit_deadline is not None and isinstance(event.text_area, MessageInput) and event.text_area.text:
             self.reset_quit_confirmation()
+
+    async def action_next_memory(self) -> None:
+        if not self.connected or self.memory_mode_request or isinstance(self.screen, ModalScreen):
+            return
+        if "memoryMode" not in self.runtime_info:
+            await self.show_input_error("Update the daemon to use memory.")
+            return
+        self.request_number += 1
+        self.memory_mode_request = str(self.request_number)
+        payload = {"type": "memory.set", "requestId": self.memory_mode_request,
+                   "memoryMode": next_memory_mode(self.runtime_info.get("memoryMode"))}
+        try:
+            await self.client.send(payload)
+        except (OSError, ValueError) as error:
+            self.memory_mode_request = None
+            await self.show_input_error(str(error))
 
     async def action_next_reasoning(self) -> None:
         if (not self.connected or self.connect_screen is not None or self.model_screen is not None
@@ -1028,23 +1053,18 @@ class SosApp(App[None]):
             self.append_chat("Cancel failed", str(error), f"bold {SLOP_COLOR}")
             self.set_status("Working…")
 
-    async def action_dictate(self, entry: MessageInput | None = None) -> None:
-        entry = entry or self.focused
+    async def action_dictate(self) -> None:
+        entry = self.focused
         if (not self.connected or self.implementation.discussion_preview or isinstance(self.screen, ModalScreen)
                 or not isinstance(entry, MessageInput) or entry.read_only or entry.disabled or self.history_rendering
                 or self.history_loads or self.editing_external or self.runtime_info.get("implementation_archive")):
             return
-        entry.focus()
         await self.push_screen(VoiceScreen(entry))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button is self.retractable:
             event.stop()
             await self.action_retract_send()
-            return
-        if event.button.has_class("dictate"):
-            event.stop()
-            await self.action_dictate(event.button.parent.query_one(MessageInput))
             return
         if event.button.id == "remote-retry-button":
             event.stop()
@@ -1127,7 +1147,6 @@ class SosApp(App[None]):
             self.update_workspace_path()
         self.implementation.sync_history_plans()
         self.query_one(ObjectiveWorkspace).sync()
-        self.query_one(ImplementationPlanWorkspace).sync()
         self.active_info_bar().query_one(ModeButton).set_plan_ready(bool(self.runtime_info.get("objective_plan_ready")))
         if implementation_changed:
             self.sync_implementation()
@@ -1738,7 +1757,19 @@ class SosApp(App[None]):
             self.update_send_wait()
         if event.get("code") == "send_cooldown":
             self.block_send()
+        if event["type"] == "session.attached" and "memoryMode" in self.runtime_info and "memoryMode" not in event.get("info", {}):
+            self.update_agent_info({"memoryMode": "off"})
         self.update_agent_info(event.get("info", {}))
+        if request and request == self.memory_mode_request:
+            self.memory_mode_request = None
+            if event["type"] != "memory.updated" or "memoryMode" not in event.get("info", {}):
+                self.call_later(self.show_input_error, event.get("error") or "Memory mode update failed.")
+            return
+        if request.startswith("memory:"):
+            for screen in self.screen_stack:
+                if isinstance(screen, MemoryScreen) and screen.request_id == request:
+                    screen.receive(event)
+            return
         if isinstance(self.screen, SubsessionSettings) and self.screen.request_id and self.screen.request_id == event.get("requestId"):
             if event["type"] == "subsessions.configured":
                 self.screen.dismiss()
@@ -2368,12 +2399,11 @@ class SosApp(App[None]):
             if remote:
                 self.workspace = client.info.get("workspace", "")
                 self.update_workspace_path()
+            self.runtime_info.pop("memoryMode", None)
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
-            for button in self.query(".dictate"):
-                button.can_focus = False
-                button.add_class("connected")
             self.reasoning_request = None
+            self.memory_mode_request = None
             self.connected = True
             self.starting = False
             self.set_status("Connected")
@@ -2392,9 +2422,9 @@ class SosApp(App[None]):
             raise
         except (OSError, ValueError, KeyError, TypeError) as error:
             retry_remote = remote and self.connected and isinstance(error, OSError)
-            for button in self.query(".dictate"):
-                button.remove_class("connected")
             for screen in self.screen_stack:
+                if isinstance(screen, MemoryScreen):
+                    screen.fail("Daemon disconnected")
                 if isinstance(screen, VoiceScreen) and screen.entry:
                     screen.cancel()
                     screen.notice("Daemon disconnected. Esc to close.")
@@ -2695,6 +2725,13 @@ class SosApp(App[None]):
                 return True
             entry.text = ""
             await self.push_screen(SubsessionSettings(self.runtime_info))
+            return True
+        if command == "/memory":
+            if "memoryMode" not in self.runtime_info:
+                await self.show_input_error("Update the daemon to use memory.")
+                return True
+            entry.text = ""
+            await self.push_screen(MemoryScreen())
             return True
         if command == "/voice":
             entry.text = ""

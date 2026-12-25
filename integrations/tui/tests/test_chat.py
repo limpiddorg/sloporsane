@@ -1002,15 +1002,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             percent = app.query_one("#context-percent", Static)
             self.assertEqual(str(percent.render()), "[13%]")
-            fields = ("model-info", "reasoning-info", "context-info", "context-percent")
+            fields = ("model-info", "reasoning-info", "context-info", "context-percent", "memory-info", "memory-shortcut")
             cases = [
-                (100, set(fields)),
-                (AgentInfoBar.BUTTON_WIDTH + 37, {"model-info", "reasoning-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 22, {"model-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 15, {"model-info"}),
+                (100, set(fields) - {"memory-shortcut"}),
+                (AgentInfoBar.BUTTON_WIDTH + 50, {"model-info", "reasoning-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 35, {"model-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 28, {"model-info", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 15, {"memory-info"}),
                 (AgentInfoBar.BUTTON_WIDTH + 7, set()),
                 (AgentInfoBar.BUTTON_WIDTH - 3, set()),
-                (100, set(fields)),
+                (100, set(fields) - {"memory-shortcut"}),
             ]
             for width, expected in cases:
                 await pilot.resize_terminal(width, 30)
@@ -1020,8 +1021,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(button.region.right, width)
                 self.assertEqual(button.region.width, min(AgentInfoBar.BUTTON_WIDTH, width - 1))
                 self.assertGreater(app.query_one("#message").content_size.width, 0)
-                if width in (12, 100):
-                    self.assertEqual(app.query_one("#composer .dictate").display, width == 100)
+                self.assertFalse(app.query(".dictate"))
             app.update_agent_info({"last_turn_used_context": 1249, "total_context": 10000})
             self.assertEqual(str(percent.render()), "[12%]")
             app.update_agent_info({"last_turn_used_context": 0, "total_context": 10000})

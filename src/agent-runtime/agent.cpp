@@ -159,7 +159,8 @@ class CreateFlowTool : public Tool {
             {"id", text}, {"name", text}, {"mode", {{"type", "string"}, {"enum", {"slop", "sane"}}}},
             {"instructions", text}, {"criterion", text}, {"onSuccess", text}, {"onFailure", text},
             {"selection", selection},
-            {"notify", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"notify", flag}, {"notifyRunning", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"inboxRunning", flag}, {"inboxSuccess", flag}, {"inboxFailure", flag},
             {"policy", {{"type", "string"}, {"enum", {"any", "all"}}}},
             {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
             {"required", {"id", "name", "mode", "instructions", "criterion", "onSuccess", "onFailure", "rules"}},
@@ -187,6 +188,8 @@ public:
             "Set selection (provider and model) for every direct input destination and whenever upstream models differ. "
             "Otherwise omit selection to use the same model as the upstream agents. Omit reasoning to use the task effort. "
             "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
+            "notify shows running activity. Set notifyRunning/Success/Failure for push, inboxRunning/Success/Failure for Inbox. "
+            "Only notifyFailure and inboxFailure default to true for ordinary agents. "
             "Give each ordinary agent a success criterion and describe both outputs. For read-only AI routing, add a "
             "switchNode:true with 1-4 conditions (unique id, name and criterion). All satisfied outputs fire together. "
             "Use event condition with the source Switch agentId and conditionId on each destination. Omit secrets. Returns flowId.",
@@ -630,6 +633,12 @@ void Agent::setToolSource(ToolSource source, std::function<void()> finishTurn) {
     finishToolTurn = std::move(finishTurn);
 }
 
+void Agent::setMemorySource(MemorySource source) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot replace memory source while running");
+    memorySource = std::move(source);
+}
+
 void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace running subsessions");
@@ -903,7 +912,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         checkCancelled();
                         tools.replaceDynamic(std::move(replacement));
                     }
-                    // Freeze definitions through retries, compaction and this response's tools.
+                    // Keep the ordinary definitions stable through retries and compaction.
                     auto definitions = activeTools.getDefinitions();
                     // This is the advertised catalogue, not an authorization. A
                     // fabricated call or approved replay still goes through preflight.
@@ -962,6 +971,19 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     checkCancelled();
                     std::chrono::steady_clock::time_point modelStarted;
                     auto response = generateWithRetry([&] {
+                        // Resolve memory at the last boundary, including retries after a mode change.
+                        if (!evaluating && memorySource) {
+                            auto memory = memorySource(toolContext.directory);
+                            conversation.setMemoryCatalog(memory.catalog);
+                            for (const auto* name : {"memory_read", "memory_save", "memory_update", "memory_delete"})
+                                tools.remove(name);
+                            std::erase_if(definitions, [](const auto& tool) { return tool.id.starts_with("memory_"); });
+                            for (auto& tool : memory.tools) {
+                                definitions.push_back(tool->getDefinition());
+                                tools.add(std::move(tool));
+                            }
+                            checkCancelled();
+                        }
                         modelStarted = std::chrono::steady_clock::now();
                         return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
                     }, [this] { return cancelled(); }, notifyRetry);

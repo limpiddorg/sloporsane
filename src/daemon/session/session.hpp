@@ -26,6 +26,7 @@ public:
         std::shared_ptr<SessionJournal> journal);
 
     const SessionInfo& getInfo() const;
+    void setMemoryMode(MemoryMode mode);
     void updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
@@ -147,6 +148,7 @@ private:
     void saveCompaction(Message summary);
     void publishInfo() const;
     SessionState state;
+    std::shared_ptr<std::atomic<MemoryMode>> memoryAccess = std::make_shared<std::atomic<MemoryMode>>(state.info.memoryMode);
     std::shared_ptr<TurnSubsessions> subsessions;
     std::uint64_t subsessionDepth = 1;
     std::filesystem::path directory;

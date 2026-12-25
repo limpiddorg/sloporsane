@@ -15,8 +15,8 @@ Deadline after(int milliseconds) {
 
 }
 
-Client::Client(std::unique_ptr<Transport> transport, int requestTimeoutMs)
-    : transport(std::move(transport)), timeout(requestTimeoutMs) {
+Client::Client(std::unique_ptr<Transport> transport, int requestTimeoutMs, Notification notification)
+    : transport(std::move(transport)), timeout(requestTimeoutMs), notification(std::move(notification)) {
     if (!this->transport) throw std::invalid_argument("Missing MCP transport");
     (void)after(requestTimeoutMs);
 }
@@ -65,6 +65,8 @@ Json Client::request(const std::string& method, const Json& params, Deadline dea
                     transport->send(response, deadline, cancelled);
                 }
                 if (!message.contains("id") && operation == "notifications/tools/list_changed") toolsChanged = true;
+                if (!message.contains("id") && notification && message.contains("params"))
+                    notification(operation, message.at("params"));
                 // Resource/prompt catalogues are loaded at every explicit browse
                 // and before preview. Notifications never read or inject content.
                 continue;
