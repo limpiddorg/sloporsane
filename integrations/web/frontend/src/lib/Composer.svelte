@@ -28,7 +28,7 @@
    if (!disabled && !busy && !submitDisabled) onsubmit?.(value);
 }}>
   <label for={id}>{label}</label>
-  <CommandDraft {id} data-composer bind:value {disabled} {onkeydown} rows={3} aria-invalid={!!error} info={reviewInfo} review
+  <CommandDraft {id} data-composer bind:value {disabled} {onkeydown} rows={3} placeholder={reviewInfo ? 'Write a message and press Enter' : undefined} aria-invalid={!!error} info={reviewInfo} review
     aria-describedby={[hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(' ') || undefined} />
   <div class="composer-actions">
     {#if mode}<span class="mode-label {mode}">{mode === 'sane' ? 'Sane' : 'Slop'}</span>{/if}

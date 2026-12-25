@@ -5,6 +5,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     request.requestId = json.value("requestId", "");
     if (request.type == "flow.list") {
         if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
+        if (json.contains("flowPushReference")) request.flowPushReference = FlowPush::parseReference(json.at("flowPushReference"));
     } else if (request.type == "flow.retention" || request.type == "flow.purge") {
         // Reject malformed settings and missing confirmation in the request
         // handler, not by disconnecting a peer in the transport read loop.
@@ -18,12 +19,16 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {
         json.at("runId").get_to(request.flowRunId);
-    } else if (request.type == "flow.remove") {
+        if (request.type == "flow.read") request.flowReadStatus = json.value("status", "");
+    } else if (request.type == "flow.import") {
+        if (json.contains("blueprint") && json.at("blueprint").is_string()) json.at("blueprint").get_to(request.text);
+    } else if (request.type == "flow.remove" || request.type == "flow.export") {
         if (json.contains("flowId") && json.at("flowId").is_string()) json.at("flowId").get_to(request.flowId);
     } else if (request.type == "flow.decide") {
         json.at("runId").get_to(request.flowRunId);
         json.at("sessionId").get_to(request.sessionId);
         json.at("approved").get_to(request.flowApproved);
+        request.text = json.value("text", "");
         request.inboxDecision = json.value("inbox", false);
     } else if (request.type == "flow.resume" || request.type == "flow.chat") {
         // Use the ordinary send path (including cancellation and cooldown), but
@@ -33,6 +38,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("text").get_to(request.text);
         if (request.flowRunId.empty()) throw std::invalid_argument("Missing flow job ID");
         request.validationChat = request.type == "flow.chat";
+        if (!request.validationChat) request.switchActivation = json.value("switchActivation", "");
         request.type = "message.send";
         request.model.clear();
         request.interpretCommands = false;
@@ -275,6 +281,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.pinIfUnset = json.value("ifUnset", false);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
+        if (request.type == "session.attach" && json.contains("steeringToken") && json.at("steeringToken").is_string())
+            json.at("steeringToken").get_to(request.steeringToken);
         if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
     } else if (request.type == "session.fork" || request.type == "session.undo") {
         request.anchor = json.value("anchor", "");

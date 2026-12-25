@@ -620,6 +620,51 @@ function reconnectingConnection(t, savedSession = '') {
   return { connection, sockets };
 }
 
+test('only a committed opening arms its own final reply, independently of the catalog', async t => {
+  const a = 'a'.repeat(32), b = 'b'.repeat(32);
+  const { connection, sockets: [socket] } = reconnectingConnection(t, a);
+  const reply = { ...record, id: 'answer', role: 'assistant', textPart: 2 };
+  const records = [record, { ...reply, textPart: 0 }, { ...record, role: 'activity', content: [] }, reply];
+  function transfer(request, messages, unseenCompletion = true, executing = false) {
+    const { requestId, sessionId } = request;
+    const page = { ...header, requestId, sessionId, session: { id: sessionId, unseenCompletion }, messageCount: messages.length };
+    const prior = connection.state.unseenReply;
+    socket.emit({ ...page, type: 'session.attach_started' });
+    messages.forEach((item, messageIndex) => socket.emit({ ...chunk, requestId, sessionId, messageIndex, data: JSON.stringify(item) }));
+    socket.emit({ type: 'sessions.changed', sessions: [{ id: sessionId }] });
+    assert.equal(connection.state.unseenReply, prior);
+    socket.emit({ ...page, type: 'session.attached', live: { executing } });
+  }
+  async function open(sessionId, messages = records, unseen = true, executing = false) {
+    const result = connection.request('session.attach', { sessionId });
+    transfer(socket.sent.at(-1), messages, unseen, executing);
+    await result;
+    return connection.state.unseenReply;
+  }
+
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7, info: {} });
+  transfer(socket.sent.find(item => item.type === 'session.attach'), records);
+  const first = connection.state.unseenReply;
+  assert.deepEqual(first, { sessionId: a, key: 'answer:2' });
+  const other = await open(b);
+  connection.dismissReply(first); // The first timer must not dismiss the second session's matching ID.
+  assert.deepEqual(connection.state.unseenReply, { sessionId: b, key: 'answer:2' });
+  connection.dismissReply(other);
+  const page = connection.history();
+  transfer(socket.sent.at(-1), records);
+  await page;
+  assert.equal(connection.state.unseenReply, undefined);
+  assert.equal(await open(a, records, false), undefined);
+  assert.equal(await open(b, records, true, true), undefined);
+  socket.emit({ type: 'execution.completed', sessionId: b, messages: [reply] });
+  assert.equal(connection.state.unseenReply, undefined);
+  for (const tail of [record, { ...reply, recap: true }, { ...reply, compaction: {} }, { ...reply, content: [] }]) {
+    assert.equal(await open(a, [...records, record, tail]), undefined);
+  }
+  const next = [record, { ...reply, id: 'next' }, { ...record, role: 'system', backgroundDone: 'finished' }];
+  assert.deepEqual(await open(a, next), { sessionId: a, key: 'next:2' });
+});
+
 test('managed retries identify only the original page and order attempts outside the URL', t => {
   const previous = globalThis.document;
   const meta = { content: 'binding', dataset: { reconnect: '1' } };

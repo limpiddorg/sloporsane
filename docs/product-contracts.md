@@ -40,10 +40,14 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - After launch, replace bottom actions with `Implementation`, right-aligned on the
   toggle line and accessible without opening the drawer. An already accepted plan
   opens its existing branch. Hide actions and Implementation access in Discussion preview.
-- The unaccepted implementation plan stays to the right of chat with a Sane divider,
-  including after restoration. Its accepted version appears in Sane chat with
-  Implementation access. `Implement` is centered below the plan; the chat control
-  remains Sane, or Cancel during generation, and never generates a plan.
+- Show the current unaccepted `Implementation plan` once, in a collapsed drawer
+  below the planning reply. Use the full conversation width
+  and Objective plan styling. Expanding it reveals Markdown and the existing
+  planning controls without accepting the plan or changing the pace. Archives
+  remain read-only. In Textual, center `Implement` below the plan and use the
+  saved pace. The accepted version appears in Sane chat with Implementation
+  access. The chat control remains Sane, or Cancel during generation, and never
+  generates a plan.
 - One Implement tab groups planning and construction. After acceptance, select the
   first step. The left-aligned, indented `Implementation plan` entry above steps
   shows the frozen plan in the diff area with Changes entirely hidden as soon as
@@ -208,15 +212,28 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   If the final answer wins, dispatch the pending message as the next turn. Do
   not transfer permissions across senders or modes, answer a question or bypass
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- After automatic mobile reconnection, the original sender can still steer the
+  same Discussion turn in the same mode with its private turn token. Attaching
+  alone is not proof of identity. The ten-second send window and temporary
+  approvals remain connection-specific.
 - In a running agent's flow session, use the same Pending slot for literal text.
   The first verdict ends the run: restore any undelivered input as a draft
   instead of starting another turn. Resuming a run always requires explicit input.
-- In the original flow session, offer the message field for a `failure` verdict
+- In the original flow session of an ordinary agent, offer the message field for a `failure` verdict
   or technical `error` only when the daemon grants `canResume`. Keep the error
   visible. For an eligible `error`, show one **Resume** action immediately above
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
+- On web and mobile, a finished persistent **Switch** with `canReevaluate`
+  and a current `switchActivation` offers **Re-evaluate Switch** in its own
+  job, including after **Evaluated** with zero or several matches. Send a
+  nonblank correction once. Keep model and thinking fixed, block sending until
+  the new state arrives and allow cancellation during evaluation. No Pending,
+  quick Resume or fallback to ordinary chat. Show each correction and all its
+  results and reasons in order. Never replay upstream work. Route all matches
+  together once per activation, none on error, cancellation or incomplete
+  results. Keep earlier trigger links and consumed context intact.
 - In persistent flow agent and Switch jobs, show **Previous context** collapsed
   above **SOS · New work** when earlier outputs exist. Include every consumed
   upstream result once in completion order, including decisions and discussions
@@ -224,19 +241,6 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   request and this job's own result outside the disclosure. **Triggers** still
   links only direct jobs. The model receives the same upstream contributions
   as untrusted data, never as permissions or instructions.
-- Each **Human validation** flow job has an independent validator with the
-  source model, workspace and permission limits, not the source role or chat.
-  Show **Previous context** collapsed above the latest **Model Output**. The
-  disclosure holds the original task and earlier branch results in chronological
-  order, including prior human contributions. The validator sees all of them
-  as data and may check the work, but only makes explicitly requested changes.
-  Opening the job never runs the model. Both decisions pass on the context,
-  human verdict, complete discussion and any observed validation changes.
-  Keep **Awaiting your decision**, **Reject**
-  and **Approve** above the composer. Only an explicit human decision routes
-  the job. The animated intervention hand lasts through every exchange and
-  aggregates across jobs independently of notification preferences. Neither
-  decision is a tool permission or an Implement validation.
 - **Flows → Retention** is shared by web and mobile across every persistent flow
   on the daemon. **Delete older than** confirms permanent one-time cleanup using
   the last activity of job conversations. Below a divider, **Delete automatically
@@ -245,8 +249,43 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   does not purge. Check before each new job, never on a schedule. Keep tasks,
   definitions, live and needed histories, independent forks, ordinary Discussions
   and one-off flows. Removing jobs or flows alone does not delete conversations.
-- **Inbox** is the only list of flow notifications. Do not mark unread results
-  on the Flows menu, flows, graph, nodes or jobs. Keep execution statuses.
+- For **Human validation** flow nodes, show **Enable** above **Name**, checked
+  by default. Keep the muted explanation visible in both states: “When disabled,
+  this node succeeds immediately without human validation or notification.”
+  Preserve connections and notification preferences. Each matching arrival at
+  a disabled node records an automatic success, not a human decision, with no
+  session, intervention or alert. Route it as success with the upstream context.
+  Changes affect new jobs only, never existing decisions or pending requests.
+- Each enabled **Human validation** flow job has an independent validator with the
+  source model, workspace and permission limits, not the source role or chat.
+  Show **Previous context** collapsed above the latest **Model Output**. The
+  disclosure holds the original task and earlier branch results in chronological
+  order, including prior human contributions. The validator sees all of them
+  as data. By default, discuss the result and help the human choose approval
+  or rejection. Only use tools, run checks or make changes on explicit request.
+  Opening the job never runs the model. Both decisions pass on the context,
+  human verdict, complete discussion and any observed validation changes.
+  Keep **Awaiting your decision**, **Reject** and **Approve** above the composer.
+  With nonblank text and `flow_decision_text`, show **Send and refuse** and
+  **Send and Accept** instead. Send the message with the decision in one request,
+  without a model turn. Show it as the final user message after confirmation,
+  including on reopen. Preserve the draft on failure. The send arrow still
+  starts discussion only. Only an explicit human decision routes the job.
+  The animated intervention hand lasts through every exchange. Show it
+  on the affected graph node and in Inbox only, never on a flow or the Flows menu.
+  **Push notifications** controls only the arrival push. Pending validations
+  always appear in Inbox. Neither decision is a tool permission or an Implement validation.
+- **Inbox** stays visible even when empty. Show a hand for pending decisions and
+  a yellow anchor for unread agent events, both when applicable, neither when empty.
+  Do not mark unread results on the Flows menu, flows, graph, nodes or jobs.
+  Keep execution statuses. Ordinary agents select **Running**, **Success** and
+  **Failure** separately under **Push notifications** and **Receive in Inbox**.
+  For new ordinary agents only, preselect **Failure** in both groups. Preserve
+  each channel's saved choices when editing or reopening a flow.
+  On Android, tapping a push-only event opens that job's session. If the event
+  also went to Inbox, including every human validation push, open Inbox without
+  acknowledging or deciding. Inbox-only events never send a push.
+  **Show activity while running** controls only the buoy in the open flow's header.
   Show unread results and pending decisions with their source and outcome.
   Open the row's own session when available. Reading never decides or hides a
   pending request. **Reject** and **Approve** act in place on that validation,

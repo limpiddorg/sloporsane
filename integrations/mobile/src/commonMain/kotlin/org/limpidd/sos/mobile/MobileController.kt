@@ -15,6 +15,8 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
+private const val MaxFlowStringBytes = 512 * 1024
+
 internal class MobileController(
     private val storage: MobileStorage,
     private val client: HttpClient = daemonHttpClient(),
@@ -47,7 +49,11 @@ internal class MobileController(
     private val laterMessages = mutableListOf<Record>()
     private var sendId: String? = null
     private var sentReference = ""
+    // Private to this connection worker, including its automatic reconnects. Never part of UI or saved state.
+    private class Steering(val endpoint: String, val session: String, val turn: String, val token: String)
+    private var steering: Steering? = null
     val notificationTap = MutableStateFlow<ReplyTarget?>(null)
+    private var openingFlow: Job? = null
 
     fun viewing(target: ReplyTarget) = foreground && discussionVisible && s.sessionReady && s.latest &&
         target.session.isNotBlank() && s.endpoint == target.endpoint && s.sessionId == target.session
@@ -60,8 +66,10 @@ internal class MobileController(
     }
 
     private fun acknowledgeVisibleRun() {
+        // Android can restore the notified job before we know the tap should open Inbox.
+        if (notificationTap.value?.flows == true || openingFlow?.isActive == true) return
         if (s.restoring || !viewing(ReplyTarget(s.endpoint, s.sessionId))) return
-        s.flowRun?.takeIf { it.unreadResult }?.let { readFlow(it.id) }
+        s.flowRun?.takeIf { it.unreadResult }?.let(::readFlow)
     }
 
     fun canWatchReply(target: ReplyTarget, turn: String) = storage.push?.canWatch(target, turn) == true
@@ -84,19 +92,40 @@ internal class MobileController(
         }
     }
 
-    fun openReply(target: ReplyTarget, openFlows: () -> Unit = {}) = task {
+    fun openReply(target: ReplyTarget, openDiscussion: () -> Unit = {}, openInbox: () -> Unit = {}) = task {
         // A cold start may already be restoring a different saved profile.
         connectionCandidate?.join()
         val profile = s.endpoints.saved.find { it.id == target.endpoint } ?: return@task
+        fun inbox() {
+            discussionVisible(false)
+            openInbox()
+        }
+        suspend fun discussion(id: String) {
+            require(id.isNotBlank()) { "The connection closed before the conversation was identified. Open it from the drawer." }
+            if (s.sessionId != id) attach(id)
+            else if (!s.latest) loadPage("latest", clean = true)
+            openDiscussion()
+        }
         fun navigate() = task {
+            if (target.flows) openingFlow = currentCoroutineContext().job
             val ready = withTimeoutOrNull(30_000) {
                 state.first { it.endpoint == target.endpoint && it.connected && !it.historyBusy && !it.restoring }
             }
             require(ready != null) { "Could not open the reply. Try reconnecting." }
-            if (target.flows) openFlows()
-            else if (target.session.isBlank()) error("The connection closed before the conversation was identified. Open it from the drawer.")
-            else if (s.sessionId != target.session) attach(target.session)
-            else if (!s.latest) loadPage("latest", clean = true)
+            if (!target.flows) discussion(target.session)
+            else if (!s.agentFlows || !flowPushEnabled || target.flowReference.isEmpty()) inbox()
+            else flowOperation("flow.list", waitIfBusy = true, onFailure = { message ->
+                inbox()
+                update { it.copy(flowError = message) }
+            }) { source ->
+                // Resolve the event, not the latest unread job or the agent's current settings.
+                val reply = requestFlowState(source, "flow.list", "flowPushReference" to target.flowReference)
+                    ?: return@flowOperation
+                val runId = reply.str("flowPushRunId")
+                val run = s.flowState.runs.find { it.id == runId && !it.humanValidation }
+                if (runId.isBlank() || run == null || run.sessionId.isBlank()) inbox()
+                else discussion(run.sessionId)
+            }?.join()
         }
         if (s.endpoint == target.endpoint && (s.connected || s.connecting)) navigate()
         else select(profile) { navigate() }
@@ -279,7 +308,10 @@ internal class MobileController(
                         mutable.value = MobileState(config, endpoint = id, draft = input.draft, uncertainSend = input.uncertain)
                     } else update { it.copy(endpoints = config) }
                     accepted = true
-                    worker = scope.launch { runConnection(target, candidate, info) }
+                    worker = scope.launch {
+                        try { runConnection(target, candidate, info) }
+                        finally { steering = null }
+                    }
                     if (previous == null) storage.push?.profileAdded()
                     if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
                     onConnected()
@@ -336,6 +368,7 @@ internal class MobileController(
     // Persist only confirmed view changes, never an in-flight attach or a draft.
     private fun updateSession(change: (MobileState) -> MobileState) {
         val next = change(s)
+        if (next.sessionId != steering?.session) steering = null
         val profile = next.endpoints.saved.find { it.id == next.endpoint }
         if (profile == null || next.unavailableSession.isNotEmpty() || profile.lastSession == next.sessionId) {
             mutable.value = next
@@ -399,20 +432,46 @@ internal class MobileController(
         }
         flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
     }
+
+    fun exportFlow(flowId: String, onFailure: (String) -> Unit, onExported: (String) -> Unit) {
+        if (!s.flowSharing || flowId.isBlank()) return
+        flowOperation("flow.export", onFailure = onFailure) { source ->
+            val reply = requestFlowState(source, "flow.export", "flowId" to flowId) ?: return@flowOperation
+            val blueprint = reply["blueprint"] as? JsonPrimitive
+            check(blueprint != null && blueprint.isString && blueprint.content.isNotBlank()) { "Missing flow string." }
+            onExported(blueprint.content)
+        }
+    }
+
+    fun importFlow(text: String, onFailure: (String) -> Unit, onImported: (String) -> Unit) {
+        if (!s.flowSharing) return
+        flowOperation("flow.import", onFailure = onFailure) { source ->
+            val blueprint = text.trim()
+            require(blueprint.isNotEmpty()) { "Paste a flow string." }
+            require(blueprint.length <= MaxFlowStringBytes && blueprint.encodeToByteArray().size <= MaxFlowStringBytes) {
+                "The flow string exceeds 512 KiB."
+            }
+            val reply = requestFlowState(source, "flow.import", "blueprint" to blueprint) ?: return@flowOperation
+            val id = reply.str("flowId")
+            check(id.isNotBlank() && s.flowState.flows.any { it.id == id }) { "The daemon did not confirm the imported flow." }
+            onImported(id)
+        }
+    }
+
     fun triggerFlow(batch: FlowBatch) {
         if (!s.flowTriggers || s.flowBusy || !batch.canTrigger || batch.runIds.isEmpty() || batch !in s.flowState.batches) return
         flowRequest("flow.trigger", "flowId" to batch.flowId, "agentId" to batch.agentId, "runIds" to batch.runIds)
     }
     fun submitFlow(flowId: String, request: String, onSubmitted: () -> Unit = {}) =
         flowRequest("flow.submit", "flowId" to flowId, "request" to request.trim()) { onSubmitted() }
-    fun readFlow(runId: String) = flowRequest("flow.read", "runId" to runId)
+    fun readFlow(job: FlowRun) = flowRequest("flow.read", "runId" to job.id, "status" to job.status)
     fun clearFlowNotifications(jobs: List<FlowRun>) {
         if (s.flowBusy || jobs.isEmpty()) return
         flowOperation("flow.read") { source ->
             // Recheck each displayed result against the latest reply without adding newer arrivals.
             for (job in jobs) {
                 if (job !in s.flowState.clearableNotifications) continue
-                if (requestFlowState(source, "flow.read", "runId" to job.id) == null) break
+                if (requestFlowState(source, "flow.read", "runId" to job.id, "status" to job.status) == null) break
             }
         }
     }
@@ -440,14 +499,16 @@ internal class MobileController(
 
     fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
 
-    fun deleteFlowRuns(runIds: Set<String>, onDeleted: () -> Unit = {}) {
+    fun deleteFlowRuns(runIds: Set<String>, visible: (FlowState) -> List<FlowRun> = { it.runs }, onDeleted: () -> Unit = {}) {
         if (s.flowBusy || runIds.isEmpty()) return
-        fun eligible(id: String) = s.flowState.runs.any { it.id == id && it.canDelete }
-        if (!runIds.all(::eligible)) return
+        val eligible = visible(s.flowState).filter { it.canDelete }.mapTo(mutableSetOf()) { it.id }
+        if (!eligible.containsAll(runIds)) return
         flowOperation("flow.delete") { source ->
             // Each reply replaces the dashboard, including eligibility for the next job.
             for (id in runIds) {
-                check(eligible(id)) { "The selected jobs changed. Review the remaining selection." }
+                check(visible(s.flowState).any { it.id == id && it.canDelete }) {
+                    "The selected jobs changed. Review the remaining selection."
+                }
                 requestFlowState(source, "flow.delete", "runId" to id) ?: return@flowOperation
             }
             onDeleted()
@@ -464,16 +525,28 @@ internal class MobileController(
     fun decideFlow(run: FlowRun, approved: Boolean, fromInbox: Boolean = false, onDecided: () -> Unit = {}) {
         fun eligible() = if (fromInbox) s.canDecideFromInbox(run) && run in s.flowState.runs else s.waitingValidation == run
         if (s.flowBusy || !eligible()) return
+        val draft = if (fromInbox) null else s.decisionDraft()
+        val target = currentDraftTarget()
         flowOperation("flow.decide") { source ->
             if (!eligible()) return@flowOperation
             if (!fromInbox) clearError()
-            val scope = if (fromInbox) arrayOf("inbox" to true) else emptyArray()
+            val extra: Array<Pair<String, Any?>> = when {
+                fromInbox -> arrayOf("inbox" to true)
+                draft != null -> arrayOf("text" to draft.text)
+                else -> emptyArray()
+            }
             val reply = requestFlowState(source, "flow.decide", "runId" to run.id, "sessionId" to run.sessionId,
-                "approved" to approved, *scope)
+                "approved" to approved, *extra)
             val expected = if (approved) "success" else "failure"
             check(reply != null && s.flowState.runs.any {
                 it.id == run.id && it.sessionId == run.sessionId && !it.awaitingDecision && it.status == expected
+                    && (draft == null || it.decisionText == draft.text)
             }) { "The daemon did not confirm the decision." }
+            if (draft != null) {
+                // The composer may have changed or been parked while awaiting the decision.
+                if (currentDraftTarget() == target && s.draft == draft) update { it.copy(draft = Draft(), uncertainSend = false) }
+                else if (parkedInput[target]?.draft == draft) parkedInput.remove(target)
+            }
             if (s.sessionReady && s.sessionId == run.sessionId) onDecided()
         }
     }
@@ -481,30 +554,37 @@ internal class MobileController(
     fun chatFlow(run: FlowRun) = sendFlowTurn(run, chat = true, quick = false)
     fun resumeFlow(run: FlowRun, quick: Boolean = false) = sendFlowTurn(run, chat = false, quick = quick)
 
-    // Both follow-ups use message.accepted, not a dashboard snapshot.
+    // Follow-ups use message.accepted, not a dashboard snapshot.
     private fun sendFlowTurn(run: FlowRun, chat: Boolean, quick: Boolean) = task {
         val attached = (if (chat) s.waitingValidation?.takeUnless { s.flowBusy } else s.resumableFlowRun) ?: return@task
         if (attached.id != run.id || attached.sessionId != run.sessionId ||
             !s.sessionReady || s.restoring || s.sendingChange || s.sendDeadline?.hasNotPassedNow() == true) return@task
-        if (quick && (attached.status != "error" || s.uncertainSend)) return@task
+        if (attached.switchNode && attached.switchActivation != run.switchActivation) return@task
+        if (quick && (attached.switchNode || attached.status != "error" || s.uncertainSend)) return@task
         // The shortcut never consumes a draft or restores its own label on rejection.
         val draft = s.draft.takeUnless { quick }
         if (draft != null && (draft.text.isBlank() || draft.attachments.isNotEmpty())) return@task
+        val fields = mutableListOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume"))
+        if (attached.switchNode) {
+            fields += "switchActivation" to attached.switchActivation
+            update { it.copy(submittedSwitch = attached.id to attached.switchActivation) }
+        }
         sendTurn(draft, consumeDraft = !quick) { request ->
-            transmit(request, if (chat) "flow.chat" else "flow.resume",
-                arrayOf("runId" to run.id, "sessionId" to run.sessionId, "text" to (draft?.text ?: "Resume")))
+            transmit(request, if (chat) "flow.chat" else "flow.resume", fields.toTypedArray())
         }
     }
 
-    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) =
+    private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) {
         flowOperation(kind, waitIfBusy = kind == "flow.read") { source ->
             requestFlowState(source, kind, *fields)?.let { onSuccess(it.str("flowId")) }
         }
+    }
 
-    private fun flowOperation(kind: String, waitIfBusy: Boolean = false, perform: suspend (WireConnection) -> Unit) {
-        val source = connection ?: return
-        if (!s.agentFlows) return
-        task {
+    private fun flowOperation(kind: String, waitIfBusy: Boolean = false, onFailure: ((String) -> Unit)? = null,
+                              perform: suspend (WireConnection) -> Unit): Job? {
+        val source = connection ?: return null
+        if (!s.agentFlows) return null
+        return task {
             // Opening an unread result may coincide with a background refresh. Never queue a second submission.
             if (waitIfBusy && s.flowBusy) state.first { !it.flowBusy }
             if (source !== connection || s.flowBusy) return@task
@@ -515,7 +595,8 @@ internal class MobileController(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (source !== connection) return@task
-                update { it.copy(flowError = e.message ?: "Could not load flows.") }
+                val message = e.message ?: "Could not load flows."
+                if (onFailure != null) onFailure(message) else update { it.copy(flowError = message) }
                 // Another viewer may have decided first. Refresh without replaying the human action or hiding its error.
                 if (kind == "flow.decide") requestFlowState(source, "flow.list")
             } finally {
@@ -538,7 +619,7 @@ internal class MobileController(
         val transfer = FlowTransfer()
         val push = if (kind == "flow.list") flowPush() else null
         val reply = if (push == null) ask(kind, *fields, flow = transfer)
-            else ask(kind, "flowPush" to push, flow = transfer)
+            else ask(kind, *fields, "flowPush" to push, flow = transfer)
         val revision = requireNotNull(reply.long("flowRevision")) { "Missing flow revision." }
         val snapshot = transfer.finish(reply)
         if (source !== connection) return null
@@ -672,8 +753,10 @@ internal class MobileController(
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
+                flowDecisionText = info.flag("agent_flows") && info["flow_decision_text"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
                 flowRetention = info.flag("agent_flows") && info["flow_retention"] == JsonPrimitive(true),
+                flowSharing = info.flag("agent_flows") && info["flow_sharing"] == JsonPrimitive(true),
                 flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
@@ -774,7 +857,8 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowHumanValidation = false, flowSwitch = false, flowRetention = false, flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowHumanValidation = false, flowDecisionText = false, flowSwitch = false, flowRetention = false, flowSharing = false,
+            flowState = FlowState(), flowOperation = "", flowError = null, submittedSwitch = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -998,12 +1082,18 @@ internal class MobileController(
                 }
                 sentReference = ""
                 val undo = if (id == sendId && !s.implementationView) acceptedUndo(id, event) else null
+                val token = event["steeringToken"] as? JsonPrimitive
+                steering = if (id == sendId && s.unconfirmed != null && !s.implementationView && s.flowRun == null &&
+                    token?.isString == true && validToken(token.content)) {
+                    Steering(s.endpoint, event.obj("session").str("id"), id, token.content)
+                } else null
                 sendId = null
                 preparingSession = ""
                 updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING,
                     turnRequestId = id, retractable = undo, replyWatchId = "", requestingWatch = false) }
             } else if (kind == "message.accepted" && (event.str("turnRequestId").isNotEmpty() || event.str("replyWatchId").isNotEmpty())) {
                 // An observer's event must not acknowledge or clear this device's draft.
+                steering = null
                 update { it.copy(work = Work.RUNNING, turnRequestId = event.str("turnRequestId"), retractable = null,
                     replyWatchId = event.str("replyWatchId"), requestingWatch = false) }
             }
@@ -1199,6 +1289,7 @@ internal class MobileController(
         if (session != s.sessionId || session.isEmpty() || message.isEmpty()) return
         val id = event.str("requestId")
         val undo = if (id.isEmpty()) null else s.retractable?.takeIf { it.undoId == id && it.messageId == message } ?: return
+        steering = null
         val before = HistoryWindow(s.records, s.page).beforeTurn(message)
         val reload = before == null && s.latest || before?.let { it.records.isEmpty() && it.page.flag("hasOlder") } == true
         val draft = if (undo == null) s.draft else listOfNotNull(undo.draft, s.pending, s.draft).reduce(Draft::followedBy)
@@ -1262,6 +1353,7 @@ internal class MobileController(
     }
 
     private fun continueTurn(id: String) = update {
+        steering = null
         it.copy(work = Work.RUNNING, turnRequestId = id, queued = null, queueId = "", retractable = null,
             queueEdit = it.queueEdit?.takeUnless { edit -> edit.requestId == id })
     }
@@ -1403,7 +1495,7 @@ internal class MobileController(
             val user = if (undo != null && undo.messageId.isEmpty()) messages.firstOrNull {
                 it.str("role") == "user" && !it.str("id").startsWith("steer_")
             } else null
-            val live = state.copy(liveShells = state.liveShells.withShellEvents(messages), retractable = when {
+            val live = state.copy(unseenReply = null, liveShells = state.liveShells.withShellEvents(messages), retractable = when {
                 undo?.cleared != null && messages.any { it.str("role") == "user" && it.str("id").startsWith("steer_") } ->
                     undo.copy(draft = undo.draft.followedBy(undo.cleared), cleared = null)
                 user != null -> undo?.copy(messageId = user.str("id"))
@@ -1422,6 +1514,7 @@ internal class MobileController(
     }
 
     private fun finishWork(event: Record, success: Boolean) {
+        steering = null
         append(event.items("messages"))
         if (sendId != null) restoreUnconfirmed()
         auxiliaryId = null
@@ -1463,6 +1556,7 @@ internal class MobileController(
         val reconcile = disconnected && s.unconfirmed == null && s.sessionId.isNotEmpty() && s.queueEdit?.addition != null
         val input = if (reconcile) UnsentInput(s.draft, s.uncertainSend) else unsentInput(uncertain = disconnected)
         update { it.copy(draft = input.draft, unconfirmed = null, queued = null, queueId = "", queueEdit = it.queueEdit.takeIf { reconcile },
+            submittedSwitch = it.submittedSwitch.takeUnless { _ -> it.unconfirmed != null && it.flowRun?.switchNode == true },
             turnRequestId = "", retractable = it.retractable.takeUnless { disconnected },
             liveShells = if (disconnected) emptyMap() else it.liveShells, uncertainSend = input.uncertain) }
         sendId = null; auxiliaryId = null
@@ -1475,20 +1569,24 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
-            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowRetention = it.flowRetention, flowWorkspace = it.flowWorkspace,
-            flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
+            flowHumanValidation = it.flowHumanValidation, flowDecisionText = it.flowDecisionText, flowSwitch = it.flowSwitch,
+            flowRetention = it.flowRetention, flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
+            flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError, submittedSwitch = it.submittedSwitch,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }
     }
 
-    private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true)) {
+    private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true),
+                               unseenReply: UnseenReply? = null) {
         val live = result.terminal.obj("live")
+        if (!s.restoring || !live.flag("executing") || live.str("turnRequestId") != steering?.turn) steering = null
         val pending = live.obj("queued")
         val recovered = live.obj("draft")
         val info = result.terminal.obj("info")
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         preparingSession = ""
         updateSession { it.copy(info = info, session = result.session, records = records, page = result.page,
+            unseenReply = unseenReply,
             replyWatchId = live.str("replyWatchId"), requestingWatch = false,
             explainingTurn = "", changeExplanations = emptyMap(),
             sendDeadline = sendDeadline(info.long("send_wait_ms")),
@@ -1503,13 +1601,13 @@ internal class MobileController(
             decisions = emptyMap(), manualApprovals = emptyMap(), uncertainSend = input.uncertain, unavailableSession = "") }
     }
 
-    private fun installAttachment(page: HistoryPage, previous: DraftTarget) {
+    private fun installAttachment(page: HistoryPage, previous: DraftTarget, unseenReply: UnseenReply? = null) {
         val target = DraftTarget(previous.endpoint, page.session.str("id"), "")
         val input = if (s.unavailableSession.isEmpty() && previous == target) unsentInput(uncertain = true, live = page.terminal.obj("live")) else {
             if (s.unavailableSession.isEmpty()) parkInput(previous)
             parkedInput.remove(target) ?: UnsentInput()
         }
-        installSession(page, input = input)
+        installSession(page, input = input, unseenReply = unseenReply)
         sendId = null; auxiliaryId = null
     }
 
@@ -1519,7 +1617,9 @@ internal class MobileController(
         val previous = currentDraftTarget()
         update { it.copy(historyBusy = true) }
         try {
-            history("session.attach", id, install = { installAttachment(it, previous) })
+            steering = steering?.takeIf { alreadyLoading && s.restoring && it.endpoint == s.endpoint && it.session == id }
+            val fields = steering?.let { arrayOf("steeringToken" to it.token) } ?: emptyArray()
+            history("session.attach", id, *fields, install = { installAttachment(it, previous, it.unseenReply()) })
         } finally { update { it.copy(historyBusy = false) } }
         refreshAttached()
     }
@@ -1584,7 +1684,7 @@ internal class MobileController(
                 pageChange = true, install = { page ->
                     val window = HistoryWindow(page.messages, page.page).append(laterMessages)
                     laterMessages.clear()
-                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1) }
+                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1, unseenReply = null) }
                 })
         } finally { update { it.copy(historyBusy = false) } }
     }

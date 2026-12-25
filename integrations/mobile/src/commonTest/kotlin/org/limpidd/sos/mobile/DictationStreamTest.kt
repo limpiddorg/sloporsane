@@ -23,6 +23,35 @@ class DictationStreamTest {
         assertEquals(listOf(Transcript(tentative = "Bonjour"), Transcript("Bonjour !")), shown)
     }
 
+    @Test fun fiveMinuteRecordingPreviewsPastOneMinuteAndFlushesTheTailOnce() = runTest {
+        assertEquals(300_000L, MaxRecordingMillis)
+        assertEquals(4_800_000, MaxRecordingSamples)
+        val pcm = ShortArray(MaxRecordingSamples) { it.toShort() }
+        var sent = 0
+        var finished = false
+        val shown = mutableListOf<Transcript>()
+        val stream = NemotronStream(pcm, { audio, final ->
+            assertFalse(finished)
+            assertEquals(if (final) 2_560 else 5_120, audio.size)
+            assertContentEquals(pcm.copyOfRange(sent, sent + audio.size), audio)
+            sent += audio.size
+            finished = final
+            when {
+                final -> "last phrase"
+                sent > 60 * VoiceSampleRate -> "still listening"
+                else -> "first minute"
+            }
+        }, shown::add)
+
+        stream.update(61 * VoiceSampleRate)
+        assertEquals(Transcript(tentative = "still listening"), shown.last())
+        stream.update(pcm.size)
+        assertFalse(finished)
+        assertEquals("last phrase", stream.update(pcm.size, final = true))
+        assertEquals(pcm.size, sent)
+        assertEquals(Transcript(confirmed = "last phrase"), shown.last())
+    }
+
     @Test fun nemotronFlushesOnAnExactBoundary() = runTest {
         val calls = mutableListOf<Pair<Int, Boolean>>()
         val stream = NemotronStream(ShortArray(10_240), { audio, final -> calls += audio.size to final; "" }) {}

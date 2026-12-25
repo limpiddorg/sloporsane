@@ -26,8 +26,14 @@ inline nlohmann::json legacyFlowFixture(const std::filesystem::path& directory) 
         record["revisions"] = read("SELECT data FROM revisions ORDER BY version");
         record["tasks"] = read("SELECT data FROM tasks ORDER BY ordinal");
         record["runs"] = read("SELECT data FROM jobs ORDER BY slot");
-        for (auto& run : record["runs"])
+        for (auto& run : record["runs"]) {
+            if (run.contains("switchJob")) {
+                result["schema"] = 9;
+                result["retiredSessions"] = json::array();
+                run["switchJob"] = run.at("switchJob").get<std::size_t>() - 1;
+            }
             for (auto& index : run.at("parents")) index = index.get<std::size_t>() - 1;
+        }
         SessionDatabase::Statement queue(db, "SELECT receiver,slot,arrived FROM deliveries ORDER BY rowid");
         while (queue.step()) record["pending"].push_back({{"receiver", queue.text(0)}, {"run", queue.integer(1) - 1},
             {"arrivedMs", queue.integer(2)}});

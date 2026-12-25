@@ -15,6 +15,11 @@ internal data class SwitchCondition(val id: String, val name: String = "", val c
 }
 
 internal data class SwitchResult(val id: String, val name: String, val satisfied: Boolean, val reason: String)
+internal data class SwitchEvaluation(
+    val id: String, val status: String, val output: String, val results: List<SwitchResult>, val message: String = "",
+) {
+    val statusLabel get() = flowStatusLabel(status, humanValidation = false, switchNode = true)
+}
 internal data class ConditionSource(val runId: String, val conditionId: String, val name: String)
 internal data class FlowContextOutput(
     val agentName: String, val output: String, val status: String,
@@ -61,12 +66,14 @@ internal data class FlowAgent(
     val instructions: String = "", val criterion: String = "The task meets all requirements in my instructions.",
     val onSuccess: String = "Summarize the result and supporting evidence.",
     val onFailure: String = "Explain the blocker and what is needed next.",
-    val notify: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
+    val notify: Boolean = false,
+    val notifyRunning: Boolean = false, val notifySuccess: Boolean = false, val notifyFailure: Boolean = false,
+    val inboxRunning: Boolean = false, val inboxSuccess: Boolean = false, val inboxFailure: Boolean = false,
     val policy: String = "all", val minimum: Int = 1, val rules: List<FlowRule> = emptyList(),
     val input: Boolean = false,
     val trigger: TriggerGroup? = null,
     val selection: ModelSelection? = null,
-    val humanValidation: Boolean = false, val notifyArrival: Boolean = false,
+    val humanValidation: Boolean = false, val humanValidationEnabled: Boolean = true, val notifyArrival: Boolean = false,
     val switchNode: Boolean = false, val conditions: List<SwitchCondition> = emptyList(),
 ) {
     val outputs get() = when {
@@ -83,12 +90,19 @@ internal data class FlowAgent(
                 fields.forEach { (key, value) -> put(key, value) }
                 if (humanValidation) {
                     put("humanValidation", true)
+                    put("humanValidationEnabled", humanValidationEnabled)
                     put("notifyArrival", notifyArrival)
                 } else {
                     if (switchNode) {
                         put("switchNode", true)
                         put("conditions", JsonArray(conditions.map { it.payload() }))
-                    } else trigger?.let { put("trigger", it.payload()) }
+                    } else if (!input) {
+                        put("notifyRunning", notifyRunning)
+                        put("inboxRunning", inboxRunning)
+                        put("inboxSuccess", inboxSuccess)
+                        put("inboxFailure", inboxFailure)
+                        trigger?.let { put("trigger", it.payload()) }
+                    }
                     if (!input) selection?.let { put("selection", it.payload()) }
                 }
             }
@@ -120,13 +134,19 @@ internal data class FlowRun(
     val conditionSources: List<ConditionSource> = emptyList(),
     val validationContext: ValidationContext? = null,
     val previousContext: List<String>? = null,
+    val humanValidationEnabled: Boolean = true,
+    val decisionText: String = "",
+    val canReevaluate: Boolean = false, val switchActivation: String = "", val switchMessage: String = "",
+    val switchHistory: List<SwitchEvaluation> = emptyList(),
 ) {
-    val legacyValidation get() = humanValidation && validationContext == null
+    val switchEvaluation get() = SwitchEvaluation(switchActivation, status, output, results, switchMessage)
+    val legacyValidation get() = humanValidation && humanValidationEnabled && validationContext == null
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
-    val statusLabel get() = flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
-    val unreadResult get() = unread && (humanValidation || status == "success" || status == "failure" || status == "error")
+    val statusLabel get() = if (humanValidation && !humanValidationEnabled && status == "success") "Automatic success"
+        else flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
+    val unreadResult get() = unread && (humanValidation || status == "running" || status == "success" || status == "failure" || status == "error")
     val clearable get() = unreadResult && !awaitingDecision
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
@@ -169,15 +189,20 @@ private fun Record.flowAgent() = FlowAgent(
     str("id"), str("name"), str("icon"), str("color"),
     str("mode").also { require(it == "slop" || it == "sane") { "Invalid flow agent mode." } },
     str("instructions"), str("criterion"), str("onSuccess"), str("onFailure"),
-    flag("notify"), flag("notifySuccess"), flag("notifyFailure"), str("policy"), int("minimum") ?: 1,
-    items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required"),
+    notify = flag("notify"), notifyRunning = flag("notifyRunning"), notifySuccess = flag("notifySuccess"), notifyFailure = flag("notifyFailure"),
+    inboxRunning = flag("inboxRunning"),
+    inboxSuccess = flag(if ("inboxSuccess" in this) "inboxSuccess" else "notifySuccess"),
+    inboxFailure = flag(if ("inboxFailure" in this) "inboxFailure" else "notifyFailure"),
+    policy = str("policy"), minimum = int("minimum") ?: 1,
+    rules = items("rules").map { FlowRule(it.str("agentId"), it.str("event"), it.int("count") ?: 1, it.str("match"), it.flag("required"),
         it.str("conditionId")) },
     input = flag("input"),
     trigger = get("trigger")?.jsonObject?.triggerGroup(),
     selection = get("selection")?.jsonObject?.let {
         ModelSelection(it.str("provider"), it.str("model"), it.long("contextLimit"), it.str("reasoning").ifBlank { null })
     },
-    humanValidation = this["humanValidation"] == JsonPrimitive(true), notifyArrival = flag("notifyArrival"),
+    humanValidation = this["humanValidation"] == JsonPrimitive(true),
+    humanValidationEnabled = this["humanValidationEnabled"] != JsonPrimitive(false), notifyArrival = flag("notifyArrival"),
     switchNode = this["switchNode"] == JsonPrimitive(true),
     conditions = items("conditions").map { SwitchCondition(it.str("id"), it.str("name"), it.str("criterion")) },
 )
@@ -196,6 +221,12 @@ private fun Record.validationContext(): ValidationContext? {
     return ValidationContext(context.str("task"), outputs.dropLast(1), latest)
 }
 
+private fun Record.switchResults() = items("results").map { result ->
+    val satisfied = result["satisfied"]
+    require(satisfied == JsonPrimitive(true) || satisfied == JsonPrimitive(false)) { "Invalid Switch result." }
+    SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
+}
+
 internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow()): FlowState {
     fun rows(key: String, label: String = key) = requireNotNull(get(key) as? JsonArray) { "Missing flow $label." }.map { it.jsonObject }
     return FlowState(
@@ -210,13 +241,16 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
             it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
             it.flowVersion("flowVersion"), it.flag("manual"), it["humanValidation"] == JsonPrimitive(true),
             it.str("sourceName"), it["awaitingDecision"] == JsonPrimitive(true), it["switchNode"] == JsonPrimitive(true),
-            it.items("results").map { result ->
-                val satisfied = result["satisfied"]
-                require(satisfied == JsonPrimitive(true) || satisfied == JsonPrimitive(false)) { "Invalid Switch result." }
-                SwitchResult(result.str("id"), result.str("name"), result.flag("satisfied"), result.str("reason"))
-            }, it.items("conditionSources").map { source ->
+            it.switchResults(), it.items("conditionSources").map { source ->
                 ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
-            }, it.validationContext(), if ("previousContext" in it) it.words("previousContext") else null) },
+            }, it.validationContext(), if ("previousContext" in it) it.words("previousContext") else null,
+            humanValidationEnabled = it["humanValidationEnabled"] != JsonPrimitive(false),
+            decisionText = it.str("decisionText"), canReevaluate = it["canReevaluate"] == JsonPrimitive(true),
+            switchActivation = (it["switchActivation"] as? JsonPrimitive)?.takeIf { id -> id.isString }?.content.orEmpty(),
+            switchMessage = it.str("switchMessage"), switchHistory = it.items("switchHistory").map { previous ->
+                SwitchEvaluation(previous.str("id"), previous.str("status"), previous.str("output"),
+                    previous.switchResults(), previous.str("message"))
+            }) },
         queues = rows("queues").map { FlowQueue(it.str("flowId"), it.str("agentId"), it.str("sourceId"), it.words("runIds")) },
         batches = if ("batches" !in this) emptyList() else rows("batches").map {
             FlowBatch(it.str("flowId"), it.str("agentId"), it.str("agentName"), requireNotNull(it.long("version")),

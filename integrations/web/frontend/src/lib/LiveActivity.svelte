@@ -104,7 +104,7 @@
             <p class="secondary">Working directory: {metadata.refused_action.working_directory}<br />Permission workspace: {metadata.refused_action.workspace}</p>
           {/if}
           {#if !readonly}
-            <Button disabled={!refusedId || !!approving} onclick={() => approve(refusedId, !approved)}>{approved ? 'Revoke approval' : 'Approve'}</Button>
+            <Button class={approved ? 'reject' : 'approve'} disabled={!refusedId || !!approving} onclick={() => approve(refusedId, !approved)}>{approved ? 'Revoke approval' : 'Approve'}</Button>
             {#if !refusedId}<p>This older refusal has no saved authorization target.</p>{/if}
           {/if}
         {:else}{@render detailState(id)}{/if}

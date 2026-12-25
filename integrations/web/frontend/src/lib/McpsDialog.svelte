@@ -98,6 +98,6 @@
       {:else}<p role="alert">Invalid authorization URL. Cancel and check the server configuration.</p>{/if}
       <p role="status">Waiting for authorization…</p>
     {/if}
-    {#snippet actions()}{#if form === 'trust'}<Button disabled={pending} onclick={() => target && perform('mcp.trust', { ...fields(target), accepted: true })}>Approve and connect</Button>{:else if form === 'token'}<Button disabled={pending || !token} onclick={() => { const secret = token; token = ''; if (target) void perform('mcp.token', { ...fields(target), token: secret }); }}>Connect</Button>{/if}{/snippet}
+    {#snippet actions()}{#if form === 'trust'}<Button class="approve" disabled={pending} onclick={() => target && perform('mcp.trust', { ...fields(target), accepted: true })}>Approve and connect</Button>{:else if form === 'token'}<Button disabled={pending || !token} onclick={() => { const secret = token; token = ''; if (target) void perform('mcp.token', { ...fields(target), token: secret }); }}>Connect</Button>{/if}{/snippet}
   </FeatureDialog>
 {/if}

@@ -1,11 +1,12 @@
 <script lang="ts">
   let { id, panelId, label, items, value, disabled = false, onselect }: {
-    id: string; panelId: string; label: string; items: { id: string; label: string }[];
+    id: string; panelId: string; label: string; items: { id: string; label: string; verdict?: string }[];
     value: string; disabled?: boolean; onselect: (value: string) => void;
   } = $props();
 </script>
 <div class="ds-tabbar" role="tablist" aria-label={label}>
   {#each items as item, index}<button type="button" role="tab" id={`${id}-${item.id}`} aria-controls={panelId}
+    data-verdict={item.verdict}
     aria-selected={value === item.id} tabindex={value === item.id ? 0 : -1} aria-disabled={disabled}
     onclick={() => { if (!disabled) onselect(item.id); }} onkeydown={event => {
       if (disabled || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;

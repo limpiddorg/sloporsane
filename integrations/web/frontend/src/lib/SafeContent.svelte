@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { mount, unmount } from 'svelte';
+  import { mount, unmount, type Snippet } from 'svelte';
   import CodeBlock from './ui/CodeBlock.svelte';
   // Only renderer output is allowed here. Never mount raw file or message HTML.
-  let { html, posters }: { html: string; posters?: (root: HTMLElement) => () => void } = $props();
+  let { html, posters, backdrop }: { html: string; posters?: (root: HTMLElement) => () => void; backdrop?: Snippet } = $props();
   let content: HTMLElement;
   $effect(() => {
     if (html.includes('class="conversation-video"')) return posters?.(content);
@@ -27,4 +27,4 @@
   });
 </script>
 
-<div class="rich-content" bind:this={content}>{@html html}</div>
+<div class="rich-content" bind:this={content}>{@html html}{@render backdrop?.()}</div>
