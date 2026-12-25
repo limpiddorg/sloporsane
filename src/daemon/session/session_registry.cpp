@@ -217,6 +217,7 @@ SessionInfo discussionSettings(const SessionInfo& original, const std::string& t
     info.provider = original.provider;
     info.model = original.model;
     info.reasoning = original.reasoning;
+    info.memoryMode = original.memoryMode;
     info.contextLimit = original.contextLimit;
     info.mode = mode;
     return info;

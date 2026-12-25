@@ -84,7 +84,7 @@ function snapshot(id: string): LiveState {
       'argument-hint': '[directory] [note]', arguments: ['directory', 'note'],
       'argument-descriptions': { directory: 'Directory containing the routes.', note: 'Additional guidance.' }, metadata: { example: 'src/http' } },
       { name: 'release', source: 'user', description: 'Check CI and publish the next release.' }],
-    permission_check_version: 1, permission_confidence: 80, subsessions_enabled: true, max_subsession_depth: 1,
+    memoryMode: 'off', permission_check_version: 1, permission_confidence: 80, subsessions_enabled: true, max_subsession_depth: 1,
     permission_model: { protocol: 'typesafe', endpoint: 'https://api.typesafe.ai/v1/systemone', model: 'Preview decision model', has_key: true } };
   state.sessions = examples.map((item, index) => ({ id: item.id, title: item.title, mode: item.mode,
     workspace: index % 3 ? '/preview/search' : '/preview/another-project', updatedAt: Date.UTC(2026, 0, 15, 14, 30) - index * 3600000 }));
@@ -157,6 +157,10 @@ function snapshot(id: string): LiveState {
 export class ScreenConnection extends DaemonConnection {
   private current: string;
   private servers = structuredClone(mcpServers);
+  private memories = [
+    { id: 'preview-ranking', scope: 'repository', title: 'Search ranking', description: 'Rank all matches before limiting results.',
+      date: '2026-06-15T12:00:00Z', sourceSession: 'Search results', content: 'Rank all matches by relevance, then take the first ten. Break ties by path, then by line number.' },
+  ];
   constructor(private notify: (state: LiveState) => void, id: string) { super(notify); this.current = id; }
   private show() { this.notify({ ...this.state }); }
   override connect() { this.state = snapshot(this.current); this.show(); }
@@ -171,6 +175,21 @@ export class ScreenConnection extends DaemonConnection {
   override release() { this.state.connected = false; this.show(); }
   override async request(type: string, fields: Payload = {}): Promise<Payload> {
     if (type === 'session.list') return { sessions: this.state.sessions };
+    if (type === 'memory.set') {
+      this.state.info = { ...this.state.info, memoryMode: fields.memoryMode };
+      this.show(); return { type: 'memory.updated', info: this.state.info };
+    }
+    if (type === 'memory.list') return { type: 'memory.listed', scope: fields.scope,
+      memories: this.memories.filter(item => item.scope === fields.scope).map(({ content, ...summary }) => summary) };
+    if (type === 'memory.read') return { type: 'memory.detail', memory: this.memories.find(item => item.id === fields.id) };
+    if (type === 'memory.update') {
+      this.memories = this.memories.map(item => item.id === fields.id ? { ...item, ...fields } : item);
+      return { type: 'memory.saved', memory: this.memories.find(item => item.id === fields.id) };
+    }
+    if (type === 'memory.delete') {
+      this.memories = this.memories.filter(item => item.id !== fields.id);
+      return { type: 'memory.deleted', id: fields.id };
+    }
     if (type === 'subsessions.configure') {
       const info = this.state.info;
       this.state.info = { ...info, subsessions_enabled: fields.enabled ?? info.subsessions_enabled,

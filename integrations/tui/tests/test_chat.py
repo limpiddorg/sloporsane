@@ -1002,15 +1002,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             percent = app.query_one("#context-percent", Static)
             self.assertEqual(str(percent.render()), "[13%]")
-            fields = ("model-info", "reasoning-info", "context-info", "context-percent")
+            fields = ("model-info", "reasoning-info", "context-info", "context-percent", "memory-info", "memory-shortcut")
             cases = [
-                (100, set(fields)),
-                (AgentInfoBar.BUTTON_WIDTH + 37, {"model-info", "reasoning-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 22, {"model-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 15, {"model-info"}),
+                (100, set(fields) - {"memory-shortcut"}),
+                (AgentInfoBar.BUTTON_WIDTH + 50, {"model-info", "reasoning-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 35, {"model-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 28, {"model-info", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 15, {"memory-info"}),
                 (AgentInfoBar.BUTTON_WIDTH + 7, set()),
                 (AgentInfoBar.BUTTON_WIDTH - 3, set()),
-                (100, set(fields)),
+                (100, set(fields) - {"memory-shortcut"}),
             ]
             for width, expected in cases:
                 await pilot.resize_terminal(width, 30)

@@ -423,9 +423,13 @@ class MobileUiTest {
             "provider" to "openai", "model" to "example-model")
         val state = mutableStateOf(MobileState(Endpoints(), info = info))
         var opened: Screen? = null
+        var memoryOpened = false
         compose.runOnIdle {
-            compose.activity.setContent { SosTheme { SettingsSheet(state.value, {}, { opened = it }) { _, _ -> emptyRecord } } }
+            compose.activity.setContent {
+                SosTheme { SettingsSheet(state.value, {}, { opened = it }, { memoryOpened = true }) { _, _ -> emptyRecord } }
+            }
         }
+        compose.onNodeWithText("Memory").assertIsNotEnabled()
         for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
             compose.onNodeWithText(page.title).assertIsNotEnabled()
         }
@@ -435,6 +439,8 @@ class MobileUiTest {
         compose.onNodeWithText("Loading conversation…").assertDoesNotExist()
         compose.runOnIdle { state.value = state.value.copy(historyBusy = false, work = Work.RUNNING) }
         compose.onNodeWithContentDescription("Loading conversation…").assertDoesNotExist()
+        compose.onNodeWithText("Memory").performClick()
+        compose.runOnIdle { assertTrue(memoryOpened) }
         for (page in listOf(Screen.MCPS, Screen.PERMISSIONS, Screen.PROVIDERS)) {
             compose.onNodeWithText(page.title).performClick()
             compose.runOnIdle { assertEquals(page, opened) }
@@ -453,7 +459,7 @@ class MobileUiTest {
         compose.runOnIdle {
             compose.activity.setContent {
                 SosTheme {
-                    SettingsSheet(state.value, {}, {}) { field, value ->
+                    SettingsSheet(state.value, {}, {}, {}) { field, value ->
                         val info = state.value.info
                         state.value = state.value.copy(info = obj(
                             "subsessions_enabled" to if (field == "enabled") value else info.flag("subsessions_enabled"),
@@ -3316,6 +3322,81 @@ class MobileUiTest {
     }
 
     @Test
+    fun memoryModeSitsBesideTheMenuOnANarrowBusyChat() {
+        val info = obj("memoryMode" to "read_only", "model" to "alpha", "provider" to "fixture")
+        showDiscussion(MobileState(Endpoints(), connected = true, info = info, work = Work.RUNNING), Modifier.requiredWidth(320.dp))
+        val menu = compose.onNodeWithContentDescription("Open conversations").getUnclippedBoundsInRoot()
+        val button = compose.onNodeWithContentDescription("Memory: Read only").assertIsDisplayed()
+        val book = button.getUnclippedBoundsInRoot()
+        assertTrue(menu.right <= book.left && menu.top == book.top)
+        for (label in listOf("Context usage unavailable", "Composer tools", "Queue message", "Cancel execution")) {
+            assertTrue(book.bottom < compose.onNodeWithContentDescription(label).assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        }
+        button.performClick()
+        compose.onNodeWithText("Off").assertIsNotSelected()
+        compose.onNodeWithText("Read only").assertIsSelected()
+        compose.onNodeWithText("Read & Write").assertIsNotSelected()
+    }
+
+    @Test
+    fun memoryManagerRetriesReadsAndKeepsEditsAndDeletionsPendingUntilConfirmed() {
+        val wire = FixtureWire(obj("memoryMode" to "off"))
+        val controller = wire.controller
+        fun reply(request: String, kind: String, vararg fields: Pair<String, Any?>) {
+            compose.runOnIdle {
+                assertEquals(request, wire.request.kind)
+                wire.replies.trySend(obj("type" to kind, "requestId" to wire.request.str("requestId"), *fields))
+            }
+        }
+        val summary = obj("id" to "m1", "title" to "Search", "scope" to "repository", "description" to "Order",
+            "date" to "2026-06-15", "sourceSession" to "s1")
+        val original = Record(summary + obj("content" to "Sort first."))
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.runOnIdle {
+                compose.activity.setContent { SosTheme { MemoryManager(controller.state.collectAsState().value, controller) {} } }
+            }
+            compose.onNodeWithText("Global").assertIsSelected()
+            compose.onNodeWithText("Off").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Loading memories…").assertIsDisplayed()
+            reply("memory.list", "request.failed", "error" to "Unavailable")
+            compose.onNodeWithText("Unavailable").assertIsDisplayed()
+            compose.onNodeWithText("Retry").performClick()
+            reply("memory.list", "memory.listed", "scope" to "global", "memories" to emptyList<Record>())
+            compose.onNodeWithText("No memories in this scope.").assertIsDisplayed()
+            compose.onNodeWithText("Repository").performClick()
+            reply("memory.list", "memory.listed", "scope" to "repository", "memories" to listOf(summary))
+            compose.onNodeWithText("Search").performClick()
+            reply("memory.read", "memory.detail", "memory" to original)
+            compose.onNodeWithText("Sort first.").assertIsDisplayed()
+            compose.onNodeWithText("Edit").performClick()
+            compose.onNodeWithText("Save").assertIsNotEnabled()
+            compose.onNodeWithText("Sort first.").performTextReplacement("Discard me")
+            compose.onNodeWithText("Cancel").performScrollTo().performClick()
+            compose.onNodeWithText("Sort first.").assertIsDisplayed()
+            compose.onNodeWithText("Edit").performClick()
+            compose.onNodeWithText("Sort first.").performTextReplacement("Limit next.")
+            compose.onNodeWithText("Save").performScrollTo().performClick()
+            reply("memory.update", "request.failed", "error" to "Not saved")
+            compose.onNodeWithText("Limit next.").assertExists()
+            compose.onNodeWithText("Save").performScrollTo().performClick()
+            reply("memory.update", "memory.saved", "memory" to Record(original + obj("content" to "Confirmed")))
+            compose.onNodeWithText("Confirmed").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Delete memory").performClick()
+            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("Confirmed").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Delete memory").performClick()
+            compose.onNodeWithContentDescription("Confirm deletion").performClick().assertIsNotEnabled()
+            reply("memory.delete", "memory.deleted", "id" to "m1")
+            reply("memory.list", "memory.listed", "scope" to "repository", "memories" to emptyList<Record>())
+            compose.onNodeWithText("No memories in this scope.").assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun thinkingSliderStaysInPlaceUntilTheDaemonConfirms() {
         val info = obj("provider" to "fixture", "model" to "example-model", "reasoning" to "low",
             "reasoning_levels" to listOf("low", "medium", "high"))
@@ -3355,7 +3436,9 @@ class MobileUiTest {
         val info = obj("provider" to "fixture", "model" to "alpha", "total_context" to 65536,
             "last_turn_used_context" to 32768, "can_redo" to true)
         showDiscussion(MobileState(Endpoints(), connected = true, info = info, session = obj("id" to "s1"),
-            sendDeadline = TestTimeSource().markNow() + 10.seconds))
+            sendDeadline = TestTimeSource().markNow() + 10.seconds), Modifier.requiredWidth(320.dp))
+        compose.onNodeWithContentDescription("Memory: Off").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Send message").assertIsDisplayed()
         val context = compose.onNodeWithContentDescription("Context usage: 32 768 / 65 536 [50%]")
         val bounds = context.assertIsDisplayed().getUnclippedBoundsInRoot()
         val field = compose.onNode(hasSetTextAction()).getUnclippedBoundsInRoot()

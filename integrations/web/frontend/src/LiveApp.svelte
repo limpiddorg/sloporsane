@@ -58,6 +58,8 @@
   import ResizablePanel from './lib/ui/ResizablePanel.svelte';
   import Choice from './lib/ui/Choice.svelte';
   import SubsessionSettings from './lib/SubsessionSettings.svelte';
+  import MemoryMode from './lib/MemoryMode.svelte';
+  import MemorySettings from './lib/MemorySettings.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { appear, loop, resize } from './lib/ui/motion';
@@ -183,8 +185,7 @@
   let worktreesOpen = $state(false);
   let worktreeCleanups = $state<WorktreeCleanup[]>([]);
   let foldersOpen = $state(false);
-  let gitLabel = $state('');
-  let gitPath = '';
+  let git = $state.raw<{ path: string; repository: string; label: string }>();
   let walkthroughOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
@@ -447,16 +448,16 @@
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
   let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
+  const gitLabel = $derived(git?.path === workspace ? git?.label : '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
   $effect(() => {
     const path = gitQuery;
     if (!path) return;
     let active = true;
-    if (path !== gitPath) gitLabel = '';
     void connection.request('workspace.info').then(reply => {
       if (active && reply.workspace === path) {
-        gitPath = path;
-        gitLabel = reply.branch ? `${reply.repository} · ${reply.branch.replace(/^refs\/heads\//, '')}` : '';
+        git = { path, repository: reply.repository ?? '',
+          label: reply.branch ? `${reply.repository} · ${reply.branch.replace(/^refs\/heads\//, '')}` : '' };
       }
     }).catch(() => {});
     return () => { active = false; };
@@ -1428,9 +1429,11 @@
     </header>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
-        {#each [{ id: 'general', label: 'General' }, { id: 'permissions', label: 'Permissions' }, { id: 'providers', label: 'Providers' }] as section}
+        {#each [{ id: 'general', label: 'General' }, { id: 'permissions', label: 'Permissions' }, { id: 'memory', label: 'Memory' }, { id: 'providers', label: 'Providers' }] as section}
           <button type="button" aria-current={settingsSection === section.id ? 'page' : undefined}
-            aria-controls="settings-content" onclick={() => settingsPage(section.id)}>{section.label}</button>
+            aria-controls="settings-content" onclick={() => settingsPage(section.id)}>
+            {#if section.id === 'memory'}<Icon name="book" />{/if}{section.label}
+          </button>
         {/each}
       </nav>
       <div class="settings-body" id="settings-content">
@@ -1452,6 +1455,11 @@
         {:else if settings && settingsSection === 'permissions'}
           {#if ready}<PermissionsDialog inline {connection} info={live.info} onclose={() => settingsDialog.close()} />
           {:else}<p class="secondary">Permissions are unavailable while SOS is reconnecting or busy.</p>{/if}
+        {:else if settings && settingsSection === 'memory'}
+          {#if live.info.memoryMode === undefined}<p class="secondary">Update the daemon to use memory.</p>
+          {:else}
+            {#key workspace}<MemorySettings {connection} {ready} repository={git?.path === workspace ? git?.repository : ''} />{/key}
+          {/if}
         {:else if settings && settingsSection === 'providers'}
           {#if ready}<ProvidersDialog inline {connection} managed={!!managedView} initialAuth={live.providerAuth} currentProvider={live.info.provider} onclose={() => settingsDialog.close()}
             onselected={() => { mode = 'sane'; tab = 'discussion'; preview = []; }} />
@@ -1654,13 +1662,24 @@
     {/if}
     {#if inChat || !live.info.agent_flows}
     <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
-    <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
-    {#if run && !child && !implementing}
+    {@const runHeader = run && !child && !implementing}
+    <div class="session-heading">
+      <div class="mobile-toolbar">
+        <button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button>
+        {#if !run && !child && !implementing && !archived}
+          {#key live.session?.id}
+            <MemoryMode {connection} {ready} mode={live.info.memoryMode} onmanage={() => openSettings('memory')} />
+          {/key}
+        {/if}
+        <span>SOS</span>
+      </div>
+      {#if title && !runHeader}<h1 class="session-title" {title}>{title}</h1>{/if}
+      {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
+    </div>
+    {#if run && runHeader}
       <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} disabled={!ready} onOpen={openRun} onBack={backFromRun}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
-    {:else if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
-      {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
-    </div>{/if}
+    {/if}
     {#if implementing && !child}<header class="workspace-header">
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!ready}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}

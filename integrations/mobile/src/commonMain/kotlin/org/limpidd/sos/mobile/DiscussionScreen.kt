@@ -239,6 +239,7 @@ internal fun DiscussionScreen(
     @Composable fun menu() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ConversationMenu(onSessions)
+            if (run == null && !state.implementationView && !state.archive) MemoryButton(state, controller)
             if (flow != null && run != null) FlowRunHeader(flow, state.sessionReady && !state.restoring, onFlow, onInboxBack, onOpenRun) {
                 controller.task { controller.forkFlow(run) }
             }

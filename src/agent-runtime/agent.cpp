@@ -630,6 +630,12 @@ void Agent::setToolSource(ToolSource source, std::function<void()> finishTurn) {
     finishToolTurn = std::move(finishTurn);
 }
 
+void Agent::setMemorySource(MemorySource source) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot replace memory source while running");
+    memorySource = std::move(source);
+}
+
 void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace running subsessions");
@@ -903,7 +909,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         checkCancelled();
                         tools.replaceDynamic(std::move(replacement));
                     }
-                    // Freeze definitions through retries, compaction and this response's tools.
+                    // Keep the ordinary definitions stable through retries and compaction.
                     auto definitions = activeTools.getDefinitions();
                     // This is the advertised catalogue, not an authorization. A
                     // fabricated call or approved replay still goes through preflight.
@@ -962,6 +968,19 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     checkCancelled();
                     std::chrono::steady_clock::time_point modelStarted;
                     auto response = generateWithRetry([&] {
+                        // Resolve memory at the last boundary, including retries after a mode change.
+                        if (!evaluating && memorySource) {
+                            auto memory = memorySource(toolContext.directory);
+                            conversation.setMemoryCatalog(memory.catalog);
+                            for (const auto* name : {"memory_read", "memory_save", "memory_update", "memory_delete"})
+                                tools.remove(name);
+                            std::erase_if(definitions, [](const auto& tool) { return tool.id.starts_with("memory_"); });
+                            for (auto& tool : memory.tools) {
+                                definitions.push_back(tool->getDefinition());
+                                tools.add(std::move(tool));
+                            }
+                            checkCancelled();
+                        }
                         modelStarted = std::chrono::steady_clock::now();
                         return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
                     }, [this] { return cancelled(); }, notifyRetry);

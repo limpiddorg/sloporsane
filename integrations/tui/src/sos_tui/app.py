@@ -45,7 +45,7 @@ from .config import ALGAE_MD
 from .btw import BtwConversations
 from .user_message import UserMessage
 from .queued_message import QueuedMessage
-from .agent_info_bar import AgentInfoBar
+from .agent_info_bar import AgentInfoBar, next_memory_mode
 from .confirmation_bar import ConfirmationBar
 from .chat_collapsible import ChatCollapsible
 from .mode_button import ModeButton
@@ -63,6 +63,7 @@ from .conversation_recap import ConversationRecap
 from .recap_idle import RecapIdle
 from .model_screen import ModelScreen
 from .mcps_screen import McpsScreen
+from .memory_screen import MemoryScreen
 from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
 from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
@@ -123,6 +124,7 @@ class SosApp(App[None]):
                 Binding("ctrl+c", "clear_or_quit", "Clear or quit", show=False, priority=True),
                 Binding("ctrl+g", "edit_external", "Open editor", show=False, priority=True),
                 Binding("ctrl+t", "next_reasoning", "Next reasoning level", show=False, priority=True),
+                Binding("ctrl+r", "next_memory", "Next memory mode", show=False, priority=True),
                 Binding("pageup", "scroll_chat_page(-1)", "Scroll chat up", show=False, priority=True),
                 Binding("pagedown", "scroll_chat_page(1)", "Scroll chat down", show=False, priority=True),
                 Binding("tab", "tab_key", "Next suggestion or toggle mode", show=False, priority=True),
@@ -333,6 +335,7 @@ class SosApp(App[None]):
         self.activity_clock: tuple[str, float, dict[str, Any]] | None = None
         self.runtime_info: dict[str, Any] = {}
         self.reasoning_request: str | None = None
+        self.memory_mode_request: str | None = None
         self.request_started_at: float | None = None
         self.cancel_deadline: float | None = None
         self.cancel_timer: Timer | None = None
@@ -579,7 +582,9 @@ class SosApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
-        if action in ("request_cancel", "tab_key") and isinstance(self.screen, ImplementationSettings):
+        if action in ("request_cancel", "tab_key") and isinstance(self.screen, (ImplementationSettings, MemoryScreen)):
+            return False
+        if action in ("next_reasoning", "choose_daemon") and isinstance(self.screen, MemoryScreen):
             return False
         if action == "request_cancel" and isinstance(self.focused, FlowGraph):
             return False
@@ -814,6 +819,22 @@ class SosApp(App[None]):
     def on_text_area_changed(self, event: MessageInput.Changed) -> None:
         if self.quit_deadline is not None and isinstance(event.text_area, MessageInput) and event.text_area.text:
             self.reset_quit_confirmation()
+
+    async def action_next_memory(self) -> None:
+        if not self.connected or self.memory_mode_request or isinstance(self.screen, ModalScreen):
+            return
+        if "memoryMode" not in self.runtime_info:
+            await self.show_input_error("Update the daemon to use memory.")
+            return
+        self.request_number += 1
+        self.memory_mode_request = str(self.request_number)
+        payload = {"type": "memory.set", "requestId": self.memory_mode_request,
+                   "memoryMode": next_memory_mode(self.runtime_info.get("memoryMode"))}
+        try:
+            await self.client.send(payload)
+        except (OSError, ValueError) as error:
+            self.memory_mode_request = None
+            await self.show_input_error(str(error))
 
     async def action_next_reasoning(self) -> None:
         if (not self.connected or self.connect_screen is not None or self.model_screen is not None
@@ -1738,7 +1759,19 @@ class SosApp(App[None]):
             self.update_send_wait()
         if event.get("code") == "send_cooldown":
             self.block_send()
+        if event["type"] == "session.attached" and "memoryMode" in self.runtime_info and "memoryMode" not in event.get("info", {}):
+            self.update_agent_info({"memoryMode": "off"})
         self.update_agent_info(event.get("info", {}))
+        if request and request == self.memory_mode_request:
+            self.memory_mode_request = None
+            if event["type"] != "memory.updated" or "memoryMode" not in event.get("info", {}):
+                self.call_later(self.show_input_error, event.get("error") or "Memory mode update failed.")
+            return
+        if request.startswith("memory:"):
+            for screen in self.screen_stack:
+                if isinstance(screen, MemoryScreen) and screen.request_id == request:
+                    screen.receive(event)
+            return
         if isinstance(self.screen, SubsessionSettings) and self.screen.request_id and self.screen.request_id == event.get("requestId"):
             if event["type"] == "subsessions.configured":
                 self.screen.dismiss()
@@ -2368,12 +2401,14 @@ class SosApp(App[None]):
             if remote:
                 self.workspace = client.info.get("workspace", "")
                 self.update_workspace_path()
+            self.runtime_info.pop("memoryMode", None)
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
             for button in self.query(".dictate"):
                 button.can_focus = False
                 button.add_class("connected")
             self.reasoning_request = None
+            self.memory_mode_request = None
             self.connected = True
             self.starting = False
             self.set_status("Connected")
@@ -2395,6 +2430,8 @@ class SosApp(App[None]):
             for button in self.query(".dictate"):
                 button.remove_class("connected")
             for screen in self.screen_stack:
+                if isinstance(screen, MemoryScreen):
+                    screen.fail("Daemon disconnected")
                 if isinstance(screen, VoiceScreen) and screen.entry:
                     screen.cancel()
                     screen.notice("Daemon disconnected. Esc to close.")
@@ -2695,6 +2732,13 @@ class SosApp(App[None]):
                 return True
             entry.text = ""
             await self.push_screen(SubsessionSettings(self.runtime_info))
+            return True
+        if command == "/memory":
+            if "memoryMode" not in self.runtime_info:
+                await self.show_input_error("Update the daemon to use memory.")
+                return True
+            entry.text = ""
+            await self.push_screen(MemoryScreen())
             return True
         if command == "/voice":
             entry.text = ""

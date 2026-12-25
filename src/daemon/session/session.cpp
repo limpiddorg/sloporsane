@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "../memory/memory_tools.hpp"
 #include "../walkthrough/walkthrough.hpp"
 #include "subsessions.hpp"
 #include "../prompts.hpp"
@@ -88,6 +89,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json = info.context;
     json.update({{"version", 1}, {"id", info.id}, {"title", info.title}, {"workspace", info.workspace.string()},
         {"model", info.model}, {"reasoning", info.reasoning}, {"mode", executionModeName(info.mode)},
+        {"memoryMode", memoryModeName(info.memoryMode)},
         {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastUserMessageAt", info.lastUserMessageAt},
         {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
         {"provider_context_start", info.providerContextStart}, {"terminalOpenings", info.terminalOpenings}});
@@ -121,6 +123,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("updatedAt").get_to(info.updatedAt);
     info.lastUserMessageAt = json.value("lastUserMessageAt", info.updatedAt);
     json.at("reasoning").get_to(info.reasoning);
+    info.memoryMode = parseMemoryMode(json.value("memoryMode", "off"));
     info.mode = parseExecutionMode(json.at("mode").get<std::string>());
     info.context = json.get<ContextUsage>();
     json.at("provider").get_to(info.provider);
@@ -630,6 +633,15 @@ void Session::setBashPromptHandler(BashPromptHandler handler) {
     if (agentReady()) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
 }
 
+void Session::setMemoryMode(MemoryMode mode) {
+    if (state.info.frozen || state.info.flowSwitch) throw std::logic_error("This conversation is read-only");
+    const auto previous = state.info.memoryMode;
+    state.info.memoryMode = mode;
+    try { save(); } catch (...) { state.info.memoryMode = previous; throw; }
+    // The executing worker must observe revocations even between calls in one batch.
+    memoryAccess->store(mode);
+}
+
 void Session::setReasoningEffort(const std::string& effort) {
     if (executing) {
         auto selection = pendingSelection.value_or(ProviderSelection{state.info.provider, state.info.model, state.info.reasoning, contextLimit});
@@ -742,6 +754,9 @@ std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase 
     saneTurn = mode == ExecutionMode::SANE && state.info.discussionId.empty();
     implementationTurn = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
     constructionTurn = phase == ImplementationPhase::EXECUTION;
+    const bool implementation = !state.info.discussionId.empty();
+    state.discussionAgent->setMemorySource(memoryTools(memoryAccess, state.info.id, state.info.workspace,
+        implementation, phase != ImplementationPhase::REVIEW && (!implementation || constructionTurn)));
     completedImplementation.reset();
     submittedImplementationPlan.reset();
     finalizedImplementationPlan.reset();

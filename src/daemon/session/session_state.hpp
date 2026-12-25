@@ -3,6 +3,7 @@
 
 #include <agent-runtime/agent.hpp>
 #include "../config.hpp"
+#include "../memory/memory_mode.hpp"
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
 #include "agent_worktree.hpp"
@@ -63,6 +64,7 @@ struct SessionInfo {
     bool ephemeral = false;
     AgentWorktree::Location linkedWorktree;
     bool flowSwitch = false;
+    MemoryMode memoryMode = MemoryMode::OFF;
     std::filesystem::path worktreeFallback(const std::filesystem::path& launch) const;
     void moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location = {});
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }

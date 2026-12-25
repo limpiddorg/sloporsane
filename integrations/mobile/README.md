@@ -25,6 +25,7 @@ differences rather than letting the two implementations drift.
 | Drawer, workspace and composer | `LiveApp.svelte`, `live.css` | `MobileApp.kt`, `WorkspaceScreens.kt`, `DiscussionScreen.kt`, `WorkspaceWaves.kt` |
 | Slash suggestions and draft colors | `lib/CommandSuggestions.svelte`, `lib/CommandHelp.svelte`, `lib/CommandDraft.svelte`, `lib/commands.ts` | `CommandSuggestions.kt`, `DiscussionScreen.kt`, `ImplementationScreen.kt` |
 | Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
+| Memory | `lib/MemoryMode.svelte`, `lib/MemorySettings.svelte` | `Memory.kt`, `MemoryScreens.kt` |
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
@@ -186,6 +187,13 @@ or off independently. In **Permissions**, **Ask before** applies directly and
 **Danger** requires confirmation. **AI Check** keeps the threshold, model and
 masked key in a draft until **Save** succeeds. **Providers** distinguishes the
 selected provider from other connected accounts.
+
+Tap the book in the conversation header to choose **Off**, **Read only** or
+**Read & Write**. The daemon saves the mode for this chat and as the default
+for new chats. **Settings → Memory** opens the shared **Global** and
+**Repository** lists directly. You can inspect, edit and delete entries even
+when the model's memory is off. Deletion affects every chat sharing the entry,
+not their history.
 
 Conversation titles slide 36 dp to make room for a signal. A coral waving hand means
 the daemon needs input, a buoy matching the title means work is in progress, and a yellow

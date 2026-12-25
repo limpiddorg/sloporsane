@@ -2375,6 +2375,94 @@ class MobileControllerTest {
     }
 
     @Test
+    fun memoryModeUsesConfirmedSessionInfoAndLeavesTheDraftAlone() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            assertEquals(MemoryMode.OFF, controller.state.value.memoryMode)
+            assertFailsWith<IllegalStateException> { controller.setMemoryMode(controller.state.value, MemoryMode.READ_WRITE) }
+            wire.assertNoRequest()
+            wire.emit("session.updated", "info" to obj("memoryMode" to "unknown"))
+            runCurrent()
+            controller.editDraft("Next question")
+            val target = controller.state.value
+            assertEquals(MemoryMode.OFF, target.memoryMode)
+            val change = async { controller.setMemoryMode(target, MemoryMode.READ_ONLY) }
+            runCurrent()
+            val request = wire.take("memory.set")
+            assertEquals("read_only", request.str("memoryMode"))
+            assertEquals(MemoryMode.OFF, controller.state.value.memoryMode)
+            wire.reply(request, "memory.updated", "info" to obj("memoryMode" to "read_only"))
+            change.await()
+            assertEquals(MemoryMode.READ_ONLY, controller.state.value.memoryMode)
+            val failure = async { runCatching { controller.setMemoryMode(target, MemoryMode.OFF) } }
+            runCurrent()
+            val off = wire.take("memory.set")
+            assertEquals("off", off.str("memoryMode"))
+            wire.reply(off, "request.failed", "error" to "Not saved")
+            assertEquals("Not saved", failure.await().exceptionOrNull()?.message)
+            assertEquals(MemoryMode.READ_ONLY, controller.state.value.memoryMode)
+            wire.emit("session.updated", "info" to obj("memoryMode" to "read_write"))
+            runCurrent()
+            assertEquals(MemoryMode.READ_WRITE, controller.state.value.memoryMode)
+            assertEquals("Next question", controller.state.value.draft.text)
+            assertEquals(target.records, controller.state.value.records)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun sharedMemoryManagementWorksWhileOffAndRejectsStaleWorkspaceActions() = runTest {
+        withController(info = obj("memoryMode" to "off", "workspace" to "/fixture")) { controller, (wire) ->
+            val target = controller.state.value
+            val global = async { controller.listMemories(target, MemoryScope.GLOBAL) }
+            runCurrent()
+            val listing = wire.take("memory.list")
+            assertEquals("global", listing.str("scope"))
+            wire.reply(listing, "memory.listed", "scope" to "global", "memories" to emptyList<Record>())
+            assertTrue(global.await().isEmpty())
+
+            val scope = MemoryScope.REPOSITORY
+            val summary = obj("id" to "m1", "title" to "Search", "description" to "Rank matches", "scope" to "repository",
+                "date" to "2026-06-15", "sourceSession" to "s1")
+            val list = async { controller.listMemories(target, scope) }
+            runCurrent()
+            val repository = wire.take("memory.list")
+            assertEquals("repository", repository.str("scope"))
+            wire.reply(repository, "memory.listed", "scope" to "repository", "memories" to listOf(summary))
+            assertEquals(listOf(summary), list.await())
+            val read = async { controller.readMemory(target, scope, "m1") }
+            runCurrent()
+            val detail = wire.take("memory.read")
+            assertEquals("m1", detail.str("id"))
+            val memory = Record(summary + obj("content" to "Sort by relevance."))
+            wire.reply(detail, "memory.detail", "memory" to memory)
+            assertEquals(memory, read.await())
+
+            val draft = MemoryDraft("Ranking", "Order", "Rank first.\nLimit next.")
+            val save = async { controller.updateMemory(target, scope, "m1", draft) }
+            runCurrent()
+            val update = wire.take("memory.update")
+            assertEquals("m1", update.str("id"))
+            assertEquals(draft, MemoryDraft(update))
+            assertFalse("scope" in update || "date" in update || "sourceSession" in update)
+            val saved = Record(memory + obj("title" to "Ranking", "description" to "Order", "content" to "Confirmed"))
+            wire.reply(update, "memory.saved", "memory" to saved)
+            assertEquals(saved, save.await())
+            val remove = async { controller.deleteMemory(target, "m1") }
+            runCurrent()
+            val deletion = wire.take("memory.delete")
+            assertEquals("m1", deletion.str("id"))
+            wire.reply(deletion, "memory.deleted", "id" to "m1")
+            remove.await()
+            wire.emit("session.updated", "info" to obj("workspace" to "/elsewhere"))
+            runCurrent()
+            assertFailsWith<IllegalArgumentException> { controller.deleteMemory(target, "m1") }
+            assertEquals(MemoryMode.OFF, controller.state.value.memoryMode)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun explicitReasoningWaitsForConfirmationAndDoesNotChangeTheRunningTurn() = runTest {
         withController { controller, (wire) ->
             val message = connectSession(controller, wire)

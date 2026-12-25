@@ -61,6 +61,22 @@ protected:
 };
 }
 
+TEST_F(SessionJournalTest, MemoryModePersistsAcrossReopensAndDefaultsOffForExistingSessions) {
+    SessionInfo info;
+    info.id = "saved";
+    info.memoryMode = MemoryMode::READ_WRITE;
+    SessionJournal(directory).save({text("first")}, info);
+    EXPECT_EQ(SessionJournal(directory).info()->memoryMode, MemoryMode::READ_WRITE);
+    info.memoryMode = MemoryMode::READ_ONLY;
+    SessionJournal(directory).save({}, info);
+    EXPECT_EQ(SessionJournal(directory).info()->memoryMode, MemoryMode::READ_ONLY);
+    SessionDatabase(directory / "session.sqlite").execute(
+        "UPDATE session_info SET data=json_remove(data,'$.memoryMode')");
+    SessionJournal restored(directory);
+    EXPECT_EQ(restored.info()->memoryMode, MemoryMode::OFF);
+    EXPECT_EQ(restored.count(), 1u);
+}
+
 TEST_F(SessionJournalTest, SkillActivityNameSurvivesLazyProjectionWithoutBodyReads) {
     SessionJournal journal(directory);
     std::vector<Message> history{text("user"),
