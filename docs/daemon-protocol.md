@@ -963,10 +963,11 @@ error is never a rejection. The decided job retains its history.
 
 Entering `waiting` creates one unread Inbox entry, regardless of `notifyArrival`.
 That setting controls only the arrival push. `flow.read` acknowledges the arrival,
-never the decision. Keep the job in Inbox while `awaitingDecision`, even after
-reading, during chat or after disabling push. Show the animated hand on the
-validation node and in Inbox, never on a flow or the Flows menu. Chat, refresh
-and recovery never generate a second alert.
+never the decision. Keep the job in **Jobs** while `awaitingDecision`. Only when
+it is also `waiting` show the decision controls, Inbox entry and animated hand
+on the validation node and in Inbox, even after reading or disabling push.
+Hide them during `flow.chat` regardless of `unread`, then restore them on
+return to `waiting`. Chat, refresh and recovery never generate a second alert.
 
 `flow.delete` is available only when the daemon reports `canDelete: true`.
 Clients treat an absent flag as false. The daemon rechecks the launch workspace

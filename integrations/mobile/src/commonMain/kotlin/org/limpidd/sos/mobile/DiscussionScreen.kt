@@ -480,7 +480,7 @@ internal fun DiscussionScreen(
                     }
                     if (validation) {
                         state.flowError?.let { Failure(it) }
-                        ValidationActions(run, state.waitingValidation != null && !state.flowBusy,
+                        if (!state.busy) ValidationActions(run, state.waitingValidation != null && !state.flowBusy,
                             withText = state.decisionDraft(draft) != null,
                             decide = { controller.decideFlow(run, it) { onInboxBack?.invoke() } },
                             back = { onFlow(run.flowId) }, onInboxBack = onInboxBack)

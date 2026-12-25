@@ -232,7 +232,7 @@
           </section>
           <div class="field">
             <Choice label="Push notifications" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
-            <p class="secondary">Pending decisions always appear in Inbox.</p>
+            <p class="secondary">When a decision is needed, it appears in Inbox even if push is off.</p>
           </div>
         {:else if !agent.input}
           {#if !agent.switchNode}

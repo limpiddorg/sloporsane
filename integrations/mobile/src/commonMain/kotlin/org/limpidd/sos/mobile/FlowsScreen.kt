@@ -34,7 +34,7 @@ import org.limpidd.sos.mobile.resources.session_hand
 internal data class FlowIndicators(val running: Int, val awaitingDecision: Boolean)
 
 // A waiting job still needs attention if the daemon omitted the action flag.
-private val FlowRun.needsDecision get() = awaitingDecision || status == "waiting"
+private val FlowRun.needsDecision get() = status == "waiting"
 
 // Only graph nodes show decisions. The open flow's header filters activity by the agents' activity preference.
 internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null): FlowIndicators {
@@ -46,7 +46,7 @@ internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null
     return FlowIndicators(running, awaitingDecision)
 }
 
-// A validator answering a follow-up is running while its decision is still pending.
+// A validator answering a follow-up is running, not waiting for intervention.
 private fun List<FlowRun>.menuIndicators() = FlowIndicators(count { it.status == "running" }, any { it.needsDecision })
 
 internal fun FlowState.menuIndicators(): FlowIndicators {
@@ -166,7 +166,7 @@ internal fun FlowError(state: MobileState, controller: MobileController) {
 
 @Composable
 private fun FlowList(state: MobileState, controller: MobileController, select: (String) -> Unit) {
-    val live = state.flowState
+    val live = state.flowDashboard
     val grouped = remember(live.runs) { live.runs.groupBy { it.flowId } }
     var removing by remember { mutableStateOf<Flow?>(null) }
     val target = removing?.takeIf { it in live.flows }
@@ -268,7 +268,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     }?.agentId.orEmpty()) }
     var jobs by remember { mutableStateOf(FlowJobSelection()) }
     var confirming by remember(selected) { mutableStateOf<FlowBatch?>(null) }
-    val live = state.flowState
+    val live = state.flowDashboard
     val current = live.flows.find { it.id == selected }
     val busy = state.flowUnavailable
     if (selected.isNotEmpty() && current == null && !busy && state.flowError == null) SideEffect { selected = "" }

@@ -295,10 +295,10 @@ internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, deci
 @Composable
 internal fun ValidationActions(run: FlowRun, enabled: Boolean, withText: Boolean, decide: (Boolean) -> Unit,
                                back: () -> Unit, onInboxBack: (() -> Unit)?) {
-    if (!run.awaitingDecision && run.status != "success" && run.status != "failure") return
+    if (!run.waitingForDecision && run.status != "success" && run.status != "failure") return
     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), shape = CompactShape, color = Slate) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (run.awaitingDecision) {
+            if (run.waitingForDecision) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     JobSignal(run)
                     Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium)

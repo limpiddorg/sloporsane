@@ -999,6 +999,7 @@ class MobileControllerTest {
                 runCurrent()
             }
             reply(wire.take("flow.list"), 1, Record(waiting + obj("status" to "running")))
+            assertTrue(controller.state.value.flowDashboard.inbox.isEmpty())
             connectSession(controller, wire)
             controller.editDraft("Still editing")
             fun current() = controller.state.value.flowState.runs.single()
@@ -1010,6 +1011,7 @@ class MobileControllerTest {
             runCurrent()
             reply(wire.take("flow.list"), 2, waiting)
             val job = current()
+            assertEquals(listOf(job), controller.state.value.flowDashboard.inbox.single().second)
             decide(job.copy(sessionId = "other"))
             decide(job.copy(id = "stale"))
             decide(job)
@@ -1073,7 +1075,7 @@ class MobileControllerTest {
         val validation = FlowAgent(id = "v", humanValidation = true, name = "Human validation", notifyArrival = true)
         val flow = Flow(id = "f", stages = listOf(listOf(validation)))
         fun snapshot(status: String) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to listOf(
-            obj("id" to "job", "agentId" to validation.id, "sessionId" to "s1", "humanValidation" to true,
+            obj("id" to "job", "flowId" to flow.id, "agentId" to validation.id, "sessionId" to "s1", "humanValidation" to true,
                 "sourceName" to "Implement", "status" to status, "awaitingDecision" to (status == "waiting")))))
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
@@ -1105,6 +1107,8 @@ class MobileControllerTest {
             controller.decideFlow(run, false)
             runCurrent()
             val refused = wire.take("flow.chat")
+            assertTrue(controller.state.value.flowDashboard.inbox.isEmpty())
+            assertFalse(flowIndicators(controller.state.value.flowDashboard.runs).awaitingDecision)
             assertEquals(obj("type" to "flow.chat", "requestId" to refused.str("requestId"), "runId" to run.id,
                 "sessionId" to run.sessionId, "text" to "/check literally"), refused)
             wire.assertNoRequest()
@@ -1112,6 +1116,7 @@ class MobileControllerTest {
             runCurrent()
             assertEquals("/check literally", controller.state.value.draft.text)
             assertEquals("Busy", controller.state.value.failure)
+            assertEquals(listOf(run), controller.state.value.flowDashboard.inbox.single().second)
             repeat(2) { number ->
                 controller.editDraft("Check $number", commands = false)
                 controller.chatFlow(run)
@@ -1119,12 +1124,15 @@ class MobileControllerTest {
                 val chat = wire.take("flow.chat")
                 wire.reply(chat, "message.accepted", "session" to session("s1"))
                 runCurrent()
+                assertTrue(controller.state.value.flowDashboard.inbox.isEmpty())
+                assertTrue(controller.state.value.flowRun!!.awaitingDecision)
                 controller.decideFlow(run, true)
                 runCurrent()
                 wire.assertNoRequest()
                 wire.reply(chat, "execution.completed")
                 runCurrent()
                 assertEquals(run, controller.state.value.waitingValidation)
+                assertEquals(listOf(run), controller.state.value.flowDashboard.inbox.single().second)
                 assertTrue(controller.state.value.draft.blank)
             }
             var decisions = 0
@@ -1137,6 +1145,7 @@ class MobileControllerTest {
                 "sessionId" to run.sessionId, "approved" to false), reject)
             wire.assertNoRequest()
             assertEquals(run, controller.state.value.flowRun)
+            assertEquals(listOf(run), controller.state.value.flowDashboard.inbox.single().second)
             wire.reply(reject, "request.failed", "error" to "Not saved")
             runCurrent()
             wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("waiting"), "flowRevision" to 1)

@@ -3,7 +3,7 @@
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
-  import { statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
+  import { needsDecision, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts, vertical = $bindable(false) }: {
     flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
@@ -23,10 +23,11 @@
   const activity = $derived.by(() => {
     const counts = new Map<string, { running: number; awaiting: number }>();
     for (const run of runs) {
-      if (run.flowId !== flow.id || (!run.awaitingDecision && run.status !== 'running')) continue;
+      if (run.flowId !== flow.id) continue;
       const count = counts.get(run.agentId) ?? { running: 0, awaiting: 0 };
-      if (run.awaitingDecision) count.awaiting++;
-      else count.running++;
+      if (needsDecision(run)) count.awaiting++;
+      else if (!run.humanValidation && run.status === 'running') count.running++;
+      else continue;
       counts.set(run.agentId, count);
     }
     return counts;

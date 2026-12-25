@@ -257,16 +257,19 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   or rejection. Only use tools, run checks or make changes on explicit request.
   Opening the job never runs the model. Both decisions pass on the context,
   human verdict, complete discussion and any observed validation changes.
-  Keep **Awaiting your decision**, **Reject** and **Approve** above the composer.
+  While waiting, show **Awaiting your decision**, **Reject** and **Approve** above the composer.
   With nonblank text and `flow_decision_text`, show **Send and refuse** and
   **Send and Accept** instead. Send the message with the decision in one request,
   without a model turn. Show it as the final user message after confirmation,
   including on reopen. Preserve the draft on failure. The send arrow still
   starts discussion only. Only an explicit human decision routes the job.
-  The animated intervention hand lasts through every exchange. Show it
-  on the affected graph node and in Inbox only, never on a flow or the Flows menu.
-  **Push notifications** controls only the arrival push. Pending validations
-  always appear in Inbox. Neither decision is a tool permission or an Implement validation.
+  While the validator replies, hide that job's decision bar, Inbox entry and
+  intervention hand. Keep the discussion, cancellation and **Jobs** available.
+  Restore the decision UI when the validator returns to waiting, including after
+  cancellation or failure. Other decisions and unread results stay visible.
+  Show the hand on the affected graph node and in Inbox only, never on a flow
+  or the Flows menu. **Push notifications** controls only the arrival push.
+  Neither decision is a tool permission or an Implement validation.
 - **Inbox** stays visible even when empty. Show a hand for pending decisions and
   a yellow anchor for unread agent events, both when applicable, neither when empty.
   Do not mark unread results on the Flows menu, flows, graph, nodes or jobs.

@@ -201,6 +201,11 @@ export function jobTabs(agent: Agent, runs: FlowRun[]) {
   return tabs;
 }
 
+// A chat keeps the decision open, but only a waiting validator needs human attention.
+export function needsDecision(run: FlowRun) {
+  return run.humanValidation === true && run.awaitingDecision === true && run.status === 'waiting';
+}
+
 export function isUnreadResult(run: FlowRun) {
   return run.unread && (run.humanValidation === true || run.status === 'running' ||
     run.status === 'success' || run.status === 'failure' || run.status === 'error');

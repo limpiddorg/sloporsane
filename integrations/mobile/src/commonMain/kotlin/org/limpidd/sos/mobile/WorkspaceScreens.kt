@@ -339,17 +339,18 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         }
         if (!selecting && state.connected && state.agentFlows) {
             Muted("Flows", Modifier.padding(12.dp))
+            val dashboard = state.flowDashboard
             if (visible) {
                 TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                     shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
                     ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
                     Text(Screen.INBOX.title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                    InboxSignals(state.flowState)
+                    InboxSignals(dashboard)
                 }
             }
             TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                val indicators = remember(visible, state.flowState) { if (visible) state.flowState.menuIndicators() else null }
+                val indicators = remember(visible, dashboard) { if (visible) dashboard.menuIndicators() else null }
                 FlowMenuIcon(indicators != null && indicators.running > 0)
                 Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
             }
