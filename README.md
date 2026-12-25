@@ -81,6 +81,23 @@ In Sane or Slop Discussion, agents can delegate independent work to subsessions 
 By default only the main agent can delegate. Raising the subsession depth lets
 subsessions coordinate their own flows, still read-only in Sane Discussion.
 
+## Persistent memory
+
+Use the book in the web or mobile conversation header, or press **Ctrl+R** in
+the terminal, to choose **Off**, **Read only** or **Read & Write**. Memory starts
+off. Your choice is saved for this conversation and becomes the default for new
+ones. Resuming another conversation restores its own choice.
+
+**Global** memories follow you across projects. **Repository** memories follow
+the current Git repository across worktrees, or the workspace folder outside Git.
+Browse, edit or delete shared entries in **Settings → Memory** or `/memory`, even
+when memory is off. Deletion affects every conversation that shares the entry.
+
+Memory is local to the daemon, not model training or chat history. With reading
+enabled, the chosen provider receives short summaries and can request details.
+Turning memory off stops new memory access, not disclosure that already happened.
+Never store secrets. See the [memory contract](docs/product-contracts.md#memory).
+
 ## Exploring source
 
 Agents can request `read` with `outline: true` to see signatures and original

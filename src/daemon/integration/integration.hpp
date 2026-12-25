@@ -4,6 +4,7 @@
 #include "../session/session_registry.hpp"
 #include "../flows/flow_store.hpp"
 #include "../walkthrough/walkthrough.hpp"
+#include "../memory/memory_store.hpp"
 #include "../session/session_title.hpp"
 #include "../transport/connection_socket.hpp"
 #include "integration_peer.hpp"
@@ -100,6 +101,8 @@ struct IntegrationRequest {
     std::string model = daemon_config::DEFAULT_MODEL;
     std::string reasoningProvider;
     std::optional<std::string> reasoning;
+    std::string memoryMode;
+    MemoryEntry memory;
     ExecutionMode mode = ExecutionMode::SANE;
     std::optional<ExecutionMode> messageMode;
     std::string permissionId;
@@ -203,6 +206,9 @@ private:
     std::filesystem::path pendingWorkspace;
     std::filesystem::path idleWorkspace;
     std::filesystem::path currentWorkspace() const;
+    MemoryMode currentMemoryMode() const;
+    MemoryMode draftMemoryMode = MemoryMode::OFF;
+    asio::awaitable<nlohmann::json> handleMemory(const IntegrationRequest& request);
     std::shared_ptr<QuestionState> questions = std::make_shared<QuestionState>();
     std::map<std::string, std::shared_ptr<BtwRun>> btwRuns;
     std::uint64_t btwTransfer = 0;

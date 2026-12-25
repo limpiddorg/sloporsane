@@ -37,6 +37,7 @@ struct GitSnapshotEntry {
 class GitSnapshot {
 public:
     static std::optional<std::filesystem::path> discover(const std::filesystem::path& directory, const PreparationDeadline& deadline = {});
+    static std::filesystem::path commonDirectory(const std::filesystem::path& worktree);
     explicit GitSnapshot(const std::filesystem::path& directory, PreparationDeadline deadline = {});
     GitSnapshot(const std::filesystem::path& directory, const std::filesystem::path& objectStorage, PreparationDeadline deadline = {});
     static GitSnapshot archive(const std::filesystem::path& formerRoot, PreparationDeadline deadline = {});

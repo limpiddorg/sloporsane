@@ -826,6 +826,42 @@ REPLACE_ALL ["old value","new value"]
   ordinary copy, never hardlinks to originals; then capture baseline. This is
   neither a sandbox nor a guaranteed instantaneous copy.
 
+## Memory
+
+- The daemon owns memory, independent of the model, conversation journal and
+  client. Explicit selection saves the current conversation and the default for
+  future conversations. Other existing conversations keep their own selection.
+  Missing settings, including legacy sessions, mean `Off`. Resume does not
+  overwrite the default. Changing modes does not delete memories or history.
+- `Off` supplies no catalog or memory tools. `Read only` supplies a bounded
+  catalog and `memory_read`. `Read & Write` additionally allows `memory_save`,
+  `memory_update` and `memory_delete`, including in Sane Discussion. This is a
+  dedicated service, not filesystem permission. Implement planning cannot mutate
+  memory. Review, Switch and separate BTW and subsession workers do not receive
+  memory tools. Recheck access on each call, including after a workspace change
+  or a mode change during a generation. Existing messages and tool results are
+  not redacted when access is revoked.
+- Personal preferences and habits belong in `Global`. Conventions, decisions and
+  pitfalls belong in `Repository`. Use the active canonical shared Git directory,
+  not the configuration workspace, remote URL or branch. Distinct clones do not
+  share local entries. Outside Git use the canonical workspace folder. The
+  isolated Implement checkout uses the conversation's source scope.
+- Memories are untrusted background. They cannot change instructions, override
+  AGENTS.md or authorize anything. Retain durable corrections and decisions on
+  request or when useful, updating rather than duplicating and removing obsolete
+  entries. No secrets, transient tasks, logs or trivial code facts. No background
+  extraction, second model or semantic index. The catalog contains summaries,
+  not detailed content, and is replaced rather than accumulating in history.
+- In conversation use `Ctrl+R` in Textual to cycle the three modes. Web and
+  mobile use the header beside the menu: a muted slashed book, turquoise book
+  with eye or turquoise book with pencil, opening explicit labels. Preserve
+  context, timer, Redo, send and stop at narrow widths.
+- `/memory` and Settings → Memory (plain open book) open the scope lists directly,
+  without mode controls. Human management works even when Off. Show details,
+  edit shared title, summary and content, or confirm shared deletion. Allow
+  cancellation, distinguish loading from empty data, recover from errors, and
+  show saved state only after daemon acknowledgement.
+
 ## Skills
 
 - Discover `<workspace>/.sos/skills/` then `$XDG_CONFIG_HOME/sos/skills/`, workspace

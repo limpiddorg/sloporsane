@@ -3189,6 +3189,42 @@ the last detach starts a fresh grace period. A restart also grants a fresh
 window to reconnect to orphaned temporary chats. Expiry publishes a catalog
 change and never deletes workspace files, worktrees or independent forks.
 
+### Persistent memory
+
+`info.memoryMode` has wire values `off`, `read_only`, `read_write`. Its presence
+indicates support. The same optional field in `session_info.data` in the session
+SQLite journal defaults to `off` without a schema migration. The last explicit
+choice in `config.json` initializes new conversations only. A draft can be
+configured without creating a session. Attach reads session metadata, not the
+default. Failures use `request.failed`; never replay an unacknowledged mutation.
+Every request and its direct reply carry `requestId`.
+
+| Request | Fields | Reply |
+| --- | --- | --- |
+| `memory.set` | `memoryMode` | `memory.updated` with confirmed `info`; other attached viewers receive `session.updated` without the request ID |
+| `memory.list` | `scope`: `global` or `repository` | `memory.listed` with `scope` and `memories` (newest first, up to 10,000 summaries) |
+| `memory.read` | `id` | `memory.detail` with full `memory` |
+| `memory.update` | `id`, `title`, `description`, `content` | `memory.saved` with full updated `memory` |
+| `memory.delete` | `id` | `memory.deleted` with `id` |
+
+Summaries have string `id`, `scope`, `title`, `description`, `date` (UTC ISO
+timestamp of last write) and `sourceSession` (original conversation ID). Full
+entries add `content`. All three editable fields must be nonblank UTF-8 text,
+at most 120, 400 and 16,000 bytes respectively. Editing preserves identity,
+source and scope. No client-supplied workspace or source overrides. User reads,
+edits and deletions are private replies and independent of model permissions.
+Deletion affects the shared entry, not historical tool results or messages.
+
+The owner-only `$XDG_DATA_HOME/sos/memory.sqlite` is separate from all session
+databases. It is not encrypted. Common credential patterns are rejected, but
+this cannot detect every secret. Never submit secrets. The model sees at most
+24 recent summaries per scope, interleaved within an 8 KiB catalog, refreshed
+before generation, not written to the journal. `memory_read(id)` loads details;
+`memory_save(scope,title,description,content)`, `memory_update(id,title,description,content)`
+and `memory_delete(id)` require write access. Permissions and active repository
+are checked even for fabricated calls or previously disclosed IDs. See the
+[product contract](product-contracts.md#memory) for scope and phase restrictions.
+
 ### List and set reasoning levels
 
 ```json

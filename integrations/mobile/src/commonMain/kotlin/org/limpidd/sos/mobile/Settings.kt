@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen) -> Unit,
-                           configureSubsessions: suspend (String, Any) -> Record) {
+                           manageMemory: () -> Unit, configureSubsessions: suspend (String, Any) -> Record) {
     val voice = LocalMicrophone.current?.voice
     var showVoice by remember { mutableStateOf(false) }
     if (showVoice && voice != null) {
@@ -56,6 +56,10 @@ internal fun SettingsSheet(state: MobileState, close: () -> Unit, open: (Screen)
             SettingsRow(Screen.MCPS.title, if (workspace.isBlank()) "Connections and tools" else "Tools for $workspace", link(Screen.MCPS))
             SettingsDivider()
             SettingsRow(Screen.PERMISSIONS.title, policy, link(Screen.PERMISSIONS))
+            SettingsDivider()
+            SettingsRow("Memory", "Global and repository memories", Modifier.fillMaxWidth()
+                .clickable(enabled = available, role = Role.Button, onClick = manageMemory).alpha(if (available) 1f else .55f),
+                leading = { MemoryIcon() })
             SettingsDivider()
             SettingsRow(Screen.PROVIDERS.title, provider.ifBlank { "API keys and sign-in" }, link(Screen.PROVIDERS))
         }
@@ -108,12 +112,14 @@ private fun SubsessionSettings(state: MobileState, configure: suspend (String, A
 }
 
 @Composable
-internal fun SettingsPanel(title: String, close: () -> Unit, canClose: () -> Boolean = { true }, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsPanel(title: String, close: () -> Unit, canClose: () -> Boolean = { true },
+                          leading: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canClose() })
     ModalBottomSheet(onDismissRequest = close, sheetState = sheet, containerColor = MaterialTheme.colorScheme.background, sheetMaxWidth = 540.dp) {
         Column(Modifier.fillMaxWidth().verticalScrollCompat().padding(start = 18.dp, end = 18.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (leading != null) { leading(); Spacer(Modifier.width(10.dp)) }
                 Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = close, enabled = canClose(), modifier = Modifier.semantics { contentDescription = "Close $title" }) {
                     ChatIcon.Close.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(20.dp))
@@ -140,9 +146,11 @@ internal fun SettingsDivider() {
 
 @Composable
 internal fun SettingsRow(title: String, detail: String, modifier: Modifier,
+                         leading: (@Composable () -> Unit)? = null,
                          trailing: @Composable () -> Unit = { Chevron(MaterialTheme.colorScheme.onSurfaceVariant, -90f) }) {
     Row(modifier.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
+        leading?.invoke()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Muted(detail)

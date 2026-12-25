@@ -62,6 +62,7 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
       reasoningEffortsLoader(std::move(reasoningEffortsLoader)),
       events(std::make_shared<AsyncQueue<Event>>(io.get_executor())),
       providers(std::move(providers)), providerConnection(this->providers) {
+    if (this->providers) draftMemoryMode = this->providers->defaultMemoryMode();
     this->summaryProvider = std::move(summaryProvider);
     this->btwProvider = std::move(btwProvider);
     this->mcps = mcps ? std::move(mcps) : std::make_shared<mcp::Connections>();
@@ -125,6 +126,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     }
     result["model"] = selected.model;
     result["provider"] = selected.provider;
+    result["memoryMode"] = memoryModeName(currentMemoryMode());
     if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
         const auto remaining = codexRemaining(selected, type == "execution.completed" ||
             type == "execution.failed" || type == "execution.cancelled");
@@ -330,12 +332,14 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         catch (const std::exception&) {
             const auto type = json->value("type", "");
             if (!type.starts_with("mcp.") && type != "permissions.select" && type != "subsessions.configure" &&
+                !type.starts_with("memory.") &&
                 type != "flow.chat" && type != "flow.decide" && type != "flow.resume" && !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
             request.type = type == "permissions.select" ? "permissions.invalid" :
                 type == "subsessions.configure" ? "subsessions.invalid" :
                 type.starts_with("flow.") ? "flow.invalid" :
+                type.starts_with("memory.") ? "memory.invalid" :
                 type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
             request.invalidMcp = type.starts_with("mcp.");
@@ -462,6 +466,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         throw std::logic_error("Archived Implement is read-only");
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
+    if (request.type.starts_with("memory.")) co_return co_await handleMemory(request);
     if (request.type.starts_with("flow.")) co_return co_await handleFlow(request);
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type == "desktop.view" || request.type == "desktop.image") co_return co_await desktopRequest(request);
@@ -836,6 +841,7 @@ void Integration::detachSession() {
         catch (const std::exception& error) { std::cerr << "[sosd] Cannot index job activity: " << error.what() << '\n'; }
     }
     session.reset();
+    if (providers) draftMemoryMode = providers->defaultMemoryMode();
     providerConnection.restoreSelection(std::nullopt);
     discussion.reset();
     implementation.reset();
@@ -1388,6 +1394,7 @@ SessionInfo Integration::makeSessionInfo(const IntegrationRequest& request) {
     info.model = selected.model;
     info.provider = selected.provider;
     info.reasoning = selected.reasoning;
+    info.memoryMode = currentMemoryMode();
     info.contextLimit = selected.contextLimit;
     info.mode = permissions->mode();
     if (!info.workspace.is_absolute() || !std::filesystem::is_directory(info.workspace))
@@ -2082,7 +2089,7 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
     } else if (type == "message.queued" || type == "message.unqueued") {
         reply["type"] = "message.queue_changed";
         if (queuedMessage) reply["queued"] = queuedSnapshot();
-    } else if (type == "worktree.switched" || type == "model.selected" || type == "reasoning.updated") {
+    } else if (type == "worktree.switched" || type == "model.selected" || type == "reasoning.updated" || type == "memory.updated") {
         reply = {{"type", "session.updated"}};
     } else if ((type == "recap.completed" || type == "compaction.completed") && !reply.value("automatic", false)) {
         // A manual summary's progress and errors belong to its request. Only

@@ -154,6 +154,17 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
                 throw std::invalid_argument("Planning requests require Sane mode");
             request.messageMode = ExecutionMode::SANE;
         }
+    } else if (request.type == "memory.set") {
+        json.at("memoryMode").get_to(request.memoryMode);
+    } else if (request.type == "memory.list") {
+        json.at("scope").get_to(request.memory.scope);
+    } else if (request.type == "memory.read" || request.type == "memory.delete" || request.type == "memory.update") {
+        json.at("id").get_to(request.memory.id);
+        if (request.type == "memory.update") {
+            json.at("title").get_to(request.memory.title);
+            json.at("description").get_to(request.memory.description);
+            json.at("content").get_to(request.memory.content);
+        }
     } else if (request.type == "reasoning.list") {
         if (json.contains("provider") || json.contains("model")) {
             json.at("provider").get_to(request.reasoningProvider);

@@ -518,8 +518,9 @@ success/error/disconnection; timer is suspended at rest. Renderer:
 `src/sos_tui/mode_button.py`.
 
 The ratio is followed by percentage in brackets, rounded to nearest integer
-(`[13%]` for 12.5%). As width shrinks, hide ratio, reasoning, percentage, then
-model; button stays prioritized. Fields return as width grows. Values come from
+(`[13%]` for 12.5%). As width shrinks, hide the memory shortcut hint, ratio,
+reasoning, percentage, model, then memory mode; the button stays prioritized.
+Fields return as width grows. Values come from
 the daemon; unknown context is `—`. Counter is input + output tokens of the last
 discussion call, not cumulative calls or later additions.
 
@@ -530,6 +531,14 @@ Selection is global and saved immediately in `config.json`, even before the firs
 message, remaining after `/new`, `/resume` and restart. During generation it
 applies to the next message: the bar shows the new selection, Activity keeps the
 current turn's. Available reasoning is collapsed in clickable `▸ Reasoning`.
+
+Ctrl+R cycles conversation memory through `Off`, `Read only` and `Read & Write`.
+The bar changes after the daemon confirms the new mode. `/memory` opens shared
+memories even when the conversation mode is Off. Use left/right to switch between
+Global and Repository, up/down to select a memory and Enter to open it. Choose Edit
+or Delete memory with left/right. In the editor Tab moves between fields,
+Shift+Enter inserts a newline in Content and Enter saves. Deletion requires a
+separate Enter confirmation. Escape cancels or returns to the previous screen.
 
 ### Composer and commands
 
@@ -564,7 +573,7 @@ history intact. Canceled/failed turns are covered unless a hard crash prevented
 final-state verification. See [limits](../../docs/git-snapshots.md).
 
 A leading `/` shows commands above the composer alphabetically: `/btw`, `/compact`,
-`/connect`, `/daemon`, `/mcps`, `/model`, `/new`, `/permissions`, `/recap`, `/redo`,
+`/connect`, `/daemon`, `/mcps`, `/memory`, `/model`, `/new`, `/permissions`, `/recap`, `/redo`,
 `/resume`, `/undo`, `/voice`, `/worktree`.
 Prefix filtering applies (`/mo` shows only `/model`). Initially nothing is selected,
 even with one result. Up/down selects without leaving input; Tab selects first

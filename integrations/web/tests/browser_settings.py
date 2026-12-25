@@ -26,7 +26,7 @@ async def check_settings(page, url, artifacts):
         await expect(dialog.get_by_role('heading', name=name, exact=True)).to_have_count(0)
 
     # Navigation is a stable frame, with controls aligned independently of descriptions.
-    for name in ('General', 'Permissions', 'Providers'):
+    for name in ('General', 'Permissions', 'Memory', 'Providers'):
         await section(name)
         assert await dialog.bounding_box() == bounds
         await expect(dialog.get_by_role('button', name='Close settings')).to_be_in_viewport()
@@ -78,8 +78,12 @@ async def check_settings(page, url, artifacts):
     # Every category remains reachable in a narrow or short viewport, without page scroll.
     for width, height in ((390, 700), (320, 480), (700, 420), (1440, 900)):
         await page.set_viewport_size({'width': width, 'height': height})
-        for name in ('General', 'Permissions', 'Providers'):
+        for name in ('General', 'Permissions', 'Memory', 'Providers'):
             await section(name)
+            if name == 'Memory':
+                await expect(dialog.get_by_text('No memories yet.')).to_be_visible()
+                await dialog.get_by_text('Repository', exact=True).click()
+                await expect(dialog.get_by_text('Search ranking', exact=True)).to_be_visible()
             if name == 'Providers':
                 await openai.click()
             assert await dialog.locator('.settings-body').evaluate('node => node.scrollWidth <= node.clientWidth')
@@ -93,6 +97,26 @@ async def check_settings(page, url, artifacts):
         await key.fill('synthetic-unsent-key')
     await page.keyboard.press('Escape')
     await expect(trigger).to_be_focused()
+    await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Preserve this unsent draft')
+    memory = page.get_by_role('button', name='Memory: Off', exact=True)
+    await memory.click()
+    picker = page.get_by_role('dialog', name='Memory', exact=True)
+    await screenshot('memory-mode.png')
+    await picker.get_by_role('button', name='Manage memories').click()
+    await expect(dialog.get_by_text('No memories yet.')).to_be_visible()
+    await dialog.get_by_text('Repository', exact=True).click()
+    await screenshot('memory-repository.png')
+    await dialog.get_by_text('Search ranking', exact=True).click()
+    await expect(dialog.get_by_text('Rank all matches by relevance', exact=False)).to_be_visible()
+    await dialog.get_by_role('button', name='Edit', exact=True).click()
+    await screenshot('memory-edit.png')
+    await dialog.get_by_role('button', name='Cancel', exact=True).click()
+    await dialog.get_by_role('button', name='Delete memory').click()
+    await screenshot('memory-delete.png')
+    await page.keyboard.press('Escape')
+    await expect(dialog.get_by_text('Search ranking', exact=True)).to_be_visible()
+    await page.keyboard.press('Escape')
+    await expect(memory).to_be_focused()
     await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Preserve this unsent draft')
     await trigger.click()
     await section('Providers')

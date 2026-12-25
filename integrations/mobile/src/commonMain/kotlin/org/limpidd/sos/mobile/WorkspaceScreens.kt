@@ -312,10 +312,12 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
                 modifier = Modifier.padding(start = 12.dp).size(52.dp, 24.dp))
             var showing by remember(open) { mutableStateOf(false) }
+            var memory by remember(showing) { mutableStateOf(false) }
             IconButton(onClick = { showing = true }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
                 ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
             }
-            if (showing) SettingsSheet(state, { showing = false }, settings) { field, value ->
+            if (memory) MemoryManager(state, controller) { memory = false }
+            else if (showing) SettingsSheet(state, { showing = false }, settings, { memory = true }) { field, value ->
                 controller.ask("subsessions.configure", field to value)
             }
         }
