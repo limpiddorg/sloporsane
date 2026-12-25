@@ -102,6 +102,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.unseenCompletion) json["unseenCompletion"] = true;
     if (info.ephemeral) json["ephemeral"] = true;
     if (info.flowSwitch) json["flowSwitch"] = true;
+    if (info.flowJob) json["flowJob"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -133,6 +134,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.unseenCompletion = json.value("unseenCompletion", false);
     info.ephemeral = json.value("ephemeral", false);
     info.flowSwitch = json.value("flowSwitch", false);
+    info.flowJob = json.value("flowJob", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -822,7 +824,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
     std::string flowPrompt, nlohmann::json switchConditions) {
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
-        throw std::logic_error("Switch jobs only accept their initial read-only evaluation");
+        throw std::logic_error("Switch jobs only accept read-only evaluations");
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
     if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
@@ -915,6 +917,10 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
         runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions));
     } catch (...) {
         cancel();
+        if (state.info.flowSwitch && factory) {
+            pending.clear();
+            state.discussionAgent.reset();
+        }
         throw;
     }
     return {turnId, std::move(message.id)};
@@ -1167,6 +1173,9 @@ asio::awaitable<void> Session::finishExecution() {
     }
     publishInfo();
     if (agentReady()) state.discussionAgent->setContextPreparation({});
+    // Rebuild from the validated journal, just as on reattach. A rejected raw
+    // answer or private provider replay must not become the next Switch input.
+    if (state.info.flowSwitch && factory) state.discussionAgent.reset();
 }
 
 asio::awaitable<void> Session::prepareTurn(ExecutionMode mode, ImplementationPhase phase) {

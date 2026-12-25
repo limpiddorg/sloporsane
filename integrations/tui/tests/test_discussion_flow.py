@@ -1,7 +1,10 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from rich.style import Style
+
 from sos_tui.app import SosApp
+from sos_tui.config import SANE_COLOR, SLOP_COLOR
 from sos_tui.discussion_flow import FlowDrawer, graph_lines
 from sos_tui.history_viewport import HistoryViewport
 from sos_tui.message_input import MessageInput
@@ -205,6 +208,33 @@ class DiscussionFlowTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(graph.selected, 'mobile')
                 await pilot.click(graph, offset=(7, row))
                 self.assertIsInstance(app.screen, SubsessionReader)
+
+    async def test_terminal_colors_in_graph_and_compact_summary(self):
+        app = SosApp()
+        with patch.object(app, 'listen'):
+            async with app.run_test(size=(48, 30)) as pilot:
+                app.display_message(message('u', 'CSV export', 'user'))
+                summary = csv_summary('success', after='u')
+                flow = summary['flows'][0]
+                flow.update(status='error', completed=4)
+                flow['nodes'][0]['name'] = 'Long contract name ' * 6
+                flow['nodes'][-1]['status'] = 'error'
+                chat = app.query_one(HistoryViewport)
+                chat.update_subsessions(summary)
+                await pilot.pause()
+                drawer = chat.query_one(FlowDrawer)
+                await pilot.click(drawer.toggle)
+                for mode, width in [('sane', 48), ('slop', 90)]:
+                    app.set_mode(mode)
+                    await pilot.resize_terminal(width, 30)
+                    graph = drawer.body.diagram.content
+                    for text, label, color in [(drawer.toggle.render(), 'Error', SLOP_COLOR),
+                                               (drawer.body.details.content, 'Success', SANE_COLOR),
+                                               (graph, '×', SLOP_COLOR), (graph, 'Error', SLOP_COLOR),
+                                               (graph, '✓', SANE_COLOR), (graph, 'Success', SANE_COLOR)]:
+                        style = text.get_style_at_offset(app.console, text.plain.index(label))
+                        self.assertEqual(style.color, Style(color=color).color)
+                self.assertEqual(drawer.body.selected, 'contract')
 
     async def test_live_and_historical_anchors(self):
         app = SosApp()

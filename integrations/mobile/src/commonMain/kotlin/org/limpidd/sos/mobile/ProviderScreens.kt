@@ -61,7 +61,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
     }
     fun selecting(id: String, run: () -> Unit) {
         if (canSelect && state.sessionId.isNotBlank()) {
-            confirm = ActionConfirmation("Select provider?", "Connecting ${if (id == state.info.str("provider")) "this provider again" else "a different provider"} starts a new conversation. The current session is saved${if (state.busy) " and its execution is stopped" else ""}.", "Continue", run)
+            confirm = ActionConfirmation("Select provider?", "Connecting ${if (id == state.info.str("provider")) "this provider again" else "a different provider"} starts a new conversation. The current session is saved${if (state.busy) " and its execution is stopped" else ""}.", "Continue", run = run)
         } else run()
     }
     fun cancelAuthorization() {
@@ -97,7 +97,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
                 val custom = provider.flag("custom")
                 val (status, tint) = when {
                     active && connected -> "Selected" to Lagoon
-                    connected -> "Connected" to SaneModeColor
+                    connected -> "Connected" to Mint
                     else -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 val detail = buildList {
@@ -207,7 +207,7 @@ internal fun ProvidersScreen(state: MobileState, controller: MobileController, d
             scope.launch { action.run { list.value = controller.ask("provider.delete", "provider" to provider.str("id")) } }
         }
     }
-    confirm?.let { next -> Confirm(next.title, next.body, next.accept, { confirm = null }, next.run) }
+    confirm?.let { next -> Confirm(next.title, next.body, next.accept, { confirm = null }, next.approval, next.run) }
 }
 
 private fun Record.sessionSelection() = ModelSelection(str("provider"), str("model"), long("context_limit"), str("reasoning"))

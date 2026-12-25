@@ -159,7 +159,8 @@ class CreateFlowTool : public Tool {
             {"id", text}, {"name", text}, {"mode", {{"type", "string"}, {"enum", {"slop", "sane"}}}},
             {"instructions", text}, {"criterion", text}, {"onSuccess", text}, {"onFailure", text},
             {"selection", selection},
-            {"notify", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"notify", flag}, {"notifyRunning", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"inboxRunning", flag}, {"inboxSuccess", flag}, {"inboxFailure", flag},
             {"policy", {{"type", "string"}, {"enum", {"any", "all"}}}},
             {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
             {"required", {"id", "name", "mode", "instructions", "criterion", "onSuccess", "onFailure", "rules"}},
@@ -187,6 +188,8 @@ public:
             "Set selection (provider and model) for every direct input destination and whenever upstream models differ. "
             "Otherwise omit selection to use the same model as the upstream agents. Omit reasoning to use the task effort. "
             "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
+            "notify shows running activity. Set notifyRunning/Success/Failure for push, inboxRunning/Success/Failure for Inbox. "
+            "Only notifyFailure and inboxFailure default to true for ordinary agents. "
             "Give each ordinary agent a success criterion and describe both outputs. For read-only AI routing, add a "
             "switchNode:true with 1-4 conditions (unique id, name and criterion). All satisfied outputs fire together. "
             "Use event condition with the source Switch agentId and conditionId on each destination. Omit secrets. Returns flowId.",

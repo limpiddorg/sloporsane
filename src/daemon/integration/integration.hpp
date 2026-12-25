@@ -2,6 +2,7 @@
 #define SOS_INTEGRATION_HPP
 
 #include "../session/session_registry.hpp"
+#include "../flows/flow_store.hpp"
 #include "../walkthrough/walkthrough.hpp"
 #include "../memory/memory_store.hpp"
 #include "../session/session_title.hpp"
@@ -22,9 +23,7 @@
 #include <functional>
 #include <future>
 #include <map>
-struct FlowLaunch;
 class Desktop;
-enum class FlowSelectionSource;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -40,8 +39,10 @@ struct IntegrationRequest {
     std::string previousQueueId;
     std::string afterRequestId;
     std::string replyWatchId;
+    std::string steeringToken;
     std::optional<ReplyPush> replyPush;
     std::optional<FlowPush> flowPush;
+    std::string flowPushReference;
     bool interpretCommands = true;
     bool retractable = false;
     bool saneRequest = false;
@@ -49,7 +50,7 @@ struct IntegrationRequest {
     std::string implementationPace;
     std::string repositoryTree, repositoryPath;
     std::uint64_t fileOffset = 0;
-    std::string desktopAction, desktopId, desktopImage;
+    std::string desktopAction, desktopId, desktopImage, afterFrame;
     std::size_t subsessionOffset = 0;
     std::optional<bool> subsessionsEnabled;
     std::optional<std::uint64_t> maxSubsessionDepth;
@@ -88,10 +89,11 @@ struct IntegrationRequest {
     std::string sizeScan;
     walkthrough::Request walkthrough;
     std::string explanationTurn;
-    std::string flowId, flowRunId, flowAgentId;
+    std::string flowId, flowRunId, flowAgentId, flowReadStatus, switchActivation;
     bool validationChat = false, flowApproved = false, inboxDecision = false;
     std::vector<std::string> flowRunIds;
     nlohmann::json flowDefinition;
+    std::optional<FlowRetention> flowRetention;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -238,6 +240,11 @@ private:
     asio::awaitable<nlohmann::json> retractMessage(const IntegrationRequest& request);
     std::function<void(ReplyPush)> notifyReply;
     ReplyWatch replyWatch;
+    // This turn's sender may reconnect without becoming the permission owner.
+    struct SteeringResume {
+        std::string token;
+        std::weak_ptr<IntegrationPeer> sender;
+    } steeringResume;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
@@ -316,6 +323,7 @@ private:
     std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
     void dispatchJobs(std::vector<FlowLaunch> jobs);
+    void pushFlowEvent(const std::string& workspace, const std::string& runId, FlowDelivery channels);
     void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error, bool cancelled = false);

@@ -11,7 +11,7 @@ for (const name of ['split-diff', 'markdown', 'turnFiles']) require('esbuild').b
   outfile: resolve(root, `build-ai/web-unit/${name}.mjs`), platform: 'node', format: 'esm', bundle: true,
   nodePaths: [resolve(root, 'build-ai/web-frontend/node_modules')],
 });
-const { splitDiff } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/split-diff.mjs')));
+const { splitDiff, patchRows } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/split-diff.mjs')));
 const { plainMarkdown, renderMarkdown } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/markdown.mjs')));
 const { registerScreenshot, turnPreview } = await import(pathToFileURL(resolve(root, 'build-ai/web-unit/turnFiles.mjs')));
 const textPairs = result => result.rows.map(row => [row.before?.text, row.after?.text]);
@@ -45,6 +45,39 @@ test('multiple hunks and missing final newline keep unchanged lines between edit
     '--- a/file\n+++ b/file\n@@ -2 +2 @@\n-b\n+B\n@@ -4 +4 @@\n-d\n\\ No newline at end of file\n+D\n\\ No newline at end of file\n');
   assert.equal(result.aligned, true);
   assert.deepEqual(textPairs(result), [['a', 'a'], ['b', 'B'], ['c', 'c'], ['d', 'D']]);
+});
+
+test('unified rows keep old and new numbers and assign only changes to the file-local hunk', () => {
+  const before = 'head\nold1\nold2\ngap\nold3\ntail\n';
+  const after = 'head\nnew1\ngap\nnew2\nnew3\ntail\n';
+  const patch = '@@ -1,3 +1,2 @@\n head\n-old1\n-old2\n+new1\n@@ -5 +4,2 @@\n-old3\n+new2\n+new3\n';
+  const result = splitDiff(before, after, patch, false, true);
+  assert.equal(result.aligned, true);
+  assert.deepEqual(result.rows.map(row => [row.before?.number, row.after?.number, row.hunk]), [
+    [1, 1, undefined], [2, undefined, 0], [3, undefined, 0], [undefined, 2, 0], [4, 3, undefined],
+    [5, undefined, 1], [undefined, 4, 1], [undefined, 5, 1], [6, 6, undefined],
+  ]);
+  const split = splitDiff(before, after, patch);
+  assert.deepEqual(split.rows.map(row => row.hunk), [undefined, 0, 0, undefined, 1, 1, undefined]);
+});
+
+test('patch-only histories retain headers and literal prefixes without marking context', () => {
+  const patch = '--- a/file\n+++ b/file\n@@ -1,2 +1,2 @@\n context\n---a\n+++b\n@@ -10 +10 @@\n-old\n+new\n\\ No newline at end of file\n';
+  const rows = patchRows(patch);
+  assert.deepEqual(rows.map(row => row.hunk), [undefined, undefined, undefined, undefined, 0, 0, undefined, 1, 1, undefined]);
+  assert.deepEqual(rows.map(row => row.before ? '-' + row.before.text : (row.after.changed ? '+' : '') + row.after.text), patch.trimEnd().split('\n'));
+  assert.deepEqual(patchRows(''), []);
+});
+
+test('a large unified hunk retains all its changes and subsequent hunk indices', () => {
+  const added = Array.from({ length: 2500 }, (_, i) => `new${i}`);
+  const patch = `@@ -0,0 +1,2500 @@\n+${added.join('\n+')}\n@@ -2 +2502 @@\n-old\n+last\n`;
+  const result = splitDiff('gap\nold\n', [...added, 'gap', 'last', ''].join('\n'), patch, true, true);
+  assert.equal(result.aligned, true);
+  assert.equal(result.rows[2499].after.text, 'new2499');
+  assert.equal(result.rows[2499].hunk, 0);
+  assert.equal(result.rows.at(-1).hunk, 1);
+  assert.equal(result.rows.at(-1).after.text, 'last');
 });
 
 test('context, blank lines, CRLF and code resembling diff metadata stay literal', () => {

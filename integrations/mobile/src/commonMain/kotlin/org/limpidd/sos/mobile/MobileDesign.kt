@@ -71,13 +71,24 @@ private fun sosTypography(): Typography {
 }
 
 internal enum class ChatIcon(path: String, private val strokeWidth: Float = 1.8f) {
-    // Match the web client's Lucide Workflow icon.
-    Flows(
+    Flows("M2 6Q7 2 12 6T22 6 M2 12Q7 8 12 12T22 12 M2 18Q7 14 12 18T22 18", strokeWidth = 1.5f),
+    RotateLayout(
+        "M3.75 12.75H12.75a1.5 1.5 0 0 1 1.5 1.5v4.5a1.5 1.5 0 0 1 -1.5 1.5h-9a1.5 1.5 0 0 1 -1.5 -1.5v-4.5a1.5 1.5 0 0 1 1.5 -1.5Z " +
+            "M3 7.5C4.8 5 7.1 3.75 10.5 3.75C15.47 3.75 19.5 7.78 19.5 12.75 M16 9.25L19.5 12.75L22.75 9.25",
+    ),
+    Triggers(
         "M5 3H9A2 2 0 0 1 11 5V9A2 2 0 0 1 9 11H5A2 2 0 0 1 3 9V5A2 2 0 0 1 5 3Z " +
             "M7 11V15A2 2 0 0 0 9 17H13 " +
             "M15 13H19A2 2 0 0 1 21 15V19A2 2 0 0 1 19 21H15A2 2 0 0 1 13 19V15A2 2 0 0 1 15 13Z",
         strokeWidth = 1.5f,
     ),
+    Steps("M3 4H21V20H3ZM9 4V20"),
+    Review("M4 4H20Q22 4 22 6V16Q22 18 20 18H9L3 22V18Q2 18 2 16V6Q2 4 4 4ZM7 9H17M7 13H13"),
+    Checks("M9 3H15M10 3V10L4 19Q3 21 6 21H18Q21 21 20 19L14 10V3M7 15H17"),
+    Code("M7 7L2 12L7 17M17 7L22 12L17 17M14 4L10 20"),
+    Flag("M5 21V4Q9 1 13 4T20 4V14Q17 17 13 14T5 14"),
+    Info("M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 11V16M12 7V7.5"),
+    Stop("M6 6H18V18H6Z"),
     Inbox("M2 12L6 4H18L22 12V20H2Z M2 12H8L10 15H14L16 12H22"),
     Branch("M6 3V15M9 18A3 3 0 1 1 3 18A3 3 0 1 1 9 18M21 6A3 3 0 1 1 15 6A3 3 0 1 1 21 6M18 9Q18 17 9 18"),
     Lock("M5 11H19V21H5ZM8 11V7A4 4 0 0 1 16 7V11M12 15V17"),

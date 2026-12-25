@@ -21,8 +21,11 @@ set(DAEMON_TRANSPORT_SOURCES
 set(DAEMON_SESSION_SOURCES
     desktop/desktop.cpp
     desktop/desktop.hpp
+    flows/flow_blueprint.cpp
+    flows/flow_blueprint.hpp
     flows/flow_store.cpp
     flows/flow_store.hpp
+    flows/flow_retention.cpp
     integration/integration_flow.cpp
     walkthrough/walkthrough.hpp
     walkthrough/activity.cpp

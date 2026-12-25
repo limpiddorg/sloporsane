@@ -1,6 +1,7 @@
 // Protocol 7 is shared with the daemon. The local bridge only owns transport/lifetime.
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
+import { finalReply } from './activity';
 import type { FlowState } from './flows/types';
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
@@ -10,6 +11,7 @@ export interface RecordMessage extends Payload {
 export function recordKey(record: RecordMessage) {
   return `${record.id}:${record.textPart ?? record.legacyPart ?? ''}`;
 }
+export interface UnseenReply { sessionId: string; key: string }
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
@@ -25,6 +27,7 @@ export interface LiveState {
   // Unlike restoring, this never includes ordinary session navigation or history reads.
   recovery: 'connecting' | 'restoring' | 'lost' | 'expired' | 'failed' | 'released' | null;
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
+  unseenReply?: UnseenReply;
   sessionActivity: Record<string, SessionActivity>;
   outgoing: RecordMessage | null;
   commands: LiveCommand[];
@@ -124,6 +127,11 @@ export class DaemonConnection {
   }
   private publish() { this.changed({ ...this.state }); }
   clearError() { this.state.error = ''; this.publish(); }
+  dismissReply(reply: UnseenReply) {
+    if (this.state.unseenReply !== reply) return;
+    this.state.unseenReply = undefined;
+    this.publish();
+  }
   connect(identity: string, remote = false, savedSession = '') {
     if (this.state.connecting && this.identity === identity) return;
     if (this.released || this.identity !== identity) {
@@ -581,6 +589,7 @@ export class DaemonConnection {
         // Validate the draft, including captured image bytes, before replacing history.
         event.draft = restoredDraft(records[0]);
         this.state.messages = records.slice(1); this.state.page = transfer.header.page;
+        this.state.unseenReply = undefined;
         this.state.session = transfer.header.session;
         this.background('session.list');
       } else if ((transfer.header.purpose ?? 'page') === 'page' &&
@@ -601,6 +610,15 @@ export class DaemonConnection {
         }
         if (changed || this.resumeId) this.background('btw.list', { sessionId: event.sessionId });
         if (event.live) this.restoreLive(event.live);
+        // The attachment header predates recordOpen. A catalog update can already
+        // have cleared its flag by the time the complete page is on screen.
+        const opening = this.pending.get(event.requestId)?.type === 'session.attach';
+        if (changed || opening) {
+          const reply = opening && this.state.session?.id === event.sessionId &&
+            this.state.session?.unseenCompletion === true && !this.state.page.hasNewer &&
+            !this.state.running && !this.state.info.implementation_view && finalReply(records);
+          this.state.unseenReply = reply ? { sessionId: event.sessionId, key: recordKey(reply) } : undefined;
+        }
         if (event.requestId === this.restoreRequest) {
           if (this.state.info.implementation_view) {
             const state = this.state;
@@ -703,7 +721,7 @@ export class DaemonConnection {
       const { requestId } = event;
       const pending = this.pending.get(requestId);
       if (pending?.type.startsWith('memory.') || ['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'workspace.video', 'changes.explain',
-           'message.image', 'desktop.image', 'desktop.view'].includes(pending?.type ?? '')) {
+           'message.image', 'desktop.image', 'desktop.view', 'flow.export', 'flow.import'].includes(pending?.type ?? '')) {
         this.settle(event); return;
       }
       const bridgeRestore = typeof requestId === 'string' && requestId.startsWith('bridge:restore:');

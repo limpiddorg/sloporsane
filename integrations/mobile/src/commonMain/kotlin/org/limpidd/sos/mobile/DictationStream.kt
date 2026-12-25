@@ -1,7 +1,9 @@
 package org.limpidd.sos.mobile
 
 internal const val VoiceSampleRate = 16_000
-internal const val MaxRecordingSamples = VoiceSampleRate * 60
+private const val MaxRecordingSeconds = 300
+internal const val MaxRecordingMillis = MaxRecordingSeconds * 1_000L
+internal const val MaxRecordingSamples = VoiceSampleRate * MaxRecordingSeconds
 
 internal data class Transcript(val confirmed: String = "", val tentative: String = "") {
     val text get() = "$confirmed $tentative".trim()

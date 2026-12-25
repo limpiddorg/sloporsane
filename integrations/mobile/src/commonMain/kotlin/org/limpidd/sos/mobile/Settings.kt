@@ -132,7 +132,7 @@ internal fun SettingsPanel(title: String, close: () -> Unit, canClose: () -> Boo
 
 @Composable
 internal fun SettingsGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier.fillMaxWidth(), shape = CompactShape, color = WorkspaceBottom,
+    Surface(modifier.fillMaxWidth(), shape = CompactShape, color = Slate,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .06f))) {
         Column(content = content)
     }
@@ -148,7 +148,7 @@ internal fun SettingsDivider() {
 internal fun SettingsRow(title: String, detail: String, modifier: Modifier,
                          leading: (@Composable () -> Unit)? = null,
                          trailing: @Composable () -> Unit = { Chevron(MaterialTheme.colorScheme.onSurfaceVariant, -90f) }) {
-    Row(modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Row(modifier.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         leading?.invoke()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -181,7 +181,8 @@ internal fun ConnectionItem(name: String, status: String, tint: Color, detail: S
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text(status, Modifier.background(tint.copy(alpha = .10f), CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
+            val background = if (tint == SlopModeColor) Ink else tint.copy(alpha = .10f)
+            Text(status, Modifier.background(background, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp),
                 color = tint, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
         }
         if (detail.isNotBlank()) Muted(detail)

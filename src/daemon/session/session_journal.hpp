@@ -28,6 +28,8 @@ public:
     const std::vector<Message>& summaries(core::CancellationCheck cancelled = {}) const;
     std::size_t count() const;
     std::uint64_t updatedAt() const;
+    bool isFlowJob() const;
+    std::optional<std::int64_t> flowActivity() const;
     std::uintmax_t sizeBytes() const;
     std::uintmax_t bytesRead() const;
     std::size_t summaryRowsRead() const { return readSummaryRows + displayIndex.summaryRowsRead(); }
