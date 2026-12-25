@@ -1,3 +1,4 @@
+#include "legacy_flow_fixture.hpp"
 #include <daemon/flows/flow_store.hpp>
 #include <gtest/gtest.h>
 #include <cstdint>
@@ -670,7 +671,7 @@ TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutpu
     const auto job = initial.ready(ROOT).at(0);
     initial.start(job.runId, "legacy");
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 5;
     auto& runs = saved["records"][0]["runs"];
     runs[1]["output"] = runs[0]["output"];
@@ -1012,7 +1013,7 @@ TEST_F(FlowStoreTest, LegacyTasksKeepTheirSelectionWhileAnInvalidDefinitionCanBe
     const auto id = initial.save(ROOT, definition);
     initial.submit(ROOT, id, "Old task", task);
     const auto path = directory / "flows.json";
-    auto data = json::parse(std::ifstream(path));
+    auto data = legacyFlowFixture(directory);
     auto& record = data["records"][0];
     record["tasks"][0].erase("upstreamModels");
     record["revisions"][0]["stages"][0][1].erase("selection");
@@ -1144,14 +1145,14 @@ TEST_F(FlowStoreTest, IgnoresLegacyPauseOnSaveAndRestart) {
     EXPECT_FALSE(initial.catalog(ROOT)["flows"][0].contains("paused"));
 
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["records"][0]["revisions"][0]["paused"] = true;
     std::ofstream(path) << saved;
 
     FlowStore store(directory);
     ASSERT_EQ(store.ready(ROOT).size(), 1);
     complete(store, store.ready(ROOT).front());
-    EXPECT_FALSE(json::parse(std::ifstream(path))["records"][0]["revisions"][0].contains("paused"));
+    EXPECT_FALSE(FlowStore(directory).list(ROOT)["flows"][0].contains("paused"));
 }
 
 TEST_F(FlowStoreTest, PreservesSourceHistoryButAppliesLiveNotificationsAndCurrentReceiverInstructions) {
@@ -1568,7 +1569,7 @@ TEST_F(FlowStoreTest, OptingIntoAnExplicitTriggerConsumesCompatibleLegacyPending
     const auto first = initial.ready(ROOT);
     complete(initial, first.at(0));
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 1;
     for (auto& run : saved["records"][0]["runs"]) run.erase("manual");
     for (auto& item : saved["records"][0]["pending"]) item.erase("arrivedMs");
@@ -1757,7 +1758,7 @@ TEST_F(FlowStoreTest, ThreeSuccessesAcrossRevisionsLaunchOnceAndTheFourthStartsA
 
     // Load the exact on-disk definition used by a pre-upgrade client.
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["records"][0]["revisions"][0] = definition;
     std::ofstream(path) << saved;
     FlowStore store(directory);
@@ -1904,7 +1905,7 @@ TEST_F(FlowStoreTest, RestartMergesSchemaSixQueuesAcrossTasksAndRevisionsWithout
 
     // Schema 6 separated A successes in v1 from B successes in v2. No task used v3.
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 6;
     auto& record = saved["records"][0];
     for (auto& run : record["runs"]) run.erase("version");
@@ -2026,7 +2027,7 @@ TEST_F(FlowStoreTest, SchemaTwoPendingResultsUseTheCurrentTimerAfterEditing) {
     const auto parent = initial.ready(ROOT).at(0);
     complete(initial, parent);
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 2;
     saved["records"][0]["pending"][0].erase("arrivedMs");
     std::ofstream(path) << saved;
@@ -2655,6 +2656,89 @@ TEST_F(FlowStoreTest, RejectsInvalidRulesAndCrossWorkspaceAccessWithoutChangingS
     rules = json::array({rule("A"), rule("A")});
     EXPECT_THROW(store.save(ROOT, data), std::invalid_argument);
     EXPECT_EQ(store.list(ROOT), before);
+}
+
+TEST_F(FlowStoreTest, MigratesRetiredSessionsCompactsUnreferencedJobsAndKeepsNumbering) {
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, flow({{agent("A")}}));
+    initial.submit(ROOT, id, "Request");
+    complete(initial, initial.ready(ROOT).front());
+    auto old = legacyFlowFixture(directory);
+    old["schema"] = 8;
+    old["retiredSessions"] = {"retired"};
+    old["records"][0]["runs"][0]["status"] = "deleted";
+    std::ofstream(directory / "flows.json") << old;
+    FlowStore migrated(directory);
+    EXPECT_TRUE(migrated.ownsSession("retired"));
+    EXPECT_TRUE(migrated.ownsSession("session-run-3"));
+    EXPECT_TRUE(migrated.list(ROOT)["runs"].empty());
+    EXPECT_EQ(migrated.list(ROOT)["tasks"].size(), 1u);
+    migrated.submit(ROOT, id, "Next request");
+    const auto job = migrated.ready(ROOT).front();
+    EXPECT_EQ(job.runNumber, 2u);
+    complete(migrated, job, true, std::string(500000, 'x'));
+    const auto database = directory / "flows.sqlite";
+    const auto size = fs::file_size(database);
+    migrated.deleteRun(ROOT, job.runId);
+    EXPECT_LT(fs::file_size(database) + 400000, size);
+    SessionDatabase db(database, true);
+    SessionDatabase::Statement count(db, "SELECT count(*) FROM jobs");
+    ASSERT_TRUE(count.step());
+    EXPECT_EQ(count.integer(0), 0);
+    FlowStore reopened(directory);
+    EXPECT_TRUE(reopened.ownsSession("retired"));
+    EXPECT_TRUE(reopened.ownsSession("session-" + job.runId));
+    reopened.submit(ROOT, id, "Third");
+    EXPECT_EQ(reopened.ready(ROOT).front().runNumber, 3u);
+}
+
+TEST_F(FlowStoreTest, AcknowledgingOneOfAThousandResultsWritesOnlyThatJob) {
+    FlowStore initial(directory);
+    initial.submit(ROOT, initial.save(ROOT, flow({{agent("A")}})), "Task");
+    complete(initial, initial.ready(ROOT).front(), true, std::string(4096, 'x'));
+    auto old = legacyFlowFixture(directory);
+    auto& runs = old["records"][0]["runs"];
+    const auto original = runs.front();
+    for (int i = 1; i < 1000; ++i) {
+        auto& run = runs.emplace_back(original);
+        run["id"] = "run-" + std::to_string(i + 3);
+        run["sessionId"] = "session-" + run.at("id").get<std::string>();
+        run["completion"] = i + 1;
+    }
+    old["sequence"] = 1002;
+    std::ofstream(directory / "flows.json") << old;
+    FlowStore migrated(directory);
+    const auto marker = fs::last_write_time(directory / "flows.json");
+    SessionDatabase db(directory / "flows.sqlite");
+    db.execute("CREATE TABLE writes(slot INTEGER);"
+        "CREATE TRIGGER inserts AFTER INSERT ON jobs BEGIN INSERT INTO writes VALUES(new.slot); END;"
+        "CREATE TRIGGER updates AFTER UPDATE ON jobs BEGIN INSERT INTO writes VALUES(new.slot); END;"
+        "CREATE TRIGGER deletes AFTER DELETE ON jobs BEGIN INSERT INTO writes VALUES(old.slot); END;");
+    migrated.read(ROOT, "run-502");
+    EXPECT_EQ(marker, fs::last_write_time(directory / "flows.json"));
+    SessionDatabase::Statement written(db, "SELECT slot FROM writes");
+    ASSERT_TRUE(written.step());
+    EXPECT_EQ(written.integer(0), 500);
+    EXPECT_FALSE(written.step());
+    EXPECT_FALSE(FlowStore(directory).list(ROOT)["runs"][499]["unread"]);
+}
+
+TEST_F(FlowStoreTest, InvalidAndFailedRetentionSavesNeverPublishAndMonthsClampInUtc) {
+    FlowStore store(directory);
+    const auto original = store.list(ROOT);
+    EXPECT_FALSE(original["retention"]["automatic"]);
+    EXPECT_THROW(store.saveRetention({0, "days", true}), std::invalid_argument);
+    EXPECT_THROW(store.saveRetention({30, "hours", true}), std::invalid_argument);
+    SessionDatabase db(directory / "flows.sqlite");
+    db.execute("CREATE TRIGGER fail BEFORE UPDATE ON metadata BEGIN SELECT RAISE(ABORT,'disk error'); END;");
+    EXPECT_THROW(store.saveRetention({3, "months", true}), std::runtime_error);
+    EXPECT_EQ(store.list(ROOT), original);
+    EXPECT_EQ(FlowStore(directory).list(ROOT), original);
+    using namespace std::chrono;
+    const auto instant = sys_days{2024y/March/31} + 123ms;
+    const auto leapDay = sys_days{2024y/February/29} + 123ms;
+    const FlowRetention month{1, "months"};
+    EXPECT_EQ(month.cutoff(instant.time_since_epoch().count()), leapDay.time_since_epoch().count());
 }
 
 TEST_F(FlowStoreTest, FailedPublicationDoesNotConsumeInputsOrExposeChildren) {

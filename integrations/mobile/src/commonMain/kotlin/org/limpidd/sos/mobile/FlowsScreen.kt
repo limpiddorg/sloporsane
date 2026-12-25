@@ -137,6 +137,7 @@ private fun FlowList(state: MobileState, controller: MobileController, select: (
         // A refresh may remove, edit or lock the flow while confirmation is open.
         if (removing != null) SideEffect { removing = null }
         FlowError(state, controller)
+        if (state.flowRetention && live.retentionError.isNotBlank()) Failure(live.retentionError)
     } else {
         fun dismiss() { if (!state.updatingFlow) removing = null }
         AlertDialog(onDismissRequest = ::dismiss, title = { Text("Delete flow?") }, text = {
@@ -229,6 +230,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
     Column(Modifier.fillMaxSize()) {
         FlowHeader(index, onSessions, ::back) {
             if (index == null) {
+                if (state.flowRetention) FlowRetentionAction(state, controller)
                 Button(onClick = { editing = Flow() }, enabled = !busy, shape = CompactShape) { Text("New flow") }
             }
         }

@@ -422,6 +422,22 @@ internal class MobileController(
         flowRequest("flow.remove", "flowId" to flow.id)
     }
 
+    fun saveFlowRetention(policy: FlowRetention, onSaved: () -> Unit) {
+        if (!s.flowRetention || s.flowBusy || s.flowState.retention == null || !policy.age.valid) return
+        flowRequest("flow.retention", "amount" to policy.age.amount, "unit" to policy.age.unit, "automatic" to policy.automatic) { onSaved() }
+    }
+
+    fun purgeFlowConversations(age: JobAge, onDeleted: (Int) -> Unit) {
+        if (!s.flowRetention || s.flowBusy || s.flowState.retention == null || !age.valid) return
+        flowOperation("flow.purge") { source ->
+            val reply = requestFlowState(source, "flow.purge", "amount" to age.amount, "unit" to age.unit, "confirmed" to true)
+                ?: return@flowOperation
+            val deleted = reply.int("deleted")
+            require(deleted != null && deleted >= 0 && reply["deleted"] == JsonPrimitive(deleted)) { "Missing deletion count." }
+            onDeleted(deleted)
+        }
+    }
+
     fun deleteFlowRun(runId: String) = deleteFlowRuns(setOf(runId))
 
     fun deleteFlowRuns(runIds: Set<String>, onDeleted: () -> Unit = {}) {
@@ -482,7 +498,7 @@ internal class MobileController(
 
     private fun flowRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) =
         flowOperation(kind, waitIfBusy = kind == "flow.read") { source ->
-            requestFlowState(source, kind, *fields)?.let(onSuccess)
+            requestFlowState(source, kind, *fields)?.let { onSuccess(it.str("flowId")) }
         }
 
     private fun flowOperation(kind: String, waitIfBusy: Boolean = false, perform: suspend (WireConnection) -> Unit) {
@@ -508,15 +524,16 @@ internal class MobileController(
                     if (watchedFlowRevision > flowRevision) {
                         val error = s.flowError
                         if (error == null) listFlows()
-                        // Another client may have started a job before removal reached the daemon.
-                        else if (kind == "flow.remove") flowRequest("flow.list") { update { it.copy(flowError = error) } }
+                        // Refresh concurrent changes even when our edit failed, without replaying it.
+                        else if (kind == "flow.remove" || kind == "flow.retention" || kind == "flow.purge")
+                            flowRequest("flow.list") { update { it.copy(flowError = error) } }
                     }
                 }
             }
         }
     }
 
-    private suspend fun requestFlowState(source: WireConnection, kind: String, vararg fields: Pair<String, Any?>): String? {
+    private suspend fun requestFlowState(source: WireConnection, kind: String, vararg fields: Pair<String, Any?>): Record? {
         if (source !== connection) return null
         val transfer = FlowTransfer()
         val push = if (kind == "flow.list") flowPush() else null
@@ -532,7 +549,7 @@ internal class MobileController(
         if (revision < flowRevision) return null
         flowRevision = revision
         update { it.copy(flowState = snapshot) }
-        return reply.str("flowId")
+        return reply
     }
 
     fun cancelConnect() {
@@ -656,6 +673,7 @@ internal class MobileController(
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
+                flowRetention = info.flag("agent_flows") && info["flow_retention"] == JsonPrimitive(true),
                 flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
             if (s.agentFlows) {
@@ -756,7 +774,7 @@ internal class MobileController(
         flowPushEnabled = false
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
-            flowHumanValidation = false, flowSwitch = false, flowState = FlowState(), flowOperation = "", flowError = null) }
+            flowHumanValidation = false, flowSwitch = false, flowRetention = false, flowState = FlowState(), flowOperation = "", flowError = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
         historyRequests.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1457,7 +1475,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
-            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowWorkspace = it.flowWorkspace,
+            flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowRetention = it.flowRetention, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
             draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }

@@ -237,6 +237,14 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   the job. The animated intervention hand lasts through every exchange and
   aggregates across jobs independently of notification preferences. Neither
   decision is a tool permission or an Implement validation.
+- **Flows → Retention** is shared by web and mobile across every persistent flow
+  on the daemon. **Delete older than** confirms permanent one-time cleanup using
+  the last activity of job conversations. Below a divider, **Delete automatically
+  older than** has a separate duration, explicit opt-in and **Save**. Keep the
+  saved setting visible during edits, showing only **Off** when disabled. Saving
+  does not purge. Check before each new job, never on a schedule. Keep tasks,
+  definitions, live and needed histories, independent forks, ordinary Discussions
+  and one-off flows. Removing jobs or flows alone does not delete conversations.
 - **Inbox** is the only list of flow notifications. Do not mark unread results
   on the Flows menu, flows, graph, nodes or jobs. Keep execution statuses.
   Show unread results and pending decisions with their source and outcome.

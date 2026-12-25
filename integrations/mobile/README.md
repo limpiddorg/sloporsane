@@ -144,6 +144,14 @@ without opening their conversations. Locked jobs cannot be deleted. **Cancel**
 clears the selection. Use the red trash icon to review and confirm removal from
 the flow. Tasks and conversation history are kept.
 
+With `flow_retention`, **Flows → Retention** manages job conversations across
+all persistent flows, including jobs removed from the dashboard. Age starts
+at the last activity in each conversation. Choose days or months and tap the
+trash icon to review and confirm a one-time permanent deletion. Separately,
+turn on automatic deletion and tap **Save** to apply its threshold at the start
+of each job. It defaults to off with a 30-day threshold. Active conversations,
+those still needed by other jobs, Discussions, forks and one-off flows are kept.
+
 Pending batches show the current conditions, live counts and timer countdowns.
 Compatible results accumulate across tasks and versions, separately by task
 provider. Saving rechecks pending results immediately and drops only deliveries

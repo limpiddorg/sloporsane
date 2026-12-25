@@ -2663,6 +2663,73 @@ class MobileUiTest {
     }
 
     @Test
+    fun retentionSeparatesAutomaticEditsFromConfirmedOneTimeDeletion() {
+        val wire = FixtureWire(obj("agent_flows" to true, "flow_retention" to true))
+        val controller = wire.controller
+        val off = obj("amount" to 30, "unit" to "days", "automatic" to false)
+        val on = obj("amount" to 3, "unit" to "months", "automatic" to true)
+        fun reply(revision: Int, policy: Record, deleted: Int? = null) = compose.runOnIdle {
+            val snapshot = obj("flows" to emptyList<Record>(), "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(),
+                "queues" to emptyList<Record>(), "retention" to policy)
+            wire.replies.trySend(obj("type" to "flow.state", "requestId" to wire.request.str("requestId"),
+                "flowRevision" to revision, "state" to snapshot, "deleted" to deleted))
+        }
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    SosTheme { FlowsScreen(controller.state.collectAsState().value, controller, "", {}) {} }
+                }
+            }
+            reply(1, off)
+            val open = compose.onNodeWithText("Retention")
+            val save = compose.onNodeWithText("Save")
+            val toggle = compose.onNodeWithText("Delete automatically older than")
+            val manual = compose.onNodeWithContentDescription("Manual amount")
+            val delete = compose.onNodeWithContentDescription("Delete job conversations")
+            open.performClick()
+            toggle.assertIsOff().performClick()
+            delete.assertIsEnabled()
+            compose.onNodeWithText("Cancel").performClick()
+            open.performClick()
+            toggle.assertIsOff()
+            save.assertIsNotEnabled()
+            manual.performTextReplacement("0")
+            delete.assertIsNotEnabled()
+            manual.performTextReplacement("7")
+            delete.performClick()
+            compose.onNodeWithText("more than 7 days", substring = true).assertExists()
+            compose.onNodeWithText("Cancel").performClick()
+            compose.runOnIdle { assertEquals("flow.list", wire.request.kind) }
+            toggle.performClick()
+            compose.onNodeWithContentDescription("Automatic amount").performTextReplacement("3")
+            compose.onNodeWithContentDescription("Automatic unit").performClick()
+            compose.onNodeWithText("Months").performClick()
+            save.performClick()
+            compose.onNodeWithText("Saved: Off").assertExists()
+            compose.runOnIdle { assertEquals("flow.retention", wire.request.kind) }
+            reply(2, on)
+            compose.onNodeWithText("Saved: On · 3 months").assertExists()
+            save.assertIsNotEnabled()
+            delete.performClick()
+            compose.onNodeWithContentDescription("Confirm deletion of job conversations").performClick()
+            compose.runOnIdle {
+                assertEquals("flow.purge", wire.request.kind)
+                assertEquals(7, wire.request.int("amount"))
+                assertEquals("days", wire.request.str("unit"))
+            }
+            reply(3, on, 0)
+            compose.onNodeWithText("No conversations to delete.").assertExists()
+            compose.onNodeWithText("Close").performClick()
+            open.performClick()
+            delete.performClick()
+            compose.onNodeWithText("more than 3 months", substring = true).assertExists()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun deletingAFlowConfirmsFromTheListAndTracksRemoteChanges() {
         val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))), canDelete = true)
         val ready = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow)))
@@ -2672,6 +2739,7 @@ class MobileUiTest {
             val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
             activity.setContent { SosTheme { FlowsScreen(state.value, controller, "", {}) {} } }
         }
+        compose.onNodeWithText("Retention").assertDoesNotExist()
         val trash = compose.onNodeWithContentDescription("Delete flow Delivery")
         val confirm = compose.onNodeWithContentDescription("Confirm deletion of flow Delivery")
         val cancel = compose.onNodeWithText("Cancel")

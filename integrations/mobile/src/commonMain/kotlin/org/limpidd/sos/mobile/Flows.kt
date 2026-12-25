@@ -139,11 +139,22 @@ internal data class FlowQueue(
     val flowId: String = "", val agentId: String = "", val sourceId: String = "", val runIds: List<String> = emptyList(),
 )
 
+internal data class JobAge(val amount: Int, val unit: String) {
+    val valid get() = amount in 1..9999 && (unit == "days" || unit == "months")
+    val label get() = "$amount ${if (amount == 1) unit.removeSuffix("s") else unit}"
+}
+
+internal data class FlowRetention(val age: JobAge, val automatic: Boolean) {
+    val label get() = if (automatic) "On · ${age.label}" else "Off"
+}
+
 internal data class FlowState(
     val flows: List<Flow> = emptyList(), val tasks: List<FlowTask> = emptyList(),
     val runs: List<FlowRun> = emptyList(), val queues: List<FlowQueue> = emptyList(),
     val batches: List<FlowBatch> = emptyList(),
     val contextOutputs: Map<String, FlowContextOutput> = emptyMap(),
+    val retention: FlowRetention? = null,
+    val retentionError: String = "",
 ) {
     val inbox by lazy {
         val entries = runs.asReversed().filter { it.unreadResult || it.awaitingDecision }.groupBy { it.flowId }
@@ -213,5 +224,13 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
                 it.str("hint"), it.flag("canTrigger"))
         },
         contextOutputs = obj("contextOutputs").mapValues { it.value.jsonObject.contextOutput() },
+        retention = get("retention")?.jsonObject?.let {
+            val age = JobAge(it.int("amount") ?: 0, it.str("unit"))
+            require(age.valid && it["amount"] == JsonPrimitive(age.amount) && it["automatic"] == JsonPrimitive(it.flag("automatic"))) {
+                "Invalid job retention policy."
+            }
+            FlowRetention(age, it.flag("automatic"))
+        },
+        retentionError = str("retentionError"),
     )
 }

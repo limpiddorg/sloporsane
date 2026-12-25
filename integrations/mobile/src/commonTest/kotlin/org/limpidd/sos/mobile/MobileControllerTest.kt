@@ -529,6 +529,109 @@ class MobileControllerTest {
     }
 
     @Test
+    fun retentionRequiresCapabilityAndSeparateValidDurations() = runTest {
+        val saved = FlowRetention(JobAge(30, "days"), false)
+        val initial = RetentionDraft(saved)
+        assertEquals("Off", saved.label)
+        val manual = initial.copy(amount = "7")
+        val draft = initial.copy(amount = "1", unit = "months", automatic = true)
+        assertEquals("7 days", manual.age?.label)
+        assertEquals("On · 1 month", draft.policy?.label)
+        assertEquals(saved, initial.policy)
+        assertEquals(9999, draft.copy(amount = "9999").age?.amount)
+        for (invalid in listOf("", "0", "10000", "-1", "+1", "1.5", "1e3")) assertNull(draft.copy(amount = invalid).policy)
+        assertNull(draft.copy(unit = "years").age)
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowRetention)
+            assertNull(controller.state.value.flowState.retention)
+            controller.saveFlowRetention(saved) { fail() }
+            controller.purgeFlowConversations(saved.age) { fail() }
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun retentionSavesOnlyAfterAckAndPurgesUsingTheConfirmedAgeAndReturnedCount() = runTest {
+        withController(info = Record(flowInfo + obj("flow_retention" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val off = obj("amount" to 30, "unit" to "days", "automatic" to false)
+            val on = obj("amount" to 3, "unit" to "months", "automatic" to true)
+            val initial = Record(flowSnapshot + obj("retention" to off))
+            val saved = Record(flowSnapshot + obj("retention" to on))
+            val empty = obj("retention" to on, "flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+                "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val policy = FlowRetention(JobAge(3, "months"), true)
+            val manual = JobAge(7, "days")
+            controller.saveFlowRetention(policy.copy(age = JobAge(0, "days"))) { fail() }
+            controller.purgeFlowConversations(JobAge(10000, "months")) { fail() }
+            runCurrent()
+            wire.assertNoRequest()
+
+            var acknowledged = false
+            controller.saveFlowRetention(policy) { acknowledged = true }
+            runCurrent()
+            val save = wire.take("flow.retention")
+            assertEquals(Record(on + obj("type" to "flow.retention", "requestId" to save.str("requestId"))), save)
+            assertFalse(acknowledged)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            wire.reply(save, "flow.state", "flowRevision" to 2, "state" to saved)
+            runCurrent()
+            assertTrue(acknowledged)
+            assertEquals(policy, controller.state.value.flowState.retention)
+
+            val results = mutableListOf<String>()
+            controller.purgeFlowConversations(manual) { results.add(purgeResult(it)) }
+            controller.purgeFlowConversations(manual) { fail() }
+            runCurrent()
+            val purge = wire.take("flow.purge")
+            assertEquals(obj("type" to "flow.purge", "requestId" to purge.str("requestId"), "amount" to 7, "unit" to "days", "confirmed" to true), purge)
+            wire.assertNoRequest()
+            wire.reply(purge, "flow.chunk", "partIndex" to 0, "data" to empty.toString())
+            runCurrent()
+            assertEquals(saved.flowState(), controller.state.value.flowState)
+            assertTrue(results.isEmpty())
+            // The global count includes retired jobs not present on this dashboard.
+            wire.reply(purge, "flow.state", "parts" to 1, "flowRevision" to 3, "deleted" to 4)
+            runCurrent()
+            assertEquals(empty.flowState(), controller.state.value.flowState)
+            assertEquals("Deleted 4 job conversations.", results.single())
+            controller.purgeFlowConversations(manual) { results.add(purgeResult(it)) }
+            runCurrent()
+            wire.reply(wire.take("flow.purge"), "flow.state", "flowRevision" to 3, "state" to empty, "deleted" to 0)
+            runCurrent()
+            assertEquals("No conversations to delete.", results.last())
+            assertEquals("Deleted 1 job conversation.", purgeResult(1))
+
+            controller.purgeFlowConversations(manual) { fail() }
+            runCurrent()
+            wire.reply(wire.take("flow.purge"), "flow.state", "flowRevision" to 3, "state" to empty)
+            runCurrent()
+            assertEquals("Missing deletion count.", controller.state.value.flowError)
+
+            controller.purgeFlowConversations(manual) { fail() }
+            runCurrent()
+            val failed = wire.take("flow.purge")
+            val changed = Record(empty + obj("retention" to off, "retentionError" to "Automatic deletion failed."))
+            wire.emit("sessions.changed", "flowRevision" to 4, "catalogChanged" to false)
+            runCurrent()
+            wire.reply(failed, "request.failed", "error" to "Deletion failed.")
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "flowRevision" to 4, "state" to changed)
+            runCurrent()
+            assertEquals("Deletion failed.", controller.state.value.flowError)
+            assertEquals("Off", controller.state.value.flowState.retention?.label)
+            assertEquals("Automatic deletion failed.", controller.state.value.flowState.retentionError)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun removingAFlowRequiresCurrentDaemonApprovalAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")

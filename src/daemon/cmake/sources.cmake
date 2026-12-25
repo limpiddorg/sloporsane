@@ -23,6 +23,7 @@ set(DAEMON_SESSION_SOURCES
     desktop/desktop.hpp
     flows/flow_store.cpp
     flows/flow_store.hpp
+    flows/flow_retention.cpp
     integration/integration_flow.cpp
     walkthrough/walkthrough.hpp
     walkthrough/activity.cpp

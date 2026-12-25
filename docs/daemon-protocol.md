@@ -726,6 +726,8 @@ No task is created for missing or disconnected inputs.
 | `flow.read` | `runId` (acknowledge a result notification) |
 | `flow.delete` | `runId` (remove a finished run from the flow) |
 | `flow.remove` | `flowId` (remove a persistent flow and all its jobs) |
+| `flow.retention` | `amount`, `unit`, `automatic` (required JSON boolean); save the daemon-wide policy, requires `info.flow_retention` |
+| `flow.purge` | `amount`, `unit`, `confirmed: true`; permanently clean up job conversations once, requires `info.flow_retention` |
 | `flow.resume` | `runId`, `sessionId`, `text` (nonblank follow-up in the attached run) |
 | `flow.chat` | `runId`, `sessionId`, `text` (literal follow-up during human validation) |
 | `flow.decide` | `runId`, `sessionId`, `approved` (required JSON boolean, human action only), optional `inbox: true` for a scoped attachment |
@@ -922,6 +924,38 @@ Success returns `flow.state` with the removed ID and a fresh snapshot; the flow
 is no longer in `list_flows` and cannot be submitted to, edited or triggered.
 Run journals remain excluded from ordinary conversation lists after restart.
 One-off Discussion flows are not part of this store.
+
+With `info.flow_retention`, every flow snapshot includes
+`state.retention: {amount: 30, unit: "days", automatic: false}` by default.
+It is **global across all persistent flows and launch workspaces on the daemon**.
+Neither request takes flow, run, workspace or session IDs. Use integer amounts
+from 1 through 9999 and `days` (24 hours) or `months` (UTC calendar months,
+clamping to the last valid day). The boundary is strict: keep a conversation
+whose last journal activity is exactly the cutoff. Neither creation time nor
+opening the conversation for viewing overrides the last message activity.
+
+`flow.retention` saves without purging. Only explicit opt-in enables the check
+before **each** new persistent job dispatch, including downstream jobs, timers,
+Switches and validations. No periodic task runs. `flow.purge` accepts an independent
+one-time threshold, including while automatic deletion is off. Confirm the exact
+threshold and permanent scope before sending; cancellation sends nothing.
+Both return `flow.state`; a successful purge adds top-level integer `deleted`
+(zero is a success), also on the final frame of a chunked response. Refresh on
+`sessions.changed` as for other flow edits. Surface `request.failed` and optional
+`state.retentionError` (background cleanup failure). Refresh before retrying;
+cleanup may already have committed before physical removal failed. Never replay
+a purge on reconnect. Older daemons have neither the capability nor the controls.
+
+Both paths use the same oldest-first index and recheck journal ownership, activity
+and availability before staging. Missing or inconsistent timestamps never expire.
+Open sessions, work in progress, pending decisions, outstanding deliveries and
+the inputs of unfinished jobs are protected and reconsidered on later checks.
+Eligible private journals include jobs already removed with `flow.delete` or
+`flow.remove`. Ordinary Discussions, independent forks and one-off flows are
+never candidates. A purge removes the eligible job from lists, notifications and
+navigation but not its task or definition. Consumed contributions still required
+by surviving descendants remain in `contextOutputs` or `validationContext`.
+Shared snapshot repositories and worktrees are untouched.
 
 Other replies are `flow.state` with the request ID, `flowId`, `flowRevision` and
 `state: {flows, tasks, runs, queues, batches}` (`batches` absent on older daemons). For large replies, `flow.chunk` frames
@@ -1166,11 +1200,18 @@ authorization for the current receiver's resolved provider and exact nonempty or
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. Schema 1 through 6 `flows.json`
-stores are written as schema 7 on the next commit. Once a removed flow leaves
-bound session IDs, schema 8 keeps those IDs in `retiredSessions` so older
-writers cannot silently discard their ownership. Schema 7 persists
-each run's own `version`, inferred from its task for earlier stores. Older daemons
+does not publish consumption or enqueue a job. On first open, schema 1 through
+8 `flows.json` stores migrate into private `flows.sqlite` (SQLite WAL, full
+synchronization and automatic page reclamation). A schema 9 marker replaces
+the JSON only after publishing the closed database; older daemons reject it.
+Back up the marker, database and session directories together with sosd stopped.
+Individual revisions, tasks, jobs and deliveries are separate rows; stable job
+slots, per-node counters and consumption flags survive removal of obsolete rows.
+Session ownership outlives removal of a flow. Purge records intent before
+renaming private journals out of the catalog. At restart, ownership determines
+whether to restore a staged directory or finish deleting it. Schema 8 kept
+removed flows' session IDs in `retiredSessions`. Schema 7 persisted each run's
+own `version`, inferred from its task for earlier stores. Older daemons
 reject it rather than running a job with the wrong definition. Schema 6 tracks
 completion order (enqueue order for older jobs), legacy validation journals
 and consumed results needed by validation descendants after job deletion.
@@ -1223,7 +1264,7 @@ The provider envelope stays intact in the journal for replay. Older messages
 without the marker retain their original format.
 Invalid replies, cancellations and execution errors do not
 match even `finished`. State and outstanding queues are stored by the daemon
-in private `flows.json` beside the session directories. On restart interrupted
+in private `flows.sqlite` beside the session directories. On restart interrupted
 agent runs become errors rather than replaying tools. A `session.fork` from the
 first user message also works during a live run. It copies only complete tool
 batches, drops the flow system instructions and never contributes a result.
@@ -1275,7 +1316,7 @@ resumes only a blocked node with that literal parent message in the same journal
 failures end the graph in error. A caller without runnable work can conclude
 instead of waiting on a blocker. Ending or cancelling the caller, including via
 `stop_subsession`, stops unfinished graphs and jobs in its subtree, not those
-of its siblings. No standalone flow session, `flow.state`, `flows.json` entry
+of its siblings. No standalone flow session, `flow.state`, `flows.sqlite` entry
 or flow push is created.
 
 `subsessions.updated` and history summaries (below) include graphs from all

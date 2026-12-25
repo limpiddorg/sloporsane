@@ -205,8 +205,16 @@ export interface FlowBatch {
   canTrigger: boolean;
 }
 
+export interface FlowRetention {
+  amount: number;
+  unit: 'days' | 'months';
+  automatic: boolean;
+}
+
 export interface FlowState {
   flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[];
   contextOutputs?: Record<string, FlowContextOutput>;
+  retention?: FlowRetention;
+  retentionError?: string;
   receivedAt?: number;
 }

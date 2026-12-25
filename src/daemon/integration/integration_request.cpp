@@ -5,6 +5,15 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     request.requestId = json.value("requestId", "");
     if (request.type == "flow.list") {
         if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
+    } else if (request.type == "flow.retention" || request.type == "flow.purge") {
+        // Reject malformed settings and missing confirmation in the request
+        // handler, not by disconnecting a peer in the transport read loop.
+        const bool saving = request.type == "flow.retention";
+        const auto choice = json.find(saving ? "automatic" : "confirmed");
+        if (json.contains("amount") && json.at("amount").is_number_integer() && json.contains("unit") &&
+                json.at("unit").is_string() && choice != json.end() && choice->is_boolean() && (saving || *choice == true))
+            request.flowRetention = FlowRetention{json.at("amount").get<std::int64_t>(), json.at("unit").get<std::string>(),
+                saving && choice->get<bool>()};
     } else if (request.type == "flow.save") {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {

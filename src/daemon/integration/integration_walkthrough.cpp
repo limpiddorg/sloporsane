@@ -15,6 +15,7 @@ asio::awaitable<nlohmann::json> Integration::handleWalkthrough(const Integration
     info.provider = selection.provider;
     info.reasoning = selection.reasoning;
     const auto cancel = summaryCancellation;
+    SessionRegistry::CatalogRead reading(registry);
     auto job = std::async(std::launch::async, [sessions = registry.storageDirectory(), info, options = request.walkthrough,
             cancel, factory = summaryProvider, connections = providers] {
         return walkthrough::run(sessions, info.workspace, options, [&](const std::string& instructions, const std::string& input) {

@@ -42,6 +42,7 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
@@ -194,6 +195,8 @@
   let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
   let inboxVisit = $state.raw<{ runId: string; sessionId: string }>();
   const inboxOpen = $derived(!!inboxParent && !inboxVisit);
+  let retentionOpen = $state(false);
+  const retention = $derived(live.info.flow_retention === true ? live.flows.retention : undefined);
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
   const inChat = $derived(!!inboxVisit || (flowId === null && !inboxParent));
@@ -663,6 +666,7 @@
     else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
     if (inboxVisit && id !== inboxVisit.sessionId) selectFlow(null);
+    if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
     if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
@@ -1299,6 +1303,9 @@
 <main class="native-shell live-shell" class:switching-session={switchingSession}
   class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if retentionOpen && retention}
+    <RetentionDialog {connection} {ready} saved={retention} automaticError={live.flows.retentionError} onclose={() => retentionOpen = false} />
+  {/if}
   {#if removingFlow}
     <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
       <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
@@ -1575,6 +1582,9 @@
           <h2 class="recents-heading" id="flows-heading">
             Flows <FlowSignals running={flowMenu.some(item => item.running)} pending={flowMenu.some(item => item.pending)} />
           </h2>
+          {#if retention}
+            <Button variant="ghost" aria-haspopup="dialog" disabled={!ready} onclick={() => retentionOpen = true}>Retention</Button>
+          {/if}
           <button type="button" class="icon-control" disabled={!ready} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
         </div>
         {#if live.flows.flows.length}
