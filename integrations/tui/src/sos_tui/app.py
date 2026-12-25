@@ -174,6 +174,9 @@ class SosApp(App[None]):
     .conversation-history ToolView.skill-call > CollapsibleTitle,
     .conversation-history ToolView.skill-call > CollapsibleTitle:hover,
     .conversation-history ToolView.skill-call > CollapsibleTitle:focus { color: $algae-md; }
+    .conversation-history ToolView.memory-call > CollapsibleTitle,
+    .conversation-history ToolView.memory-call > CollapsibleTitle:hover,
+    .conversation-history ToolView.memory-call > CollapsibleTitle:focus { color: $depth-md; }
     .conversation-history ResponseMarkdown, .conversation-history ResponseMarkdown * {
         color: $foreground; background: transparent; tint: transparent; background-tint: transparent;
         link-color: $depth-md; link-background: transparent; link-style: underline;

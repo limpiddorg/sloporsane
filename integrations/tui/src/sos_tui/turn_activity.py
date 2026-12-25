@@ -13,7 +13,7 @@ from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Collapsible, Rule, Static
 
-from .config import ALGAE_MD, BOLD_MD, MISC_MD, MUTED_COLOR, SLOP_COLOR, TITLE_MD
+from .config import ALGAE_MD, BOLD_MD, DEPTH_MD, MISC_MD, MUTED_COLOR, SLOP_COLOR, TITLE_MD
 
 
 class ProcessWaiting(Message):
@@ -57,6 +57,7 @@ class ActivityToggle(Static, can_focus=True):
         self.has_reasoning = False
         self.has_reads = False
         self.has_skills = False
+        self.has_memory = False
         self.has_refused = False
         self.model: str | None = None
         self.reasoning: str | None = None
@@ -131,6 +132,8 @@ class ActivityToggle(Static, can_focus=True):
             text.append(" ▪", style=TITLE_MD)
         if self.has_skills:
             text.append(" ▪", style=ALGAE_MD)
+        if self.has_memory:
+            text.append(" ▪", style=DEPTH_MD)
         if self.has_refused:
             text.append(" ▪", style=SLOP_COLOR)
         if self.is_terminal and self.started_at is not None:
@@ -162,6 +165,8 @@ class ActivityToggle(Static, can_focus=True):
             self.has_reads = True
         elif kind == "skill":
             self.has_skills = True
+        elif kind == "memory":
+            self.has_memory = True
         elif kind == "refused":
             self.has_refused = True
         self.refresh()

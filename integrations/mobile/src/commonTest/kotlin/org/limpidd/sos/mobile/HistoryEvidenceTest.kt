@@ -500,6 +500,26 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun memoryActivityHasOneMarkerForLiveCallsAndCollapsedHistory() {
+        val names = listOf("memory_read", "memory_save", "memory_update", "memory_delete")
+        val live = obj("role" to "assistant", "content" to names.map {
+            obj("type" to "tool_call", "toolName" to it, "callId" to it)
+        })
+        val row = project(listOf(live)).single() as ActivityRow
+        val saved = obj("role" to "activity", "count" to names.size, "kinds" to listOf("memory"))
+        val collapsed = project(listOf(saved)).single() as ActivityRow
+        assertEquals(setOf("memory"), activityKinds(collapsed.summary, collapsed.items))
+        assertEquals(setOf("memory"), activityKinds(row.summary, row.items))
+        assertEquals(setOf("memory"), activityKinds(saved, row.items))
+        val legacy = obj("count" to names.size, "kinds" to listOf("tools"))
+        assertEquals(setOf("memory"), activityKinds(legacy, row.items))
+        assertEquals(setOf("tools", "memory"), activityKinds(legacy, row.items.take(1)))
+        val ordinary = listOf(obj("toolName" to "memory_list"), obj("toolName" to "read"))
+        assertEquals(setOf("tools", "read"), activityKinds(emptyRecord, ordinary))
+        assertEquals(setOf("tools", "read", "memory"), activityKinds(emptyRecord, ordinary + row.items))
+    }
+
+    @Test
     fun compactionReplacesItsStartMarkerAndKeepsTheSurroundingActivityIndent() {
         val projection = TimelineProjection()
         fun activity(id: String) = obj("id" to id, "role" to "assistant", "content" to listOf(obj("type" to "reasoning", "text" to id)))

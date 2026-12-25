@@ -3015,7 +3015,10 @@ Offsets must be nonnegative and less than `total`. IDs remain the anchors for
 additive extent fields retain the client's local-window scrollbar.
 
 Activity records use `role: "activity"`, `content: []`, a stable `id`, `count`,
-`kinds` (`tools`, `read`, `reasoning`), `terminal` and optional generation `metadata`.
+`kinds` (`tools`, `read`, `skill`, `memory`, `reasoning`, `refused`), `terminal`
+and optional generation `metadata`. The four [memory calls](#persistent-memory)
+contribute `memory` instead of `tools`. Older stored summaries can still report
+them as `tools` until the client sees the lightweight rows.
 An optional `activities` array contains lightweight rows with a stable, zero-based
 `activityIndex`. Tool rows contain `kind: "tool"`, `callId`, `toolName`, lightweight
 `arguments`, and optional `result` status. File tools retain `filePath` for

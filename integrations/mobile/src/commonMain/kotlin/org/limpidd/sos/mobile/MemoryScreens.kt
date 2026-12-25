@@ -21,8 +21,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun MemoryIcon(mode: MemoryMode? = null) {
-    val tint = if (mode == null || mode == MemoryMode.OFF) MaterialTheme.colorScheme.onSurfaceVariant else Lagoon
+internal fun MemoryIcon(mode: MemoryMode? = null, activeTint: Color = Lagoon) {
+    val tint = if (mode == null || mode == MemoryMode.OFF) MaterialTheme.colorScheme.onSurfaceVariant else activeTint
     val icon = when (mode) {
         null -> ChatIcon.Book
         MemoryMode.OFF -> ChatIcon.BookOff
@@ -38,7 +38,7 @@ internal fun MemoryButton(state: MobileState, controller: MobileController) {
     var choosing by remember(state.endpoint, state.sessionId) { mutableStateOf(false) }
     var managing by remember(choosing) { mutableStateOf(false) }
     IconButton(onClick = { choosing = true }, enabled = state.sessionReady,
-        modifier = Modifier.semantics { contentDescription = "Memory: ${current.label}" }) { MemoryIcon(current) }
+        modifier = Modifier.semantics { contentDescription = "Memory: ${current.label}" }) { MemoryIcon(current, activeTint = Depth) }
     if (!choosing) return
     if (managing) {
         MemoryManager(state, controller) { managing = false }

@@ -14,6 +14,7 @@ from native_transport import NativeWebServer, ROOT
 FLOW_SUCCESS = 'rgb(5, 176, 125)'
 FLOW_FAILURE = 'rgb(245, 29, 83)'
 FLOW_INFO = 'rgb(129, 216, 208)'
+DEPTH = 'rgb(39, 123, 227)'
 
 
 async def expect_validation_colors(approve, reject):
@@ -2594,6 +2595,46 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(trigger.locator('.level > span').first).to_have_text('high')
         self.assertEqual(await trigger.evaluate(positions), before)
 
+    async def test_memory_activity_follows_calls_not_the_header_mode(self):
+        page = self.page
+        await self.emit(dict(type='session.updated', info=dict(memoryMode='read_only')))
+        await expect(page.locator('.memory-mode svg')).to_have_css('color', DEPTH)
+        drawer = page.locator('.live-activity')
+        await expect(drawer.locator('.activity-dot')).to_have_count(0)
+        ordinary = dict(id='ordinary', role='activity', content=[], count=1, kinds=['tools'])
+        await self.send_history('ordinary', self.session, [ordinary])
+        await expect(drawer.locator('.activity-dot')).to_have_attribute('data-kind', 'tools')
+
+        await self.emit(dict(type='session.updated', info=dict(memoryMode='off')))
+        legacy = dict(ordinary, id='legacy', activities=[dict(kind='tool', toolName='memory_read', activityIndex=0)])
+        await self.send_history('legacy', self.session, [legacy])
+        await expect(drawer.locator('.activity-dot')).to_have_attribute('data-kind', 'memory')
+        saved = dict(ordinary, id='saved', kinds=['memory'], count=4)
+        await self.send_history('memory', self.session, [saved])
+        await expect(drawer).to_contain_text('4 steps')
+        dot = drawer.locator('.activity-dot[data-kind=memory]')
+        await expect(dot).to_have_css('background-color', DEPTH)
+        await expect(drawer.locator('.activity-dot')).to_have_count(1)
+        self.assertFalse(any(request['type'] == 'session.activities' for request in self.requests))
+        await self.emit(dict(type='provider.message_arrived', messages=[dict(id='live', role='assistant', content=[
+            dict(type='tool_call', toolName=tool, callId=tool, arguments={}) for tool in ('grep', 'read', 'memory_read')])]))
+        await expect(drawer.locator('.activity-dot')).to_have_count(3)
+        await drawer.get_by_role('button', name='Activity · 7 steps').click()
+        request = await self.next_request('session.activities')
+        tools = ('memory_read', 'memory_save', 'memory_update', 'memory_delete')
+        rows = [dict(kind='tool', toolName=tool, activityIndex=i, result=dict(isError=tool == 'memory_delete'))
+                for i, tool in enumerate(tools)]
+        await self.send_history(request['requestId'], self.session, [dict(saved, activities=rows)], purpose='activities')
+        for tool in tools:
+            row = drawer.get_by_role('button', name=tool + (' · Failed' if tool == 'memory_delete' else ' · Completed'))
+            await expect(row.locator('.tool-title > span').first).to_have_css('color', DEPTH)
+            await expect(row.locator('.disclosure-chevron')).to_have_css('color', DEPTH)
+        await expect(drawer.locator('.accepted').first).to_have_css('color', FLOW_SUCCESS)
+        await expect(drawer.locator('.refused')).to_have_css('color', FLOW_FAILURE)
+        await expect(drawer.get_by_text('grep', exact=True)).to_have_css('color', 'rgb(244, 163, 138)')
+        await expect(drawer.get_by_text('read', exact=True)).to_have_css('color', 'rgb(233, 196, 106)')
+        await expect(dot).to_have_count(1)
+
     async def test_memory_header_follows_acknowledgements_and_peer_changes_at_320px(self):
         page = self.page
         await page.set_viewport_size({'width': 320, 'height': 720})
@@ -2605,10 +2646,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         header = page.locator('.session-heading')
         trigger = header.locator('.memory-mode')
         await expect(trigger).to_have_accessible_name('Memory: Off')
-        menu = await header.get_by_role('button', name='Saved sessions').bounding_box()
+        self.assertIsNone(await trigger.get_attribute('title'))
+        await expect(trigger.locator('svg.off')).to_be_visible()
+        await expect(trigger.locator('svg')).not_to_have_css('color', DEPTH)
+        title = await header.locator('.session-title').bounding_box()
         box = await trigger.bounding_box()
-        self.assertEqual(menu['y'], box['y'])
-        self.assertLessEqual(menu['x'] + menu['width'], box['x'])
+        self.assertAlmostEqual(title['y'] + title['height'] / 2, box['y'] + box['height'] / 2, delta=1)
+        self.assertLessEqual(title['x'] + title['width'], box['x'])
+        self.assertLessEqual(box['x'] + box['width'], 320)
         for control in ('Queue message', 'Cancel execution', 'Select model', 'Redo last turn', 'Context usage'):
             await expect(page.get_by_role('button', name=control, exact=True)).to_be_in_viewport()
         await expect(page.get_by_role('timer')).to_be_in_viewport()
@@ -2630,8 +2675,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['memoryMode'], 'read_write')
         await self.emit(dict(type='memory.updated', requestId=request['requestId'], info=dict(info, memoryMode='read_write')))
         await expect(trigger).to_have_accessible_name('Memory: Read & Write')
+        await expect(trigger.locator('svg')).to_have_css('color', DEPTH)
+        await expect(trigger.locator('svg circle')).to_have_count(0)
         await self.finish_before_composer_interaction(dict(info, memoryMode='read_only'))
         await expect(trigger).to_have_accessible_name('Memory: Read only')
+        await expect(trigger.locator('svg')).to_have_css('color', DEPTH)
+        await expect(page.locator('.live-activity')).to_have_count(0)
+        await expect(trigger.locator('svg circle')).to_have_count(1)
+        await trigger.click()
+        await expect(picker.get_by_role('button', name='Read only')).to_have_attribute('aria-pressed', 'true')
+        await picker.get_by_role('button', name='Close memory').click()
+        self.assertEqual(sum(r['type'] == 'memory.set' for r in self.requests), 2)
         await expect(page.get_by_role('button', name='Send', exact=True)).to_be_in_viewport()
         await self.emit(dict(type='session.updated', info=dict(info, memoryMode='off')))
         await expect(trigger).to_have_accessible_name('Memory: Off')

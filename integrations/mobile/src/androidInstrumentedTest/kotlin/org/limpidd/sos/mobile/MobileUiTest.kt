@@ -4051,6 +4051,38 @@ class MobileUiTest {
     }
 
     @Test
+    fun memoryMarkerAndToolTitlesStayBlueEvenWhenTheBookIsOff() {
+        val mode = mutableStateOf(MemoryMode.OFF)
+        val row = ActivityRow("group", items = listOf(obj("toolName" to "memory_read"),
+            obj("toolName" to "memory_save", "result" to obj("isError" to true)), obj("toolName" to "bash")))
+        compose.runOnIdle {
+            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
+            compose.activity.setContent {
+                val state = MobileState(Endpoints(), connected = true, info = obj("memoryMode" to mode.value.wire))
+                SosTheme {
+                    Column {
+                        MemoryButton(state, controller)
+                        ActivityCard(row, state, controller)
+                    }
+                }
+            }
+        }
+        fun hasDepth(matcher: SemanticsMatcher): Boolean {
+            val image = compose.onNode(matcher).captureToImage().asAndroidBitmap()
+            return (0 until image.width).any { x -> (0 until image.height).any { y -> image.getPixel(x, y) == Depth.toArgb() } }
+        }
+        assertTrue(hasDepth(hasText("Activity")))
+        compose.onNodeWithText("Activity").performClick()
+        assertLabelColor("memory_read · Pending", Depth.toArgb())
+        assertLabelColor("memory_save · Failed", Depth.toArgb())
+        assertLabelColor("bash · Pending", Coral.toArgb())
+        for (selection in MemoryMode.entries) {
+            compose.runOnIdle { mode.value = selection }
+            assertEquals(selection != MemoryMode.OFF, hasDepth(hasContentDescription("Memory: ${selection.label}")))
+        }
+    }
+
+    @Test
     fun memoryModeSitsBesideTheMenuOnANarrowBusyChat() {
         val info = obj("memoryMode" to "read_only", "model" to "alpha", "provider" to "fixture")
         showDiscussion(MobileState(Endpoints(), connected = true, info = info, work = Work.RUNNING), Modifier.requiredWidth(320.dp))

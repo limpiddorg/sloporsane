@@ -852,10 +852,13 @@ REPLACE_ALL ["old value","new value"]
   entries. No secrets, transient tasks, logs or trivial code facts. No background
   extraction, second model or semantic index. The catalog contains summaries,
   not detailed content, and is replaced rather than accumulating in history.
-- In conversation use `Ctrl+R` in Textual to cycle the three modes. Web and
-  mobile use the header beside the menu: a muted slashed book, turquoise book
-  with eye or turquoise book with pencil, opening explicit labels. Preserve
-  context, timer, Redo, send and stop at narrow widths.
+- In conversation use `Ctrl+R` in Textual to cycle the three modes. The book
+  opens the mode selector directly, to the right of the title on web and beside
+  the menu on mobile. Show a muted slashed book when off, a Depth book with eye
+  for reading or pencil for writing. Preserve context, timer, Redo, send and
+  stop at narrow widths.
+- Show one Depth square on each Activity that contains memory calls, independent
+  of the current mode. Use Depth for those tool titles, preserving status colors.
 - `/memory` and Settings → Memory (plain open book) open the scope lists directly,
   without mode controls. Human management works even when Off. Show details,
   edit shared title, summary and content, or confirm shared deletion. Allow

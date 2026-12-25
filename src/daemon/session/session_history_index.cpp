@@ -6,11 +6,12 @@
 namespace {
 using Json = nlohmann::json;
 using Statement = SessionDatabase::Statement;
-constexpr unsigned TOOLS = 1, READS = 2, REASONING = 4, REFUSED = 8, SKILLS = 16;
-unsigned contentKind(const MessageContent& content) {
-    if (const auto* call = std::get_if<ToolCallContent>(&content))
-        return call->toolName == "read" ? READS : (call->toolName == "skill" || SessionHistoryView::skillScriptName(call->toolName, call->arguments)) ? SKILLS : TOOLS;
-    return std::holds_alternative<ReasoningContent>(content) ? REASONING : TOOLS;
+constexpr unsigned TOOLS = 1, READS = 2, REASONING = 4, REFUSED = 8, SKILLS = 16, MEMORY = 32;
+unsigned toolKind(const ToolCallContent& call) {
+    if (call.toolName == "read") return READS;
+    if (SessionHistoryView::isMemoryTool(call.toolName)) return MEMORY;
+    if (call.toolName == "skill" || SessionHistoryView::skillScriptName(call.toolName, call.arguments)) return SKILLS;
+    return TOOLS;
 }
 template<class T> Json optionalJson(const std::optional<T>& value) { return value ? Json(*value) : Json(nullptr); }
 template<class T> std::optional<T> optionalValue(const Json& json, const char* key) {
@@ -197,7 +198,7 @@ void SessionHistoryIndex::appendItem(State& state, const Message& message, std::
     insert.bind(4, static_cast<std::int64_t>(part));
     insert.step();
     if (const auto* call = std::get_if<ToolCallContent>(&content)) {
-        value.kinds |= contentKind(content);
+        value.kinds |= toolKind(*call);
         Statement pending(db, "INSERT INTO history_calls VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET group_id=excluded.group_id,item=excluded.item");
         pending.bind(1, call->callId);
         pending.bind(2, id);
@@ -364,7 +365,8 @@ Json SessionHistoryIndex::groupSummary(std::int64_t id) const {
     auto result = renderer.record({}, 0, false);
     result["count"] = value.count;
     if (value.metadata) result["metadata"] = *value.metadata;
-    for (const auto& [flag, name] : {std::pair{TOOLS, "tools"}, {READS, "read"}, {SKILLS, "skill"}, {REASONING, "reasoning"}, {REFUSED, "refused"}})
+    for (const auto& [flag, name] : {std::pair{TOOLS, "tools"}, {READS, "read"}, {SKILLS, "skill"},
+            {MEMORY, "memory"}, {REASONING, "reasoning"}, {REFUSED, "refused"}})
         if (value.kinds & flag) result["kinds"].push_back(name);
     return result;
 }

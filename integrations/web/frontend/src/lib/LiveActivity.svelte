@@ -8,7 +8,7 @@
   import ToolDetails from './LiveToolDetails.svelte';
   import ToolTitle from './LiveToolTitle.svelte';
   import { aggregateModelCalls, statistics } from './statistics';
-  import { activityKinds, changeFiles, score, toolName, type ActivitySource } from './activity';
+  import { activityKinds, changeFiles, memoryTools, score, toolName, type ActivitySource } from './activity';
   import { renderMarkdown } from './markdown';
   import type { DaemonConnection, Payload } from './daemon';
   let { sources, connection, sessionId, readonly = false, active = false, startedAt = 0, open, onchange }: {
@@ -40,6 +40,10 @@
     const id = `${record.id}/${activityIndex}`;
     return { id, groupId: record.id, activityIndex, inline, item: loaded[id] ?? entry };
   })));
+  // Older summaries counted memory calls as generic tools. Once rows are available,
+  // let their names determine whether this group also has ordinary tools.
+  const summaryKinds = $derived(groups.flatMap(({ record, entries }) =>
+    (record.kinds ?? []).filter((kind: string) => kind !== 'tools' || !entries?.some(entry => memoryTools.has(entry.toolName)))));
   let refusals = $derived(items.filter(({ item }) => item.result?.metadata?.permissions?.some((permission: Payload) => permission.decision === 'ai_refused')));
   const missing = $derived(groups.find(group => !group.entries)?.record.id);
   $effect(() => { if (open && missing && !loading && !error) void load(); });
@@ -82,7 +86,7 @@
 <Disclosure class="live-activity" {open} {onchange}>
   {#snippet title()}
     <span class="activity-label">Activity</span>{#if active}<LoadingBuoy />{:else}{' '}{/if}<span class="activity-markers">
-      <ActivityIndicators kinds={activityKinds(items.map(({ item }) => item), sources.flatMap(({ record }) => record.kinds ?? []))} />
+      <ActivityIndicators kinds={activityKinds(items.map(({ item }) => item), summaryKinds)} />
       <span class="step-separator">·</span>
     </span>
     <span class="step-count secondary">{count} {count === 1 ? 'step' : 'steps'}</span>{#if active}{' • '}<ExecutionTiming startedAt={clockStart} {model} />{:else if summary}{' • '}<span class="secondary statistics">{summary}</span>{/if}
@@ -122,7 +126,8 @@
       {#each files.length ? files : [undefined] as file}
         <Disclosure class={item.kind === 'reasoning' ? 'activity-reasoning' :
           outline ? 'activity-outline' : item.toolName === 'read' ? 'activity-ranges' :
-          item.toolName === 'skill' || item.skill_script ? 'activity-skill' : 'activity-tool'}
+          item.toolName === 'skill' || item.skill_script ? 'activity-skill' :
+          memoryTools.has(item.toolName) ? 'activity-memory' : 'activity-tool'}
           onchange={open => { if (open) void detail(id); }}>
           {#snippet title()}{#if item.kind === 'reasoning'}Reasoning{:else}<ToolTitle {item} {file} />{/if}{/snippet}
           {#if inline || loaded[id]}

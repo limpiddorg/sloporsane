@@ -45,7 +45,7 @@
   </svg>
 {/snippet}
 
-<button class="icon-control memory-mode" type="button" title={label} aria-label={label} aria-haspopup="dialog"
+<button class="icon-control memory-mode" type="button" aria-label={label} aria-haspopup="dialog"
   disabled={!ready} onclick={() => { error = ''; dialog.showModal(); }}>{@render book(current.value)}</button>
 <dialog bind:this={dialog} use:modal class="ds-modal" aria-label="Memory" oncancel={event => { if (busy) event.preventDefault(); }}>
   <header><h2>Memory</h2><button class="icon-control" type="button" aria-label="Close memory" disabled={busy}
@@ -68,6 +68,7 @@
 
 <style>
   svg { flex: none; width: var(--icon-lg); height: var(--icon-lg); color: var(--color-info); }
+  .memory-mode svg:not(.off) { color: var(--color-memory); }
   svg.off { color: var(--color-text-muted); }
   dialog { --modal-width: 25rem; padding: var(--space-5); overflow-wrap: anywhere; }
   header, .option { display: flex; align-items: center; gap: var(--space-4); }

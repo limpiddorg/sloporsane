@@ -3,6 +3,7 @@ import { aggregateModelCalls } from './statistics';
 
 const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
 export const shellTools = ['bash', 'wait', 'bash_prompt'];
+export const memoryTools = new Set(['memory_read', 'memory_save', 'memory_update', 'memory_delete']);
 
 export interface ActivitySource {
   record: RecordMessage;
@@ -179,6 +180,7 @@ export function activityKinds(entries: Payload[], summary: string[] = []) {
     if (entry.kind === 'reasoning') kinds.add('reasoning');
     else if (entry.toolName === 'read') kinds.add('read');
     else if (entry.toolName === 'skill' || entry.user_skill || entry.skill_script) kinds.add('skill');
+    else if (memoryTools.has(entry.toolName)) kinds.add('memory');
     else kinds.add('tools');
     if (entry.result?.metadata?.refused_message_id ||
         (entry.result?.metadata?.permissions ?? entry.permissions)?.some((permission: Payload) => permission.decision === 'ai_refused')) kinds.add('refused');

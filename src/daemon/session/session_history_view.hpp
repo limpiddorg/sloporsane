@@ -18,6 +18,7 @@ class SessionHistoryView {
     std::string name;
     std::string path; // Relative to this skill's scripts/ directory.
   };
+  static bool isMemoryTool(const std::string& tool);
   static std::optional<std::string> skillScriptCommand(const std::string& tool, const nlohmann::json& arguments);
   static std::optional<SkillScript> skillScript(const std::string& tool, const nlohmann::json& arguments);
   static std::optional<std::string> skillScriptName(const std::string& tool, const nlohmann::json& arguments);

@@ -595,6 +595,7 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
     val color = when {
         tool == "read" -> Sand
         metadata.str("refused_message_id").isNotEmpty() -> SlopModeColor
+        tool in memoryTools -> Depth
         item.isSkillActivity(tool) -> Mint
         else -> Coral
     }

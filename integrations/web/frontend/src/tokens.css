@@ -26,6 +26,7 @@
   --color-link: var(--color-text-primary);
   --color-info: var(--palette-misc);
   --color-skill: var(--palette-algae);
+  --color-memory: var(--palette-depth);
   --color-connected: var(--palette-algae);
   --color-ai-check: var(--palette-algae);
   --color-success: var(--color-sane);

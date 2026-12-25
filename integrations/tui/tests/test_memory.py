@@ -6,13 +6,38 @@ from unittest.mock import AsyncMock, patch
 from textual.widgets import Static
 
 from sos_tui.app import SosApp
+from sos_tui.config import BOLD_MD, DEPTH_MD, SANE_COLOR, SLOP_COLOR, TITLE_MD
+from sos_tui.history_detail import HistoryToolView
+from sos_tui.history_viewport import HistoryActivity, HistoryViewport
+from sos_tui.implementation_step_view import SubstepActivity
 from sos_tui.memory_screen import MemoryScreen
 from sos_tui.message_input import MessageInput
+from sos_tui.tool_view import ToolView
 
 
 ITEM = {"id": "m1", "scope": "global", "title": "Review summaries", "description": "Lead with the result.",
         "date": "2026-06-12T10:11:12.000Z", "sourceSession": "session-1"}
 FULL = {**ITEM, "content": "[literal] text\nAnother line"}
+
+
+class MemoryActivityTest(unittest.TestCase):
+    def test_legacy_summary_only_adds_memory_for_known_rows(self):
+        for name, expected in (("memory_read", True), ("memory_list", False), ("mcp_memory_save", False)):
+            drawer = HistoryActivity({"id": "group", "kinds": ["tools"],
+                                      "activities": [{"kind": "tool", "toolName": name}]})
+            self.assertEqual(drawer.toggle.has_memory, expected)
+            self.assertEqual(drawer.toggle.has_tools, not expected)
+            self.assertFalse(drawer.built)
+
+    def test_substep_counts_calls_without_building_collapsed_rows(self):
+        drawer = SubstepActivity([{"content": [
+            {"type": "tool_call", "toolName": "memory_read"},
+            {"type": "tool_call", "toolName": "memory_save"},
+        ]}])
+        self.assertTrue(drawer.toggle.has_memory)
+        self.assertFalse(drawer.toggle.has_tools)
+        self.assertEqual(drawer.toggle.step_count, 2)
+        self.assertFalse(drawer.pending)
 
 
 class MemoryTest(unittest.IsolatedAsyncioTestCase):
@@ -61,6 +86,53 @@ class MemoryTest(unittest.IsolatedAsyncioTestCase):
         self.entry.text = "/memory"
         await self.pilot.press("enter")
         self.send.assert_not_awaited()
+
+    async def test_memory_activity_square_and_tool_colors(self):
+        names = ("memory_read", "memory_save", "memory_update", "memory_delete")
+        self.app.display_message({"id": "calls", "role": "assistant", "content": [
+            {"type": "tool_call", "toolName": name, "callId": name, "arguments": {}} for name in names]})
+        self.app.display_message({"id": "results", "role": "tool", "content": [
+            {"type": "tool_result", "callId": name, "isError": name == "memory_update", "output": ""}
+            for name in names]})
+        await self.pilot.pause()
+        toggle = self.app.current_activity.toggle
+        self.assertEqual(toggle.render().plain, "▸ Activity ▪ 4 steps")
+        self.assertEqual([span.style for span in toggle.render().spans], [DEPTH_MD])
+        toggle.action_toggle()
+        await self.pilot.pause()
+        views = list(self.app.query(ToolView))
+        self.assertEqual(tuple(view.tool for view in views), names)
+        for view in views:
+            line = view.query_one("CollapsibleTitle").render_line(0)
+            failed = view.tool == "memory_update"
+            for label, color in [("▸", DEPTH_MD), (view.tool, DEPTH_MD),
+                                 ("Failed", SLOP_COLOR) if failed else ("Completed", SANE_COLOR)]:
+                segment = next(segment for segment in line if label in segment.text)
+                self.assertEqual(segment.style.color.get_truecolor().hex.lower(), color.lower())
+        self.app.display_message({"id": "more", "role": "assistant", "content": [
+            {"type": "tool_call", "toolName": "bash", "callId": "b", "arguments": {}},
+            {"type": "tool_call", "toolName": "read", "callId": "r", "arguments": {"filePath": "a"}}]})
+        await self.pilot.pause()
+        self.assertEqual([span.style for span in toggle.render().spans], [BOLD_MD, TITLE_MD, DEPTH_MD])
+
+    async def test_memory_activity_uses_summary_then_lazy_rows(self):
+        records = [{"id": name, "role": "activity", "kinds": [name], "count": 1}
+                   for name in ("memory", "tools")]
+        await self.app.query_one(HistoryViewport).replace({"session": {"id": "s"}, "page": {}, "messages": records})
+        await self.pilot.pause()
+        memory, ordinary = self.app.query(HistoryActivity)
+        self.assertEqual([span.style for span in memory.toggle.render().spans], [DEPTH_MD])
+        self.assertEqual([span.style for span in ordinary.toggle.render().spans], [BOLD_MD])
+        self.assertFalse(memory.built)
+        await memory.populate({"activities": [{"kind": "tool", "toolName": "memory_read", "activityIndex": 0}]})
+        await self.pilot.pause()
+        view = memory.query_one(HistoryToolView)
+        self.assertFalse(view.details_loaded)
+        self.assertEqual(view.query_one("CollapsibleTitle").styles.color.hex, DEPTH_MD.upper())
+        self.assertEqual([span.style for span in memory.toggle.render().spans], [DEPTH_MD])
+        await ordinary.populate({"activities": [{"kind": "tool", "toolName": "memory_update", "activityIndex": 0}]})
+        self.assertTrue(ordinary.toggle.has_memory)
+        self.assertFalse(ordinary.toggle.has_tools)
 
     async def test_shortcut_waits_for_confirmation_and_tracks_other_peers(self):
         label = self.app.query_one("#memory-info", Static)

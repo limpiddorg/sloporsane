@@ -23,6 +23,15 @@ from .workspace_path import WorkspacePath
 from .turn_activity import ProcessWaiting
 
 SHELL_TOOLS = ("bash", "wait", "bash_prompt")
+MEMORY_TOOLS = ("memory_read", "memory_save", "memory_update", "memory_delete")
+
+
+def tool_activity_kind(tool: str, skill_script: str | None = None) -> str:
+    if tool == "read":
+        return "read"
+    if tool in MEMORY_TOOLS:
+        return "memory"
+    return "skill" if tool == "skill" or skill_script is not None else "tools"
 
 
 def compact_read(item: dict[str, Any]) -> bool:
@@ -288,9 +297,12 @@ class ToolView(ChatCollapsible):
 
     @property
     def activity_kind(self) -> str:
-        if self.tool == "read":
-            return "read"
-        return "skill" if self.tool == "skill" or self.skill_script is not None else "tools"
+        return tool_activity_kind(self.tool, self.skill_script)
+
+    def update_activity_classes(self) -> None:
+        kind = self.activity_kind
+        self.set_class(kind == "skill", "skill-call")
+        self.set_class(kind == "memory", "memory-call")
 
     @property
     def display_name(self) -> str:
@@ -339,8 +351,9 @@ class ToolView(ChatCollapsible):
             *result_widgets_header,
             self.results,
             title=self.base_title, collapsed=True, collapsed_symbol="▸", expanded_symbol="▾",
-            classes="tool-call skill-call" if self.activity_kind == "skill" else "tool-call",
+            classes="tool-call",
         )
+        self.update_activity_classes()
         if tool in FILE_TOOLS or tool in (*SHELL_TOOLS, "grep", "glob", "rerun_approved_action"):
             self._title = ToolPathTitle(self)
         self.update_file_layout()
@@ -501,7 +514,7 @@ class ToolView(ChatCollapsible):
             self.arguments_view.update(format_arguments(self.arguments, self.tool, metadata))
         background, command_returned = shell_outcome(self.tool, result)
         failed = (result["isError"] and not command_returned) or (self.tool in SHELL_TOOLS and metadata.get("timedOut"))
-        self.set_class(self.activity_kind == "skill", "skill-call")
+        self.update_activity_classes()
         if background:
             status = f"{background} in background"
         elif metadata.get("cancelled"):
@@ -529,7 +542,7 @@ class ToolView(ChatCollapsible):
             self.arguments = event["details"]["arguments"]
             if self.arguments_rendered:
                 self.arguments_view.update(format_arguments(self.arguments, self.tool))
-            self.set_class(self.activity_kind == "skill", "skill-call")
+            self.update_activity_classes()
             self.base_title = self.status_title("Pending")
         self.permissions.append({"id": event["permissionId"], "decision": event["decision"],
                                  **({"confidence": event["confidence"]} if "confidence" in event else {})})

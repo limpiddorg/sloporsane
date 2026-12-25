@@ -331,6 +331,10 @@ std::optional<SessionHistoryView::DesktopImage> SessionHistoryView::desktopImage
     return image;
 }
 
+bool SessionHistoryView::isMemoryTool(const std::string& tool) {
+    return tool == "memory_read" || tool == "memory_save" || tool == "memory_update" || tool == "memory_delete";
+}
+
 std::optional<std::string> SessionHistoryView::skillScriptCommand(const std::string& tool, const nlohmann::json& arguments) {
     const auto command = arguments.find("command");
     if (tool != "bash" || command == arguments.end() || !command->is_string()) return std::nullopt;
@@ -505,14 +509,17 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     }
     nlohmann::json result{{"id", entry.id}, {"role", "activity"}, {"content", nlohmann::json::array()},
         {"count", entry.activities.size()}, {"terminal", entry.terminal}, {"kinds", nlohmann::json::array()}};
-    bool tools = false, reads = false, reasoning = false, refused = false, skills = false;
+    bool tools = false, reads = false, reasoning = false, refused = false, skills = false, memory = false;
     for (const auto& activity : entry.activities) {
         const auto& source = history[activity.source.message].content[activity.source.part];
         if (history[activity.source.message].userSkill) skills = true;
         else if (std::holds_alternative<ReasoningContent>(source)) reasoning = true;
-        else if (const auto* call = std::get_if<ToolCallContent>(&source); call && call->toolName == "read") reads = true;
-        else if (const auto* call = std::get_if<ToolCallContent>(&source); call && (call->toolName == "skill" || skillScriptName(call->toolName, call->arguments))) skills = true;
-        else tools = true;
+        else if (const auto* call = std::get_if<ToolCallContent>(&source)) {
+            if (call->toolName == "read") reads = true;
+            else if (isMemoryTool(call->toolName)) memory = true;
+            else if (call->toolName == "skill" || skillScriptName(call->toolName, call->arguments)) skills = true;
+            else tools = true;
+        } else tools = true;
         const auto* toolResult = std::get_if<ToolResultContent>(&source);
         if (activity.result) {
             const auto& ref = *activity.result;
@@ -524,6 +531,7 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (tools) result["kinds"].push_back("tools");
     if (reads) result["kinds"].push_back("read");
     if (skills) result["kinds"].push_back("skill");
+    if (memory) result["kinds"].push_back("memory");
     if (reasoning) result["kinds"].push_back("reasoning");
     if (refused) result["kinds"].push_back("refused");
     if (!entry.desktopImages.empty()) result["desktopImages"] = entry.desktopImages;
