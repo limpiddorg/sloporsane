@@ -15,12 +15,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val HighlightMillis = 4500L
+private const val HighlightMillis = 3000L
 
 // The attach header precedes the daemon's acknowledgement. Only a complete attach can arm the effect.
 internal fun HistoryPage.unseenReply(): UnseenReply? {
@@ -38,7 +37,8 @@ internal fun HistoryPage.unseenReply(): UnseenReply? {
 
 // A lazy row can leave composition and return. The one-shot belongs to its attachment, not the row.
 internal class UnseenReply(private val session: String, private val message: String) {
-    private var started = false
+    var started = false
+        private set
     fun matches(sessionId: String, row: MessageRow) = sessionId == session && row.lastPart && row.record.str("id") == message
     fun start(): Boolean {
         if (started) return false
@@ -48,9 +48,9 @@ internal class UnseenReply(private val session: String, private val message: Str
 }
 
 internal fun replyLight(elapsed: Long, reduced: Boolean = false): Float {
-    if (reduced) return if (elapsed < HighlightMillis) .13f else 0f
     val remaining = ((HighlightMillis - elapsed) / 1100f).coerceIn(0f, 1f)
-    return remaining * remaining * (3 - 2 * remaining)
+    val fade = remaining * remaining * (3 - 2 * remaining)
+    return if (reduced) .13f * fade else fade
 }
 
 private fun fourth(x: Float) = x * x * x * x
@@ -62,19 +62,17 @@ internal fun Modifier.replyHighlight(reply: UnseenReply?): Modifier {
     if (!lifecycle.isAtLeast(Lifecycle.State.RESUMED)) return this
     val reduced = LocalReducedMotion.current
     var displayed by remember(reply) { mutableStateOf(false) }
+    // Placement can happen before a pending effect runs. Don't launch until visible:
+    // restarting an effect keyed on displayed could cancel it just after start().
+    if (!displayed) return onGloballyPositioned { displayed = !it.boundsInWindow().isEmpty }
     val elapsed = remember(reply) { mutableLongStateOf(HighlightMillis) }
-    LaunchedEffect(reply, displayed) {
-        if (!displayed || !reply.start()) return@LaunchedEffect
+    LaunchedEffect(reply) {
+        if (!reply.start()) return@LaunchedEffect
+        val start = withFrameMillis { it }
         elapsed.longValue = 0
-        if (reduced) {
-            delay(HighlightMillis)
-            elapsed.longValue = HighlightMillis
-        } else {
-            val start = withFrameMillis { it }
-            while (elapsed.longValue < HighlightMillis) withFrameMillis { elapsed.longValue = it - start }
-        }
+        while (elapsed.longValue < HighlightMillis) withFrameMillis { elapsed.longValue = it - start }
     }
-    return onGloballyPositioned { if (!it.boundsInWindow().isEmpty) displayed = true }.drawWithCache {
+    return drawWithCache {
         // Paint into the existing gutters, without padding or clipping the selectable Markdown.
         val x = 8.dp.toPx()
         val y = 4.dp.toPx()
@@ -88,12 +86,12 @@ internal fun Modifier.replyHighlight(reply: UnseenReply?): Modifier {
             if (light == 0f) return@onDrawBehind
             clipPath(outline) {
                 if (reduced) {
-                    drawRect(Sand, Offset(-x, -y), extent, alpha = light)
+                    drawRect(Depth, Offset(-x, -y), extent, alpha = light)
                     return@clipPath
                 }
                 val time = elapsed.longValue / 1000f
                 val sunlight = Brush.horizontalGradient(List(17) { i ->
-                    Sand.copy(alpha = .056f + .048f * fourth(cos(PI.toFloat() * (i / 16f - .36f * time))))
+                    Depth.copy(alpha = .055f + .045f * fourth(cos(PI.toFloat() * (i / 16f - .36f * time))))
                 })
                 drawRect(sunlight, Offset(-x, -y), extent, alpha = light)
                 // Opposing currents, with a thin strip of reflected light tapering away from each crest.
@@ -116,8 +114,8 @@ internal fun Modifier.replyHighlight(reply: UnseenReply?): Modifier {
                     for (i in reflection.indices.reversed()) glint.lineTo(i / 80f * extent.width - x, reflection[i])
                     wave.lineTo(size.width + x, size.height + y)
                     wave.lineTo(-x, size.height + y)
-                    drawPath(wave, Sand, alpha = light * if (k == 0) .056f else .065f)
-                    drawPath(glint, Sand, alpha = light * .078f)
+                    drawPath(wave, Depth, alpha = light * if (k == 0) .11f else .12f)
+                    drawPath(glint, Depth, alpha = light * .19f)
                 }
             }
         }

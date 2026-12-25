@@ -1684,7 +1684,9 @@ internal class MobileController(
                 pageChange = true, install = { page ->
                     val window = HistoryWindow(page.messages, page.page).append(laterMessages)
                     laterMessages.clear()
-                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1, unseenReply = null) }
+                    // Paging away before the reply is visible must not spend its highlight.
+                    update { it.withHistory(window).copy(detailsEpoch = it.detailsEpoch + 1,
+                        unseenReply = it.unseenReply?.takeUnless { reply -> reply.started }) }
                 })
         } finally { update { it.copy(historyBusy = false) } }
     }
