@@ -38,6 +38,7 @@ async def check_settings(page, url, artifacts):
     toggle = dialog.get_by_role('switch', name='Subsessions', exact=True)
     depth = dialog.get_by_role('spinbutton', name='Maximum subsessions depth')
     await expect(toggle).to_be_checked()
+    await expect(dialog.get_by_text('each agent to delegate up to 50 tasks at once')).to_be_visible()
     await expect(depth).to_have_value('1')
     await depth.fill('0')
     await expect(dialog.get_by_role('button', name='Save', exact=True)).to_be_disabled()

@@ -1257,9 +1257,10 @@ task in a private in-memory flow engine during the turn. At most eight graphs
 may be unfinished. Cycles, timers, repeated triggers, model/mode overrides,
 human decisions and push notifications are not available. Only successful
 results route, once, to all dependents. Multiple sources join with `all`.
-Jobs share the caller's eight active direct delegate slots with its ordinary
-subsessions, inherit its workspace and permission limits and cannot delegate.
-They receive upstream outputs as untrusted data.
+Jobs share the caller's active direct delegate slots with its ordinary
+subsessions. A flow can start or resume a job only when the caller has fewer
+than eight active direct delegates. Jobs inherit the caller's workspace and
+permission limits, cannot delegate and receive upstream outputs as untrusted data.
 
 The job verdict uses the permanent `success` and `output` format. A negative
 verdict pauses that branch. Only the caller receives blockers and final results
@@ -1408,8 +1409,10 @@ changes do not interrupt a running tree.
 In Discussion the parent can call `create_subsession(name, message)`,
 `send_message_to_subsession(id, message)`, `stop_subsession(id)`, `read_subsession(id, last_messages?)`
 and `read_activity(id, activity_id, offset?)`.
-Creation and follow-up return an ID without blocking the parent. Up to eight
-delegates can work concurrently **per parent**. Disabled means no such tools;
+Creation and follow-up return an ID without blocking the parent. Both are
+limited to 50 active direct delegates **per parent**. At capacity, the daemon
+rejects the request without interrupting existing work. Completion or stopping
+releases the slot; retained history does not count. Disabled means no such tools;
 otherwise each agent below the configured depth (principal at depth zero) has
 them, with read and follow-up scoped to its direct children. Each delegate
 has a separate conversation and uses the turn's workspace, model and permission

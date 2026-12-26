@@ -469,6 +469,7 @@ class MobileUiTest {
         depth.performTextReplacement("42")
         compose.onNodeWithText("Save").performScrollTo().performClick()
         val toggle = compose.onNodeWithText("Subsessions")
+        compose.onNodeWithText("50 parallel tasks per agent", substring = true).assertExists()
         toggle.performScrollTo().assertIsOn().performClick()
         depth.assertDoesNotExist()
         toggle.assertIsOff().performClick()

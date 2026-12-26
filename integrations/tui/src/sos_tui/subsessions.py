@@ -41,7 +41,7 @@ class SubsessionSettings(DialogScreen):
             with Horizontal():
                 yield Static('Subsessions', classes='popup-heading')
                 yield self.toggle
-            yield Static('Allow up to eight parallel tasks per agent from the next turn.', classes='popup-status')
+            yield Static('Allow up to 50 parallel tasks per agent from the next turn.', classes='popup-status')
             with Vertical(id='depth-row'):
                 yield Static('Maximum subsessions depth')
                 yield self.depth
