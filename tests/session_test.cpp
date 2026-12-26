@@ -27,6 +27,7 @@
 #include <gtest/gtest-spi.h>
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <fstream>
 #include <cstdlib>
 #include <thread>
@@ -517,6 +518,71 @@ TEST_F(SessionTest, StopSubsessionOnlyTargetsDirectChildrenAndJoinsTheirDescenda
     stop.execute({{"id", other.at("id")}}, context);
     EXPECT_FALSE(work.pending());
     EXPECT_EQ(work.summary().at("running"), false);
+}
+
+TEST_F(SessionTest, SubsessionCreationAndFollowUpCompeteForTheLastActiveSlot) {
+    SessionJournal journal(directory);
+    journal.append({{"turn", MessageRole::USER, {TextContent{"Delegate"}}}}, 1);
+    const ToolContext context{directory, directory};
+    auto parent = factory()(info());
+    TurnSubsessions work(directory, info(), "turn", factory(), {}, {}, *parent);
+    ToolRegistry tools;
+    tools.replaceDynamic(work.tools());
+    const auto& start = tools.get("create_subsession");
+    const auto& send = tools.get("send_message_to_subsession");
+    const json request{{"name", "Audit"}, {"message", "Inspect"}};
+    const auto create = [&] { return json::parse(start.execute(request, context).output).at("id").get<std::string>(); };
+    const auto idle = create();
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    const auto other = create();
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+
+    // Keep 49 children active regardless of how quickly the workers start.
+    std::promise<void> release;
+    const auto gate = release.get_future().share();
+    std::vector<std::string> active;
+    for (int i = 0; i < 49; ++i) {
+        provider = std::make_shared<ProviderState>();
+        provider->release = gate;
+        active.push_back(create());
+    }
+    provider = std::make_shared<ProviderState>();
+    provider->waitForCancellation = true;
+    std::barrier ready(2);
+    auto compete = [&](const Tool& tool, json args) {
+        ready.arrive_and_wait();
+        return json::parse(tool.execute(args, context).output).at("id").get<std::string>();
+    };
+    auto first = std::async(std::launch::async, compete, std::cref(start), request);
+    auto second = std::async(std::launch::async, compete, std::cref(send), json{{"id", idle}, {"message", "Continue"}});
+    std::vector<std::string> winners;
+    for (auto* result : {&first, &second}) {
+        try { winners.push_back(result->get()); }
+        catch (const std::logic_error& error) { EXPECT_NE(std::string(error.what()).find("50"), std::string::npos); }
+    }
+    ASSERT_EQ(winners.size(), 1u);
+    const json followUp{{"id", other}, {"message", "Continue"}};
+    EXPECT_THROW(create(), std::logic_error);
+    EXPECT_THROW(send.execute(followUp, context), std::logic_error);
+    for (const auto& id : active) EXPECT_TRUE(work.liveAgent(id));
+    EXPECT_TRUE(work.liveAgent(winners.front()));
+
+    tools.get("stop_subsession").execute({{"id", winners.front()}}, context);
+    provider = std::make_shared<ProviderState>();
+    send.execute(followUp, context);
+    // Completion frees capacity even before the parent collects the reply.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (work.liveAgent(other) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_FALSE(work.liveAgent(other));
+    provider = std::make_shared<ProviderState>();
+    provider->release = gate;
+    EXPECT_TRUE(work.liveAgent(create()));
+    ASSERT_EQ(work.receive(true, [] {}).size(), 1u);
+    release.set_value();
+    std::size_t replies = 0;
+    while (work.pending()) replies += work.receive(true, [] {}).size();
+    EXPECT_EQ(replies, 50u);
 }
 
 TEST_F(SessionTest, LegacySubsessionCountsAndReadsIgnoreProgressAndCancelledDrafts) {

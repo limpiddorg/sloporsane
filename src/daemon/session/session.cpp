@@ -1136,7 +1136,12 @@ void Session::save(bool publish) {
     auto info = state.info;
     if (!pending.empty()) info.updatedAt = now();
     if (userTurn) info.lastUserMessageAt = info.updatedAt;
-    journal->save(pending, info);
+    {
+        // Join the children's write queue rather than racing a burst of child
+        // commits on a separate SQLite connection until its busy timeout.
+        auto lock = subsessions ? subsessions->lockJournal() : std::unique_lock<std::mutex>{};
+        journal->save(pending, info);
+    }
     pending.clear();
     state.info = std::move(info);
     if (publish || initial || userTurn) publishInfo();

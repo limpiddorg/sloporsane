@@ -86,8 +86,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   enabled, retaining its value when hidden. The minimum and default are 1
   (only the principal model can delegate); impose no product maximum.
   Settings apply to subsequent Discussion turns across sessions.
-- Each agent below the depth limit can start up to eight concurrent direct
-  children. Only their direct parent can send follow-ups, read all exchanges
+- Each agent below the depth limit can have up to 50 active direct children.
+  Creation and follow-up use the same per-parent limit. Finished and stopped
+  children retain their history without occupying a slot. Only their direct
+  parent can send follow-ups, read all exchanges
   or the last K messages, and inspect an Activity by ID. These actions
   appear in the parent's Activity; incoming replies do not.
 - Return the child's ID on creation and follow-up. `stop_subsession(id)` stops
@@ -145,8 +147,9 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   two implementations that must converge. Never replace an explicitly requested
   permanent flow with a one-off.
 - Run at most one job per node, only after all dependencies succeed. Jobs count
-  against the caller's eight direct delegates, share its workspace and permission
-  limits (read-only in Sane), and cannot delegate.
+  against the caller's direct delegate limit, share its workspace and permission
+  limits (read-only in Sane), and cannot delegate. Dispatch a flow job only
+  while the caller has fewer than eight active direct delegates.
 - Only the caller controls its graphs and inspects their jobs through tools.
   Deliver blockers and final reports automatically to that caller, not to an
   ancestor, sibling or the user. An explicit answer continues the same job

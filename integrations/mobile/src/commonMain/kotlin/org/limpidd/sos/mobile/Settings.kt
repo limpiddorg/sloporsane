@@ -93,7 +93,7 @@ private fun SubsessionSettings(state: MobileState, configure: suspend (String, A
         scope.launch { action.run { configure(field, value) } }
     }
     SettingsGroup {
-        SettingsRow("Subsessions", "Allow up to eight parallel tasks per agent from the next turn.",
+        SettingsRow("Subsessions", "Allow up to 50 parallel tasks per agent from the next turn.",
             Modifier.fillMaxWidth().toggleable(enabled, enabled = available, role = Role.Switch) { save("enabled", it) }) {
             SettingsSwitch(enabled, available)
         }
