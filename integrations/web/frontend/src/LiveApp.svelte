@@ -162,6 +162,7 @@
   let workspaceWidth = $state(0);
   let destination: string | null = null;
   let queuedReady = $state(false), dispatching = false;
+  let queueRevision = 0;
   let feature = $state(''), btwBranch = $state(''), btwDrafts = $state<Record<string, string>>({});
   let expandedThreads = $state<string[]>([]), pendingThread = '';
   let attachmentDetail = $state<Attachment | null>(null);
@@ -784,7 +785,10 @@
         retraction = undefined; composer.queued = null; queuedReady = false;
       }
       const snapshot = event.type === 'message.queue_changed' ? event : event.type === 'session.attached' ? event.live : null;
-      if (snapshot && event.sessionId === composerSession) {
+      if (event.continued) {
+        queueRevision++; composer.queued = null; queuedReady = false;
+      } else if (snapshot && event.sessionId === composerSession) {
+        queueRevision++;
         const pending = snapshot.queued ?? snapshot.draft;
         if (pending) {
           const draft = restoredDraft({ role: 'user', content: [{ type: 'text', text: pending.text }], images: pending.images });
@@ -798,7 +802,6 @@
           composer.queued = null; queuedReady = false;
         }
       }
-      if (event.continued) { composer.queued = null; queuedReady = false; }
       if ('queueError' in event) restoreQueued();
       if (composer.queued?.queueId && ['connection.closed', 'compaction.failed', 'compaction.cancelled'].includes(event.type)) return;
       if (event.type === 'btw.accepted') { expandedThreads = [event.branchId]; pendingThread = event.branchId; }
@@ -1035,10 +1038,12 @@
       if (run || (live.info.message_queue && (!live.summary || live.summary.automatic))) {
         const parsed = next.literal ? {} : parseCommand(next.text, live.info);
         if (parsed.error || parsed.local) { error = parsed.error || 'A pending message cannot run a local command.'; return; }
+        const revision = queueRevision;
         const result = await request('message.queue', { ...payload, previousQueueId: source.queued?.queueId ?? '',
           interpretCommands: !next.literal, ...(parsed.skills ? { skills: parsed.skills } : {}) });
         if (!result || 'queueError' in result) return;
-        if (!result.continued) source.queued = { ...next, queueId: result.requestId };
+        // A shared update can already have consumed or replaced this revision.
+        if (!result.continued && revision === queueRevision) source.queued = { ...next, queueId: result.requestId };
       } else source.queued = next;
       if (source.text === text) { source.text = ''; source.literal = false; }
       if (source.attachments === attachments) source.attachments = [];

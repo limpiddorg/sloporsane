@@ -257,7 +257,6 @@ void Integration::cancelClientOperations() {
 void Integration::releasePeer(const std::shared_ptr<IntegrationPeer>& source) {
     std::erase(peers, source);
     if (peer == source) peer.reset();
-    if (steeringResume.sender.lock() == source) steeringResume.sender.reset();
     if (providerAuthOwner.lock() == source) {
         providerConnection.cancel();
         providerAuthOwner.reset();
@@ -665,6 +664,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         // event. Only the exact successful predecessor permits a late send.
         if (flowResult || (!session->isExecuting() && (!sameTurn || !turnCompleted)))
             throw std::logic_error("The execution has ended");
+        const auto family = attachment->family;
         auto next = request;
         next.sessionId = id;
         if (!flowRunId.empty()) {
@@ -678,17 +678,17 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             next.messageMode = peer->mode;
             next.queuedRoot = configurationRoot(peer);
             next.queuedLaunchWorkspace = peer->launchWorkspace;
-            // A different sender or mode needs its own permission scope. Keep the
-            // existing next-turn dispatcher rather than inheriting live grants.
-            const bool sameSender = permissionOwner.lock() == peer || steeringResume.sender.lock() == peer;
-            if (session->isExecuting() && session->getInfo().discussionId.empty() &&
-                    sameSender && peer->mode == session->getInfo().mode) {
+            if (session->isExecuting() && session->getInfo().discussionId.empty()) {
+                next.queuedByTurnSender = isTurnSender();
                 if (!next.images.empty()) co_await checkImageInput(true);
-                session->setPendingInput(next.text, next.images, loadSkills(next));
+                // Validate and stage the complete revision once, even when delivery
+                // must wait for the sender's proof or an explicit return to this mode.
+                session->setPendingInput(next.text, next.images, loadSkills(next),
+                    next.queuedByTurnSender && next.messageMode == session->getInfo().mode);
             } else session->setPendingInput();
         }
         queuedMessage = std::move(next);
-        registry.recordSend(attachment->family, request.remoteSource);
+        registry.recordSend(family, request.remoteSource);
         json result{{"type", "message.queued"}, {"requestId", request.requestId}, {"sessionId", id}};
         if (!session->isExecuting()) co_await finishQueuedMessage(result, true);
         co_return result;
@@ -746,6 +746,10 @@ asio::awaitable<nlohmann::json> Integration::selectPermissions(const Integration
         {"mode", permissionModeName(request.permissionMode)}, {"confidence", providers->permissionConfidence()}};
 }
 
+bool Integration::isTurnSender() const {
+    return peer && (permissionOwner.lock() == peer || steeringResume.sender.lock() == peer);
+}
+
 nlohmann::json Integration::handlePermissions(const IntegrationRequest& request) {
     if (request.type == "integration.configure") {
         const auto workspace = peer && peer->isRemote() ? currentWorkspace() : std::filesystem::path(request.workspace);
@@ -766,6 +770,10 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
     if (request.type == "mode.set") {
         if (session && !session->getInfo().discussionId.empty() && request.mode != ExecutionMode::SANE)
             throw std::logic_error("Implement is fixed to Sane mode");
+        // Only an explicit return by the sender can change the delivery mode.
+        // Attaching alone never upgrades Sane input to Slop.
+        if (queuedMessage && queuedMessage->queuedByTurnSender && isTurnSender() && request.mode == session->getInfo().mode)
+            session->enablePendingInput();
         selectedMode = request.mode;
         peer->mode = request.mode;
         if (!session || !session->isExecuting()) permissions->setMode(request.mode);
@@ -1069,10 +1077,17 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
             live["turnRequestId"] = turnRequestId;
             if (!replyWatch.id.empty()) live["replyWatchId"] = replyWatch.id;
             const auto& token = steeringResume.token;
-            if (peer->isRemote() && request.sessionId == session->getInfo().id && !token.empty() &&
+            if (request.sessionId == session->getInfo().id && !token.empty() &&
                     request.steeringToken.size() == token.size() &&
-                    CRYPTO_memcmp(request.steeringToken.data(), token.data(), token.size()) == 0)
+                    CRYPTO_memcmp(request.steeringToken.data(), token.data(), token.size()) == 0) {
                 steeringResume.sender = peer;
+                // Proof arriving after submission only authenticates that same
+                // connection's revision, never another viewer's pending text.
+                if (queuedMessage && queuedMessage->remoteSource.lock() == peer) {
+                    queuedMessage->queuedByTurnSender = true;
+                    if (queuedMessage->messageMode == session->getInfo().mode) session->enablePendingInput();
+                }
+            }
         }
         if (implementationRun && runSessionId == session->getInfo().id && implementationRun->exists())
             live["implementation"] = implementationRun->view(implementationSummaries());
@@ -1684,7 +1699,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     turnRequestId = request.requestId;
     replyWatch = request.saneRequest || request.implementationRequest || !flowRunId.empty()
         ? ReplyWatch{} : ReplyWatch::start(request.replyPush);
-    if (peer && peer->isRemote() && request.queuedRoot.empty() && !request.saneRequest && !request.implementationRequest &&
+    if (!request.remoteSource.expired() && !request.saneRequest && !request.implementationRequest &&
             flowRunId.empty() && session->getInfo().discussionId.empty())
         steeringResume.token = newSteeringToken();
     turnCompleted = false;
@@ -2117,8 +2132,8 @@ asio::awaitable<void> Integration::sendReply(nlohmann::json reply) {
 asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> destination, nlohmann::json reply) {
     if (destination->owner.lock().get() != this) co_return;
     // Add the secret only to the sender's private copy, never to the shared event.
-    if (!steeringResume.token.empty() && destination == permissionOwner.lock() && reply.contains("requestId") &&
-            (reply["type"] == "session.created" || reply["type"] == "message.accepted"))
+    const bool accepted = reply.contains("requestId") && (reply["type"] == "session.created" || reply["type"] == "message.accepted");
+    if (!steeringResume.token.empty() && destination == permissionOwner.lock() && (accepted || reply.contains("continued")))
         reply["steeringToken"] = steeringResume.token;
     if (reply["type"] != "sessions.changed" && reply["type"] != "message.watched" && reply["type"] != "desktop.view")
         reply["info"] = runtimeInfo(destination, reply.value("type", ""));

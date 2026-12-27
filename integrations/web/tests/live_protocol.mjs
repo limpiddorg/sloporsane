@@ -620,6 +620,97 @@ function reconnectingConnection(t, savedSession = '') {
   return { connection, sockets };
 }
 
+function attachTurn(socket, turnRequestId) {
+  const { requestId, sessionId } = socket.sent.at(-1);
+  const page = { ...header, requestId, sessionId, session: { id: sessionId }, messageCount: 0 };
+  socket.emit({ ...page, type: 'session.attach_started' });
+  socket.emit({ ...page, type: 'session.attached', live: turnRequestId && { executing: true, turnRequestId } });
+}
+
+test('private steering follows the original Discussion across navigation and reconnect, not a different turn', async t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  const socket = sockets[0], events = [], token = 'a'.repeat(64);
+  connection.subscribe(event => events.push(event));
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7 });
+  const send = connection.request('message.send', { text: 'Start here' });
+  const requestId = socket.sent.at(-1).requestId;
+  socket.emit({ type: 'session.created', session: header.session, requestId, steeringToken: token });
+  assert.equal('steeringToken' in await send, false);
+  socket.emit({ type: 'sessions.changed', activity: { s: { working: true } } });
+  const away = connection.request('session.attach', { sessionId: 'other' });
+  assert.equal('steeringToken' in socket.sent.at(-1), false);
+  attachTurn(socket);
+  await away;
+  const back = connection.request('session.attach', { sessionId: 's' });
+  assert.equal(socket.sent.at(-1).steeringToken, token);
+  attachTurn(socket, requestId);
+  await back;
+  const pending = connection.request('message.queue', { text: 'Change direction' });
+  const queue = socket.sent.at(-1);
+  assert.equal(queue.afterRequestId, requestId);
+  assert.equal('steeringToken' in queue, false);
+  socket.emit({ type: 'message.queued', requestId: queue.requestId, sessionId: 's' });
+  await pending;
+  socket.end(); connection.foreground();
+  sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal(sockets[1].sent.at(-1).steeringToken, token);
+  attachTurn(sockets[1], 'different');
+  sockets[1].end(); connection.foreground();
+  sockets[2].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal('steeringToken' in sockets[2].sent.at(-1), false);
+  assert.equal(JSON.stringify([events, connection.state]).includes(token), false);
+});
+
+for (const type of ['execution.completed', 'message.queued', 'message.queue_changed'])
+test(`${type} continuation replaces the previous turn secret and stays busy without a resend`, async t => {
+  const { connection, sockets: [socket] } = reconnectingConnection(t);
+  restoreSnapshot(socket)();
+  const first = connection.request('message.send', { text: 'First' });
+  const requestId = socket.sent.at(-1).requestId;
+  socket.emit({ type: 'message.accepted', requestId, session: header.session, steeringToken: 'a'.repeat(64) });
+  await first;
+  const token = 'b'.repeat(64);
+  const next = connection.request('message.queue', { text: 'Second' });
+  const continued = socket.sent.at(-1).requestId;
+  if (type !== 'message.queued') socket.emit({ type: 'message.queued', requestId: continued, sessionId: 's' });
+  if (type !== 'execution.completed') socket.emit({ type: 'execution.completed', sessionId: 's' });
+  socket.emit({ type, sessionId: 's', continued, steeringToken: token, requestId: type === 'message.queued' ? continued : undefined });
+  assert.equal('steeringToken' in await next, false);
+  assert.equal(connection.state.running, true);
+  const attach = connection.request('session.attach', { sessionId: 's' });
+  assert.equal(socket.sent.at(-1).steeringToken, token);
+  attachTurn(socket, continued);
+  await attach;
+  const follow = connection.request('message.queue', { text: 'Third' });
+  assert.equal(socket.sent.at(-1).afterRequestId, continued);
+  socket.emit({ type: 'message.queued', requestId: socket.sent.at(-1).requestId, sessionId: 's' });
+  await follow;
+  socket.emit({ type: 'execution.completed', sessionId: 's', continued: 'foreign' });
+  const observer = connection.request('session.attach', { sessionId: 's' });
+  assert.equal('steeringToken' in socket.sent.at(-1), false);
+  attachTurn(socket, 'foreign');
+  await observer;
+  assert.equal(socket.sent.filter(item => item.type === 'message.send').length, 1);
+});
+
+for (const type of ['execution.completed', 'execution.cancelled', 'execution.failed', 'message.retracted', 'sessions.changed', 'daemon switch'])
+test(`steering is forgotten after ${type}`, async t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  restoreSnapshot(sockets[0])();
+  const sent = connection.request('message.send', { text: 'One turn' });
+  const requestId = sockets[0].sent.at(-1).requestId;
+  sockets[0].emit({ type: 'message.accepted', requestId, session: header.session, steeringToken: 'c'.repeat(64) });
+  await sent;
+  if (type === 'daemon switch') {
+    connection.connect('same-tab', true);
+    sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  } else sockets[0].emit({ type, sessionId: 's', activity: {} });
+  const open = connection.request('session.attach', { sessionId: 's' });
+  assert.equal('steeringToken' in sockets.at(-1).sent.at(-1), false);
+  attachTurn(sockets.at(-1));
+  await open;
+});
+
 test('only a committed opening arms its own final reply, independently of the catalog', async t => {
   const a = 'a'.repeat(32), b = 'b'.repeat(32);
   const { connection, sockets: [socket] } = reconnectingConnection(t, a);

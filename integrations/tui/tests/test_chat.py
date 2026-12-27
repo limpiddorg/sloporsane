@@ -589,7 +589,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsNotNone(app.pending_turn)
             app.query_one(MessageInput).text = "Next draft"
-            app.handle_event({"type": "execution.cancelled", "requestId": app.pending_request, "messages": []})
+            app.handle_event({"type": "execution.cancelled", "requestId": app.pending_request,
+                              "sessionId": "preparing", "messages": []})
             await pilot.pause()
             self.assertEqual(app.query_one(MessageInput).text, "First request\n\nNext draft")
             self.assertEqual(len(app.query(UserMessage)), 0)

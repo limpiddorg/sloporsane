@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -289,6 +290,7 @@ class SosApp(App[None]):
         self.request_number = 0
         self.pending_request: str | None = None
         self.turn_request_id = ""
+        self._steering_by_daemon: dict[str, dict[str, tuple[str, str]]] = {}
         self.turn_navigation = TurnNavigation(self)
         self.pending_text: str | None = None
         self.pending_interpret_commands = True
@@ -1299,6 +1301,7 @@ class SosApp(App[None]):
 
     def retract_turn(self, event: dict) -> None:
         offer = self.retractable
+        self._steering.pop(self.session_id, None)
         self.clear_retraction()
         if offer and offer.request_id and event.get("requestId") == offer.request_id:
             self.restore_queued_message()
@@ -1384,11 +1387,27 @@ class SosApp(App[None]):
             queued.text, queued.images = queued.text[:length], queued.images[:count]
             queued.update(queued.formatted_text())
 
-    def continue_queued_turn(self, request_id: str) -> None:
+    @property
+    def _steering(self) -> dict[str, tuple[str, str]]:
+        # A connection can leave several turns running. Keep their secrets out of
+        # session data and persisted daemon profiles, even across a reconnect.
+        return self._steering_by_daemon.setdefault(self.client.endpoint or self.client.socket_path, {})
+
+    def remember_steering(self, token: Any) -> None:
+        if (self.session_id and self.turn_request_id and not self.runtime_info.get("implementation_view")
+                and isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token)):
+            self._steering[self.session_id] = (self.turn_request_id, token)
+
+    def continue_queued_turn(self, event: dict[str, Any]) -> None:
+        request_id = event["continued"]
         self.clear_retraction()
-        self.restore_queue_suffix(request_id)
+        queued = self.queued_message
+        if queued:
+            self.restore_queue_suffix(request_id if request_id in queued.revisions else queued.confirmed_id)
         self.take_queued_message()
         self.turn_request_id = request_id
+        self._steering.pop(self.session_id, None)
+        self.remember_steering(event.get("steeringToken"))
         self.request_started_at = monotonic()
         self.busy = True
         self.submitted_mode = self.mode
@@ -1725,6 +1744,11 @@ class SosApp(App[None]):
         })
 
     def handle_event(self, event: dict[str, Any], *, publish_status: bool = True) -> None:
+        if event["type"] in ("session.listed", "sessions.changed") and "activity" in event:
+            # Detached turns only publish their completion through the picker.
+            for session_id in list(self._steering):
+                if session_id != self.session_id and not event["activity"].get(session_id, {}).get("working"):
+                    del self._steering[session_id]
         if event["type"] == "sessions.changed":
             screen = self.resume_screen
             if screen is not None and screen in self.screen_stack and not screen.attaching:
@@ -1807,6 +1831,11 @@ class SosApp(App[None]):
             return
         kind = event["type"]
         queued = self.queued_message
+        if (kind in ("message.queued", "message.unqueued", "message.queue_changed", "harness.message_arrived",
+                     "provider.message_arrived", "execution.completed", "execution.failed", "execution.cancelled")
+                and event.get("sessionId") and event["sessionId"] != self.session_id
+                and not (kind == "execution.cancelled" and not self.session_id and request == self.pending_request)):
+            return
         if kind == "message.retracted":
             if event["sessionId"] == self.session_id:
                 self.retract_turn(event)
@@ -1816,7 +1845,8 @@ class SosApp(App[None]):
             self.call_later(self.show_input_error, event.get("error", "Could not undo send."))
             return
         if kind == "message.queue_changed":
-            if event.get("sessionId") != self.session_id:
+            if event.get("continued"):
+                self.continue_queued_turn(event)
                 return
             if queued and queued.queue_id != queued.confirmed_id:
                 # Another peer won a concurrent append. Keep only our unsent suffix.
@@ -1825,24 +1855,24 @@ class SosApp(App[None]):
                 # Steering can consume the pending draft before the undo reply arrives.
                 self.retractable.consumed.append(self.queued_message)
             self.take_queued_message()
-            if event.get("continued"):
-                self.continue_queued_turn(event["continued"])
-            elif event.get("queued"):
+            if event.get("queued"):
                 self.queued_message = QueuedMessage.from_live(event["queued"])
                 self.queued_message.display = self.history_window.latest
                 self.query_one(HistoryViewport).mount(self.queued_message)
             return
         if kind == "message.queued":
+            if not queued or request not in queued.revisions:
+                return
             if event.get("continued"):
-                self.continue_queued_turn(event["continued"])
+                self.continue_queued_turn(event)
             elif "queueError" in event:
                 self.restore_queued_message()
                 self.busy = False
                 self.set_status("Ready")
                 self.call_later(self.show_input_error, event["queueError"])
-            elif queued and event["requestId"] in queued.revisions:
-                queued.confirmed_id = event["requestId"]
-                while next(iter(queued.revisions)) != event["requestId"]:
+            else:
+                queued.confirmed_id = request
+                while next(iter(queued.revisions)) != request:
                     queued.revisions.pop(next(iter(queued.revisions)))
             return
         if kind == "message.unqueued" and queued and event["requestId"] == queued.recall_id:
@@ -2053,6 +2083,7 @@ class SosApp(App[None]):
                 if session_id == (self.observed_discussion_id or self.session_id):
                     self.query_one("#session-title", Static).update(Text(event["title"]))
             elif kind == "session.deleted":
+                self._steering.pop(session_id, None)
                 groups = [group for group in event.get("createdWorktrees", ())
                           if group.get("cleanup") and group.get("paths")]
                 if request_type == "session.delete" and event.get("sessionId") == session_id and groups:
@@ -2079,6 +2110,11 @@ class SosApp(App[None]):
                 if restored is not None:
                     self.resume_transfer = None
                     restored["info"] = event.get("info", {})
+                    live = event.get("live", {})
+                    steering = self._steering.get(session_id)
+                    if steering and (not live.get("executing") or session_id != event["sessionId"]
+                                     or live.get("turnRequestId") != steering[0]):
+                        self._steering.pop(session_id, None)
                     if "live" in event:
                         restored["live"] = event["live"]
                         self.live_restore_events = []
@@ -2120,10 +2156,13 @@ class SosApp(App[None]):
                 self.recap_idle.activity()
             self.turn_request_id = event.get("turnRequestId", event.get("requestId", ""))
             self.session_id = event["session"]["id"]
+            self._steering.pop(self.session_id, None)
             self.history_window.session_id = self.session_id
             title = " ".join(event["session"]["title"].split())
             self.query_one("#session-title", Static).update(Text(title))
             if self.pending_request is not None and event.get("requestId") == self.pending_request:
+                if not self.pending_sane_request:
+                    self.remember_steering(event.get("steeringToken"))
                 if self.pending_retractable and event.get("retractMs", 0) > 0 and self.pending_turn:
                     self.retractable = UndoSend(self, event["retractMs"])
                     self.pending_turn.user.mount(self.retractable)
@@ -2148,6 +2187,7 @@ class SosApp(App[None]):
         elif kind == "execution.retry":
             self.show_generation_retry(event["retry"])
         elif kind in ("execution.completed", "execution.failed", "execution.cancelled"):
+            self._steering.pop(self.session_id, None)
             if self.question_screen is not None:
                 screen = self.question_screen
                 self.question_screen = None
@@ -2188,8 +2228,12 @@ class SosApp(App[None]):
                 entry.focus()
             self.set_status("Ready")
             self.turn_request_id = ""
-            if event.get("continued"):
-                self.continue_queued_turn(event["continued"])
+            if kind == "execution.completed" and event.get("continued"):
+                self.continue_queued_turn(event)
+            elif self.queued_message and self.queued_message.confirmed_id:
+                # Only a submission still awaiting acknowledgement can cross completion.
+                self.restore_queue_suffix(self.queued_message.confirmed_id)
+                self.take_queued_message()
             elif self.queued_message and self.queued_message.queue_id:
                 # The queue request crossed completion. Wait for its reply;
                 # never race it with a second, client-initiated send.
@@ -2274,8 +2318,11 @@ class SosApp(App[None]):
                 return
             if forget:
                 targets.delete(forget)
+                self._steering_by_daemon.pop(forget, None)
             else:
                 targets.save(remote, endpoint, token or None, name=name)
+                if token:
+                    self._steering_by_daemon.pop(endpoint, None)
             self.daemon_preference_error = None
             listening = list(worker for worker in self.workers if worker.group == "daemon-listener")
             for worker in listening:
@@ -2324,6 +2371,7 @@ class SosApp(App[None]):
         except (OSError, ValueError) as error:
             screen.failed(str(error))
         else:
+            self._steering_by_daemon.pop(endpoint, None)
             screen.deleted()
 
     @work(group="daemon-listener", exclusive=True)
@@ -2955,6 +3003,8 @@ class SosApp(App[None]):
             request["watch"] = True
         if session_id and kind != "session.new":
             request["sessionId"] = session_id
+        if kind == "session.attach" and session_id in self._steering:
+            request["steeringToken"] = self._steering[session_id][1]
         if kind == "session.rename":
             request["title"] = title
         try:

@@ -951,9 +951,11 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
             std::lock_guard lock(slot->mutex);
-            return !slot->messages.empty();
+            return slot->enabled && !slot->messages.empty();
         }, [slot = input] {
             std::lock_guard lock(slot->mutex);
+            // Replacement can change eligibility between the readiness check and claim.
+            if (!slot->enabled) return std::vector<Message>{};
             if (!slot->messages.empty()) slot->claimed = true;
             return std::exchange(slot->messages, {});
         }, graceUntil);
@@ -1012,7 +1014,8 @@ void Session::appendSkillCalls(const std::string& userId, const std::vector<Load
     for (const auto& message : messages) state.discussionAgent->append(message);
 }
 
-void Session::setPendingInput(const std::string& text, const std::vector<Image>& images, const std::vector<LoadedSkill>& skills) {
+void Session::setPendingInput(const std::string& text, const std::vector<Image>& images,
+        const std::vector<LoadedSkill>& skills, bool enabled) {
     if (!input || !executing) return;
     std::vector<Message> messages;
     if (!text.empty() || !images.empty()) {
@@ -1030,6 +1033,13 @@ void Session::setPendingInput(const std::string& text, const std::vector<Image>&
     std::lock_guard lock(input->mutex);
     if (input->claimed) throw std::logic_error("The pending message has already been integrated");
     input->messages = std::move(messages);
+    input->enabled = enabled;
+}
+
+void Session::enablePendingInput() {
+    if (!input || !executing) return;
+    std::lock_guard lock(input->mutex);
+    input->enabled = true;
 }
 
 void Session::acknowledgeInput() {
