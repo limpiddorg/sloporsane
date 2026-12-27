@@ -859,7 +859,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 ModelInfo modelInfo;
                 bool loadModelInfo = true;
                 bool waiting = false;
-                bool firstGeneration = true;
+                bool canSteer = false;
                 BackgroundResult background;
                 BashJob shell([this] { return discussionPending(); }, [&](const std::string& callId) {
                     AgentEvent event{AgentEventType::COMMAND_SLOW};
@@ -880,6 +880,18 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     notify({AgentEventType::HARNESS_MESSAGE_ARRIVED, {std::move(message)}, {}});
                     waiting = false;
                 };
+                const auto deliverPending = [&] {
+                    if (!canSteer || !discussionPending()) return false;
+                    waitForGrace();
+                    auto input = takeDiscussionInput(); // May have been replaced or recalled during grace.
+                    if (input.empty()) return false;
+                    canSteer = false;
+                    for (auto& message : input) {
+                        message.elapsedMs = generationMetadata().durationMs;
+                        deliver(std::move(message));
+                    }
+                    return true;
+                };
                 for (;;) {
                     // A no-tool response can await work without another inference. Wake on
                     // any completed job, child report or user input, never process output.
@@ -887,13 +899,6 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         checkCancelled();
                         if (!evaluating && subsessions) for (auto& reply : subsessions->receive(waiting && !discussionPending, checkCancelled))
                             deliver(std::move(reply));
-                        if (!evaluating && !firstGeneration && discussionPending && discussionPending()) {
-                            waitForGrace();
-                            for (auto& message : takeDiscussionInput()) {
-                                message.elapsedMs = generationMetadata().durationMs;
-                                deliver(std::move(message));
-                            }
-                        }
                         if (shell.ready()) {
                             auto outcome = shell.finish();
                             Message report{"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{std::move(outcome.output)}}};
@@ -903,9 +908,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             report.elapsedMs = generationMetadata().durationMs;
                             deliver(std::move(report));
                         }
+                        deliverPending();
                         if (waiting) std::this_thread::sleep_for(20ms);
                     } while (waiting);
-                    firstGeneration = false;
                     if (!evaluating) refreshProjectContext();
                     if (!evaluating && toolSource) {
                         auto replacement = toolSource([this] { return cancelled(); });
@@ -949,29 +954,30 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         }
                         loadModelInfo = false;
                     }
-                    checkCancelled();
-                    for (const auto& message : conversation.getMessages()) {
-                        if (!message.images.empty()) requireImageSupport(modelInfo.imageInput);
-                        for (const auto& part : message.content)
-                            if (const auto* tool = std::get_if<ToolResultContent>(&part))
-                                for (const auto& attachment : tool->attachments)
-                                    if (attachment.mime.starts_with("image/")) requireImageSupport(modelInfo.imageInput);
-                    }
-                    if (prepareContext) {
-                        auto prepared = prepareContext({conversation, modelInfo, definitions,
-                            contextUsage.lastTurnUsedContext, measuredMessages, reasoningEffort}, *provider,
-                            [this] { return cancelled(); });
-                        if (prepared) {
-                            std::lock_guard contextLock(mutex);
-                            conversation = std::move(*prepared);
-                            contextUsage.lastTurnUsedContext.reset();
-                            measuredMessages = 0;
+                    const auto prepareRequest = [&] {
+                        checkCancelled();
+                        for (const auto& message : conversation.getMessages()) {
+                            if (!message.images.empty()) requireImageSupport(modelInfo.imageInput);
+                            for (const auto& part : message.content)
+                                if (const auto* tool = std::get_if<ToolResultContent>(&part))
+                                    for (const auto& attachment : tool->attachments)
+                                        if (attachment.mime.starts_with("image/")) requireImageSupport(modelInfo.imageInput);
                         }
-                    }
-                    checkCancelled();
-                    std::chrono::steady_clock::time_point modelStarted;
-                    auto response = generateWithRetry([&] {
-                        // Resolve memory at the last boundary, including retries after a mode change.
+                        if (prepareContext) {
+                            auto prepared = prepareContext({conversation, modelInfo, definitions,
+                                contextUsage.lastTurnUsedContext, measuredMessages, reasoningEffort}, *provider,
+                                [this] { return cancelled(); });
+                            if (prepared) {
+                                std::lock_guard contextLock(mutex);
+                                conversation = std::move(*prepared);
+                                contextUsage.lastTurnUsedContext.reset();
+                                measuredMessages = 0;
+                            }
+                        }
+                        checkCancelled();
+                    };
+                    prepareRequest();
+                    const auto refreshMemory = [&] {
                         if (!evaluating && memorySource) {
                             auto memory = memorySource(toolContext.directory);
                             conversation.setMemoryCatalog(memory.catalog);
@@ -984,6 +990,20 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             }
                             checkCancelled();
                         }
+                    };
+                    std::chrono::steady_clock::time_point modelStarted;
+                    auto response = generateWithRetry([&] {
+                        // Resolve memory at the last boundary, including retries after a mode change.
+                        refreshMemory();
+                        // A report may have woken us before input arrived. Recheck after slow
+                        // preparation and retry delays, including the new input in the budget.
+                        if (deliverPending()) {
+                            prepareRequest();
+                            refreshMemory(); // Compaction can replace the conversation.
+                        }
+                        // The first attempt owns the original input. A failed attempt
+                        // no longer has a generation in flight, so its retry can steer.
+                        canSteer = !evaluating && discussionPending;
                         modelStarted = std::chrono::steady_clock::now();
                         return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
                     }, [this] { return cancelled(); }, notifyRetry);

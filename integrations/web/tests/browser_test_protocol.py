@@ -4359,11 +4359,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.locator('.recent-session').filter(has_text=other['title']).click(timeout=2000)
         switch = await self.next_request('session.attach')
         self.assertEqual(switch['sessionId'], other['id'])
-        await self.emit({'type': 'message.accepted', 'requestId': send['requestId']})
+        self.assertNotIn('steeringToken', switch)
+        token = 'a' * 64
+        await self.emit(dict(type='message.accepted', requestId=send['requestId'], session=self.session, steeringToken=token))
         self.history_ready.set()
         await expect(self.page).to_have_title('Another session · SOS')
         await expect(self.page.get_by_text('Keep working', exact=True)).to_have_count(0)
         self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
+        await self.page.locator('.recent-session').filter(has_text=self.session['title']).click()
+        back = await self.next_request('session.attach')
+        self.assertEqual((back['sessionId'], back['steeringToken']), (self.session['id'], token))
+        self.assertNotIn(token, await self.page.evaluate('JSON.stringify([localStorage, sessionStorage])'))
 
     async def test_first_message_acknowledgement_keeps_subsequent_typing(self):
         await self.emit({'type': 'session.reset', 'info': {}})
@@ -4531,6 +4537,32 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'message.retracted', 'sessionId': self.session['id'], 'messageId': 'u'})
         await expect(page.get_by_text('Quick answer', exact=True)).to_have_count(0)
         await expect(draft).to_have_value('Keep this')
+
+    async def test_late_queue_acknowledgement_cannot_restore_an_already_delivered_message(self):
+        session = self.session['id']
+        await self.emit(dict(type='message.accepted', session=self.session, turnRequestId='first', info=dict(message_queue=True)))
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Check this too')
+        await draft.press('Enter')
+        queued = await self.next_request('message.queue')
+        self.assertEqual(queued['afterRequestId'], 'first')
+        await self.emit(dict(type='message.queue_changed', sessionId=session))
+        steer = dict(id='steer_1', role='user', content=[dict(type='text', text=queued['text'])])
+        await self.emit(dict(type='harness.message_arrived', sessionId=session, messages=[steer]))
+        await self.emit(dict(type='message.queued', sessionId=session, requestId=queued['requestId']))
+        await expect(draft).to_have_value('')
+        await expect(self.page.get_by_label('Pending message', exact=True)).to_have_count(0)
+        await expect(self.page.locator('[data-message-id="steer_1"]')).to_contain_text(queued['text'])
+        await draft.fill('One more')
+        await draft.press('Enter')
+        follow = await self.next_request('message.queue')
+        self.assertEqual((follow['afterRequestId'], follow['previousQueueId'], follow['text']), ('first', '', 'One more'))
+        await self.emit(dict(type='execution.completed', sessionId=session, continued=follow['requestId']))
+        await self.emit(dict(type='message.queued', sessionId=session, requestId=follow['requestId']))
+        await expect(draft).to_have_value('')
+        await expect(self.page.get_by_label('Pending message', exact=True)).to_have_count(0)
+        await expect(self.page.get_by_label('Cancel execution')).to_be_enabled()
+        self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
     async def test_steering_clears_pending_splits_activity_and_keeps_background_command_live(self):
         await self.check_background_completion(structured=True)

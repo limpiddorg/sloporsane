@@ -3118,7 +3118,7 @@ class MobileControllerTest {
     }
 
     @Test
-    fun switchingProfilesDoesNotCarrySteeringEvenForTheSameSessionId() = runTest {
+    fun steeringStaysWithTheOriginalProfileEvenForTheSameSessionId() = runTest {
         val storage = MemoryStorage()
         val other = Endpoint("", "wss://daemon.test/sos", portal = PortalAccount("https://portal.test", "alice"), lastSession = "s1")
         storage.savePreferences(Endpoints(other.id, listOf(other)).encode())
@@ -3137,7 +3137,7 @@ class MobileControllerTest {
             second.finishBtwList()
             controller.select(original)
             runCurrent()
-            assertFalse("steeringToken" in third.take("session.attach"))
+            assertEquals("d".repeat(64), third.take("session.attach").str("steeringToken"))
         }
     }
 
@@ -3181,26 +3181,110 @@ class MobileControllerTest {
     }
 
     @Test
-    fun manualAttachmentAndRestartDoNotResumeSteering() = runTest {
+    fun manualNavigationAndReconnectKeepEachTurnPrivateUntilRestart() = runTest {
         val storage = MemoryStorage()
         withController(connectionCount = 2, storage = storage) { controller, (first, second) ->
             val sent = firstMessage(controller, first)
             first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "b".repeat(64))
             runCurrent()
+            controller.task { controller.freshSession() }
+            runCurrent()
+            first.reply(first.take("session.new"), "session.reset")
+            runCurrent()
+            val other = firstMessage(controller, first)
+            first.reply(other, "session.created", "session" to session("s2"), "steeringToken" to "c".repeat(64))
+            first.emit("sessions.changed", "activity" to obj("s1" to obj("working" to true), "s2" to obj("working" to true)))
+            runCurrent()
             controller.task { controller.attach("s1") }
             runCurrent()
             val manual = first.take("session.attach")
-            assertFalse("steeringToken" in manual)
+            assertEquals("b".repeat(64), manual.str("steeringToken"))
             first.history(manual, session("s1"), emptyList(),
                 live = obj("executing" to true, "turnRequestId" to sent.str("requestId")))
             runCurrent()
             first.finishBtwList()
-            first.drop()
-            advanceTimeBy(1_000)
-            assertFalse("steeringToken" in second.take("session.attach"))
+            controller.disconnect().join()
+            controller.start()
+            runCurrent()
+            val restored = second.take("session.attach")
+            assertEquals("b".repeat(64), restored.str("steeringToken"))
+            second.history(restored, session("s1"), emptyList())
+            runCurrent()
+            second.finishBtwList()
+            controller.task { controller.attach("s2") }
+            runCurrent()
+            val back = second.take("session.attach")
+            assertEquals("c".repeat(64), back.str("steeringToken"))
+            second.history(back, session("s2"), emptyList(), live = obj("executing" to true, "turnRequestId" to other.str("requestId")))
+            runCurrent()
+            second.finishBtwList()
+            second.assertNoRequest()
         }
         withController(storage = storage) { _, (wire) ->
             assertFalse("steeringToken" in wire.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun detachedCompletionForgetsOnlyItsOwnTokenAndDoesNotInterruptTheOpenQueue() = runTest {
+        withController { controller, (wire) ->
+            val sent = firstMessage(controller, wire)
+            wire.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "a".repeat(64))
+            runCurrent()
+            controller.task { controller.attach("s2") }
+            runCurrent()
+            val open = wire.take("session.attach")
+            assertFalse("steeringToken" in open)
+            val live = obj("executing" to true, "turnRequestId" to "peer", "queued" to obj("requestId" to "q", "text" to "Next"))
+            wire.history(open, session("s2"), emptyList(), live = live, info = queueInfo)
+            runCurrent()
+            wire.finishBtwList()
+            wire.emit("sessions.changed", "activity" to obj("s2" to obj("working" to true)))
+            wire.emit("execution.completed", "sessionId" to "s1")
+            runCurrent()
+            assertEquals("peer", controller.state.value.turnRequestId)
+            assertEquals("Next", controller.state.value.pending?.text)
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            assertFalse("steeringToken" in wire.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun onlyTheQueuedSenderCanResumeAContinuedTurn() = runTest {
+        for (kind in listOf("execution.completed", "message.queued", "message.queue_changed")) {
+            withController(connectionCount = 2) { controller, (first, second) ->
+                val sent = firstMessage(controller, first)
+                first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "a".repeat(64))
+                runCurrent()
+                controller.editDraft("Next turn")
+                controller.submit()
+                runCurrent()
+                val queue = first.take("message.queue")
+                val turn = queue.str("requestId")
+                val token = "f".repeat(64)
+                if (kind == "execution.completed") first.reply(queue, "message.queued", "sessionId" to "s1")
+                else first.emit("execution.completed")
+                val fields = arrayOf("sessionId" to "s1", "continued" to turn, "steeringToken" to token)
+                if (kind == "message.queued") first.reply(queue, kind, *fields) else first.emit(kind, *fields)
+                runCurrent()
+                assertNull(controller.state.value.pending)
+                assertEquals(turn, controller.state.value.turnRequestId)
+                assertFalse(token in controller.state.value.toString())
+                first.assertNoRequest()
+                first.drop()
+                advanceTimeBy(1_000)
+                val resume = second.take("session.attach")
+                assertEquals(token, resume.str("steeringToken"), kind)
+                second.history(resume, session("s1"), emptyList(), info = queueInfo, live = obj("executing" to true, "turnRequestId" to turn))
+                runCurrent()
+                second.finishBtwList()
+                second.emit("execution.completed", "continued" to "another-client", "steeringToken" to "e".repeat(64))
+                runCurrent()
+                controller.task { controller.attach("s1") }
+                runCurrent()
+                assertFalse("steeringToken" in second.take("session.attach"))
+            }
         }
     }
 

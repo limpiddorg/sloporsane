@@ -2516,24 +2516,35 @@ and `message.unqueued`. Other viewers receive `message.queue_changed` with
 Stale edits fail instead of affecting another turn.
 
 The queue lives in daemon memory, not journal history. In Discussion, the same sender
-and mode can steer the current turn. After the whole tool batch and its results,
-and not before the original grace period ends, the worker takes the current revision.
+and mode can steer the current turn. The worker takes the current revision after
+the whole tool batch and its results, never before the original grace period ends.
+It also checks while awaiting subsessions or background results and immediately
+before the next generation or retry. This does not interrupt an in-flight model
+request, decide a permission prompt, answer a question or stop any job.
 All viewers receive `message.queue_changed` without `queued` followed by a normal
 `harness.message_arrived` user message with ID `steer_…`. This splits Activity but
 shares the original execution, permission scope, snapshot and undo boundary. No
 new grace window, client resend or separate completion is expected.
 
-For an ordinary Discussion `message.send` over an authenticated WebSocket, the
-sender's private `session.created` or `message.accepted` reply may include a
-top-level `steeringToken` (64 lowercase hex characters). Keep this secret only
-in memory. On automatic reconnection to the same daemon and Discussion, return
-it on `session.attach` to resume steering in the same mode for that turn only.
-It is never included in observer events, history or `session.attached.live`.
+For an ordinary Discussion `message.send` over a local or authenticated remote
+connection, the sender's private `session.created` or `message.accepted` reply may
+include a top-level `steeringToken` (64 lowercase hex characters). A `continued`
+event can carry a fresh token for the new turn only to the queued sender. Keep
+tokens only in memory, scoped to this daemon, Discussion and turn, including
+while viewing another conversation. Return the matching token on `session.attach`
+after navigation or reconnection. It resumes steering only for that turn. It is
+never included in observer events, history or `session.attached.live`.
 Neither `turnRequestId` nor `replyWatchId` proves sender identity. Missing,
 invalid or expired tokens leave normal attachment and queueing unchanged.
 The token expires at turn end, including cancellation or withdrawal. It does
 not restore the original connection's send window, undo rights, permission
 ownership or temporary approvals for subsequent turns.
+
+Each accepted queue revision retains its own sender and submission mode. A valid
+token presented after queueing can authenticate that same connection's pending
+revision, never another viewer's. If the sender queued in a different mode, an
+explicit `mode.set` by that sender back to the turn mode enables in-turn delivery
+without another send. Attachment alone does not change the submission mode.
 
 `wait` and, after ten seconds running, `bash` can yield to this input. The transient
 `execution.command_slow` event identifies the Bash `callId` and `sessionId` after

@@ -91,7 +91,8 @@ public:
         std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {},
         nlohmann::json switchConditions = nullptr);
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
-        const std::vector<LoadedSkill>& skills = {});
+        const std::vector<LoadedSkill>& skills = {}, bool enabled = true);
+    void enablePendingInput();
     void acknowledgeInput();
     bool cancelDuringGrace();
     asio::awaitable<void> retract(std::int64_t turn, SessionInfo previous);
@@ -130,6 +131,7 @@ private:
     struct DiscussionInput {
         std::mutex mutex;
         std::vector<Message> messages;
+        bool enabled = false;
         bool claimed = false;
     };
     std::shared_ptr<DiscussionInput> input;

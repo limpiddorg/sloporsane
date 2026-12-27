@@ -70,25 +70,60 @@ class MobileDaemonTest {
                     withTimeout(5_000) { controller.state.first { !it.busy } }
                     controller.clearError()
                 }
+                suspend fun reconnectAndReopen(initial: MobileState) {
+                    // Expire the per-connection send reservation before changing transports.
+                    delay(10_100)
+                    val before = dials
+                    Files.createFile(root.resolve("drop-connection"))
+                    val restored = await("restore during wait") { dials > before && it.sessionReady && it.busy }
+                    assertEquals(initial.sessionId, restored.sessionId)
+                    assertEquals(initial.turnRequestId, restored.turnRequestId)
+                    assertEquals(initial.mode, restored.mode)
+                    controller.freshSession()
+                    controller.attach(initial.sessionId)
+                    assertEquals(initial.turnRequestId, current().turnRequestId)
+                }
+                suspend fun blockedParent() {
+                    controller.freshSession()
+                    controller.awaitMode("slop")
+                    controller.editDraft("Exercise blocked parent")
+                    controller.submit()
+                    val initial = await("blocked parent") { state ->
+                        state.permission.str("tool") == "write" && state.records.any { it.text() == "Waiting for Writer." }
+                    }
+                    reconnectAndReopen(initial)
+                    assertEquals(initial.permission.str("permissionId"), current().permission.str("permissionId"))
+                    val events = mutableListOf<Record>()
+                    trace = events
+                    controller.editDraft("Stop the blocked writer")
+                    controller.submit()
+                    val finished = await("stop blocked child") { !it.busy }
+                    trace = null
+                    assertNull(finished.pending)
+                    assertFalse(Files.exists(root.resolve("workspace/blocked.txt")))
+                    assertTrue(events.any { it.kind == "permission.dismissed" })
+                    assertFalse("continued" in events.single { it.kind == "execution.completed" })
+                    val steer = finished.records.single { it.text() == "Stop the blocked writer" }
+                    assertTrue(steer.str("id").startsWith("steer_"))
+                    val rows = project(finished.records)
+                    assertEquals(1, rows.count { it.startsTurn })
+                    val next = rows[rows.indexOfFirst { it.key == steer.str("id") } + 1] as ActivityRow
+                    assertEquals("stop_subsession", next.items.single().str("toolName"))
+                }
                 suspend fun waitSteering(drop: Boolean) {
                     val initial = startWait()
-                    if (drop) {
-                        // Expire the per-connection send reservation before changing transports.
-                        delay(10_100)
-                        val before = dials
-                        Files.createFile(root.resolve("drop-connection"))
-                        val restored = await("restore during wait") { dials > before && it.sessionReady && it.busy }
-                        assertEquals(initial.sessionId, restored.sessionId)
-                        assertEquals(initial.turnRequestId, restored.turnRequestId)
-                        assertEquals(initial.mode, restored.mode)
-                    }
+                    if (drop) reconnectAndReopen(initial)
                     val events = mutableListOf<Record>()
                     trace = events
                     controller.editDraft("Intervene during wait")
                     controller.submit()
                     try {
                         await("steering (drop=$drop)") { state -> state.records.any { it.text() == "Received while waiting." } }
-                        assertNull(current().queued)
+                        assertNull(current().pending)
+                        val rows = project(current().records)
+                        assertEquals(1, rows.count { it.startsTurn })
+                        val steer = rows.indexOfFirst { it.key.startsWith("steer_") }
+                        assertTrue(steer > 0 && rows[steer + 1] is ActivityRow)
                         assertEquals(initial.turnRequestId, current().turnRequestId)
                         assertTrue(current().busy)
                     } finally {
@@ -148,7 +183,9 @@ class MobileDaemonTest {
                         Files.createFile(release)
                         if (otherClient) requireSeparateApproval(initial)
                         else await("Sane follow-up") { !it.busy }
-                        assertEquals(revision, events.first { it.kind == "execution.completed" }.str("continued"))
+                        val completed = events.first { it.kind == "execution.completed" }
+                        assertEquals(revision, completed.str("continued"))
+                        assertEquals(!otherClient, "steeringToken" in completed)
                         val messages = events.flatMap { it.items("messages") }
                         assertFalse(messages.any { it.str("id").startsWith("steer_") })
                         assertFalse(messages.flatMap { it.items("content") }.any { "background_job" in it.obj("metadata") })
@@ -170,6 +207,7 @@ class MobileDaemonTest {
                     isolatedWait(otherClient = false)
                     isolatedWait(otherClient = true)
                     waitSteering(drop = true)
+                    blockedParent()
                 } finally {
                     controller.disconnect().join()
                     controller.close()

@@ -49,9 +49,9 @@ internal class MobileController(
     private val laterMessages = mutableListOf<Record>()
     private var sendId: String? = null
     private var sentReference = ""
-    // Private to this connection worker, including its automatic reconnects. Never part of UI or saved state.
-    private class Steering(val endpoint: String, val session: String, val turn: String, val token: String)
-    private var steering: Steering? = null
+    // Keep one live turn per daemon profile and conversation, never in UI or saved state.
+    private class Steering(val turn: String, val token: String)
+    private val steering = mutableMapOf<ReplyTarget, Steering>()
     val notificationTap = MutableStateFlow<ReplyTarget?>(null)
     private var openingFlow: Job? = null
 
@@ -202,6 +202,7 @@ internal class MobileController(
 
     fun close() {
         retryCandidate = null
+        steering.clear()
         val current = connection
         connection = null
         scope.cancel()
@@ -308,10 +309,8 @@ internal class MobileController(
                         mutable.value = MobileState(config, endpoint = id, draft = input.draft, uncertainSend = input.uncertain)
                     } else update { it.copy(endpoints = config) }
                     accepted = true
-                    worker = scope.launch {
-                        try { runConnection(target, candidate, info) }
-                        finally { steering = null }
-                    }
+                    if (original != null && original != target.access.encode()) steering.keys.removeAll { it.endpoint == id }
+                    worker = scope.launch { runConnection(target, candidate, info) }
                     if (previous == null) storage.push?.profileAdded()
                     if (pairing && original != null) scope.launch { revokeDevice(profile, DaemonAccess.deviceKey(original)) }
                     onConnected()
@@ -356,6 +355,7 @@ internal class MobileController(
     }
 
     fun forgetConversation(endpoint: String, id: String) = updateProfile(endpoint) {
+        steering.remove(ReplyTarget(endpoint, id))
         it.copy(pins = it.pins - id, legacyTags = it.legacyTags - id)
     }
 
@@ -368,7 +368,6 @@ internal class MobileController(
     // Persist only confirmed view changes, never an in-flight attach or a draft.
     private fun updateSession(change: (MobileState) -> MobileState) {
         val next = change(s)
-        if (next.sessionId != steering?.session) steering = null
         val profile = next.endpoints.saved.find { it.id == next.endpoint }
         if (profile == null || next.unavailableSession.isNotEmpty() || profile.lastSession == next.sessionId) {
             mutable.value = next
@@ -666,6 +665,7 @@ internal class MobileController(
             storage.saveToken(remove, null)
             storage.savePreferences(config.encode())
             parkedInput.keys.removeAll { it.endpoint == remove }
+            steering.keys.removeAll { it.endpoint == remove }
             reviewInput.value = reviewInput.value.filterKeys { it.endpoint != remove }
             if (s.endpoint == remove) {
                 preparingSession = ""
@@ -1054,6 +1054,10 @@ internal class MobileController(
         }
         historyRequests[id]?.let { consumeHistory(event, it); return }
         if (kind in setOf("session.attach_started", "session.history_chunk", "session.attached")) return
+        val session = event.str("sessionId")
+        if (session.isNotEmpty() && session != s.sessionId && id != sendId && kind in setOf(
+                "message.queue_changed", "message.queued", "message.unqueued", "harness.message_arrived", "provider.message_arrived",
+                "execution.completed", "execution.failed", "execution.cancelled")) return
         val wait = if (event.str("code") == "send_cooldown") event.long("retryAfterMs") else event.obj("info").long("send_wait_ms")
         if (wait != null) update { it.copy(sendDeadline = sendDeadline(wait)) }
         if (kind !in setOf("session.reset", "provider.selected") && event.obj("info").isNotEmpty())
@@ -1062,6 +1066,10 @@ internal class MobileController(
         when (kind) {
             "session.listed", "sessions.changed" -> update {
                 val activity = event.obj("activity")
+                // A detached turn may end without sending this client a terminal event.
+                if ("activity" in event) steering.keys.removeAll { target ->
+                    target.endpoint == it.endpoint && target.session != it.sessionId && !activity.obj(target.session).flag("working")
+                }
                 val received = TimeSource.Monotonic.markNow()
                 val expiries = activity.keys.mapNotNull { id ->
                     activity.obj(id).long("expiresInMs")?.let { id to (received + it.milliseconds) }
@@ -1082,18 +1090,14 @@ internal class MobileController(
                 }
                 sentReference = ""
                 val undo = if (id == sendId && !s.implementationView) acceptedUndo(id, event) else null
-                val token = event["steeringToken"] as? JsonPrimitive
-                steering = if (id == sendId && s.unconfirmed != null && !s.implementationView && s.flowRun == null &&
-                    token?.isString == true && validToken(token.content)) {
-                    Steering(s.endpoint, event.obj("session").str("id"), id, token.content)
-                } else null
+                if (id == sendId && s.unconfirmed != null) rememberSteering(event, id, event.obj("session").str("id"))
                 sendId = null
                 preparingSession = ""
                 updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING,
                     turnRequestId = id, retractable = undo, replyWatchId = "", requestingWatch = false) }
             } else if (kind == "message.accepted" && (event.str("turnRequestId").isNotEmpty() || event.str("replyWatchId").isNotEmpty())) {
                 // An observer's event must not acknowledge or clear this device's draft.
-                steering = null
+                steering.remove(ReplyTarget(s.endpoint, s.sessionId))
                 update { it.copy(work = Work.RUNNING, turnRequestId = event.str("turnRequestId"), retractable = null,
                     replyWatchId = event.str("replyWatchId"), requestingWatch = false) }
             }
@@ -1106,7 +1110,7 @@ internal class MobileController(
                     state.copy(queueId = pending.str("requestId"), queued = pending.queueDraft(),
                         retractable = state.retractable?.copy(cleared = state.queued.takeIf { pending.isEmpty() }))
                 }
-                if (event.str("continued").isNotEmpty()) continueTurn(event.str("continued"))
+                if (event.str("continued").isNotEmpty()) continueTurn(event)
             }
             "execution.preparing" -> {
                 // A first turn can have a session ID before its input is accepted.
@@ -1289,7 +1293,7 @@ internal class MobileController(
         if (session != s.sessionId || session.isEmpty() || message.isEmpty()) return
         val id = event.str("requestId")
         val undo = if (id.isEmpty()) null else s.retractable?.takeIf { it.undoId == id && it.messageId == message } ?: return
-        steering = null
+        steering.remove(ReplyTarget(s.endpoint, session))
         val before = HistoryWindow(s.records, s.page).beforeTurn(message)
         val reload = before == null && s.latest || before?.let { it.records.isEmpty() && it.page.flag("hasOlder") } == true
         val draft = if (undo == null) s.draft else listOfNotNull(undo.draft, s.pending, s.draft).reduce(Draft::followedBy)
@@ -1344,7 +1348,7 @@ internal class MobileController(
         val edit = s.queueEdit ?: return
         val continued = event.str("continued")
         when {
-            continued.isNotEmpty() -> continueTurn(continued)
+            continued.isNotEmpty() -> continueTurn(event)
             "queueError" in event -> queueFailed(edit.requestId, event.str("queueError"))
             event.kind == "message.unqueued" -> update { it.copy(queueEdit = null, queueId = "", queued = null,
                 draft = it.queued?.followedBy(it.draft) ?: it.draft) }
@@ -1352,8 +1356,18 @@ internal class MobileController(
         }
     }
 
-    private fun continueTurn(id: String) = update {
-        steering = null
+    private fun rememberSteering(event: Record, turn: String, session: String = s.sessionId) {
+        val target = ReplyTarget(s.endpoint, session)
+        val token = event["steeringToken"] as? JsonPrimitive
+        if (session.isNotBlank() && turn.startsWith(requestPrefix) && !s.implementationView && s.flowRun == null &&
+            token?.isString == true && validToken(token.content)) {
+            steering[target] = Steering(turn, token.content)
+        } else steering.remove(target)
+    }
+
+    private fun continueTurn(event: Record) = update {
+        val id = event.str("continued")
+        rememberSteering(event, id)
         it.copy(work = Work.RUNNING, turnRequestId = id, queued = null, queueId = "", retractable = null,
             queueEdit = it.queueEdit?.takeUnless { edit -> edit.requestId == id })
     }
@@ -1514,17 +1528,18 @@ internal class MobileController(
     }
 
     private fun finishWork(event: Record, success: Boolean) {
-        steering = null
         append(event.items("messages"))
         if (sendId != null) restoreUnconfirmed()
         auxiliaryId = null
-        val continued = event.str("continued")
+        val continued = if (event.kind == "execution.completed") event.str("continued") else ""
+        rememberSteering(event, continued)
         update { it.copy(work = if (continued.isEmpty()) Work.IDLE else Work.RUNNING,
             turnRequestId = continued, replyWatchId = "", requestingWatch = false,
             retractable = it.retractable.takeIf { continued.isEmpty() },
             liveShells = emptyMap(),
             permission = emptyRecord, question = emptyRecord, answering = false,
             retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null, queueId = "",
+            queueEdit = it.queueEdit?.takeUnless { edit -> edit.requestId == continued },
             draft = if ("queueError" in event) it.queued?.followedBy(it.draft) ?: it.draft else it.draft,
             notice = when { success -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
         val errors = listOf(event.str("queueError"), if (success) "" else event.str("error")).filter(String::isNotBlank)
@@ -1579,7 +1594,6 @@ internal class MobileController(
     private fun installSession(result: HistoryPage, records: List<Record> = result.messages, input: UnsentInput = unsentInput(uncertain = true),
                                unseenReply: UnseenReply? = null) {
         val live = result.terminal.obj("live")
-        if (!s.restoring || !live.flag("executing") || live.str("turnRequestId") != steering?.turn) steering = null
         val pending = live.obj("queued")
         val recovered = live.obj("draft")
         val info = result.terminal.obj("info")
@@ -1615,11 +1629,20 @@ internal class MobileController(
         require(alreadyLoading || !s.historyBusy) { "A conversation is already loading." }
         require(s.connected && id.isNotBlank()) { "Choose a session on a connected daemon." }
         val previous = currentDraftTarget()
+        val target = ReplyTarget(previous.endpoint, id)
         update { it.copy(historyBusy = true) }
         try {
-            steering = steering?.takeIf { alreadyLoading && s.restoring && it.endpoint == s.endpoint && it.session == id }
-            val fields = steering?.let { arrayOf("steeringToken" to it.token) } ?: emptyArray()
-            history("session.attach", id, *fields, install = { installAttachment(it, previous, it.unseenReply()) })
+            val saved = steering[target]
+            val fields = saved?.let { arrayOf("steeringToken" to it.token) } ?: emptyArray()
+            history("session.attach", id, *fields, install = { page ->
+                val live = page.terminal.obj("live")
+                if (page.session.str("id") != id || !live.flag("executing") || live.str("turnRequestId") != saved?.turn)
+                    steering.remove(target)
+                installAttachment(page, previous, page.unseenReply())
+            })
+        } catch (e: HistoryRejected) {
+            if (e.message == "Session not found") steering.remove(target)
+            throw e
         } finally { update { it.copy(historyBusy = false) } }
         refreshAttached()
     }

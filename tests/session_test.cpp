@@ -191,6 +191,7 @@ protected:
     fs::path implementationData, configurationDirectory;
     std::optional<std::string> previousData, previousConfig;
     void exerciseReviewRework(const std::string& pace, bool revisePlan = false, bool activeSuccessor = false);
+    void wakeWaitingParent(bool changeMode);
     void exerciseFailedFlowResume(bool removeWorktree);
     void exerciseSubsessionFlow(ExecutionMode mode);
     void prepareImplementationRepository() {
@@ -4471,6 +4472,14 @@ TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals)
 }
 
 TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemByReturnedId) {
+    wakeWaitingParent(false);
+}
+
+TEST_F(SessionTest, PendingWakesBlockedParentOnReturnToTurnModeWithoutResending) {
+    wakeWaitingParent(true);
+}
+
+void SessionTest::wakeWaitingParent(bool changeMode) {
     std::vector<std::string> ids;
     provider->respond = [&](const json& input, std::size_t call) {
         if (call == 2) {
@@ -4482,7 +4491,18 @@ TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemBy
         if (call == 4) return reply("done", "Stopped");
         if (call > 4) throw std::runtime_error("Unexpected extra generation");
         const bool start = call == 1;
-        if (!start) EXPECT_EQ(input.back().at("content"), "Stop all checks");
+        if (!start) {
+            EXPECT_EQ(input.back().at("content"), "Stop all checks");
+            EXPECT_EQ(std::ranges::count_if(input, [](const json& item) {
+                return item.contains("content") && item.at("content") == "Stop all checks";
+            }), 1);
+            EXPECT_FALSE(input.dump().contains("Recalled"));
+            EXPECT_FALSE(input.dump().contains("Replaced"));
+            EXPECT_FALSE(std::ranges::any_of(input, [](const json& item) {
+                return item.value("role", "") == "user" && item.at("content").is_string() &&
+                    item.at("content").get_ref<const std::string&>().starts_with("<subsession_reply>");
+            }));
+        }
         auto response = reply(start ? "start" : "stop", start ? "Delegating" : "Stopping");
         for (int i = 0; i < 3; ++i) {
             const auto key = std::string(start ? "start_" : "stop_") + std::to_string(i);
@@ -4517,8 +4537,24 @@ TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemBy
             if (event.at("type") == "permission.requested") permission = true;
             if (event.at("type") == "provider.message_arrived" && event.at("messages").front().at("id") == "waiting") waiting = true;
         }
-        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Stop all checks"}});
+        json queue{{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Stop all checks"}};
+        if (changeMode) {
+            co_await client.send({{"type", "mode.set"}, {"mode", "sane"}});
+            co_await discussionEvent(client, "mode.updated");
+            co_await client.send({{"type", "message.queue"}, {"requestId", "x"}, {"afterRequestId", "a"}, {"text", "Recalled"}});
+            co_await discussionEvent(client, "message.queued");
+            co_await client.send({{"type", "message.unqueue"}, {"requestId", "y"}, {"afterRequestId", "a"}, {"previousQueueId", "x"}});
+            co_await discussionEvent(client, "message.unqueued");
+            co_await client.send({{"type", "message.queue"}, {"requestId", "z"}, {"afterRequestId", "a"}, {"text", "Replaced"}});
+            co_await discussionEvent(client, "message.queued");
+            queue["previousQueueId"] = "z";
+        }
+        co_await client.send(queue);
         co_await discussionEvent(client, "message.queued");
+        if (changeMode) {
+            co_await client.send({{"type", "mode.set"}, {"mode", "slop"}});
+            co_await discussionEvent(client, "mode.updated");
+        }
         EXPECT_FALSE((co_await discussionEvent(client, "message.queue_changed")).contains("queued"));
         const auto steering = co_await discussionEvent(client, "harness.message_arrived");
         EXPECT_TRUE(steering.at("messages").front().at("id").get<std::string>().starts_with("steer_"));
@@ -4578,6 +4614,102 @@ TEST_F(SessionTest, SteeringUsesLatestRevisionAfterAllResultsAndSharesUndoRedoAn
     EXPECT_TRUE(messages[messages.size() - 2].id.starts_with("steer_"));
 }
 
+TEST_F(SessionTest, PendingAfterFinalAnswerStartsOneFreshTurnAndCancellationRestoresTheDraft) {
+    auto entered = provider->entered.get_future();
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"requestId", "a"}, {"text", "Start"}});
+        const auto initial = co_await discussionEvent(client, "session.created");
+        co_await discussionEvent(client, "execution.completed");
+        provider->waitForCancellation = true;
+        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Next turn"}});
+        const auto late = co_await discussionEvent(client, "message.queued");
+        EXPECT_EQ(late.at("continued"), "b");
+        EXPECT_NE(late.at("steeringToken"), initial.at("steeringToken"));
+        co_await awaitFuture(entered);
+        co_await client.send({{"type", "message.queue"}, {"requestId", "c"}, {"afterRequestId", "b"}, {"text", "Recover me"}});
+        co_await discussionEvent(client, "message.queued");
+        co_await client.send({{"type", "execution.cancel"}});
+        const auto cancelled = co_await discussionEvent(client, "execution.cancelled");
+        EXPECT_TRUE(cancelled.contains("queueError"));
+        EXPECT_FALSE(cancelled.contains("continued"));
+        EXPECT_FALSE(cancelled.contains("steeringToken"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    EXPECT_TRUE(provider->inputs.back().back().at("content").get<std::string>().starts_with("Next turn\n"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Recover me"));
+}
+
+TEST_F(SessionTest, LocalSteeringSurvivesReconnectAndNavigationWithOneSharedInsertion) {
+    std::promise<void> release;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call > 1) return reply("done-" + std::to_string(call), "Done");
+        if (ready.wait_for(std::chrono::seconds(3)) != std::future_status::ready)
+            throw std::runtime_error("Missing resumed input");
+        return delegateCall("missing", json::object());
+    };
+    SessionRegistry registry(directory / "sessions", factory());
+    asio::io_context io;
+    const auto connect = [&] {
+        asio::local::stream_protocol::socket server(io), client(io);
+        asio::local::connect_pair(server, client);
+        auto integration = std::make_shared<Integration>(io, ConnectionSocket(std::move(server)), registry,
+            [](const std::string&, const std::string&, core::CancellationCheck) { return "Steering test"; });
+        asio::co_spawn(io, integration->run(), [integration](std::exception_ptr error) { if (error) std::rethrow_exception(error); });
+        return ConnectionSocket(std::move(client));
+    };
+    auto sender = connect(), resumed = connect(), observer = connect();
+    auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        for (auto* socket : {&sender, &resumed, &observer}) {
+            co_await socket->send({{"type", "integration.configure"}, {"workspace", directory.string()}, {"mode", "sane"}});
+            co_await discussionEvent(*socket, "integration.configured");
+        }
+        co_await sender.send({{"type", "message.send"}, {"workspace", directory.string()}, {"requestId", "a"}, {"text", "Start"}});
+        const auto sent = co_await discussionEvent(sender, "session.created");
+        const auto id = sent.at("session").at("id").get<std::string>();
+        const auto token = sent.value("steeringToken", "");
+        EXPECT_EQ(token.size(), 64u);
+        co_await sender.send({{"type", "integration.close"}});
+        json attach{{"type", "session.attach"}, {"sessionId", id}, {"steeringToken", token}};
+        co_await resumed.send({{"type", "session.attach"}, {"sessionId", id}});
+        const auto live = co_await discussionEvent(resumed, "session.attached");
+        EXPECT_EQ(live.at("live").at("turnRequestId"), "a");
+        EXPECT_GT(live.at("info").at("send_wait_ms"), 0);
+        registry.recordSend(id, {}, SessionRegistry::Clock::now() - daemon_config::SESSION_SEND_WINDOW);
+        co_await resumed.send({{"type", "message.queue"}, {"sessionId", id}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Corrected"}});
+        co_await discussionEvent(resumed, "message.queued");
+        // The socket that queued without proof now authenticates its own revision.
+        co_await resumed.send({{"type", "session.new"}});
+        co_await discussionEvent(resumed, "session.reset");
+        co_await resumed.send(attach);
+        const auto restored = co_await discussionEvent(resumed, "session.attached");
+        EXPECT_EQ(restored.at("live").at("queued").at("requestId"), "b");
+        co_await observer.send({{"type", "session.attach"}, {"sessionId", id}});
+        const auto snapshot = co_await discussionEvent(observer, "session.attached");
+        EXPECT_EQ(snapshot.at("live").at("queued").at("text"), "Corrected");
+        EXPECT_FALSE(snapshot.contains("steeringToken"));
+        release.set_value();
+        const auto read = [](ConnectionSocket& socket) -> asio::awaitable<std::string> {
+            const auto cleared = co_await discussionEvent(socket, "message.queue_changed");
+            EXPECT_FALSE(cleared.contains("queued"));
+            const auto message = (co_await discussionEvent(socket, "harness.message_arrived")).at("messages").front();
+            EXPECT_TRUE(message.at("id").get<std::string>().starts_with("steer_"));
+            EXPECT_FALSE((co_await discussionEvent(socket, "execution.completed")).contains("continued"));
+            co_return message.at("id").get<std::string>();
+        };
+        using asio::experimental::awaitable_operators::operator&&;
+        const auto [first, second] = co_await (read(resumed) && read(observer));
+        EXPECT_EQ(first, second);
+        for (auto* socket : {&resumed, &observer}) co_await socket->send({{"type", "integration.close"}});
+    }, asio::use_future);
+    io.run_for(std::chrono::seconds(5));
+    ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    interaction.get();
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    EXPECT_EQ(provider->inputs.back().back().at("content"), "Corrected");
+}
+
 TEST_F(SessionTest, RemoteSteeringTokenIsPrivateAndExpiresEvenWithReusedRequestId) {
     std::promise<void> first, second;
     provider->respond = [one = first.get_future().share(), two = second.get_future().share()](const json&, std::size_t call) {
@@ -4628,9 +4760,20 @@ TEST_F(SessionTest, RemoteSteeringTokenIsPrivateAndExpiresEvenWithReusedRequestI
             co_await observer.send({{"type", "message.queue"}, {"sessionId", id}, {"requestId", "follow"},
                 {"afterRequestId", "same"}, {"text", "Observer input"}});
             co_await discussionEvent(observer, "message.queued");
+            // Neither a valid token on a different socket nor a mode round trip
+            // by the original sender may promote this observer's revision.
+            co_await sender.send({{"type", "session.attach"}, {"sessionId", id}, {"steeringToken", token}});
+            co_await discussionEvent(sender, "session.attached");
+            for (const auto* mode : {"slop", "sane"}) {
+                co_await sender.send({{"type", "mode.set"}, {"mode", mode}});
+                co_await discussionEvent(sender, "mode.updated");
+            }
             release->set_value();
-            const auto readTurns = [](ConnectionSocket& client) -> asio::awaitable<void> {
-                EXPECT_EQ((co_await discussionEvent(client, "execution.completed")).at("continued"), "follow");
+            const auto readTurns = [&](ConnectionSocket& client) -> asio::awaitable<void> {
+                const auto completed = co_await discussionEvent(client, "execution.completed");
+                EXPECT_EQ(completed.at("continued"), "follow");
+                EXPECT_EQ(completed.contains("steeringToken"), &client == &observer);
+                EXPECT_NE(completed.value("steeringToken", ""), token);
                 co_await discussionEvent(client, "execution.completed");
             };
             using asio::experimental::awaitable_operators::operator&&;
@@ -4958,7 +5101,7 @@ TEST_F(SessionTest, LocalAndRemoteShareOneTurnThenSwitchAndReattachIndependently
                     accepted = true;
                     EXPECT_EQ(event.at("session").at("mode"), "sane");
                     EXPECT_EQ(event.contains("requestId"), client == &local);
-                    EXPECT_FALSE(event.contains("steeringToken"));
+                    EXPECT_EQ(event.contains("steeringToken"), client == &local);
                     watchId = event.at("replyWatchId");
                     if (client == &remote) {
                         EXPECT_EQ(event.at("turnRequestId"), "1");

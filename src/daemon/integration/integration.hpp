@@ -122,6 +122,7 @@ struct IntegrationRequest {
     std::weak_ptr<IntegrationPeer> remoteSource;
     std::filesystem::path queuedRoot; // Captured by the daemon, never from client JSON.
     std::filesystem::path queuedLaunchWorkspace;
+    bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -245,6 +246,7 @@ private:
         std::string token;
         std::weak_ptr<IntegrationPeer> sender;
     } steeringResume;
+    bool isTurnSender() const;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
