@@ -329,8 +329,8 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         val activity = state.sessionActivity
         val currentId = state.discussionId
         val workingId = currentId.takeIf { state.busy }
+        val pins = if (supportsPins) listing.value?.pins.orEmpty() else legacyPins
         if (open) listing.value?.let { index ->
-            val pins = if (supportsPins) index.pins else legacyPins
             val selection = remember(index, query, pins, tagFilter) { index.Selection(query, pins, tagFilter) }
             val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
             LaunchedEffect(selection, limit, reduced, lifecycle, if (all) null else activity, if (all) null else workingId) {
@@ -338,7 +338,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 val previous = page
                 if (previous != null && !reduced && !selecting && !saving && observedSails.isNotEmpty()) {
                     // Only a missing catalog entry is a deletion, never a filter, pin or page change.
-                    val missing = (previous.pinned + previous.others).map { it.str("id") }.intersect(observedSails).toMutableSet()
+                    val missing = (previous.pinned + previous.rows).map { it.str("id") }.intersect(observedSails).toMutableSet()
                     if (missing.isNotEmpty()) withContext(Dispatchers.Default) {
                         for (session in index.sessions) missing.remove(session.str("id"))
                     }
@@ -377,15 +377,15 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             Failure(state.failure, controller::clearError)
         }
         val pinned = page?.pinned.orEmpty()
-        val others = page?.others.orEmpty()
+        val rows = page?.rows.orEmpty()
         val shared = state.info.flag("shared_sessions")
         val endpointUrl = state.endpoint
         val expiries = state.sessionExpiries
         val animate = open && state.connected && showAll == all
         val hasFilters = query.isNotBlank() || tagFilter.isNotEmpty()
         val pendingTitle = state.pendingTitle && !hasFilters && !selecting
-        val empty = !pendingTitle && page != null && pinned.isEmpty() && others.isEmpty()
-        if (all && page?.hasMore == true && limit == others.size) LaunchedEffect(others.size) {
+        val empty = !pendingTitle && page != null && pinned.isEmpty() && rows.isEmpty()
+        if (all && page?.hasMore == true && limit == rows.size) LaunchedEffect(rows.size) {
             // Extend the window before a fling reaches the last row.
             snapshotFlow { listState.layoutInfo }.first { layout ->
                 val last = layout.visibleItemsInfo.lastOrNull() ?: return@first false
@@ -394,13 +394,14 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             limit += ConversationBatchSize
         }
         LazyColumn(Modifier.weight(1f), state = listState) {
-            fun androidx.compose.foundation.lazy.LazyListScope.rows(records: List<Record>, pinned: Boolean) {
+            fun androidx.compose.foundation.lazy.LazyListScope.conversations(records: List<Record>) {
                 items(records, key = { it.str("id") }, contentType = { "conversation" }) { item ->
                     val id = item.str("id")
                     if (id in dissolving) {
                         ExpiredConversation(item.str("title"))
                         return@items
                     }
+                    val pinned = id in pins
                     ConversationRow(item, activity.obj(id), id == currentId, id == workingId, shared, pinned,
                         changing, animate, {
                             if (selecting) checked = if (id in checked) checked - id else checked + id
@@ -411,23 +412,16 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         checked = if (selecting) id in checked else null, expiry = expiries[id])
                 }
             }
-            fun androidx.compose.foundation.lazy.LazyListScope.filters() {
-                if (filtering || tagFilter.isNotEmpty()) item(key = "filters") {
-                    Column {
-                        if (filtering) TagFilter(availableTags, tagFilter) { updated -> tagFilter = updated; filtering = false }
-                        TagChips(tagFilter, "Remove filter") { tagFilter -= it }
-                    }
+            if (!all) {
+                if (pinned.isNotEmpty()) {
+                    item { Muted("Pinned sessions", Modifier.padding(12.dp)) }
+                    conversations(pinned)
                 }
-            }
-            if (all) filters()
-            if (pinned.isNotEmpty()) {
-                item { Muted("Pinned sessions", Modifier.padding(12.dp)) }
-                rows(pinned, true)
-            }
-            if (!all || !empty) item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Muted("Sessions", Modifier.weight(1f).padding(12.dp))
-                    if (!all && state.connected) Actions()
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Muted("Sessions", Modifier.weight(1f).padding(12.dp))
+                        if (state.connected) Actions()
+                    }
                 }
             }
             if (!all && !selecting) item {
@@ -445,7 +439,12 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             }
             if (!state.connected) item { Muted("Connect a daemon to see conversations.") }
             else {
-                if (!all) filters()
+                if (filtering || tagFilter.isNotEmpty()) item(key = "filters") {
+                    Column {
+                        if (filtering) TagFilter(availableTags, tagFilter) { updated -> tagFilter = updated; filtering = false }
+                        TagChips(tagFilter, "Remove filter") { tagFilter -= it }
+                    }
+                }
                 if (pendingTitle) item(key = "pending-title") {
                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .08f), CompactShape)
@@ -453,7 +452,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, active = animate)
                     }
                 }
-                rows(others, false)
+                conversations(rows)
                 if (empty) item {
                     Muted(if (hasFilters) "No matching sessions" else "No saved sessions", Modifier.padding(12.dp))
                 }

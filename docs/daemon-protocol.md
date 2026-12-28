@@ -2815,10 +2815,10 @@ List metadata without loading agents:
 
 Response: `session.listed`, with `sessions`, ordered by `updatedAt` descending.
 `lastOpenedAt` (Unix milliseconds) records the most recent successful opening
-across integrations. Web and mobile separate pinned and unpinned discussions.
-Within each group, they sort by `lastUserMessageAt` (Unix milliseconds, zero
-before the first send), newest first. Older sessions without this field
-fall back to `updatedAt`.
+across integrations. Web and mobile sort by `lastUserMessageAt` (Unix milliseconds,
+zero before the first send), newest first, falling back to `updatedAt` when the
+field is absent. Only the compact sidebar and drawer separate pinned and unpinned
+discussions. **More** keeps one chronological list, including during search and filtering.
 Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the terminal
 configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful

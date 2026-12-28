@@ -22,23 +22,30 @@ function includesSubsequence(text: string, query: string): boolean {
   return true;
 }
 
-export function searchSessions<T extends SearchableSession>(sessions: T[], query: string, pins: ReadonlySet<string>) {
-  const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
-  const pinned: T[] = [], conversations: T[] = [];
+export function orderSessions<T extends SearchableSession>(sessions: T[], pins: ReadonlySet<string>) {
+  const all: T[] = [], pinned: T[] = [], conversations: T[] = [];
   const seen = new Set<string>();
   for (const session of sessions) {
     if (session.id && seen.has(session.id)) continue;
     if (session.id) seen.add(session.id);
-    if (terms.length) {
-      const title = normalize(session.title ?? '');
-      const workspace = normalize(session.workspace ?? '');
-      if (!terms.every(term => includesSubsequence(title, term) || includesSubsequence(workspace, term))) continue;
-    }
+    all.push(session);
+  }
+  all.sort((a, b) => lastSent(b) - lastSent(a));
+  for (const session of all) {
     const group = pins.has(session.id ?? '') ? pinned : conversations;
     group.push(session);
   }
-  const newestFirst = (a: T, b: T) => lastSent(b) - lastSent(a);
-  return { pinned: pinned.sort(newestFirst), conversations: conversations.sort(newestFirst) };
+  return { all, pinned, conversations };
+}
+
+export function searchSessions<T extends SearchableSession>(sessions: T[], query: string) {
+  const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return sessions;
+  return sessions.filter(session => {
+    const title = normalize(session.title ?? '');
+    const workspace = normalize(session.workspace ?? '');
+    return terms.every(term => includesSubsequence(title, term) || includesSubsequence(workspace, term));
+  });
 }
 
 // Operate on the complete, ordered unpinned group. Opening the list or receiving

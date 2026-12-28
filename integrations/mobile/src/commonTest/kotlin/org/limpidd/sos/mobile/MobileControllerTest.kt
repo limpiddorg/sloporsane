@@ -2795,16 +2795,37 @@ class MobileControllerTest {
     }
 
     @Test
-    fun drawerMatchesTitleAndWorkspaceAndOrdersByLastSendWithinGroups() {
+    fun moreOrdersAllProjectsByLastSendRegardlessOfPinsOrSearch() {
+        val projects = listOf("A", "B", "C").mapIndexed { i, id ->
+            obj("id" to id, "title" to "Projet $id", "pinned" to (id == "B"),
+                "lastUserMessageAt" to (12 - i) * 3_600_000L, "updatedAt" to (13 + i) * 3_600_000L)
+        }
+        val index = ConversationIndex(projects.reversed() + projects)
+        for (pins in listOf(index.pins, emptySet(), setOf("A", "B", "C"))) {
+            for (query in listOf("", "Projet")) {
+                val page = index.Selection(query, pins).page()
+                assertEquals(projects, page.rows)
+                assertTrue(page.pinned.isEmpty())
+                assertFalse(page.hasMore)
+            }
+        }
+        val compact = index.Selection("", index.pins).compact(emptyRecord, 0)
+        assertEquals(listOf(projects[1]), compact.pinned)
+        assertEquals(listOf(projects[0], projects[2]), compact.rows)
+    }
+
+    @Test
+    fun drawerMatchesTitleAndWorkspaceAndOrdersByLastSend() {
         val sessions = listOf("a", "b", "c", "d").mapIndexed { i, id ->
             obj("id" to id, "title" to "Révision", "workspace" to "/repo/mobile", "updatedAt" to 100 - i, "lastUserMessageAt" to i)
         }
         val index = ConversationIndex(sessions)
-        val (pins, rest) = index.Selection("  rvsi  MBL ", setOf("a", "c")).page()
-        assertEquals(listOf("c", "a"), pins.map { it.str("id") })
-        assertEquals(listOf("d", "b"), rest.map { it.str("id") })
-        assertTrue(index.Selection("missing", setOf("a")).page().pinned.isEmpty())
-        assertEquals(listOf("b"), index.Selection("", setOf("b")).page().pinned.map { it.str("id") })
+        val selection = index.Selection("  rvsi  MBL ", setOf("a", "c"))
+        assertEquals(sessions.reversed(), selection.page().rows)
+        val compact = selection.compact(emptyRecord, 0)
+        assertEquals(listOf("c", "a"), compact.pinned.map { it.str("id") })
+        assertEquals(listOf("d", "b"), compact.rows.map { it.str("id") })
+        assertTrue(index.Selection("missing", setOf("a")).page().rows.isEmpty())
     }
 
     @Test
@@ -2824,16 +2845,16 @@ class MobileControllerTest {
             val index = ConversationIndex(sessions)
             return index.Selection("", index.pins).compact(activity, time)
         }
-        assertTrue(compact(emptyList()).others.isEmpty())
-        assertEquals(sessions.slice(1..2), compact(sessions.take(3)).others)
+        assertTrue(compact(emptyList()).rows.isEmpty())
+        assertEquals(sessions.slice(1..2), compact(sessions.take(3)).rows)
         val page = compact(sessions.reversed())
         assertEquals(listOf(sessions.first()), page.pinned)
-        assertEquals(listOf("A", "B", "C", "D", "E", "F"), page.others.map { it.str("id") })
+        assertEquals(listOf("A", "B", "C", "D", "E", "F"), page.rows.map { it.str("id") })
         assertEquals(now + 1000, page.refreshAt)
         assertEquals(page, compact(sessions + sessions))
         assertEquals(page, compact(sessions, now + 999))
         val expired = compact(sessions, now + 1000)
-        assertEquals(sessions.slice(1..5), expired.others)
+        assertEquals(sessions.slice(1..5), expired.rows)
         assertNull(expired.refreshAt)
     }
 
@@ -2849,17 +2870,17 @@ class MobileControllerTest {
         val last = obj("id" to "last")
         val unseen = obj("id" to "last", "unseenCompletion" to true)
         val opened = obj("id" to "last", "lastActiveEndedAt" to now)
-        assertEquals(idle.take(3) + last, compact(last, working).others)
-        assertEquals(idle.take(3) + last, compact(last, obj("last" to obj("waitingFor" to "permission"))).others)
-        assertEquals(idle.take(3) + unseen, compact(unseen, at = now + 900_000).others)
-        assertEquals(idle.take(3) + opened, compact(opened, at = now + 599_999).others)
-        assertEquals(idle.take(3), compact(opened, at = now + 600_000).others)
+        assertEquals(idle.take(3) + last, compact(last, working).rows)
+        assertEquals(idle.take(3) + last, compact(last, obj("last" to obj("waitingFor" to "permission"))).rows)
+        assertEquals(idle.take(3) + unseen, compact(unseen, at = now + 900_000).rows)
+        assertEquals(idle.take(3) + opened, compact(opened, at = now + 599_999).rows)
+        assertEquals(idle.take(3), compact(opened, at = now + 600_000).rows)
         val resumed = compact(opened, working, now + 600_000)
-        assertEquals(idle.take(3) + opened, resumed.others)
+        assertEquals(idle.take(3) + opened, resumed.rows)
         assertNull(resumed.refreshAt)
         val finished = obj("id" to "last", "lastActiveEndedAt" to now + 700_000)
         assertEquals(now + 1_300_000, compact(finished, at = now + 800_000).refreshAt)
-        assertEquals(idle.take(3), compact(null, working).others)
+        assertEquals(idle.take(3), compact(null, working).rows)
     }
 
     @Test
@@ -2887,7 +2908,7 @@ class MobileControllerTest {
             wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to sessions)
             runCurrent()
             val index = ConversationIndex(controller.state.value.catalogUpdate!!.items("sessions"))
-            assertEquals(listOf(sessions[1]), index.Selection("", index.pins).page().pinned)
+            assertEquals(listOf(sessions[1]), index.Selection("", index.pins).compact(emptyRecord, 0).pinned)
         }
     }
 
@@ -2928,20 +2949,24 @@ class MobileControllerTest {
     }
 
     @Test
-    fun drawerRequiresAllTagsBeforePagingAndSearchingBothGroups() {
+    fun drawerRequiresAllTagsBeforePagingAndSearching() {
         val pins = setOf("s1", "s2")
         val filter = setOf("web", "urgent")
         val tags = mapOf("s1" to filter, "s2" to setOf("web"), "s3" to filter, "s29" to setOf("urgent"))
         val sessions = List(30) { i -> obj("id" to "s$i", "title" to "Chat $i", "updatedAt" to i, "tags" to tags["s$i"]) }
         val index = ConversationIndex(sessions)
         assertEquals(listOf("urgent", "web"), index.availableTags)
-        val page = index.Selection("", pins, filter).page()
-        assertEquals(listOf(sessions[1]), page.pinned)
-        assertEquals(listOf(sessions[3]), page.others)
+        val selection = index.Selection("", pins, filter)
+        val compact = selection.compact(emptyRecord, 0)
+        assertEquals(listOf(sessions[1]), compact.pinned)
+        assertEquals(listOf(sessions[3]), compact.rows)
+        val page = selection.page()
+        assertEquals(listOf(sessions[3], sessions[1]), page.rows)
+        assertEquals(page, index.Selection("Chat", pins, filter).page())
         assertFalse(page.hasMore)
         val searched = index.Selection("Chat 3", pins, filter).page()
         assertTrue(searched.pinned.isEmpty())
-        assertEquals(listOf(sessions[3]), searched.others)
+        assertEquals(listOf(sessions[3]), searched.rows)
     }
 
     @Test
@@ -2951,23 +2976,23 @@ class MobileControllerTest {
                 "lastUserMessageAt" to i / 3)
         }
         val pins = setOf("s0", "s49", "removed")
-        val expected = sessions.sortedByDescending { it.long("lastUserMessageAt") }.filterNot { it.str("id") in pins }
+        val expected = sessions.sortedByDescending { it.long("lastUserMessageAt") }
         val index = ConversationIndex(sessions)
         val selection = index.Selection("", pins)
         val first = selection.page()
-        assertEquals(listOf("s49", "s0"), first.pinned.map { it.str("id") })
-        assertEquals(expected.take(20), first.others)
+        assertTrue(first.pinned.isEmpty())
+        assertEquals(expected.take(20), first.rows)
         assertTrue(first.hasMore)
         assertSame(first, selection.page())
-        assertEquals(expected.take(40), selection.page(40).others)
+        assertEquals(expected.take(40), selection.page(40).rows)
         val all = selection.page(60)
-        assertEquals(expected, all.others)
+        assertEquals(expected, all.rows)
         assertFalse(all.hasMore)
-        assertEquals(listOf(sessions[2]), index.Selection("REUNION", pins).page().others)
+        assertEquals(listOf(sessions[2]), index.Selection("REUNION", pins).page().rows)
         val tasks = index.Selection("task", pins)
-        assertEquals(20, tasks.page().others.size)
+        assertEquals(20, tasks.page().rows.size)
         assertTrue(tasks.page().hasMore)
-        assertEquals(tasks.page().others, tasks.page(40).others.take(20))
+        assertEquals(tasks.page().rows, tasks.page(40).rows.take(20))
         assertEquals(first, index.Selection(" ", pins).page())
         assertFalse(ConversationIndex(sessions.take(20)).Selection("", emptySet()).page().hasMore)
     }
@@ -2980,15 +3005,14 @@ class MobileControllerTest {
             else obj("id" to "s$i", "lastUserMessageAt" to sent, "updatedAt" to sent + 50_000)
         } + obj("id" to "empty", "lastUserMessageAt" to 0L, "updatedAt" to Long.MAX_VALUE)
         val index = ConversationIndex(sessions)
+        val ordered = sessions.sortedByDescending { it.long("lastUserMessageAt") ?: it.long("updatedAt") }
         for (pins in listOf(emptySet(), setOf("s1", "s13", "s51"), sessions.mapTo(mutableSetOf()) { it.str("id") })) {
             val selection = index.Selection("", pins)
-            val (pinned, others) = sessions.sortedByDescending { it.long("lastUserMessageAt") ?: it.long("updatedAt") }
-                .partition { it.str("id") in pins }
             for (limit in listOf(20, 40, 80)) {
                 val page = selection.page(limit)
-                assertEquals(pinned, page.pinned)
-                assertEquals(others.take(limit), page.others)
-                assertEquals(others.size > limit, page.hasMore)
+                assertTrue(page.pinned.isEmpty())
+                assertEquals(ordered.take(limit), page.rows)
+                assertEquals(ordered.size > limit, page.hasMore)
             }
         }
     }

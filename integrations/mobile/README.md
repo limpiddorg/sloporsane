@@ -260,8 +260,9 @@ only when the daemon has no saved pin or unpin for that conversation.
 the **New temporary chat** icon. Below them are the three most recent unpinned
 sessions, plus all working sessions and unseen completions.
 Extra rows remain for ten minutes after the
-last signal clears. Tap **More** to scroll through all sessions or search by
-title or workspace. Opening a session dismisses the dialog.
+last signal clears. Tap **More** to see all sessions in one list, newest user
+message first. Pinning, searching by title or workspace and filtering by tag
+preserve that order. Opening a session dismisses the dialog.
 
 Use the three dots beside **Sessions** or **Search sessions** to **Filter by tag** or
 **Select**. Every active tag must match. In selection mode, tapping a row toggles
