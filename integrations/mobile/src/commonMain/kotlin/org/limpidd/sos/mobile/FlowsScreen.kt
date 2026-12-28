@@ -435,6 +435,12 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val pendingCounts = (batches.keys + queues.keys).associateWith { agent ->
         batches[agent].orEmpty().sumOf { it.runIds.size } + queues[agent].orEmpty().sumOf { it.runIds.size }
     }
+
+    fun taskLabel(task: FlowTask): String {
+        val input = task.inputName.trim().ifEmpty { nodes[task.inputId]?.takeIf { it.input }?.label ?: task.inputId }
+        val prefix = if (input.isBlank()) "" else "$input "
+        return "$prefix#${task.taskNumber ?: task.id} ${task.request}"
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -503,7 +509,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                 val related = index.byTask[task.id].orEmpty()
                 HorizontalDivider(color = divider)
                 val expanded = expandedTask == task.id && related.isNotEmpty()
-                TaskRow(task, related, expanded, open) { expandedTask = if (expanded) null else task.id }
+                TaskRow(task, index.taskLabel(task), related, expanded, open) { expandedTask = if (expanded) null else task.id }
             }
         } else {
             item { WaitingResults(agent, index, open) }
@@ -572,11 +578,11 @@ internal fun taskTriggerGroups(runs: List<FlowRun>): List<List<FlowRun>> {
 }
 
 @Composable
-private fun TaskRow(task: FlowTask, runs: List<FlowRun>, expanded: Boolean, open: (FlowRun) -> Unit, toggle: () -> Unit) {
+private fun TaskRow(task: FlowTask, label: String, runs: List<FlowRun>, expanded: Boolean, open: (FlowRun) -> Unit, toggle: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = runs.isNotEmpty(),
         onClickLabel = if (expanded) "Collapse job history" else "Expand job history", onClick = toggle),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         when {
             runs.any { it.needsDecision } -> JobStatusSignal("waiting", "Awaiting decision")

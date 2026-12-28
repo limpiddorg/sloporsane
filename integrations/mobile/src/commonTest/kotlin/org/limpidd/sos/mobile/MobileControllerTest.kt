@@ -424,6 +424,7 @@ class MobileControllerTest {
             val submit = wire.take("flow.submit")
             assertEquals("f", submit.str("flowId"))
             assertEquals("implement", submit.str("request"))
+            assertFalse("taskNumber" in submit)
             assertFalse("mode" in submit)
             assertFalse("workspace" in submit)
             wire.assertNoRequest()

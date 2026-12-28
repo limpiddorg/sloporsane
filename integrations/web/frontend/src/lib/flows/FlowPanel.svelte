@@ -14,7 +14,7 @@
   import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
   import TaskHistory from './TaskHistory.svelte';
-  import { flowVersionLabel, isUnreadResult, jobTabs, needsDecision, runNumberLabel, runStatusLabel, runStatusTone, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
+  import { flowVersionLabel, isUnreadResult, jobTabs, needsDecision, runNumberLabel, runStatusLabel, runStatusTone, type Flow, type FlowBatch, type FlowRun, type FlowState, type FlowTask } from './types';
 
   let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
@@ -36,7 +36,9 @@
   let selectionError = $state('');
   let confirming = $state.raw<FlowBatch>();
   const flow = $derived(live.flows.find(item => item.id === flowId));
-  const agents = $derived(new Map(flow?.stages.flat().filter(node => !node.input).map(agent => [agent.id, agent])));
+  const nodes = $derived(flow?.stages.flat() ?? []);
+  const agents = $derived(new Map(nodes.filter(node => !node.input).map(agent => [agent.id, agent])));
+  const inputNames = $derived(new Map(nodes.filter(node => node.input).map(node => [node.id, node.name.trim() || 'Unnamed'])));
   const selected = $derived(agents.get(agentId));
   const selectedAgentId = $derived(selected?.id);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
@@ -125,10 +127,14 @@
   });
 
   function selectNode(id: string) { agentId = id; }
+  function taskLabel({ id, inputId, inputName, taskNumber = 0, request }: FlowTask) {
+    const input = inputName?.trim() || (inputId && (inputNames.get(inputId) ?? inputId));
+    const number = Number.isSafeInteger(taskNumber) && taskNumber > 0 ? taskNumber : id;
+    return `${input ? `${input} ` : ''}#${number} ${request}`;
+  }
   function activitySignal(items: FlowRun[]) {
     return items.find(needsDecision) ?? items.find(run => run.status === 'running') ?? items.find(run => run.status === 'queued');
   }
-  function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
   function runSummary(run: FlowRun) {
     const source = run.humanValidation ? ` · ${run.sourceName} ·` : '';
     return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''}${source} ${requests.get(run.taskId) ?? ''}`;
@@ -300,13 +306,14 @@
         {/if}
         {#if !selected}
           {#each tasks as task (task.id)}
+            {@const title = taskLabel(task)}
             {@const items = runsByTask.get(task.id) ?? []}
             {@const signal = activitySignal(items)}
             {@const expanded = expandedTask === task.id && items.length > 0}
             <div class="row tasks">
-              <Button variant="ghost" class="task" title={taskLabel(task.id)} aria-expanded={expanded}
+              <Button variant="ghost" class="task" {title} aria-expanded={expanded}
                 disabled={!items.length} onclick={() => expandedTask = expanded ? '' : task.id}>
-                <span class="clip">{taskLabel(task.id)}</span>
+                <span class="clip">{title}</span>
                 <span class="count sub">
                   {#if signal?.status === 'queued'}<span role="img" aria-label="Queued"><Icon name="clock" /></span>
                   {:else if signal?.status === 'running'}<FlowSignals running />

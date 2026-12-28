@@ -1515,6 +1515,79 @@ TEST_F(FlowStoreTest, RejectsInvalidOverridesAndSelectionsOnInputs) {
     EXPECT_TRUE(store.list(ROOT).at("flows").empty());
 }
 
+TEST_F(FlowStoreTest, NumbersAcceptedTasksPerInputAcrossRenamesRestartsAndOtherFlows) {
+    auto definition = graph({{input("A"), input("B"), withModel(agent("Build", {inputRule("A")})),
+        withModel(agent("Check", {inputRule("A"), inputRule("B")}))}});
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    const auto a = initial.submitWithReceipt(ROOT, id, "Restore draft history", {}, "A");
+    const auto b = initial.submitWithReceipt(ROOT, id, "Check the release notes", {}, "B");
+    EXPECT_NE(a.taskId, b.taskId);
+    EXPECT_EQ(a.taskNumber, 1);
+    EXPECT_EQ(b.taskNumber, 1);
+    const auto jobs = initial.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 3);
+    EXPECT_EQ(jobs[0].taskId, a.taskId);
+    EXPECT_EQ(jobs[1].taskId, a.taskId);
+    EXPECT_EQ(jobs[2].taskId, b.taskId);
+    EXPECT_EQ(jobs[2].agentName, "Check");
+    EXPECT_EQ(jobs[2].runNumber, 2);
+    initial.start(jobs[2].runId, "notes-session");
+    initial.setAnchor(jobs[2].runId, "first-message");
+    initial.finish(jobs[2].runId, false, "Retry");
+    initial.resume(ROOT, jobs[2].runId, "notes-session");
+    initial.finish(jobs[2].runId, true, "OK");
+    initial.deleteRun(ROOT, jobs[2].runId);
+    EXPECT_THROW(initial.submit(ROOT, id, " ", {}, "A"), std::invalid_argument);
+    EXPECT_THROW(initial.submit(ROOT, id, "Invalid", {}, "missing"), std::invalid_argument);
+    const auto other = initial.save(ROOT, definition);
+    initial.submit(ROOT, other, "Independent flow", {}, "A");
+    initial.submit(ROOT, id, "Keep the sidebar open", {}, "A");
+    definition["id"] = id;
+    definition["stages"][0][0]["name"] = "Renamed";
+    initial.save(ROOT, definition);
+
+    FlowStore store(directory);
+    const auto next = store.submitWithReceipt(ROOT, id, "Fix the mobile header", {}, "A");
+    EXPECT_EQ(next.inputName, "Renamed");
+    EXPECT_EQ(next.taskNumber, 3);
+    store.submit(ROOT, id, "Review keyboard shortcuts", {}, "B");
+    const auto tasks = store.list(ROOT).at("tasks");
+    ASSERT_EQ(tasks.size(), 6);
+    const std::vector<int> numbers{1, 1, 2, 3, 2, 1};
+    for (std::size_t i = 0; i < tasks.size(); ++i) EXPECT_EQ(tasks[i].at("taskNumber"), numbers[i]);
+    EXPECT_EQ(tasks[0].at("inputName"), "A");
+    EXPECT_EQ(tasks[1].at("status"), "no runs");
+    EXPECT_EQ(tasks[3].at("inputId"), "A");
+    EXPECT_EQ(tasks[3].at("inputName"), "Renamed");
+    EXPECT_EQ(tasks[5].at("flowId"), other);
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("tasks"), tasks);
+}
+
+TEST_F(FlowStoreTest, UnscopedSubmissionsShareOnlyAnUnambiguousInputSequence) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("Build")}}));
+    store.submit(ROOT, id, "Legacy without inputId");
+    EXPECT_EQ(store.submitWithReceipt(ROOT, id, "Catalog input", {}, "input").taskNumber, 2);
+    auto definition = graph({{input("input"), withModel(agent("Build", {inputRule("input")}))}});
+    definition["id"] = id;
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Only connected input");
+    auto& nodes = definition["stages"][0];
+    nodes.push_back(input("B"));
+    nodes[1]["rules"].push_back(inputRule("B"));
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Broadcast");
+    store.submit(ROOT, id, "Original box", {}, "input");
+    store.submit(ROOT, id, "Other box", {}, "B");
+    const auto tasks = FlowStore(directory).list(ROOT).at("tasks");
+    ASSERT_EQ(tasks.size(), 6);
+    const std::vector<int> numbers{1, 2, 3, 1, 4, 1};
+    for (std::size_t i = 0; i < tasks.size(); ++i) EXPECT_EQ(tasks[i].at("taskNumber"), numbers[i]);
+    EXPECT_EQ(tasks[0].at("inputName"), "Input");
+    EXPECT_FALSE(tasks[3].contains("inputName"));
+}
+
 TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
     auto definition = flow({{agent("Build")}, {agent("Review", {rule("Build")})}});
     {
@@ -3308,6 +3381,8 @@ TEST_F(FlowStoreTest, JobPagesBoundTaskAndRunSummariesAndFilterBeforePaging) {
     ASSERT_EQ(page.at("tasks").size(), 1);
     const auto& task = page.at("tasks").front();
     EXPECT_EQ(task.at("taskId"), second);
+    EXPECT_EQ(task.at("taskNumber"), 2);
+    EXPECT_EQ(task.at("inputName"), "Input");
     EXPECT_EQ(task.at("status"), "queued"); // Includes jobs outside this page.
     EXPECT_EQ(task.at("request"), std::string(255, 'r') + "...");
     EXPECT_EQ(task.at("inputId"), "input");
@@ -3568,5 +3643,6 @@ TEST_F(FlowStoreTest, UndoRestoresPendingDeliveriesOnlyInOriginalWorkspaceAndDoe
     reopened.expireTimers();
     EXPECT_THROW(reopened.navigate(ROOT, changes, true, false), std::logic_error);
     EXPECT_EQ(reopened.ready(ROOT).size(), 1u);
+    EXPECT_EQ(reopened.submitWithReceipt(ROOT, id, "Next", {}, {}).taskNumber, 2);
 }
 }

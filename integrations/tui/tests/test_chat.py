@@ -1770,6 +1770,11 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             ("grep", {"pattern": "value"}, "a.cpp:\n  Line 2: value", {}, False, "Line 2: value"),
             ("webfetch", {"url": "https://example.com", "format": "markdown"}, "# Fetched page",
              {"url": "https://example.com"}, False, "Fetched page"),
+            ("submit_flow_task", {"inputId": "in-a"}, "Submitted to Feature shipping: A #1.",
+             {"taskId": "41", "taskNumber": 1}, False, "Submitted to Feature shipping: A #1."),
+            ("submit_flow_task", {"inputId": "in-b"}, "Submitted to Feature shipping: B #1.",
+             {"taskId": "44", "taskNumber": 1}, False, "Submitted to Feature shipping: B #1."),
+            ("submit_flow_task", {}, '{"taskId":"47"}', {"taskId": "47"}, False, '{"taskId":"47"}'),
             ("edit", {"filePath": "missing"}, "File not found [literal]", {}, True, "File not found [literal]"),
             ("unknown", {}, {"custom": "value"}, {}, False, '"custom": "value"'),
         ]

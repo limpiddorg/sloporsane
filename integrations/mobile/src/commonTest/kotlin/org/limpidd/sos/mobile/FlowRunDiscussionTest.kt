@@ -271,6 +271,39 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun interleavedInputsUseDaemonTaskNumbersAndKeepDistinctJobLinks() {
+        val a = FlowAgent(id = "drafts", name = "A", input = true)
+        val b = FlowAgent(id = "notes", name = "B", input = true)
+        val flow = Flow("f", "Delivery", listOf(listOf(a.copy(name = "Renamed"), b)), graph = true)
+        fun task(id: String, input: FlowAgent, number: Int, request: String) = obj("id" to id, "flowId" to flow.id,
+            "inputId" to input.id, "inputName" to input.name, "taskNumber" to number, "request" to request)
+        val snapshot = obj("flows" to listOf(flow.payload()), "queues" to emptyList<Record>(),
+            "tasks" to listOf(task("7", a, 1, "Restore draft history"), task("12", b, 1, "Check the release notes"),
+                task("18", a, 2, "Save"), task("21", a, 3, "Restore"), task("24", b, 2, "Publish")),
+            "runs" to listOf(
+                obj("id" to "r1", "flowId" to flow.id, "taskId" to "7", "sessionId" to "draft-session"),
+                obj("id" to "r2", "flowId" to flow.id, "taskId" to "12", "sessionId" to "notes-session"))).flowState()
+        val index = FlowActivityIndex(snapshot, snapshot.flows.single())
+        assertEquals(listOf("B #2 Publish", "A #3 Restore", "A #2 Save", "B #1 Check the release notes", "A #1 Restore draft history"),
+            index.tasks.map(index::taskLabel))
+        assertEquals(listOf("notes-session", "draft-session"), index.tasks.filter { it.taskNumber == 1L }.map {
+            index.byTask.getValue(it.id).single().sessionId
+        })
+    }
+
+    @Test
+    fun taskLabelsUseIdsWhenTheNumberIsMissingOrInvalid() {
+        val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(), "runs" to emptyList<Record>(),
+            "tasks" to listOf(obj("id" to "17", "request" to "Legacy"), obj("id" to "22", "taskNumber" to 0, "request" to "Invalid"),
+                obj("id" to "25", "inputId" to "retired", "taskNumber" to 6, "request" to "Previous input"),
+                obj("id" to "31", "inputName" to "Input", "taskNumber" to 2, "request" to "Single input"),
+                obj("id" to "38", "taskNumber" to 1, "request" to "Broadcast"))).flowState()
+        val index = FlowActivityIndex(snapshot, Flow())
+        assertEquals(listOf("#17 Legacy", "#22 Invalid", "retired #6 Previous input", "Input #2 Single input", "#1 Broadcast"),
+            snapshot.tasks.map(index::taskLabel))
+    }
+
+    @Test
     fun runNumbersLabelEachAgentWithoutChangingTaskOrTriggerLinks() {
         val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(),
             "tasks" to listOf(obj("id" to "9", "request" to "Deliver the fixture.")),

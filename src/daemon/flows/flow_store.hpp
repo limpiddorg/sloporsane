@@ -30,6 +30,11 @@ struct FlowChange;
 enum class FlowSelectionSource { TASK, AGENT_MODEL, AGENT_MODEL_AND_REASONING };
 struct FlowDelivery { bool push = false, inbox = false; };
 
+struct FlowSubmission {
+    std::string taskId, flowName, inputName;
+    std::size_t taskNumber;
+};
+
 struct FlowLaunch {
     std::string runId, flowId, taskId, agentId, agentName, workspace;
     std::string instructions, request, prompt;
@@ -64,7 +69,11 @@ public:
     std::string importBlueprint(const std::string& workspace, const std::string& blueprint);
     std::string save(const std::string& workspace, const nlohmann::json& flow, const Journal& journal = {});
     std::string submit(const std::string& workspace, const std::string& flowId,
-        const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
+        const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {}) {
+        return submitWithReceipt(workspace, flowId, request, selection, inputId).taskId;
+    }
+    FlowSubmission submitWithReceipt(const std::string& workspace, const std::string& flowId,
+        const std::string& request, const ProviderSelection& selection, const std::string& inputId);
     std::optional<std::int64_t> nextDeadline() const;
     void expireTimers();
     std::vector<FlowLaunch> readyTriggeredJobs(const std::string& workspace = {}, const std::string& flowId = {}) const;
