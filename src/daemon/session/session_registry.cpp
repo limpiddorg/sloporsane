@@ -3,6 +3,7 @@
 #include "agent_worktree.hpp"
 #include "implementation_worktree.hpp"
 #include "../integration/integration.hpp"
+#include "../navigators/navigator_store.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
 
@@ -12,6 +13,16 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+
+NavigatorStore& SessionRegistry::navigators() {
+    if (!navigatorStore) navigatorStore = std::make_shared<NavigatorStore>(directory);
+    return *navigatorStore;
+}
+
+std::string SessionRegistry::voyageWorkspace(const std::string& sessionId) {
+    if (!navigatorStore && !std::filesystem::exists(directory / "navigators.sqlite")) return {};
+    return navigators().workspaceFor(sessionId);
+}
 
 namespace {
 namespace fs = std::filesystem;
@@ -432,6 +443,7 @@ std::string SessionRegistry::renameSession(const std::string& id, std::string ti
     title.erase(0, title.find_first_not_of(' '));
     auto session = editableSession(id, current);
     session->updateLabels(title, session->getInfo().tags, session->getInfo().pinned);
+    if (!voyageWorkspace(id).empty()) navigators().renameVoyage(id, title);
     publishSessionActivity(true);
     return title;
 }
@@ -578,6 +590,10 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
     walkthrough::forget(directory, id);
     for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
     fs::remove_all(directory / id);
+    if (!voyageWorkspace(id).empty()) {
+        navigators().eraseVoyage(id);
+        scheduleNavigatorTimer();
+    }
     expiryTimers.erase(id);
     SessionJournal::invalidateCatalog();
     recoveredDrafts.erase(id);
@@ -743,6 +759,8 @@ void SessionRegistry::closeExecutions() {
     expiryTimers.clear();
     flowTimer.reset();
     dispatchTriggeredJobs = {};
+    navigatorTimer.reset();
+    dispatchNavigatorTimers = {};
     for (const auto& [key, context] : executions) context->close(true);
 }
 

@@ -4,6 +4,7 @@ import { restoredDraft } from './attachments';
 import { finalReply } from './activity';
 import { portalRelease } from './updates';
 import type { FlowState } from './flows/types';
+import type { NavigatorState } from './navigators/types';
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
   id: string; role: string; content: Payload[]; textPart?: number; legacyPart?: number; liveReply?: boolean;
@@ -22,6 +23,7 @@ interface LiveCommand { callId: string; command: string; status: string; visible
 export interface LiveState {
   flows: FlowState;
   flowRevision?: number;
+  navigators: NavigatorState;
   fileKey?: string;
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
@@ -42,6 +44,7 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false, recovery: null,
+    navigators: { navigators: [], flows: [] },
     sessions: [], sessionActivity: {}, flows: { flows: [], runs: [], tasks: [], queues: [] }, messages: [], outgoing: null, commands: [], page: { first: '', last: '', hasOlder: false, hasNewer: false },
     permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, sendDeadline: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
@@ -248,8 +251,8 @@ export class DaemonConnection {
   }
   private resetSession() {
     if (this.restoringConnection) this.restored();
-    const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision } = this.state;
-    this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision };
+    const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision, navigators } = this.state;
+    this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision, navigators };
   }
   close() {
     this.autoReconnect = false; this.clearTimers(); this.detach();
@@ -296,7 +299,7 @@ export class DaemonConnection {
       return Promise.reject(new Error('Not connected to sosd.'));
     const resuming = type === 'session.attach' && this.resumeId && fields.sessionId === this.resumeId && !this.restoreRequest;
     const resettingBridge = blockingHistory && type === 'session.new';
-    if (this.restoringConnection && !resuming && !resettingBridge && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list'].includes(type))
+    if (this.restoringConnection && !resuming && !resettingBridge && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list', 'navigator.list'].includes(type))
       return Promise.reject(new Error('Wait for the session to be restored before making changes.'));
     if (this.pending.size >= 64) return Promise.reject(new Error('Too many pending requests.'));
     if (typeof fields.text === 'string' && new TextEncoder().encode(fields.text).length > 100000)
@@ -542,6 +545,8 @@ export class DaemonConnection {
       }
       this.background('session.list');
       if (event.info?.agent_flows) this.background('flow.list');
+      if (event.info?.navigators) this.background('navigator.list');
+      else this.state.navigators = emptyState().navigators;
       if (event.session) this.background('btw.list', { sessionId: event.session.id });
       // Only a visible tab may reclaim a lost attachment. A retained bridge restores itself.
       else if (this.resumeId && (typeof document === 'undefined' || !document.hidden)) this.resumeSession();
@@ -639,6 +644,7 @@ export class DaemonConnection {
         // The attachment header predates recordOpen. A catalog update can already
         // have cleared its flag by the time the complete page is on screen.
         if (changed || opening) {
+          if (this.state.info.navigators) this.background('navigator.list');
           const reply = opening && this.state.session?.id === event.sessionId &&
             this.state.session?.unseenCompletion === true && !this.state.page.hasNewer &&
             !this.state.running && !this.state.info.implementation_view && finalReply(records);
@@ -656,12 +662,15 @@ export class DaemonConnection {
         } else if (this.state.info.implementation_view) this.background('implementation.state', { sessionId: event.sessionId });
       }
       this.settle(event);
+    } else if (type === 'navigator.state') {
+      this.state.navigators = event.state;
     } else if (type === 'flow.state') {
       // An older refresh must not resurrect acknowledged results or decision actions.
       if (event.flowRevision < (this.state.flowRevision ?? 0)) { this.settle(event); return; }
       this.state.flows = { ...event.state, receivedAt: performance.now() };
       this.state.flowRevision = event.flowRevision;
     } else if (type === 'session.listed' || type === 'sessions.changed') {
+      if (type === 'sessions.changed' && this.state.info.navigators) this.background('navigator.list');
       if (event.flowRevision !== undefined && event.flowRevision !== this.state.flowRevision && this.state.info.agent_flows)
         this.background('flow.list');
       this.state.sessionActivity = event.activity ?? {};
@@ -692,6 +701,7 @@ export class DaemonConnection {
     } else if (type === 'session.created') {
       this.state.session = event.session; this.state.running = true;
       this.background('session.list');
+      if (this.state.info.navigators) this.background('navigator.list');
     } else if (type === 'worktree.switched') {
       if (!this.state.session) {
         if (typeof event.sessionId !== 'string' || !event.sessionId) throw new Error('Missing worktree session identity.');

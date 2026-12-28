@@ -10,6 +10,8 @@ struct MemoryEntry {
     std::string id, scope, title, description, content, date, sourceSession;
 };
 
+void validateMemoryText(const std::string& value, const std::string& field, std::size_t limit);
+
 // Bound to the active workspace, never to the inherited configuration workspace.
 class MemoryStore {
 public:

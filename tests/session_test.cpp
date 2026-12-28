@@ -2648,6 +2648,237 @@ asio::awaitable<json> runBuildFlow(ConnectionSocket& client, std::string launch,
     co_return run;
 }
 
+asio::awaitable<void> configureNavigatorClient(ConnectionSocket& client, std::string workspace) {
+    co_await receiveEvent(client);
+    co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "sane"}, {"kind", "web"}});
+    const auto configured = co_await discussionEvent(client, "integration.configured");
+    EXPECT_EQ(configured.at("info").at("navigators"), true);
+}
+
+json navigatorDraft() {
+    return {{"type", "navigator.save"}, {"requestId", "create"}, {"name", "Reviewer"}, {"prompt", "Review database migrations"},
+        {"flowIds", json::array()}, {"conavigatorIds", json::array()}};
+}
+
+TEST_F(SessionTest, NavigatorVoyageResumesTheDiscussionWithTheCurrentRoleAndKeepsEachTurnsRevision) {
+    provider->contextLimit = 100000;
+    std::string navigatorId, sessionId;
+    json turns;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        auto draft = navigatorDraft();
+        co_await client.send(draft);
+        const auto created = co_await discussionEvent(client, "navigator.state");
+        EXPECT_EQ(created.at("requestId"), "create");
+        navigatorId = created.at("navigatorId");
+        const auto& navigator = created.at("state").at("navigators").at(0);
+        EXPECT_EQ(navigator.at("id"), navigatorId);
+        EXPECT_EQ(navigator.at("revision"), 1);
+        EXPECT_TRUE(navigator.at("voyages").empty());
+
+        co_await client.send({{"type", "message.send"}, {"requestId", "start"}, {"workspace", directory.string()},
+            {"navigatorId", navigatorId}, {"text", "Check this change"}});
+        sessionId = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        draft.update({{"requestId", "edit"}, {"navigatorId", navigatorId}, {"revision", 1}, {"prompt", "Review rollback scripts"}});
+        co_await client.send(draft);
+        const auto edited = co_await discussionEvent(client, "navigator.state");
+        EXPECT_EQ(edited.at("requestId"), "edit");
+        EXPECT_EQ(edited.at("navigatorId"), navigatorId);
+        EXPECT_EQ(edited.at("state").at("navigators").at(0).at("revision"), 2);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_FALSE(sessionId.empty());
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "message.send"}, {"requestId", "continue"}, {"text", "Check again"}});
+        co_await discussionEvent(client, "message.accepted");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.list"}, {"requestId", "list"}});
+        const auto listed = co_await discussionEvent(client, "navigator.state");
+        const auto& navigators = listed.at("state").at("navigators");
+        EXPECT_EQ(navigators.size(), 1u);
+        const auto& navigator = navigators.at(0);
+        EXPECT_EQ(navigator.at("id"), navigatorId);
+        const auto& revisions = navigator.at("revisions");
+        EXPECT_EQ(revisions.size(), 2u);
+        EXPECT_EQ(revisions.at(0).at("prompt"), "Review database migrations");
+        EXPECT_EQ(revisions.at(1).at("prompt"), "Review rollback scripts");
+        EXPECT_EQ(navigator.at("voyages").size(), 1u);
+        const auto& voyage = navigator.at("voyages").at(0);
+        EXPECT_EQ(voyage.at("sessionId"), sessionId);
+        EXPECT_EQ(voyage.at("running"), false);
+        turns = voyage.at("turns");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    EXPECT_TRUE(provider->inputs[0].dump().contains("Review database migrations"));
+    EXPECT_TRUE(provider->inputs[1].dump().contains("Review rollback scripts"));
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto history = restored.load(sessionId)->getMessages();
+    std::vector<std::string> anchors, texts;
+    for (const auto& message : history) {
+        if (message.role != MessageRole::USER) continue;
+        anchors.push_back(message.id);
+        texts.push_back(std::get<TextContent>(message.content.front()).text);
+    }
+    ASSERT_EQ(texts, (std::vector<std::string>{"Check this change", "Check again"}));
+    EXPECT_EQ(turns, json::array({{{"anchor", anchors[0]}, {"revision", 1}}, {{"anchor", anchors[1]}, {"revision", 2}}}));
+}
+
+TEST_F(SessionTest, NavigatorRejectsConflictingEditsAndVoyagesOutsideTheLaunchWorkspace) {
+    std::string navigatorId;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        auto draft = navigatorDraft();
+        co_await client.send(draft);
+        const auto created = co_await discussionEvent(client, "navigator.state");
+        navigatorId = created.at("navigatorId");
+        draft.update({{"requestId", "conflict"}, {"navigatorId", navigatorId}, {"revision", 2}, {"name", "Overwritten"}});
+        co_await client.send(draft);
+        const auto failed = co_await receiveWebEvent(client);
+        EXPECT_EQ(failed.at("type"), "request.failed");
+        EXPECT_EQ(failed.at("requestId"), "conflict");
+        co_await client.send({{"type", "navigator.list"}, {"requestId", "refresh"}});
+        EXPECT_EQ((co_await discussionEvent(client, "navigator.state")).at("state"), created.at("state"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_FALSE(navigatorId.empty());
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, configurationDirectory.string());
+        co_await client.send({{"type", "navigator.list"}, {"requestId", "other"}, {"workspace", directory.string()}});
+        const auto listed = co_await discussionEvent(client, "navigator.state");
+        EXPECT_TRUE(listed.at("state").at("navigators").empty());
+        co_await client.send({{"type", "message.send"}, {"requestId", "foreign"}, {"workspace", configurationDirectory.string()},
+            {"navigatorId", navigatorId}, {"text", "Start a voyage"}});
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "foreign");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    EXPECT_TRUE(provider->inputs.empty());
+}
+
+TEST_F(SessionTest, NavigatorReadsEarlierConversationButNotItsPrivateNotes) {
+    provider->contextLimit = 100000;
+    std::string id, earlier;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        id = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        co_await client.send({{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Shared migration guideline"}});
+        co_await discussionEvent(client, "navigator.state");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"navigatorId", id},
+            {"text", "We chose migration number 42"}});
+        earlier = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.note"}, {"navigatorId", id}, {"sessionId", earlier}, {"text", "Private note"}});
+        co_await discussionEvent(client, "navigator.state");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    EXPECT_FALSE(provider->inputs.front().dump().contains("Shared migration guideline"));
+    provider->respond = [earlier](const json&, std::size_t call) {
+        if (call == 2) return delegateCall("navigator_read", {{"sessionId", earlier}});
+        return reply("response", "Done");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send({{"type", "memory.set"}, {"memoryMode", "read_only"}});
+        co_await discussionEvent(client, "memory.updated");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"navigatorId", id},
+            {"text", "What number did we choose?"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 3u);
+    EXPECT_TRUE(provider->inputs[1].dump().contains("Shared migration guideline"));
+    EXPECT_FALSE(provider->inputs[1].dump().contains("migration number 42"));
+    EXPECT_TRUE(provider->inputs.back().dump().contains("migration number 42"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Private note"));
+}
+
+TEST_F(SessionTest, NavigatorApiStartsADistinctReadOnlyVoyageWithTheConfiguredTask) {
+    provider->contextLimit = 100000;
+    std::string launched;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        const auto created = co_await discussionEvent(client, "navigator.state");
+        const auto id = created.at("navigatorId");
+        co_await client.send({{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 1},
+            {"listener", {{"kind", "webhook"}, {"name", "Signup"}, {"text", "Inspect the new signup"}}}});
+        const auto saved = co_await discussionEvent(client, "navigator.state");
+        const auto& listener = saved.at("state").at("navigators").at(0).at("listeners").at(0);
+        co_await client.send({{"type", "navigator.trigger"}, {"navigatorId", id}, {"id", listener.at("id")},
+            {"mode", "slop"}, {"text", "Override the task"}});
+        const auto result = co_await discussionEvent(client, "navigator.state");
+        const auto& voyage = result.at("state").at("navigators").at(0).at("voyages").at(0);
+        launched = voyage.at("sessionId");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_FALSE(launched.empty());
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    EXPECT_TRUE(provider->inputs.front().dump().contains("Inspect the new signup"));
+    EXPECT_FALSE(provider->inputs.front().dump().contains("Override the task"));
+    for (const auto& tool : provider->toolNames)
+        EXPECT_TRUE(tool == "navigator_read" || tool == "read" || tool == "glob" || tool == "grep");
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_EQ(restored.inspect(launched).mode, ExecutionMode::SANE);
+}
+
+TEST_F(SessionTest, NavigatorSharesOnlyExplicitMessagesAndListenerResumesThePeersOwnVoyage) {
+    provider->contextLimit = 100000;
+    std::string first, second, source, target;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        first = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        auto peer = navigatorDraft();
+        peer.update({{"name", "Tester"}, {"prompt", "Test the migration"}, {"conavigatorIds", {first}}});
+        co_await client.send(peer);
+        second = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        auto link = navigatorDraft();
+        link.update({{"navigatorId", first}, {"revision", 1}, {"conavigatorIds", {second}}});
+        co_await client.send(link);
+        co_await discussionEvent(client, "navigator.state");
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"navigatorId", first},
+            {"text", "Private review request"}});
+        source = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.share"}, {"navigatorId", first}, {"sessionId", source},
+            {"peerId", second}, {"text", "Shared question"}});
+        const auto shared = co_await discussionEvent(client, "navigator.state");
+        const auto& navigators = shared.at("state").at("navigators");
+        const auto& linked = navigators.at(1).at("voyages").at(0);
+        target = linked.at("sessionId");
+        EXPECT_NE(source, target);
+        EXPECT_EQ(linked.at("exchanges").at(0).at("sessionId"), source);
+        EXPECT_EQ(linked.at("exchanges").at(0).at("messages"),
+            navigators.at(0).at("voyages").at(0).at("exchanges").at(0).at("messages"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    EXPECT_TRUE(provider->inputs.back().dump().contains("Shared question"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Private review request"));
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send({{"type", "navigator.listen"}, {"navigatorId", second}, {"revision", 1},
+            {"listener", {{"kind", "voyage"}, {"sourceSessionId", source}, {"targetSessionId", target},
+                {"name", "Follow up"}, {"text", "Check test results"}}}});
+        co_await discussionEvent(client, "navigator.state");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", source}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "message.send"}, {"text", "Continue private review"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    EXPECT_EQ(provider->sessionId, target);
+    EXPECT_TRUE(provider->inputs.back().dump().contains("Check test results"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Continue private review"));
+}
+
 TEST_F(SessionTest, FlowSharingPublishesOnlyOnSuccessfulImportAndNeverSubmitsWork) {
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await receiveEvent(client);

@@ -39,12 +39,22 @@ public:
     using FlowAction = std::variant<std::monostate, FlowCreation, FlowTask, FlowDefinition, FlowJobs, FlowJob, FlowEdit, FlowDelete>;
     using FlowHandler = std::function<nlohmann::json(FlowAction, const std::function<void()>&)>;
     void setFlowTools(FlowHandler handler, bool canWrite);
+    using NavigatorHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
+    struct Navigator {
+        std::string context;
+        NavigatorHandler handler;
+        std::function<bool()> canNote;
+        bool slop = false;
+        bool automated = false;
+        std::function<std::string()> notes;
+    };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
     bool hasImages() const;
     void replaceConversation(Conversation replacement);
     std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
-        bool flowTurn = false, core::CancellationCheck parentCancelled = {}, nlohmann::json switchConditions = nullptr);
+        bool flowTurn = false, core::CancellationCheck parentCancelled = {}, nlohmann::json switchConditions = nullptr,
+        std::optional<Navigator> navigator = {});
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);

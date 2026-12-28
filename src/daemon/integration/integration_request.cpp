@@ -3,7 +3,9 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type == "flow.list") {
+    if (request.type.starts_with("navigator.")) {
+        request.navigatorCommand = json;
+    } else if (request.type == "flow.list") {
         if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
         if (json.contains("flowPushReference")) request.flowPushReference = FlowPush::parseReference(json.at("flowPushReference"));
     } else if (request.type == "flow.retention" || request.type == "flow.purge") {
@@ -119,6 +121,11 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.afterRequestId = json.value("afterRequestId", "");
         if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
     } else if (request.type == "message.send" || request.type == "message.queue") {
+        if (json.contains("navigatorId")) {
+            if (request.type != "message.send" || !json["navigatorId"].is_string() || json["navigatorId"].empty())
+                throw std::invalid_argument("Invalid Navigator selection");
+            request.navigatorId = json.at("navigatorId").get<std::string>();
+        }
         request.retractable = request.type == "message.send" && json.value("retractable", false);
         if (request.type == "message.queue") {
             request.sessionId = json.value("sessionId", "");
