@@ -6295,6 +6295,7 @@ L'utilisateur dit 'c'est prêt'.'''
         self.session.update(updatedAt=1000, workspace='/projects/main', title='Existing discussion')
         self.history_records = [dict(id='other', role='user', content=[dict(type='text', text='Other message')])]
         await self.emit(dict(type='session.listed', sessions=[self.session]))
+        await expect(page.get_by_role('button', name='Existing discussion', exact=True)).to_be_visible()
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('/resume ')
         await draft.press('Enter')
