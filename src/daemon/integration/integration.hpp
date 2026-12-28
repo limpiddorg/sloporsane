@@ -22,6 +22,7 @@
 #include <future>
 #include <map>
 struct FlowLaunch;
+struct FlowSubmission;
 class Desktop;
 enum class FlowSelectionSource;
 struct IntegrationRequest {
@@ -307,7 +308,7 @@ private:
     asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
     Agent::FlowHandler flowHandler(const IntegrationRequest& request);
-    std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
+    FlowSubmission submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
     void dispatchJobs(std::vector<FlowLaunch> jobs);
     void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);

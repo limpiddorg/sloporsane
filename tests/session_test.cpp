@@ -1911,15 +1911,19 @@ TEST(FlowRequestTest, RejectsLegacyPauseCommand) {
     EXPECT_THROW(request.get<IntegrationRequest>(), std::invalid_argument);
 }
 
-asio::awaitable<void> approveSlopFlowTurn(ConnectionSocket& client, std::string workspace,
+asio::awaitable<std::string> approveSlopFlowTurn(ConnectionSocket& client, std::string workspace,
     std::string text, std::string tool, std::string expectedCall) {
     co_await receiveEvent(client);
     co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "slop"}});
     co_await discussionEvent(client, "integration.configured");
     co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "slop"}, {"text", text}});
     bool approved = false;
+    std::string output;
     for (;;) {
         const auto event = co_await receiveEvent(client);
+        if (event.contains("messages")) for (const auto& message : event.at("messages"))
+            for (const auto& part : message.at("content"))
+                if (part.at("type") == "tool_result" && part.at("callId") == expectedCall) output = part.at("output");
         if (event.at("type") == "execution.completed") break;
         if (event.at("type") != "permission.requested") continue;
         EXPECT_EQ(event.at("permission"), "flow");
@@ -1928,6 +1932,7 @@ asio::awaitable<void> approveSlopFlowTurn(ConnectionSocket& client, std::string 
         co_await client.send({{"type", "permission.reply"}, {"permissionId", event.at("permissionId")}, {"decision", "yes"}});
     }
     EXPECT_TRUE(approved);
+    co_return output;
 }
 
 TEST_F(SessionTest, PrincipalWaitsForCodeThenReviewAndVerifiesBelowTheFrozenGraph) {
@@ -2035,7 +2040,8 @@ TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
         return result;
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
-        co_await approveSlopFlowTurn(client, directory.string(), "Queue a build", "submit_flow_task", "call-2");
+        const auto confirmation = co_await approveSlopFlowTurn(client, directory.string(), "Queue a build", "submit_flow_task", "call-2");
+        EXPECT_EQ(confirmation, "Submitted to Build flow: Input #1.");
         co_await client.send({{"type", "mode.set"}, {"mode", "sane"}});
         co_await discussionEvent(client, "mode.updated");
         co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Which flow did you use?"}});
@@ -2064,6 +2070,10 @@ TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
     const auto state = store.list(directory.string());
     ASSERT_EQ(state.at("tasks").size(), 1u);
     EXPECT_EQ(state.at("tasks")[0].at("id"), submitted.at("taskId"));
+    EXPECT_EQ(submitted.at("taskNumber"), 1);
+    EXPECT_EQ(submitted.at("taskNumber"), state.at("tasks")[0].at("taskNumber"));
+    EXPECT_EQ(submitted.at("flowName"), "Build flow");
+    EXPECT_EQ(submitted.at("inputName"), inputs[0].at("name"));
     EXPECT_EQ(state.at("tasks")[0].at("request"), "Check this change");
     ASSERT_EQ(state.at("runs").size(), 1u);
     EXPECT_EQ(state.at("runs")[0].at("taskId"), submitted.at("taskId"));

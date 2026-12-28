@@ -5430,6 +5430,33 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await delivery.click()
         await input_tasks()
 
+    async def test_flow_task_numbers_are_per_input_and_open_their_own_jobs(self):
+        page = self.page
+        inputs = [dict(id=f'input-{name}', name=f'Renamed {name}', input=True, rules=[]) for name in ('A', 'B')]
+        agent = dict(id='build', name='Builder', rules=[dict(agentId=node['id'], event='input') for node in inputs])
+        flow = dict(id='f', name='Delivery', stages=[[*inputs, agent]], graph=True)
+        history = [('A', 1, 'Restore draft history'), ('B', 1, 'Check the release notes'),
+                   ('A', 2, 'Fix drafts'), ('A', 3, 'Verify drafts'), ('B', 2, 'Publish notes')]
+        tasks = [dict(id=str(i), flowId='f', inputId=f'input-{name}', inputName=name,
+                      taskNumber=number, request=text, status='success')
+                 for i, (name, number, text) in enumerate(history, 41)]
+        runs = [dict(id=f'r{i}', flowId='f', taskId=task['id'], agentId='build', agentName='Builder',
+                     runNumber=i, status='success', parents=[], sessionId=f's{i}') for i, task in enumerate(tasks, 1)]
+        state = dict(flows=[flow], tasks=tasks, runs=runs, queues=[])
+        self.attach_info = dict(agent_flows=True)
+        await self.emit(dict(type='execution.completed', info=self.attach_info))
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state))
+        await page.get_by_role('button', name='Delivery').click()
+        await expect(page.locator('.row.tasks .task')).to_have_text(
+            [f'{name} #{number} {text}' for name, number, text in reversed(history)])
+        for i, (name, number, text) in enumerate(history[:2], 1):
+            session = f's{i}'
+            self.histories[session] = (dict(self.session, id=session), [])
+            await page.get_by_role('button', name=f'{name} #{number} {text}', exact=True).click()
+            self.assertEqual((await self.next_request('session.attach'))['sessionId'], session)
+            await expect(page.get_by_role('heading', name=f'Builder #{i}', exact=True)).to_be_visible()
+            await page.get_by_role('button', name='Back to flow').click()
+
     async def test_flow_task_jobs_scroll_on_one_line(self):
         page = self.page
         flow = dict(id='f', name='Delivery', stages=[[dict(id='build', name='Builder', rules=[])]])
@@ -5469,8 +5496,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await dialog.get_by_label('What needs to be done?').fill('Build changes')
             await dialog.get_by_role('button', name='Add task').click()
             request = await self.next_request('flow.submit')
-            state['tasks'].append(dict(id=str(number), flowId='f', request=request['request'], status=status))
-            state['runs'].append(dict(id=f'r{number}', flowId='f', taskId=str(number), agentId='build',
+            self.assertEqual(request['flowId'], flow['id'])
+            self.assertNotIn('inputId', request)
+            task = dict(id=str(number + 10), taskNumber=number, flowId='f', request=request['request'], status=status)
+            state['tasks'].append(task)
+            state['runs'].append(dict(id=f'r{number}', flowId='f', taskId=task['id'], runNumber=number, agentId='build',
                                       agentName='Builder', status=status, parents=[]))
             await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=number + 1, state=state))
             await expect(dialog).to_have_count(0)

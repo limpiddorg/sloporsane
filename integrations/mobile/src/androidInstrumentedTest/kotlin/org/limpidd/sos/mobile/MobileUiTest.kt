@@ -1121,6 +1121,28 @@ class MobileUiTest {
     }
 
     @Test
+    fun tasksWithTheSameNumberOpenTheirOwnJobs() {
+        val a = FlowAgent(id = "drafts", name = "A", input = true)
+        val b = FlowAgent(id = "notes", name = "B", input = true)
+        val build = FlowAgent(id = "build", name = "Build", rules = listOf(FlowRule(a.id, "input"), FlowRule(b.id, "input")))
+        val flow = Flow("f", "Delivery", listOf(listOf(a, b, build)), graph = true)
+        val tasks = listOf(FlowTask("7", flow.id, "Restore draft history", "success", a.id, 1, a.name),
+            FlowTask("12", flow.id, "Check the release notes", "success", b.id, 1, b.name))
+        val runs = tasks.map { FlowRun("r${it.id}", flow.id, it.id, build.id, build.name, "s${it.id}", status = "success") }
+        val state = MobileState(Endpoints(), connected = true, agentFlows = true, flowState = FlowState(listOf(flow), tasks, runs))
+        var opened = ""
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent { SosTheme { FlowsScreen(state, controller, flow.id, {}) { opened = it } } }
+        }
+        compose.onNodeWithText("B #1 Check the release notes").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("s12", opened) }
+        compose.onNodeWithText("A #1 Restore draft history").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("s7", opened) }
+    }
+
+    @Test
     fun inputTasksEllipsizeLongRequestsAndKeepJobsInOneScrollableRow() {
         val flow = Flow("f", "Delivery", listOf(listOf(FlowAgent(id = "a", name = "Build"))))
         val task = FlowTask("1", "f", "Check the release ".repeat(20) + "\nReport any errors.", "success")

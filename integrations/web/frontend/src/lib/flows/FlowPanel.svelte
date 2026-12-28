@@ -12,7 +12,7 @@
   import FlowSignals from './FlowSignals.svelte';
   import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
-  import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
+  import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState, type FlowTask } from './types';
 
   let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
@@ -31,7 +31,9 @@
   let selectionError = $state('');
   let confirming = $state.raw<FlowBatch>();
   const flow = $derived(live.flows.find(item => item.id === flowId));
-  const agents = $derived(new Map(flow?.stages.flat().filter(node => !node.input).map(agent => [agent.id, agent])));
+  const nodes = $derived(flow?.stages.flat() ?? []);
+  const agents = $derived(new Map(nodes.filter(node => !node.input).map(agent => [agent.id, agent])));
+  const inputNames = $derived(new Map(nodes.filter(node => node.input).map(node => [node.id, node.name.trim() || 'Unnamed'])));
   const selected = $derived(agents.get(agentId));
   const selectedAgentId = $derived(selected?.id);
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
@@ -102,7 +104,11 @@
 
   function selectNode(id: string) { agentId = id; }
   function label(value: string) { return value.charAt(0).toUpperCase() + value.slice(1); }
-  function taskLabel(id: string) { return `#${id} ${requests.get(id) ?? ''}`; }
+  function taskLabel({ id, inputId, inputName, taskNumber = 0, request }: FlowTask) {
+    const input = inputName?.trim() || (inputId && (inputNames.get(inputId) ?? inputId));
+    const number = Number.isSafeInteger(taskNumber) && taskNumber > 0 ? taskNumber : id;
+    return `${input ? `${input} ` : ''}#${number} ${request}`;
+  }
   function runSummary(run: FlowRun) {
     const source = run.humanValidation ? ` · ${run.sourceName} ·` : '';
     return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''}${source} ${requests.get(run.taskId) ?? ''}`;
@@ -288,12 +294,13 @@
         {#if !selected}
           <div class="row tasks heading secondary"><span>Task</span><span>Status</span><span>Jobs</span></div>
           {#each tasks as task (task.id)}
+            {@const title = taskLabel(task)}
             {@const items = runsByTask.get(task.id) ?? []}
             {@const target = items.find(run => run.status === 'running' && run.sessionId) ?? items.find(run => run.sessionId)}
             <div class="row tasks">
               {#if target}
-                <Button variant="ghost" class="task" title={taskLabel(task.id)} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
-              {:else}<span class="task clip" title={task.request}>{taskLabel(task.id)}</span>{/if}
+                <Button variant="ghost" class="task" {title} onclick={() => onOpenRun(target)}><span class="clip">{title}</span></Button>
+              {:else}<span class="task clip" {title}>{title}</span>{/if}
               <span class="sub">{#if task.status === 'running'}<FlowSignals running />{:else}{task.status === 'no runs' ? 'No jobs' : label(task.status)}{/if}</span>
               {@render taskRuns(items)}
             </div>

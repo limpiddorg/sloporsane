@@ -171,13 +171,13 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
 }
 
-std::string Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {
+FlowSubmission Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {
     registry.requireWorkspaceAvailable(workspace);
     if (providers) providers->requireAuth(selection.provider);
-    auto id = registry.flows().submit(workspace, task.flowId, task.request, selection, task.inputId);
+    auto receipt = registry.flows().submitWithReceipt(workspace, task.flowId, task.request, selection, task.inputId);
     dispatchFlows(workspace);
     registry.publishFlows();
-    return id;
+    return receipt;
 }
 
 Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
@@ -198,8 +198,9 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
                 return {{"flowId", id}};
             }
             if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
-                const auto id = self->submitFlowTask(workspace, *task, selection);
-                return {{"taskId", id}, {"flowId", task->flowId}, {"inputId", task->inputId}};
+                const auto receipt = self->submitFlowTask(workspace, *task, selection);
+                return {{"taskId", receipt.taskId}, {"flowId", task->flowId}, {"inputId", task->inputId},
+                    {"taskNumber", receipt.taskNumber}, {"flowName", receipt.flowName}, {"inputName", receipt.inputName}};
             }
             return self->registry.flows().catalog(workspace);
         });

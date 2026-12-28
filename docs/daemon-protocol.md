@@ -714,7 +714,9 @@ Omit ordinary role and verdict settings. A rule from a Switch takes the form
 `submit_flow_task` takes `flowId`, `inputId` and a nonblank `request`.
 Remembered approval covers only that flow and input. The
 daemon checks the current definition, captures the submitting turn's settings
-for task defaults and returns `{taskId, flowId, inputId}` on acceptance, not completion.
+for task defaults and returns `{taskId, flowId, inputId, taskNumber, flowName, inputName}`
+on acceptance, not completion. The visible tool result uses the submitted names
+and display number, e.g. `Submitted to Feature shipping: A #1.`
 No task is created for missing or disconnected inputs.
 
 | Request | Fields |
@@ -962,6 +964,16 @@ later version than its task and every parent. Display the current `vN` on the
 flow and `Flow vN` beside the job number.
 If an older daemon omits `flowVersion`, omit the job's version rather than using
 the current definition or the `flowRevision` refresh counter.
+
+Each task has a positive integer `taskNumber` for display, e.g. `A #1` with
+the `inputName` from its submission revision. The daemon counts accepted tasks
+in stored order starting at 1 per `(flowId, inputId)`, including old tasks and
+tasks with no remaining jobs. Renames, revisions, restarts, fan-out and resumes
+do not reset or advance this sequence. A `flow.submit` without an input shares
+the sole connected input's sequence (the virtual `input` for legacy flows).
+With multiple connected inputs this is a broadcast, numbered separately within
+the flow without an `inputName`. Never infer numbers from visible rows. Use the
+task `id` for links, run membership and as a display fallback on older daemons.
 
 Each run has a positive integer `runNumber` for display as `#N`. Numbering starts
 at 1 for each `(flowId, agentId)` and advances by one when a run is queued.

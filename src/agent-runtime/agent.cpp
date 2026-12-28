@@ -220,7 +220,8 @@ public:
         return {"submit_flow_task", "Submit one task to a flow input only when the user explicitly asks. "
             "Use flowId and inputId from list_flows, not agent IDs. Ask if the target is ambiguous. "
             "Pass a self-contained request without secrets. Agents run independently in their configured modes. "
-            "A task ID confirms submission, not completion. Do not resubmit to check status.",
+            "Confirm acceptance as 'Submitted to <flowName>: <inputName> #<taskNumber>.' Use taskId only as an API ID. "
+            "Submission is not completion. Do not resubmit to check status.",
             {{"type", "object"}, {"properties", {
                 {"flowId", {{"type", "string"}, {"minLength", 1}}}, {"inputId", {{"type", "string"}, {"minLength", 1}}},
                 {"request", {{"type", "string"}, {"minLength", 1}}}}},
@@ -232,8 +233,11 @@ public:
             throw std::invalid_argument("Expected flowId, inputId and a nonblank request");
         const auto target = "Flow " + nlohmann::json(task.flowId).dump() + " / input " + nlohmann::json(task.inputId).dump();
         context.ask({"flow", {target, task.request}, {target}});
-        const auto result = handler(std::move(task), context.checkCancelled);
-        return {"Flow task submitted", result.dump(), result};
+        auto result = handler(std::move(task), context.checkCancelled);
+        const auto output = result.dump();
+        result["displayOutput"] = "Submitted to " + result.at("flowName").get<std::string>() + ": " +
+            result.at("inputName").get<std::string>() + " #" + result.at("taskNumber").dump() + ".";
+        return {"Flow task submitted", output, std::move(result)};
     }
 private:
     Agent::FlowHandler handler;

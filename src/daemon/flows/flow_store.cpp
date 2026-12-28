@@ -232,6 +232,12 @@ struct Flow {
 
     auto agents() const { return std::views::join(stages); }
     bool hasInputs() const { return std::ranges::any_of(agents(), &Agent::input); }
+    std::set<std::string> connectedInputs() const {
+        std::set<std::string> connected;
+        for (const auto& node : agents())
+            for (const auto& rule : node.rules) if (rule.event == Event::INPUT) connected.insert(rule.agentId);
+        return connected;
+    }
     const Agent* find(const std::string& agentId) const {
         for (const auto& stage : stages) {
             auto it = std::ranges::find(stage, agentId, &Agent::id);
@@ -515,6 +521,8 @@ struct Task {
     ProviderSelection selection;
     std::string inputId;
     bool upstreamModels = true;
+    std::size_t taskNumber = 0;
+    std::string inputName;
 
     FlowStore::ResumeSettings settings(const Flow& flow, const Agent& agent) const {
         const auto mode = agent.mode.value;
@@ -736,9 +744,26 @@ struct Record {
     std::deque<Run> runs;
     std::vector<Pending> pending;
 
-    // Both counters and display numbers are derived from persisted append order,
-    // including for runs saved before numbering was introduced.
-    std::map<std::string, std::size_t> runCounts;
+    // Display numbers are derived from persisted append order, including older histories.
+    std::map<std::string, std::size_t> taskCounts, runCounts;
+    void indexTask(Task& task) {
+        const auto& flow = revisions.at(task.version - 1);
+        auto source = task.inputId;
+        if (!flow.hasInputs()) {
+            source = DEFAULT_INPUT;
+            task.inputName = "Input";
+        } else {
+            // flow.submit targets all connected inputs. Only a single source can
+            // share a box's sequence; broadcasts have their own empty key.
+            if (source.empty()) {
+                const auto connected = flow.connectedInputs();
+                if (connected.size() == 1) source = *connected.begin();
+            }
+            if (const auto* input = flow.find(source)) task.inputName = input->name;
+        }
+        task.taskNumber = ++taskCounts[source];
+    }
+
     std::size_t lastCompletion = 0;
     void indexRun(Run& run, std::size_t index) {
         lastCompletion = std::max(lastCompletion, run.completion);
@@ -1183,6 +1208,8 @@ void Record::appendTo(json& result, std::int64_t now) const {
         auto& task = result["tasks"].emplace_back(tasks[i]);
         task.erase("upstreamModels");
         task["flowId"] = flow.id;
+        task["taskNumber"] = tasks[i].taskNumber;
+        if (!tasks[i].inputName.empty()) task["inputName"] = tasks[i].inputName;
         if (statuses[i] == Status::DELETED) task["status"] = "no runs";
         else if (waiting.contains(i) && (statuses[i] == Status::SUCCESS || statuses[i] == Status::FAILURE)) task["status"] = "waiting";
         else task["status"] = statuses[i];
@@ -1340,6 +1367,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
     for (auto& record : state->records) {
         if (record.revisions.empty()) throw std::runtime_error("Missing flow definition");
         for (const auto& flow : record.revisions) validate(flow);
+        for (auto& task : record.tasks) record.indexTask(task);
         std::size_t index = 0;
         for (auto& run : record.runs) {
             if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow job status");
@@ -1389,9 +1417,7 @@ json FlowStore::catalog(const std::string& workspace) const {
         if (record.workspace != workspace) continue;
         const auto& flow = record.revisions.back();
         auto inputs = json::array();
-        std::set<std::string> connected;
-        for (const auto& node : flow.agents())
-            for (const auto& rule : node.rules) if (rule.event == Event::INPUT) connected.insert(rule.agentId);
+        const auto connected = flow.connectedInputs();
         for (const auto& node : flow.agents())
             if (node.input) inputs.push_back({{"id", node.id}, {"name", node.name}, {"connected", connected.contains(node.id)}});
         if (inputs.empty()) inputs.push_back({{"id", DEFAULT_INPUT}, {"name", "Input"}, {"connected", true}});
@@ -1437,7 +1463,7 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
     return flow.id;
 }
 
-std::string FlowStore::submit(const std::string& workspace, const std::string& flowId,
+FlowSubmission FlowStore::submitWithReceipt(const std::string& workspace, const std::string& flowId,
     const std::string& request, const ProviderSelection& selection, const std::string& inputId) {
     if (blank(request)) throw std::invalid_argument("A flow task needs a request");
     auto next = *state;
@@ -1454,8 +1480,11 @@ std::string FlowStore::submit(const std::string& workspace, const std::string& f
     } else {
         for (const auto& agent : flow.stages.front()) next.enqueue(record, record.tasks.size() - 1, agent);
     }
+    auto& task = record.tasks.back();
+    record.indexTask(task);
+    FlowSubmission receipt{id, flow.name, task.inputName, task.taskNumber};
     commit(std::move(next));
-    return id;
+    return receipt;
 }
 
 std::optional<std::int64_t> FlowStore::nextDeadline() const {

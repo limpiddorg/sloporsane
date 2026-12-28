@@ -131,7 +131,10 @@ internal data class FlowRun(
     val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
 }
 
-internal data class FlowTask(val id: String = "", val flowId: String = "", val request: String = "", val status: String = "") {
+internal data class FlowTask(
+    val id: String = "", val flowId: String = "", val request: String = "", val status: String = "",
+    val inputId: String = "", val taskNumber: Long? = null, val inputName: String = "",
+) {
     val statusLabel get() = if (status == "no runs") "No jobs" else status.replaceFirstChar { it.uppercase() }
 }
 
@@ -171,7 +174,7 @@ private fun Record.flowAgent() = FlowAgent(
     conditions = items("conditions").map { SwitchCondition(it.str("id"), it.str("name"), it.str("criterion")) },
 )
 
-private fun Record.flowVersion(key: String) =
+private fun Record.positiveFlowNumber(key: String) =
     (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it > 0 }
 
 private fun Record.contextOutput() = FlowContextOutput(str("agentName"), str("output"), str("status"),
@@ -190,14 +193,15 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
     return FlowState(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
-            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("graph"), flow.flowVersion("version"),
+            Flow(flow.str("id"), flow.str("name"), stages, flow.flag("graph"), flow.positiveFlowNumber("version"),
                 canDelete = flow["canDelete"] == JsonPrimitive(true))
         },
-        tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status")) },
+        tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status"),
+            it.str("inputId"), it.positiveFlowNumber("taskNumber"), it.str("inputName")) },
         runs = rows("runs", "jobs").map { FlowRun(it.str("id"), it.str("flowId"), it.str("taskId"), it.str("agentId"), it.str("agentName"),
             it.str("sessionId"), it.str("anchor"), it.words("parents"), it.str("status"), it.str("output"), it.flag("unread"),
             it["canResume"] == JsonPrimitive(true), it.flag("canDelete"), it.long("runNumber")?.takeIf { number -> number > 0 },
-            it.flowVersion("flowVersion"), it.flag("manual"), it["humanValidation"] == JsonPrimitive(true),
+            it.positiveFlowNumber("flowVersion"), it.flag("manual"), it["humanValidation"] == JsonPrimitive(true),
             it.str("sourceName"), it["awaitingDecision"] == JsonPrimitive(true), it["switchNode"] == JsonPrimitive(true),
             it.items("results").map { result ->
                 val satisfied = result["satisfied"]

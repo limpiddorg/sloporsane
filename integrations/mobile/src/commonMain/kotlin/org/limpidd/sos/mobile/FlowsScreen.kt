@@ -324,6 +324,12 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     val pendingCounts = (batches.keys + queues.keys).associateWith { agent ->
         batches[agent].orEmpty().sumOf { it.runIds.size } + queues[agent].orEmpty().sumOf { it.runIds.size }
     }
+
+    fun taskLabel(task: FlowTask): String {
+        val input = task.inputName.trim().ifEmpty { nodes[task.inputId]?.takeIf { it.input }?.label ?: task.inputId }
+        val prefix = if (input.isBlank()) "" else "$input "
+        return "$prefix#${task.taskNumber ?: task.id} ${task.request}"
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -370,7 +376,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                     ?: related.firstOrNull { it.sessionId.isNotEmpty() }
                 HorizontalDivider()
                 Row(Modifier.fillMaxWidth().clickable(enabled = target != null) { target?.let(open) }.padding(vertical = 10.dp)) {
-                    Text("#${task.id} ${task.request}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                    Text(index.taskLabel(task), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (task.status == "running") RunningJobBuoy() else Muted(task.statusLabel)
                 }
