@@ -20,6 +20,7 @@ class PermissionCard(Vertical):
     PermissionCard > .permission-band { dock: left; width: 1; height: 100%; background: $title-md; }
     PermissionCard > .permission-content { height: auto; padding-left: 1; background: $background; }
     PermissionCard .permission-heading { height: auto; color: $title-md; text-style: bold; }
+    PermissionCard .permission-target { color: $muted; }
     PermissionCard .permission-preview { height: auto; max-height: 12; scrollbar-size: 1 1;
         background: $background; scrollbar-background: $background; }
     PermissionCard .permission-preview Static { height: auto; }
@@ -44,7 +45,8 @@ class PermissionCard(Vertical):
         self.request = request
         self.permission_id = request["permissionId"]
         self.waiting = False
-        self.selected_button = "permission-yes"
+        self.deleting_flow = request.get("tool") == "delete_flow"
+        self.selected_button = "permission-no" if self.deleting_flow else "permission-yes"
 
     def on_mount(self) -> None:
         self.call_after_refresh(self.reveal_choice)
@@ -102,6 +104,9 @@ class PermissionCard(Vertical):
         heading = "Allow access outside the workspace?" if external else f"Allow {request['tool']}?"
         details = request.get("details") or {}
         text = details.get("command") or details.get("filepath") or "\n".join(request.get("patterns", []))
+        if self.deleting_flow:
+            heading = details.get("title") or "Delete flow?"
+            text = details.get("consequences") or text
         diff = details.get("diff")
         if not external and request["tool"] == "edit":
             files = details.get("files") or tool_files("edit", details.get("arguments", {}))
@@ -116,10 +121,15 @@ class PermissionCard(Vertical):
         with Vertical(classes="permission-content"):
             yield Static(Text(heading), classes="permission-heading")
             with VerticalScroll(classes="permission-preview"):
+                if self.deleting_flow:
+                    flow_id = details.get("arguments", {}).get("flowId")
+                    target = "  ·  ".join(filter(None, (flow_id, details.get("workspace"))))
+                    yield Static(Text(target), classes="permission-target")
                 yield Static(Text(text))
             with Horizontal(classes="permission-buttons"):
                 yield Button("Yes", id="permission-yes", compact=True)
-                yield Button("Always yes", id="permission-always", compact=True)
+                if not self.deleting_flow:
+                    yield Button("Always yes", id="permission-always", compact=True)
                 yield Button("No", id="permission-no", compact=True)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:

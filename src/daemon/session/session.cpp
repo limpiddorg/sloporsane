@@ -1251,12 +1251,12 @@ asio::awaitable<void> Session::retract(std::int64_t turn, SessionInfo previous) 
     publishInfo();
 }
 
-asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor) {
+asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor, TurnFiles::NavigateFlows navigateFlows) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (executing) throw std::logic_error("Wait for the current execution before using /undo or /redo");
     save();
-    auto job = std::async(std::launch::async, [path = directory, redo, anchor] {
-        if (anchor.empty()) return Navigation{TurnFiles::navigate(path, redo), {}};
+    auto job = std::async(std::launch::async, [path = directory, redo, anchor, navigateFlows = std::move(navigateFlows)] {
+        if (anchor.empty()) return Navigation{TurnFiles::navigate(path, redo, navigateFlows), {}};
         SessionJournal store(path);
         const auto target = store.undoStart(anchor);
         Navigation result;
@@ -1265,7 +1265,7 @@ asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::str
             while (true) {
                 const auto next = store.navigationTurn(false);
                 if (!next || next->start < target) throw std::runtime_error("Undo target boundary is no longer available");
-                result.draft = TurnFiles::navigate(path, false);
+                result.draft = TurnFiles::navigate(path, false, navigateFlows);
                 ++undone;
                 if (next->start == target) return result;
             }

@@ -9038,6 +9038,33 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.replies()), 1)
         self.assertEqual(len(self.writers), 1)
 
+    async def test_delete_flow_requires_a_one_time_choice_and_defaults_to_no(self):
+        scope = 'Delete flow "Delivery" (ID "flow-7", etag "v1"): remove the definition, tasks, jobs, notifications and pending triggers; keep conversations.'
+        details = {'arguments': {'flowId': 'flow-7', 'etag': 'v1'}, 'working_directory': '/other'}
+        request = dict(type='permission.requested', permission='flow', tool='delete_flow', patterns=[scope], always=[scope])
+        card = self.page.get_by_role('region', name='Permission requested')
+        await self.emit(dict(request, permissionId='first', details=details))
+        await expect(card).to_contain_text(scope)
+        await expect(card.locator('.permission-scope')).to_have_count(0)
+        await expect(card.locator('.actions button')).to_have_count(2)
+        await expect(card.locator('.actions button').first).to_have_text('Deny and cancel')
+        await card.get_by_role('button', name='Deny and cancel').click()
+        self.assertEqual((await self.next_request('permission.reply'))['decision'], 'no')
+        await expect(card).to_have_count(0)
+        await self.page.set_viewport_size({'width': 390, 'height': 800})
+        details.update(title='Delete flow “Delivery”?', workspace='/project',
+                       consequences='This permanently deletes the flow definition, tasks, jobs, notifications and pending triggers. Conversation history is kept.')
+        await self.emit(dict(request, permissionId='second', details=details))
+        await expect(card.get_by_role('heading', name=details['title'])).to_be_visible()
+        await expect(card.locator('.permission-directory')).to_have_text('flow-7 · /project')
+        await expect(card).to_contain_text(details['consequences'])
+        delete = card.get_by_role('button', name='Delete flow', exact=True)
+        await expect(delete).to_be_in_viewport()
+        await delete.click()
+        reply = await self.next_request('permission.reply')
+        self.assertEqual((reply['permissionId'], reply['decision']), ('second', 'yes'))
+        await expect(card).to_have_count(0)
+
     async def test_file_permission_explains_scope_and_uses_the_execution_directory(self):
         permission = {'type': 'permission.requested', 'permissionId': 'edit-1', 'tool': 'write',
                       'permission': 'edit', 'always': ['*'], 'patterns': ['snake/Cargo.toml'],

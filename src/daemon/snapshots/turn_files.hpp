@@ -22,11 +22,15 @@ public:
     TurnSnapshot boundary() const;
     std::vector<ImplementationDiff> diffs(const TurnSnapshot& snapshot) const;
     std::vector<ImplementationDiff> inspect(const std::optional<TurnSnapshot>& baseline = {}) const;
-    static Message navigate(const std::filesystem::path& directory, bool redo);
+    void recordFlow(FlowChange change, const std::function<void()>& commit);
+    using NavigateFlows = std::function<void(std::vector<FlowChange>, bool redo, bool resume)>;
+    static Message navigate(const std::filesystem::path& directory, bool redo, const NavigateFlows& navigateFlows = {});
     void restoreImplementation(const TurnSnapshot& snapshot, bool forward = false) const;
     TurnSnapshot prepareContribution(const TurnSnapshot& original, const std::vector<ImplementationDiff>& diffs) const;
 private:
     void checkpoint();
+    std::string saveBlob(const std::string& bytes) const;
+    std::string readBlob(const std::string& id) const;
     SnapshotFileState captureFile(const std::filesystem::path& path) const;
     std::string fileBytes(const SnapshotFileState& state) const;
     void restoreFile(const std::filesystem::path& path, const SnapshotFileState& state) const;

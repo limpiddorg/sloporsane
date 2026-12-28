@@ -31,6 +31,10 @@ public:
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
+    void recordFlow(FlowChange change, const std::function<void()>& commit) {
+        if (!turnFiles) throw std::logic_error("No active Discussion turn");
+        turnFiles->recordFlow(std::move(change), commit);
+    }
     bool isValidation() const { return journal->validationBoundary(getInfo().id).has_value(); }
     std::string validationDiscussion() const { return journal->validationDiscussion(getInfo().id); }
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
@@ -119,7 +123,7 @@ public:
     asio::awaitable<void> prepareTurn(ExecutionMode mode, ImplementationPhase phase = ImplementationPhase::PLANNING);
     asio::awaitable<Message> navigate(bool redo);
     struct Navigation { Message draft; std::string warning; };
-    asio::awaitable<Navigation> navigate(bool redo, const std::string& anchor);
+    asio::awaitable<Navigation> navigate(bool redo, const std::string& anchor, TurnFiles::NavigateFlows navigateFlows = {});
     bool canRedo() const;
 
 private:

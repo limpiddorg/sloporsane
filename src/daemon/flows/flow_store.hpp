@@ -26,6 +26,7 @@ struct FlowRetention {
     std::int64_t cutoff(std::int64_t now) const;
 };
 
+struct FlowChange;
 enum class FlowSelectionSource { TASK, AGENT_MODEL, AGENT_MODEL_AND_REASONING };
 struct FlowDelivery { bool push = false, inbox = false; };
 
@@ -45,14 +46,23 @@ struct FlowLaunch {
 class FlowStore {
 public:
     using Clock = std::function<std::int64_t()>; // Unix milliseconds, including time spent offline.
+    // Only Discussion tool writes participate in the sender's undo journal.
+    using Journal = std::function<void(FlowChange, const std::function<void()>& commit)>;
     explicit FlowStore(std::filesystem::path sessionsDirectory, Clock clock = {});
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
     nlohmann::json catalog(const std::string& workspace) const;
+    nlohmann::json definition(const std::string& workspace, const std::string& flowId) const;
+    void edit(const std::string& workspace, const std::string& flowId,
+        const std::string& etag, const nlohmann::json& patch, const Journal& journal = {});
+    nlohmann::json jobs(const std::string& workspace, const std::string& flowId,
+        const std::string& taskId = {}, std::size_t offset = 0, std::size_t limit = 20) const;
+    nlohmann::json job(const std::string& workspace, const std::string& flowId,
+        const std::string& runId, const std::string& taskId = {}) const;
     bool ownsSession(const std::string& sessionId) const;
-    std::string save(const std::string& workspace, const nlohmann::json& flow);
     std::string exportBlueprint(const std::string& workspace, const std::string& flowId) const;
     std::string importBlueprint(const std::string& workspace, const std::string& blueprint);
+    std::string save(const std::string& workspace, const nlohmann::json& flow, const Journal& journal = {});
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {});
     std::optional<std::int64_t> nextDeadline() const;
@@ -62,12 +72,13 @@ public:
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
     void read(const std::string& workspace, const std::string& runId, const std::string& status = {});
     void deleteRun(const std::string& workspace, const std::string& runId);
-    void deleteFlow(const std::string& workspace, const std::string& flowId);
     void saveRetention(const FlowRetention& policy);
     void initializeRetention(SessionRegistry& registry);
     void noteActivity(const std::string& id, std::int64_t timestamp);
     std::size_t purge(SessionRegistry& registry, const FlowRetention& threshold);
     void beforeLaunch(SessionRegistry& registry);
+    void deleteFlow(const std::string& workspace, const std::string& flowId, const Journal& journal = {});
+    void navigate(const std::string& workspace, const std::vector<FlowChange>& changes, bool redo, bool resume);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;

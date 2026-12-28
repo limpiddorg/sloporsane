@@ -31,16 +31,20 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
         const auto policy = agent.value("policy", "any");
         if (policy != "any" && policy != "all") throw std::invalid_argument("Expected any or all for the verdict policy");
         const bool router = agent.value("switchNode", false);
-        nodes.push_back({{"id", agent.at("id")}, {"name", agent.at("name")}, {"mode", router ? json("sane") : agent.at("mode")},
-            {"icon", router ? "diamond" : "bot"}, {"color", "mist"}, {"instructions", router ? json("") : agent.at("instructions")},
-            {"criterion", router ? json("") : agent.at("criterion")}, {"onSuccess", router ? json("") : agent.at("onSuccess")},
-            {"onFailure", router ? json("") : agent.at("onFailure")},
+        const bool validation = agent.value("humanValidation", false);
+        const bool role = !router && !validation;
+        nodes.push_back({{"id", agent.at("id")}, {"name", agent.at("name")},
+            {"mode", role ? agent.at("mode") : json(router ? "sane" : "slop")},
+            {"icon", router ? "diamond" : validation ? "user-round-check" : "bot"}, {"color", "mist"},
+            {"instructions", role ? agent.at("instructions") : json("")}, {"criterion", role ? agent.at("criterion") : json("")},
+            {"onSuccess", role ? agent.at("onSuccess") : json("")}, {"onFailure", role ? agent.at("onFailure") : json("")},
             {"notifyRunning", agent.value("notifyRunning", false)}, {"inboxRunning", agent.value("inboxRunning", false)},
-            {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", !router)},
+            {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", role)},
             {"notify", agent.value("notify", false)}, {"notifySuccess", agent.value("notifySuccess", false)},
-            {"notifyFailure", agent.value("notifyFailure", !router)}, {"scope", "flow"}, {"policy", policy},
+            {"notifyFailure", agent.value("notifyFailure", role)}, {"scope", "flow"}, {"policy", policy},
             {"minimum", 1}, {"rules", std::move(rules)}});
         if (router) nodes.back().update({{"switchNode", true}, {"conditions", agent.at("conditions")}});
+        if (validation) nodes.back().update({{"humanValidation", true}, {"notifyArrival", agent.value("notifyArrival", false)}});
         if (agent.contains("selection")) nodes.back()["selection"] = agent.at("selection");
     }
     return {{"id", ""}, {"name", creation.name}, {"graph", true},
@@ -228,20 +232,70 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
             auto self = owner.lock();
             if (!self || self->closing) throw core::Cancelled();
             if (check) check();
-            if (const auto* creation = std::get_if<Agent::FlowCreation>(&operation)) {
-                const auto id = self->registry.flows().save(workspace, newFlowDefinition(*creation));
-                self->registry.publishFlows();
-                return {{"flowId", id}};
+            auto& registry = self->registry;
+            auto& store = registry.flows();
+            if (const auto* query = std::get_if<Agent::FlowDefinition>(&operation)) {
+                auto result = store.definition(workspace, query->flowId);
+                result["workspace"] = workspace;
+                return result;
             }
+            if (const auto* query = std::get_if<Agent::FlowJobs>(&operation))
+                return store.jobs(workspace, query->flowId, query->taskId, query->offset, query->limit);
+            if (const auto* query = std::get_if<Agent::FlowJob>(&operation))
+                return store.job(workspace, query->flowId, query->runId, query->taskId);
+            if (std::holds_alternative<std::monostate>(operation)) return store.catalog(workspace);
             if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
                 const auto id = self->submitFlowTask(workspace, *task, selection);
                 return {{"taskId", id}, {"flowId", task->flowId}, {"inputId", task->inputId}};
             }
-            return self->registry.flows().catalog(workspace);
+            registry.requireWorkspaceAvailable(workspace);
+            const FlowStore::Journal journal = [&](FlowChange change, const auto& commit) {
+                self->session->recordFlow(std::move(change), commit);
+            };
+            if (const auto* creation = std::get_if<Agent::FlowCreation>(&operation)) {
+                const auto id = store.save(workspace, newFlowDefinition(*creation), journal);
+                registry.publishFlows();
+                return {{"flowId", id}};
+            }
+            if (const auto* edit = std::get_if<Agent::FlowEdit>(&operation)) {
+                const auto& id = edit->flowId;
+                store.edit(workspace, id, edit->etag, edit->patch, journal);
+                self->dispatchJobs(store.readyTriggeredJobs(workspace, id));
+                registry.publishFlows();
+                const auto saved = store.definition(workspace, id);
+                return {{"flowId", id}, {"version", saved.at("flow").at("version")}, {"etag", saved.at("etag")}};
+            }
+            const auto& removal = std::get<Agent::FlowDelete>(operation);
+            const auto& id = removal.flowId;
+            // Permission may have waited for a human. Recheck both the approved definition
+            // and every revision's live jobs on the store thread, without yielding.
+            if (store.definition(workspace, id).at("etag").get<std::string>() != removal.etag)
+                throw std::invalid_argument("Flow changed. Read its definition again before requesting deletion.");
+            store.deleteFlow(workspace, id, journal);
+            registry.publishFlows();
+            return {{"flowId", id}, {"deleted", true}};
         });
         auto result = action.get_future();
         asio::post(executor, std::move(action));
         return result.get();
+    };
+}
+
+TurnFiles::NavigateFlows Integration::flowNavigation() {
+    if (!peer || peer->launchWorkspace.empty()) return {};
+    return [executor = io.get_executor(), owner = weak_from_this(), workspace = peer->launchWorkspace.string()]
+        (std::vector<FlowChange> changes, bool redo, bool resume) {
+        // Navigation runs on a worker; only the daemon thread can compare and restore records.
+        std::packaged_task<void()> action([owner, workspace, changes = std::move(changes), redo, resume] {
+            const auto self = owner.lock();
+            if (!self || self->closing) throw core::Cancelled();
+            self->registry.requireWorkspaceAvailable(workspace);
+            self->registry.flows().navigate(workspace, changes, redo, resume);
+            self->registry.publishFlows();
+        });
+        auto result = action.get_future();
+        asio::post(executor, std::move(action));
+        result.get();
     };
 }
 
