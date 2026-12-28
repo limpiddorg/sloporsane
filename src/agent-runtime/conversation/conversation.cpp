@@ -64,7 +64,19 @@ void Conversation::rebuildProviderContext(std::size_t portableBefore) {
         for (auto& item : messageTransformer->toProviderFormat(message)) rebuilt.push_back(std::move(item));
     }
     providerFormat = std::move(rebuilt);
+    memoryCatalog.clear();
     portableCount = portableBefore;
+}
+
+void Conversation::setMemoryCatalog(const std::string& text) {
+    if (text == memoryCatalog) return;
+    if (!memoryCatalog.empty()) providerFormat.erase(memoryIndex);
+    memoryCatalog.clear();
+    if (text.empty()) return;
+    auto items = messageTransformer->toProviderFormat(Message{"memory_catalog", MessageRole::SYSTEM, {TextContent{text}}});
+    memoryIndex = providerFormat.size();
+    providerFormat.push_back(std::move(items.at(0)));
+    memoryCatalog = text;
 }
 
 void Conversation::setLastGenerationMetadata(GenerationMetadata metadata) {

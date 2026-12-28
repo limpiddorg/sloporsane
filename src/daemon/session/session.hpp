@@ -26,6 +26,7 @@ public:
         std::shared_ptr<SessionJournal> journal);
 
     const SessionInfo& getInfo() const;
+    void setMemoryMode(MemoryMode mode);
     void updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
@@ -90,7 +91,8 @@ public:
         std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {},
         nlohmann::json switchConditions = nullptr);
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
-        const std::vector<LoadedSkill>& skills = {});
+        const std::vector<LoadedSkill>& skills = {}, bool enabled = true);
+    void enablePendingInput();
     void acknowledgeInput();
     bool cancelDuringGrace();
     asio::awaitable<void> retract(std::int64_t turn, SessionInfo previous);
@@ -129,6 +131,7 @@ private:
     struct DiscussionInput {
         std::mutex mutex;
         std::vector<Message> messages;
+        bool enabled = false;
         bool claimed = false;
     };
     std::shared_ptr<DiscussionInput> input;
@@ -147,6 +150,7 @@ private:
     void saveCompaction(Message summary);
     void publishInfo() const;
     SessionState state;
+    std::shared_ptr<std::atomic<MemoryMode>> memoryAccess = std::make_shared<std::atomic<MemoryMode>>(state.info.memoryMode);
     std::shared_ptr<TurnSubsessions> subsessions;
     std::uint64_t subsessionDepth = 1;
     std::filesystem::path directory;

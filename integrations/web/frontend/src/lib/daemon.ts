@@ -1,6 +1,7 @@
 // Protocol 7 is shared with the daemon. The local bridge only owns transport/lifetime.
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
+import { finalReply } from './activity';
 import type { FlowState } from './flows/types';
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
@@ -10,6 +11,7 @@ export interface RecordMessage extends Payload {
 export function recordKey(record: RecordMessage) {
   return `${record.id}:${record.textPart ?? record.legacyPart ?? ''}`;
 }
+export interface UnseenReply { sessionId: string; key: string }
 export interface Page { first: string; last: string; hasOlder: boolean; hasNewer: boolean }
 export interface ReviewThread { records: RecordMessage[]; step: number | null; status: string; error: string }
 export interface SideThread { branch: Payload; records: RecordMessage[]; retry?: Payload }
@@ -25,6 +27,7 @@ export interface LiveState {
   // Unlike restoring, this never includes ordinary session navigation or history reads.
   recovery: 'connecting' | 'restoring' | 'lost' | 'expired' | 'failed' | 'released' | null;
   info: Payload; session: Payload | null; sessions: Payload[]; messages: RecordMessage[];
+  unseenReply?: UnseenReply;
   sessionActivity: Record<string, SessionActivity>;
   outgoing: RecordMessage | null;
   commands: LiveCommand[];
@@ -93,6 +96,8 @@ export class DaemonConnection {
   private sequence = 0;
   private epoch = '';
   private executionRequest = '';
+  // Private to this page and daemon, including turns left running in other conversations.
+  private readonly steering = new Map<string, { turn: string; token: string }>();
   private reviewRequest = '';
   private navigationRequest = '';
   private identity = '';
@@ -124,9 +129,15 @@ export class DaemonConnection {
   }
   private publish() { this.changed({ ...this.state }); }
   clearError() { this.state.error = ''; this.publish(); }
+  dismissReply(reply: UnseenReply) {
+    if (this.state.unseenReply !== reply) return;
+    this.state.unseenReply = undefined;
+    this.publish();
+  }
   connect(identity: string, remote = false, savedSession = '') {
-    if (this.state.connecting && this.identity === identity) return;
-    if (this.released || this.identity !== identity) {
+    if (this.state.connecting && this.identity === identity && this.remote === remote) return;
+    if (this.released || this.identity !== identity || this.remote !== remote) {
+      this.steering.clear();
       this.state = emptyState(); this.failures = 0; this.catalogVersion = '';
       this.resumeId = /^[0-9a-f]{32}$/.test(savedSession) ? savedSession : '';
     }
@@ -244,6 +255,7 @@ export class DaemonConnection {
   }
   release() {
     this.autoReconnect = false; this.released = true; this.clearTimers();
+    this.steering.clear();
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ type: 'integration.close' }));
     this.disconnected('Disconnected from SOS.', false, 'released');
   }
@@ -295,6 +307,7 @@ export class DaemonConnection {
     if ((sending || review || ['message.queue', 'btw.send', 'implementation.auto_plan'].includes(type)) && performance.now() < state.sendDeadline)
       return Promise.reject(new Error('Another integration just sent a message. Wait for the countdown.'));
     if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
+    if (type === 'session.attach') fields = { ...fields, steeringToken: this.steering.get(fields.sessionId)?.token };
     if (type === 'message.queue' || type === 'message.unqueue')
       fields = { ...fields, sessionId: state.session?.id ?? '', afterRequestId: this.executionRequest };
     const requestId = `${this.epoch}:${++this.sequence}`;
@@ -409,7 +422,9 @@ export class DaemonConnection {
   history(direction = 'latest', anchor = '', sessionId = this.state.session?.id) {
     return this.request('session.history', { sessionId, direction, ...(anchor ? { anchor } : {}) });
   }
-  private restoreLive(live: Payload) {
+  private restoreLive(live: Payload, sessionId?: string) {
+    if (sessionId && (!live.executing || this.steering.get(sessionId)?.turn !== live.turnRequestId))
+      this.steering.delete(sessionId);
     this.executionRequest = live.turnRequestId ?? '';
     this.state.running = !!live.executing;
     this.state.permission = live.permission ?? null; this.state.question = live.question ?? null;
@@ -458,6 +473,9 @@ export class DaemonConnection {
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
+    // Neither request results nor subscribed UI events may expose a turn secret.
+    const token = event.steeringToken;
+    delete event.steeringToken;
     if (type === 'flow.chunk' || (type === 'flow.state' && event.parts)) {
       const request = this.pending.get(event.requestId);
       if (!request?.type.startsWith('flow.')) return;
@@ -479,9 +497,19 @@ export class DaemonConnection {
     }
     if (type === 'integration.ping') { this.socket?.send(JSON.stringify({ type: 'integration.pong', pingId: event.pingId })); return; }
     const terminal = ['execution.completed', 'execution.cancelled', 'execution.failed', 'message.retracted'].includes(type);
+    const accepted = type === 'message.accepted' || type === 'session.created';
+    const sessionId = event.sessionId ?? event.session?.id ?? this.state.session?.id;
+    if (sessionId && (accepted || terminal || type === 'session.deleted' || event.continued)) {
+      // An observer's turnRequestId is not an acknowledgement, even if IDs collide.
+      const turn = accepted && this.pending.get(event.requestId)?.type === 'message.send'
+        ? event.requestId : event.continued;
+      if (turn && typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)) this.steering.set(sessionId, { turn, token });
+      else this.steering.delete(sessionId);
+    }
     // A first send can be cancelled during preparation, before session.created names it.
     const firstCancel = type === 'execution.cancelled' && !this.state.session && event.requestId === this.executionRequest;
-    if ((terminal || Array.isArray(event.messages)) && event.sessionId && event.sessionId !== this.state.session?.id && !firstCancel) {
+    if ((terminal || type === 'message.queue_changed' || type === 'message.queued' || Array.isArray(event.messages)) &&
+        event.sessionId && event.sessionId !== this.state.session?.id && !firstCancel) {
       this.settle(event); return;
     }
     if (type === 'daemon.ready') {
@@ -505,7 +533,7 @@ export class DaemonConnection {
           this.state.review = this.state.revisionReview = null;
         }
         this.state.session = event.session ?? null;
-        this.restoreLive(event.live ?? {});
+        this.restoreLive(event.live ?? {}, event.session?.id);
         if (event.session && !(this.state.summary && !this.state.summary.automatic)) this.deadline(30000);
         else if (!event.session) this.restored();
       }
@@ -581,6 +609,7 @@ export class DaemonConnection {
         // Validate the draft, including captured image bytes, before replacing history.
         event.draft = restoredDraft(records[0]);
         this.state.messages = records.slice(1); this.state.page = transfer.header.page;
+        this.state.unseenReply = undefined;
         this.state.session = transfer.header.session;
         this.background('session.list');
       } else if ((transfer.header.purpose ?? 'page') === 'page' &&
@@ -600,7 +629,18 @@ export class DaemonConnection {
           this.state.reviewPending = false; this.reviewRequest = '';
         }
         if (changed || this.resumeId) this.background('btw.list', { sessionId: event.sessionId });
-        if (event.live) this.restoreLive(event.live);
+        const opening = this.pending.get(event.requestId)?.type === 'session.attach';
+        // An idle attachment can omit live entirely. A history refresh is not an attachment.
+        if (opening) event.live ??= {};
+        if (event.live) this.restoreLive(event.live, event.sessionId);
+        // The attachment header predates recordOpen. A catalog update can already
+        // have cleared its flag by the time the complete page is on screen.
+        if (changed || opening) {
+          const reply = opening && this.state.session?.id === event.sessionId &&
+            this.state.session?.unseenCompletion === true && !this.state.page.hasNewer &&
+            !this.state.running && !this.state.info.implementation_view && finalReply(records);
+          this.state.unseenReply = reply ? { sessionId: event.sessionId, key: recordKey(reply) } : undefined;
+        }
         if (event.requestId === this.restoreRequest) {
           if (this.state.info.implementation_view) {
             const state = this.state;
@@ -622,6 +662,10 @@ export class DaemonConnection {
       if (event.flowRevision !== undefined && event.flowRevision !== this.state.flowRevision && this.state.info.agent_flows)
         this.background('flow.list');
       this.state.sessionActivity = event.activity ?? {};
+      // A detached turn may end without a terminal event reaching this tab.
+      if (event.activity) for (const id of this.steering.keys()) {
+        if (!event.activity[id]?.working) this.steering.delete(id);
+      }
       const received = performance.now();
       for (const [id, activity] of Object.entries(this.state.sessionActivity)) {
         const remaining = event.activity[id].expiresInMs;
@@ -702,8 +746,8 @@ export class DaemonConnection {
     else if (type === 'request.failed') {
       const { requestId } = event;
       const pending = this.pending.get(requestId);
-      if (['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'workspace.video', 'changes.explain',
-           'message.image', 'desktop.image', 'desktop.view'].includes(pending?.type ?? '')) {
+      if (pending?.type.startsWith('memory.') || ['implementation.diff', 'implementation.version', 'workspace.image', 'workspace.preview', 'workspace.video', 'changes.explain',
+           'message.image', 'desktop.image', 'desktop.view', 'flow.export', 'flow.import'].includes(pending?.type ?? '')) {
         this.settle(event); return;
       }
       const bridgeRestore = typeof requestId === 'string' && requestId.startsWith('bridge:restore:');
@@ -714,10 +758,12 @@ export class DaemonConnection {
         if (pending?.type === 'session.attach' && this.resumeId && this.restoreRequest === requestId &&
             (!this.state.session || this.state.session.id === this.resumeId)) {
           // A fresh integration is already unattached. Drop only the previous local snapshot.
+          this.steering.delete(this.resumeId);
           this.settle(event); this.resetSession(); this.publish(); return;
         }
         if (bridgeRestore && !this.restoreRequest && this.state.session) {
           // A retained integration must forget its attachment too, before accepting input.
+          this.steering.delete(this.state.session.id);
           this.restoreRequest = requestId;
           this.background('session.new', {}, true); return;
         }

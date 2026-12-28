@@ -21,7 +21,7 @@ internal interface MobileStorage {
     fun saveToken(endpoint: String, token: String?)
 }
 
-internal data class ReplyTarget(val endpoint: String, val session: String, val flows: Boolean = false)
+internal data class ReplyTarget(val endpoint: String, val session: String, val flows: Boolean = false, val flowReference: String = "")
 internal const val FlowPushBatchSize = 32
 
 internal interface ReplyPush {
@@ -253,11 +253,16 @@ internal data class MobileState(
     val flowTimers: Boolean = false,
     val flowModelSelection: Boolean = false,
     val flowHumanValidation: Boolean = false,
+    val flowDecisionText: Boolean = false,
     val flowSwitch: Boolean = false,
+    val flowRetention: Boolean = false,
+    val flowSharing: Boolean = false,
     val flowWorkspace: String = "",
     val flowState: FlowState = FlowState(),
     val flowOperation: String = "",
     val flowError: String? = null,
+    // execution.completed can precede the flow snapshot with the new activation.
+    val submittedSwitch: Pair<String, String>? = null,
     val sendDeadline: TimeMark? = null,
     val session: Record = emptyRecord,
     val mode: String = "sane",
@@ -274,6 +279,7 @@ internal data class MobileState(
     val unavailableSession: String = "",
     val records: List<Record> = emptyList(),
     val page: Record = emptyRecord,
+    val unseenReply: UnseenReply? = null,
     val historyBusy: Boolean = false,
     val groupDetails: Map<String, Record> = emptyMap(),
     val itemDetails: Map<Pair<String, Int>, Record> = emptyMap(),
@@ -304,6 +310,12 @@ internal data class MobileState(
     val flowBusy get() = flowOperation.isNotEmpty()
     val updatingFlow get() = flowBusy && flowOperation != "flow.list"
     val flowRun get() = if (sessionId.isBlank()) null else flowState.runs.firstOrNull { it.sessionId == sessionId }
+    // A local chat starts before flow.state catches up. Keep the daemon snapshot intact for acknowledgements.
+    val flowDashboard: FlowState get() {
+        if (!busy) return flowState
+        val chatting = flowRun?.takeIf { it.waitingForDecision } ?: return flowState
+        return flowState.copy(runs = flowState.runs.map { if (it === chatting) it.copy(status = "running") else it })
+    }
     val pendingTitle get() = sessionId.isEmpty() && unconfirmed != null
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
     val implementationView get() = info.flag("implementation_view")
@@ -314,16 +326,19 @@ internal data class MobileState(
     val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
     val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
     val resumableFlowRun get() = flowRun?.takeIf {
-        !it.humanValidation && !it.switchNode && it.canResume && (it.status == "failure" || it.status == "error") && !archive && !busy &&
-            question.isEmpty() && permission.isEmpty() && !answering
+        if (it.humanValidation || archive || busy || question.isNotEmpty() || permission.isNotEmpty() || answering) return@takeIf false
+        if (it.switchNode) it.canReevaluate && it.switchActivation.isNotBlank() && it.anchor.isNotBlank() &&
+            it.status in setOf("success", "error", "cancelled") && submittedSwitch != (it.id to it.switchActivation)
+        else it.canResume && (it.status == "failure" || it.status == "error")
     }
     val waitingValidation get() = flowRun?.takeIf {
-        flowHumanValidation && it.humanValidation && it.awaitingDecision && it.status == "waiting" &&
+        flowHumanValidation && it.waitingForDecision &&
             sessionReady && !restoring && !archive && !busy && !sendingChange &&
             question.isEmpty() && permission.isEmpty() && !answering
     }
+    fun decisionDraft(input: Draft = draft) = input.takeIf { flowDecisionText && it.text.isNotBlank() && it.attachments.isEmpty() }
     fun canDecideFromInbox(run: FlowRun) = connected && !restoring && !historyBusy && flowHumanValidation &&
-        run.id.isNotBlank() && run.humanValidation && run.awaitingDecision && run.status == "waiting" && run.sessionId.isNotBlank() &&
+        run.id.isNotBlank() && run.waitingForDecision && run.sessionId.isNotBlank() &&
         (run.sessionId != sessionId || waitingValidation == run)
     val flowQueueActive get() = flowRun?.let { !it.humanValidation && !it.switchNode && it.status == "running" } == true && work == Work.RUNNING &&
         info.flag("flow_message_queue") && question.isEmpty() && permission.isEmpty() && !answering

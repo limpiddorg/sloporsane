@@ -5,6 +5,7 @@
 
 namespace {
 using Json = nlohmann::json;
+constexpr std::size_t MAX_PARALLEL = 8;
 
 // A progress update is not a transcript. Only send full text in the report or reader.
 std::string preview(const std::string& text) {

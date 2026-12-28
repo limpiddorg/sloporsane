@@ -77,7 +77,8 @@ class Provider(BaseHTTPRequestHandler):
                 calls.append({'id': f'call-{self.server.turns}-{i}', 'type': 'function',
                               'function': {'name': name, 'arguments': json.dumps(args)}})
         message = {'tool_calls': calls} if calls else {'content': 'Greeting fixture'}
-        body = json.dumps({'choices': [{'message': message, 'finish_reason': 'tool_calls' if calls else 'stop'}]}).encode()
+        body = json.dumps({'id': f'fixture-{self.server.turns}', 'choices': [
+            {'message': message, 'finish_reason': 'tool_calls' if calls else 'stop'}]}).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()

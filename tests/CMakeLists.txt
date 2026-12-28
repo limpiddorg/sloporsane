@@ -62,6 +62,10 @@ add_test(NAME daemon-native-edit COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CUR
     $<TARGET_FILE:sosd>)
 set_tests_properties(daemon-native-edit PROPERTIES TIMEOUT 45)
 
+add_test(NAME daemon-native-memory COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_memory_test.py"
+    $<TARGET_FILE:sosd>)
+set_tests_properties(daemon-native-memory PROPERTIES TIMEOUT 65)
+
 add_test(NAME daemon-child-descriptors COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/daemon_recovery_test.py"
     $<TARGET_FILE:sosd> --child-descriptors)
 set_tests_properties(daemon-child-descriptors PROPERTIES TIMEOUT 30)

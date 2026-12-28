@@ -29,7 +29,7 @@
   async function remember() {
     const id = permission.permissionId;
     const message = `${scopeText}${allEdits ? '' : '\n' + scopes.join('\n')}\n\n${lifetime}`;
-    if (await confirmAction(message) && !disposed && ready && permission.permissionId === id) await onreply(id, 'always');
+    if (await confirmAction(message, 'approve') && !disposed && ready && permission.permissionId === id) await onreply(id, 'always');
   }
 </script>
 <section class="live-permission permission-card" aria-label="Permission requested">
@@ -54,9 +54,9 @@
     </div>{/if}
   </div>
   <div class="actions">
-    <Button variant="primary" disabled={!ready} onclick={() => onreply(permission.permissionId, 'yes')}>Allow once</Button>
-    <Button variant="ghost" disabled={!ready} onclick={() => onreply(permission.permissionId, 'no')}>Deny and cancel</Button>
-    {#if scopes.length}<Button disabled={!ready} onclick={remember}>{allEdits ? 'Allow further file edits…' : 'Remember approval…'}</Button>{/if}
+    <Button class="approve" disabled={!ready} onclick={() => onreply(permission.permissionId, 'yes')}>Allow once</Button>
+    <Button class="reject" disabled={!ready} onclick={() => onreply(permission.permissionId, 'no')}>Deny and cancel</Button>
+    {#if scopes.length}<Button class="approve" disabled={!ready} onclick={remember}>{allEdits ? 'Allow further file edits…' : 'Remember approval…'}</Button>{/if}
   </div>
 </section>
 <style>

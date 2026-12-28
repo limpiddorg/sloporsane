@@ -2,6 +2,7 @@
 #define SOS_PROVIDER_CONNECTIONS_HPP
 
 #include "../config.hpp"
+#include "../memory/memory_mode.hpp"
 #include "provider_selection.hpp"
 #include "../permissions/permission_manager.hpp"
 #include "../permissions/permission_verifier.hpp"
@@ -77,6 +78,8 @@ public:
     std::string defaultReasoning(const ProviderSelection& selection) const;
     void select(const ProviderSelection& selection);
     void setReasoning(const std::string& reasoning);
+    MemoryMode defaultMemoryMode() const;
+    void setDefaultMemoryMode(MemoryMode mode);
     PermissionMode permissionMode() const;
     SubsessionSettings subsessionSettings() const;
     void saveSubsessionSettings(std::optional<bool> enabled, std::optional<std::uint64_t> maxDepth);

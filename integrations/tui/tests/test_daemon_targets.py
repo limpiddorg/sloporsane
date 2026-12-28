@@ -321,7 +321,11 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
             async with app.run_test() as pilot:
                 await pilot.pause()
                 self.assertTrue(app.connected)
-                app.session_id = "active-session"
+                await app.send_user_message("Start")
+                turn = app.pending_request
+                app.handle_event({"type": "session.created", "requestId": turn, "steeringToken": "d" * 64,
+                                  "session": {"id": "active-session", "title": "Remote session"}})
+                send.reset_mock()
                 entry = app.query_one(MessageInput)
                 entry.text = "Unsent draft"
                 disconnect.set()
@@ -340,10 +344,11 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(entry.disabled)
                 attach = send.call_args.args[0]
                 self.assertEqual((attach["type"], attach["sessionId"]), ("session.attach", "active-session"))
+                self.assertEqual(attach["steeringToken"], "d" * 64)
                 common = {"requestId": attach["requestId"], "sessionId": "active-session", "messageCount": 0}
                 incoming.put_nowait(dict(common, type="session.attach_started", session={
                     "id": "active-session", "title": "Remote session", "workspace": "/server/project"}))
-                incoming.put_nowait(dict(common, type="session.attached"))
+                incoming.put_nowait(dict(common, type="session.attached", live={"executing": True, "turnRequestId": turn}))
                 await pilot.pause()
                 self.assertFalse(entry.disabled)
                 self.assertEqual(entry.text, "Unsent draft")

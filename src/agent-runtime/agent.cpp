@@ -159,7 +159,8 @@ class CreateFlowTool : public Tool {
             {"id", text}, {"name", text}, {"mode", {{"type", "string"}, {"enum", {"slop", "sane"}}}},
             {"instructions", text}, {"criterion", text}, {"onSuccess", text}, {"onFailure", text},
             {"selection", selection},
-            {"notify", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"notify", flag}, {"notifyRunning", flag}, {"notifySuccess", flag}, {"notifyFailure", flag},
+            {"inboxRunning", flag}, {"inboxSuccess", flag}, {"inboxFailure", flag},
             {"policy", {{"type", "string"}, {"enum", {"any", "all"}}}},
             {"rules", {{"type", "array"}, {"minItems", 1}, {"items", rule}}}}},
             {"required", {"id", "name", "mode", "instructions", "criterion", "onSuccess", "onFailure", "rules"}},
@@ -187,6 +188,8 @@ public:
             "Set selection (provider and model) for every direct input destination and whenever upstream models differ. "
             "Otherwise omit selection to use the same model as the upstream agents. Omit reasoning to use the task effort. "
             "Policy defaults to any; all waits for every verdict source across tasks. Sane agents are read-only. "
+            "notify shows running activity. Set notifyRunning/Success/Failure for push, inboxRunning/Success/Failure for Inbox. "
+            "Only notifyFailure and inboxFailure default to true for ordinary agents. "
             "Give each ordinary agent a success criterion and describe both outputs. For read-only AI routing, add a "
             "switchNode:true with 1-4 conditions (unique id, name and criterion). All satisfied outputs fire together. "
             "Use event condition with the source Switch agentId and conditionId on each destination. Omit secrets. Returns flowId.",
@@ -630,6 +633,12 @@ void Agent::setToolSource(ToolSource source, std::function<void()> finishTurn) {
     finishToolTurn = std::move(finishTurn);
 }
 
+void Agent::setMemorySource(MemorySource source) {
+    std::lock_guard lock(mutex);
+    if (running) throw std::logic_error("Cannot replace memory source while running");
+    memorySource = std::move(source);
+}
+
 void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace running subsessions");
@@ -850,7 +859,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 ModelInfo modelInfo;
                 bool loadModelInfo = true;
                 bool waiting = false;
-                bool firstGeneration = true;
+                bool canSteer = false;
                 BackgroundResult background;
                 BashJob shell([this] { return discussionPending(); }, [&](const std::string& callId) {
                     AgentEvent event{AgentEventType::COMMAND_SLOW};
@@ -871,6 +880,18 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     notify({AgentEventType::HARNESS_MESSAGE_ARRIVED, {std::move(message)}, {}});
                     waiting = false;
                 };
+                const auto deliverPending = [&] {
+                    if (!canSteer || !discussionPending()) return false;
+                    waitForGrace();
+                    auto input = takeDiscussionInput(); // May have been replaced or recalled during grace.
+                    if (input.empty()) return false;
+                    canSteer = false;
+                    for (auto& message : input) {
+                        message.elapsedMs = generationMetadata().durationMs;
+                        deliver(std::move(message));
+                    }
+                    return true;
+                };
                 for (;;) {
                     // A no-tool response can await work without another inference. Wake on
                     // any completed job, child report or user input, never process output.
@@ -878,13 +899,6 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         checkCancelled();
                         if (!evaluating && subsessions) for (auto& reply : subsessions->receive(waiting && !discussionPending, checkCancelled))
                             deliver(std::move(reply));
-                        if (!evaluating && !firstGeneration && discussionPending && discussionPending()) {
-                            waitForGrace();
-                            for (auto& message : takeDiscussionInput()) {
-                                message.elapsedMs = generationMetadata().durationMs;
-                                deliver(std::move(message));
-                            }
-                        }
                         if (shell.ready()) {
                             auto outcome = shell.finish();
                             Message report{"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{std::move(outcome.output)}}};
@@ -894,16 +908,16 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             report.elapsedMs = generationMetadata().durationMs;
                             deliver(std::move(report));
                         }
+                        deliverPending();
                         if (waiting) std::this_thread::sleep_for(20ms);
                     } while (waiting);
-                    firstGeneration = false;
                     if (!evaluating) refreshProjectContext();
                     if (!evaluating && toolSource) {
                         auto replacement = toolSource([this] { return cancelled(); });
                         checkCancelled();
                         tools.replaceDynamic(std::move(replacement));
                     }
-                    // Freeze definitions through retries, compaction and this response's tools.
+                    // Keep the ordinary definitions stable through retries and compaction.
                     auto definitions = activeTools.getDefinitions();
                     // This is the advertised catalogue, not an authorization. A
                     // fabricated call or approved replay still goes through preflight.
@@ -940,28 +954,56 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         }
                         loadModelInfo = false;
                     }
-                    checkCancelled();
-                    for (const auto& message : conversation.getMessages()) {
-                        if (!message.images.empty()) requireImageSupport(modelInfo.imageInput);
-                        for (const auto& part : message.content)
-                            if (const auto* tool = std::get_if<ToolResultContent>(&part))
-                                for (const auto& attachment : tool->attachments)
-                                    if (attachment.mime.starts_with("image/")) requireImageSupport(modelInfo.imageInput);
-                    }
-                    if (prepareContext) {
-                        auto prepared = prepareContext({conversation, modelInfo, definitions,
-                            contextUsage.lastTurnUsedContext, measuredMessages, reasoningEffort}, *provider,
-                            [this] { return cancelled(); });
-                        if (prepared) {
-                            std::lock_guard contextLock(mutex);
-                            conversation = std::move(*prepared);
-                            contextUsage.lastTurnUsedContext.reset();
-                            measuredMessages = 0;
+                    const auto prepareRequest = [&] {
+                        checkCancelled();
+                        for (const auto& message : conversation.getMessages()) {
+                            if (!message.images.empty()) requireImageSupport(modelInfo.imageInput);
+                            for (const auto& part : message.content)
+                                if (const auto* tool = std::get_if<ToolResultContent>(&part))
+                                    for (const auto& attachment : tool->attachments)
+                                        if (attachment.mime.starts_with("image/")) requireImageSupport(modelInfo.imageInput);
                         }
-                    }
-                    checkCancelled();
+                        if (prepareContext) {
+                            auto prepared = prepareContext({conversation, modelInfo, definitions,
+                                contextUsage.lastTurnUsedContext, measuredMessages, reasoningEffort}, *provider,
+                                [this] { return cancelled(); });
+                            if (prepared) {
+                                std::lock_guard contextLock(mutex);
+                                conversation = std::move(*prepared);
+                                contextUsage.lastTurnUsedContext.reset();
+                                measuredMessages = 0;
+                            }
+                        }
+                        checkCancelled();
+                    };
+                    prepareRequest();
+                    const auto refreshMemory = [&] {
+                        if (!evaluating && memorySource) {
+                            auto memory = memorySource(toolContext.directory);
+                            conversation.setMemoryCatalog(memory.catalog);
+                            for (const auto* name : {"memory_read", "memory_save", "memory_update", "memory_delete"})
+                                tools.remove(name);
+                            std::erase_if(definitions, [](const auto& tool) { return tool.id.starts_with("memory_"); });
+                            for (auto& tool : memory.tools) {
+                                definitions.push_back(tool->getDefinition());
+                                tools.add(std::move(tool));
+                            }
+                            checkCancelled();
+                        }
+                    };
                     std::chrono::steady_clock::time_point modelStarted;
                     auto response = generateWithRetry([&] {
+                        // Resolve memory at the last boundary, including retries after a mode change.
+                        refreshMemory();
+                        // A report may have woken us before input arrived. Recheck after slow
+                        // preparation and retry delays, including the new input in the budget.
+                        if (deliverPending()) {
+                            prepareRequest();
+                            refreshMemory(); // Compaction can replace the conversation.
+                        }
+                        // The first attempt owns the original input. A failed attempt
+                        // no longer has a generation in flight, so its retry can steer.
+                        canSteer = !evaluating && discussionPending;
                         modelStarted = std::chrono::steady_clock::now();
                         return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
                     }, [this] { return cancelled(); }, notifyRetry);

@@ -45,6 +45,12 @@ public:
     using ToolSource = std::function<std::vector<std::unique_ptr<Tool>>(core::CancellationCheck)>;
     // Refresh on each generation, release turn resources once before any terminal event.
     void setToolSource(ToolSource source, std::function<void()> finishTurn = {});
+    struct MemoryContext {
+        std::string catalog;
+        std::vector<std::unique_ptr<Tool>> tools;
+    };
+    using MemorySource = std::function<MemoryContext(const std::filesystem::path&)>;
+    void setMemorySource(MemorySource source);
     struct Subsessions {
         virtual ~Subsessions() = default;
         virtual std::vector<std::unique_ptr<Tool>> tools() = 0;
@@ -111,6 +117,7 @@ private:
     std::size_t measuredMessages = 0;
     ContextPreparation prepareContext;
     ToolSource toolSource;
+    MemorySource memorySource;
     std::function<void()> finishToolTurn;
     std::shared_ptr<Subsessions> subsessions;
     std::function<bool()> discussionPending;

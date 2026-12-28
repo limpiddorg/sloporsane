@@ -23,8 +23,7 @@ import androidx.compose.ui.unit.toSize
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal class TriggerDrag(tree: TriggerGroup) {
-    private val order = TriggerOrder(tree)
+internal class TriggerDrag(private val order: TriggerOrder) {
     private val handles = mutableMapOf<TriggerLeaf, LayoutCoordinates>()
     private lateinit var root: LayoutCoordinates
     var preview by mutableStateOf<TriggerGroup?>(null)

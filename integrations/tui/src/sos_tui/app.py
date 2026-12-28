@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -45,14 +46,14 @@ from .config import ALGAE_MD
 from .btw import BtwConversations
 from .user_message import UserMessage
 from .queued_message import QueuedMessage
-from .agent_info_bar import AgentInfoBar
+from .agent_info_bar import AgentInfoBar, next_memory_mode
 from .confirmation_bar import ConfirmationBar
 from .chat_collapsible import ChatCollapsible
 from .mode_button import ModeButton
 from .response_markdown import ChangeExplanation, ResponseMarkdown
 from .objective_plan import ObjectivePlan
 from .objective_drawer import ObjectivePlanDrawer
-from .objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
+from .objective_workspace import ObjectiveWorkspace, ImplementationPlanDrawer
 from .implementation import ImplementationConversations
 from .discussion_preview import DiscussionPreview
 from .implementation_plan import ImplementationPlan
@@ -63,6 +64,7 @@ from .conversation_recap import ConversationRecap
 from .recap_idle import RecapIdle
 from .model_screen import ModelScreen
 from .mcps_screen import McpsScreen
+from .memory_screen import MemoryScreen
 from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
 from .manual_approval import CompactActionButton, ManualApprovalView, was_ai_refused
@@ -112,17 +114,18 @@ class UndoSend(CompactActionButton):
 
 class SosApp(App[None]):
     busy = reactive(False, init=False, repaint=False)
+    connected = reactive(False, init=False, repaint=False)
     TITLE = "sloporsane"
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (32, "-with-mic")]
     BINDINGS = [Binding("ctrl+q", "quit", "Quit"),
                 Binding("f2", "choose_daemon", "Daemon"),
                 Binding("f6", "retract_send", "Undo send", show=False, priority=True),
-                Binding("f8", "dictate", "Dictate"),
+                Binding("f8", "dictate", "Dictate", show=False),
                 Binding("slash", "implementation_slash", "Review commands", show=False, priority=True),
                 Binding("e,E", "implementation_explanation", "Diff explanation", show=False, priority=True),
                 Binding("ctrl+c", "clear_or_quit", "Clear or quit", show=False, priority=True),
                 Binding("ctrl+g", "edit_external", "Open editor", show=False, priority=True),
                 Binding("ctrl+t", "next_reasoning", "Next reasoning level", show=False, priority=True),
+                Binding("ctrl+r", "next_memory", "Next memory mode", show=False, priority=True),
                 Binding("pageup", "scroll_chat_page(-1)", "Scroll chat up", show=False, priority=True),
                 Binding("pagedown", "scroll_chat_page(1)", "Scroll chat down", show=False, priority=True),
                 Binding("tab", "tab_key", "Next suggestion or toggle mode", show=False, priority=True),
@@ -166,12 +169,15 @@ class SosApp(App[None]):
     .conversation-history > .generation-retry, .conversation-history > .generation-error { margin: 0 1; }
     .conversation-history > ResponseMarkdown.chat-message { margin: 0 1; }
     .conversation-history > ObjectivePlan { margin-left: 0; margin-right: 0; }
-    .conversation-history > ObjectivePlanDrawer.chat-message { margin-left: 0; margin-right: 0; }
+    .conversation-history > PlanDrawer.chat-message { margin-left: 0; margin-right: 0; }
     .conversation-history > UserMessage.next-turn { margin-top: 1; }
     .conversation-history .read-call { padding-left: 2; margin-bottom: 0; }
     .conversation-history ToolView.skill-call > CollapsibleTitle,
     .conversation-history ToolView.skill-call > CollapsibleTitle:hover,
     .conversation-history ToolView.skill-call > CollapsibleTitle:focus { color: $algae-md; }
+    .conversation-history ToolView.memory-call > CollapsibleTitle,
+    .conversation-history ToolView.memory-call > CollapsibleTitle:hover,
+    .conversation-history ToolView.memory-call > CollapsibleTitle:focus { color: $depth-md; }
     .conversation-history ResponseMarkdown, .conversation-history ResponseMarkdown * {
         color: $foreground; background: transparent; tint: transparent; background-tint: transparent;
         link-color: $depth-md; link-background: transparent; link-style: underline;
@@ -228,9 +234,6 @@ class SosApp(App[None]):
     .conversation-history .tool-code { background: $code-background; padding: 0 1; }
     .conversation-history ToolView ResponseMarkdown { padding: 0; }
     #composer { height: auto; min-height: 1; background: $input-background; }
-    .dictate { display: none; dock: right; height: 1; width: auto; min-width: 0; border: none;
-        padding: 0 1; color: $muted; background: $input-background; }
-    Screen.-with-mic .dictate.connected { display: block; }
     #mode-indicator { dock: left; width: 1; height: 100%; }
     #message { height: 1; border: none; padding: 0 0 0 1; margin: 0;
                background: $input-background; color: $foreground;
@@ -282,12 +285,12 @@ class SosApp(App[None]):
         self.observed_session_id: str | None = None
         self.observed_discussion_id: str | None = None
         self.observed_permission_id: str | None = None
-        self.connected = False
         self.starting = True
         self.startup_message: dict[str, Any] | None = None
         self.request_number = 0
         self.pending_request: str | None = None
         self.turn_request_id = ""
+        self._steering_by_daemon: dict[str, dict[str, tuple[str, str]]] = {}
         self.turn_navigation = TurnNavigation(self)
         self.pending_text: str | None = None
         self.pending_interpret_commands = True
@@ -333,6 +336,7 @@ class SosApp(App[None]):
         self.activity_clock: tuple[str, float, dict[str, Any]] | None = None
         self.runtime_info: dict[str, Any] = {}
         self.reasoning_request: str | None = None
+        self.memory_mode_request: str | None = None
         self.request_started_at: float | None = None
         self.cancel_deadline: float | None = None
         self.cancel_timer: Timer | None = None
@@ -386,10 +390,8 @@ class SosApp(App[None]):
                     yield indicator
                     yield MessageInput(placeholder="Write a message and press Enter", id="message", disabled=False,
                                         compact=True, highlight_cursor_line=False, suggestions=suggestions)
-                    yield Button("F8 Mic", classes="dictate", compact=True)
             yield DiscussionPreview()
             yield ObjectiveWorkspace()
-            yield ImplementationPlanWorkspace()
         yield ImplementationWorkspace()
         with Horizontal(id="session-bar"):
             workspace = WorkspacePath(id="workspace", markup=False)
@@ -509,6 +511,8 @@ class SosApp(App[None]):
             return
         if isinstance(self.focused, Button) and self.focused.has_class("explain-changes"):
             return
+        if self.focused is not None and self.focused.has_class("plan-control"):
+            return
         if isinstance(self.focused, (FlowGraph, FlowToggle)):
             return
         workspace = self.query_one(ImplementationWorkspace)
@@ -532,13 +536,17 @@ class SosApp(App[None]):
         if not entry.disabled and not entry.has_focus:
             self.set_focus(entry, scroll_visible=False)
 
+    def watch_connected(self, connected: bool) -> None:
+        if self.is_mounted:
+            for drawer in self.query(ImplementationPlanDrawer):
+                drawer.sync()
+
     def watch_busy(self, busy: bool) -> None:
         if self.recap_request is None:
             self.recap_idle.activity()
         if self.is_mounted:
             self.query_one(DiscussionPreview).sync()
             self.query_one(ObjectiveWorkspace).show_version()
-            self.query_one(ImplementationPlanWorkspace).sync()
             self.active_info_bar().query_one(ModeButton).set_busy(busy and self.recap_request is None)
             workspace = self.query_one(ImplementationWorkspace)
             if workspace.display:
@@ -579,7 +587,9 @@ class SosApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
-        if action in ("request_cancel", "tab_key") and isinstance(self.screen, ImplementationSettings):
+        if action in ("request_cancel", "tab_key") and isinstance(self.screen, (ImplementationSettings, MemoryScreen)):
+            return False
+        if action in ("next_reasoning", "choose_daemon") and isinstance(self.screen, MemoryScreen):
             return False
         if action == "request_cancel" and isinstance(self.focused, FlowGraph):
             return False
@@ -694,6 +704,11 @@ class SosApp(App[None]):
         if entry.has_focus and not entry.disabled and entry.suggestions is not None and entry.suggestions.display:
             entry.suggestions.select_next(direction)
             return
+        if (self.runtime_info.get("implementation_view") and not isinstance(self.screen, ModalScreen)
+                and self.permission_card is None and self.screen.query(ImplementationPlanDrawer)):
+            controls = ".plan-control, #message"
+            self.screen.focus_next(controls) if direction > 0 else self.screen.focus_previous(controls)
+            return
         if direction < 0:
             if self.permission_card is not None and self.permission_card.owns_button_focus():
                 self.permission_card.action_previous_choice()
@@ -737,7 +752,6 @@ class SosApp(App[None]):
         for drawer in self.query(ObjectivePlanDrawer):
             drawer.sync()
         self.query_one(ObjectiveWorkspace).sync()
-        self.query_one(ImplementationPlanWorkspace).sync()
         indicator = self.query_one("#mode-indicator", Static)
         indicator.styles.background = MODE_COLORS[self.mode]
         workspace = self.query_one(ImplementationWorkspace)
@@ -814,6 +828,22 @@ class SosApp(App[None]):
     def on_text_area_changed(self, event: MessageInput.Changed) -> None:
         if self.quit_deadline is not None and isinstance(event.text_area, MessageInput) and event.text_area.text:
             self.reset_quit_confirmation()
+
+    async def action_next_memory(self) -> None:
+        if not self.connected or self.memory_mode_request or isinstance(self.screen, ModalScreen):
+            return
+        if "memoryMode" not in self.runtime_info:
+            await self.show_input_error("Update the daemon to use memory.")
+            return
+        self.request_number += 1
+        self.memory_mode_request = str(self.request_number)
+        payload = {"type": "memory.set", "requestId": self.memory_mode_request,
+                   "memoryMode": next_memory_mode(self.runtime_info.get("memoryMode"))}
+        try:
+            await self.client.send(payload)
+        except (OSError, ValueError) as error:
+            self.memory_mode_request = None
+            await self.show_input_error(str(error))
 
     async def action_next_reasoning(self) -> None:
         if (not self.connected or self.connect_screen is not None or self.model_screen is not None
@@ -1028,23 +1058,18 @@ class SosApp(App[None]):
             self.append_chat("Cancel failed", str(error), f"bold {SLOP_COLOR}")
             self.set_status("Working…")
 
-    async def action_dictate(self, entry: MessageInput | None = None) -> None:
-        entry = entry or self.focused
+    async def action_dictate(self) -> None:
+        entry = self.focused
         if (not self.connected or self.implementation.discussion_preview or isinstance(self.screen, ModalScreen)
                 or not isinstance(entry, MessageInput) or entry.read_only or entry.disabled or self.history_rendering
                 or self.history_loads or self.editing_external or self.runtime_info.get("implementation_archive")):
             return
-        entry.focus()
         await self.push_screen(VoiceScreen(entry))
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button is self.retractable:
             event.stop()
             await self.action_retract_send()
-            return
-        if event.button.has_class("dictate"):
-            event.stop()
-            await self.action_dictate(event.button.parent.query_one(MessageInput))
             return
         if event.button.id == "remote-retry-button":
             event.stop()
@@ -1127,7 +1152,6 @@ class SosApp(App[None]):
             self.update_workspace_path()
         self.implementation.sync_history_plans()
         self.query_one(ObjectiveWorkspace).sync()
-        self.query_one(ImplementationPlanWorkspace).sync()
         self.active_info_bar().query_one(ModeButton).set_plan_ready(bool(self.runtime_info.get("objective_plan_ready")))
         if implementation_changed:
             self.sync_implementation()
@@ -1277,6 +1301,7 @@ class SosApp(App[None]):
 
     def retract_turn(self, event: dict) -> None:
         offer = self.retractable
+        self._steering.pop(self.session_id, None)
         self.clear_retraction()
         if offer and offer.request_id and event.get("requestId") == offer.request_id:
             self.restore_queued_message()
@@ -1362,11 +1387,27 @@ class SosApp(App[None]):
             queued.text, queued.images = queued.text[:length], queued.images[:count]
             queued.update(queued.formatted_text())
 
-    def continue_queued_turn(self, request_id: str) -> None:
+    @property
+    def _steering(self) -> dict[str, tuple[str, str]]:
+        # A connection can leave several turns running. Keep their secrets out of
+        # session data and persisted daemon profiles, even across a reconnect.
+        return self._steering_by_daemon.setdefault(self.client.endpoint or self.client.socket_path, {})
+
+    def remember_steering(self, token: Any) -> None:
+        if (self.session_id and self.turn_request_id and not self.runtime_info.get("implementation_view")
+                and isinstance(token, str) and re.fullmatch("[0-9a-f]{64}", token)):
+            self._steering[self.session_id] = (self.turn_request_id, token)
+
+    def continue_queued_turn(self, event: dict[str, Any]) -> None:
+        request_id = event["continued"]
         self.clear_retraction()
-        self.restore_queue_suffix(request_id)
+        queued = self.queued_message
+        if queued:
+            self.restore_queue_suffix(request_id if request_id in queued.revisions else queued.confirmed_id)
         self.take_queued_message()
         self.turn_request_id = request_id
+        self._steering.pop(self.session_id, None)
+        self.remember_steering(event.get("steeringToken"))
         self.request_started_at = monotonic()
         self.busy = True
         self.submitted_mode = self.mode
@@ -1703,6 +1744,11 @@ class SosApp(App[None]):
         })
 
     def handle_event(self, event: dict[str, Any], *, publish_status: bool = True) -> None:
+        if event["type"] in ("session.listed", "sessions.changed") and "activity" in event:
+            # Detached turns only publish their completion through the picker.
+            for session_id in list(self._steering):
+                if session_id != self.session_id and not event["activity"].get(session_id, {}).get("working"):
+                    del self._steering[session_id]
         if event["type"] == "sessions.changed":
             screen = self.resume_screen
             if screen is not None and screen in self.screen_stack and not screen.attaching:
@@ -1738,7 +1784,19 @@ class SosApp(App[None]):
             self.update_send_wait()
         if event.get("code") == "send_cooldown":
             self.block_send()
+        if event["type"] == "session.attached" and "memoryMode" in self.runtime_info and "memoryMode" not in event.get("info", {}):
+            self.update_agent_info({"memoryMode": "off"})
         self.update_agent_info(event.get("info", {}))
+        if request and request == self.memory_mode_request:
+            self.memory_mode_request = None
+            if event["type"] != "memory.updated" or "memoryMode" not in event.get("info", {}):
+                self.call_later(self.show_input_error, event.get("error") or "Memory mode update failed.")
+            return
+        if request.startswith("memory:"):
+            for screen in self.screen_stack:
+                if isinstance(screen, MemoryScreen) and screen.request_id == request:
+                    screen.receive(event)
+            return
         if isinstance(self.screen, SubsessionSettings) and self.screen.request_id and self.screen.request_id == event.get("requestId"):
             if event["type"] == "subsessions.configured":
                 self.screen.dismiss()
@@ -1773,6 +1831,11 @@ class SosApp(App[None]):
             return
         kind = event["type"]
         queued = self.queued_message
+        if (kind in ("message.queued", "message.unqueued", "message.queue_changed", "harness.message_arrived",
+                     "provider.message_arrived", "execution.completed", "execution.failed", "execution.cancelled")
+                and event.get("sessionId") and event["sessionId"] != self.session_id
+                and not (kind == "execution.cancelled" and not self.session_id and request == self.pending_request)):
+            return
         if kind == "message.retracted":
             if event["sessionId"] == self.session_id:
                 self.retract_turn(event)
@@ -1782,7 +1845,8 @@ class SosApp(App[None]):
             self.call_later(self.show_input_error, event.get("error", "Could not undo send."))
             return
         if kind == "message.queue_changed":
-            if event.get("sessionId") != self.session_id:
+            if event.get("continued"):
+                self.continue_queued_turn(event)
                 return
             if queued and queued.queue_id != queued.confirmed_id:
                 # Another peer won a concurrent append. Keep only our unsent suffix.
@@ -1791,24 +1855,24 @@ class SosApp(App[None]):
                 # Steering can consume the pending draft before the undo reply arrives.
                 self.retractable.consumed.append(self.queued_message)
             self.take_queued_message()
-            if event.get("continued"):
-                self.continue_queued_turn(event["continued"])
-            elif event.get("queued"):
+            if event.get("queued"):
                 self.queued_message = QueuedMessage.from_live(event["queued"])
                 self.queued_message.display = self.history_window.latest
                 self.query_one(HistoryViewport).mount(self.queued_message)
             return
         if kind == "message.queued":
+            if not queued or request not in queued.revisions:
+                return
             if event.get("continued"):
-                self.continue_queued_turn(event["continued"])
+                self.continue_queued_turn(event)
             elif "queueError" in event:
                 self.restore_queued_message()
                 self.busy = False
                 self.set_status("Ready")
                 self.call_later(self.show_input_error, event["queueError"])
-            elif queued and event["requestId"] in queued.revisions:
-                queued.confirmed_id = event["requestId"]
-                while next(iter(queued.revisions)) != event["requestId"]:
+            else:
+                queued.confirmed_id = request
+                while next(iter(queued.revisions)) != request:
                     queued.revisions.pop(next(iter(queued.revisions)))
             return
         if kind == "message.unqueued" and queued and event["requestId"] == queued.recall_id:
@@ -2019,6 +2083,7 @@ class SosApp(App[None]):
                 if session_id == (self.observed_discussion_id or self.session_id):
                     self.query_one("#session-title", Static).update(Text(event["title"]))
             elif kind == "session.deleted":
+                self._steering.pop(session_id, None)
                 groups = [group for group in event.get("createdWorktrees", ())
                           if group.get("cleanup") and group.get("paths")]
                 if request_type == "session.delete" and event.get("sessionId") == session_id and groups:
@@ -2045,6 +2110,11 @@ class SosApp(App[None]):
                 if restored is not None:
                     self.resume_transfer = None
                     restored["info"] = event.get("info", {})
+                    live = event.get("live", {})
+                    steering = self._steering.get(session_id)
+                    if steering and (not live.get("executing") or session_id != event["sessionId"]
+                                     or live.get("turnRequestId") != steering[0]):
+                        self._steering.pop(session_id, None)
                     if "live" in event:
                         restored["live"] = event["live"]
                         self.live_restore_events = []
@@ -2086,10 +2156,13 @@ class SosApp(App[None]):
                 self.recap_idle.activity()
             self.turn_request_id = event.get("turnRequestId", event.get("requestId", ""))
             self.session_id = event["session"]["id"]
+            self._steering.pop(self.session_id, None)
             self.history_window.session_id = self.session_id
             title = " ".join(event["session"]["title"].split())
             self.query_one("#session-title", Static).update(Text(title))
             if self.pending_request is not None and event.get("requestId") == self.pending_request:
+                if not self.pending_sane_request:
+                    self.remember_steering(event.get("steeringToken"))
                 if self.pending_retractable and event.get("retractMs", 0) > 0 and self.pending_turn:
                     self.retractable = UndoSend(self, event["retractMs"])
                     self.pending_turn.user.mount(self.retractable)
@@ -2114,6 +2187,7 @@ class SosApp(App[None]):
         elif kind == "execution.retry":
             self.show_generation_retry(event["retry"])
         elif kind in ("execution.completed", "execution.failed", "execution.cancelled"):
+            self._steering.pop(self.session_id, None)
             if self.question_screen is not None:
                 screen = self.question_screen
                 self.question_screen = None
@@ -2154,8 +2228,12 @@ class SosApp(App[None]):
                 entry.focus()
             self.set_status("Ready")
             self.turn_request_id = ""
-            if event.get("continued"):
-                self.continue_queued_turn(event["continued"])
+            if kind == "execution.completed" and event.get("continued"):
+                self.continue_queued_turn(event)
+            elif self.queued_message and self.queued_message.confirmed_id:
+                # Only a submission still awaiting acknowledgement can cross completion.
+                self.restore_queue_suffix(self.queued_message.confirmed_id)
+                self.take_queued_message()
             elif self.queued_message and self.queued_message.queue_id:
                 # The queue request crossed completion. Wait for its reply;
                 # never race it with a second, client-initiated send.
@@ -2240,8 +2318,11 @@ class SosApp(App[None]):
                 return
             if forget:
                 targets.delete(forget)
+                self._steering_by_daemon.pop(forget, None)
             else:
                 targets.save(remote, endpoint, token or None, name=name)
+                if token:
+                    self._steering_by_daemon.pop(endpoint, None)
             self.daemon_preference_error = None
             listening = list(worker for worker in self.workers if worker.group == "daemon-listener")
             for worker in listening:
@@ -2290,6 +2371,7 @@ class SosApp(App[None]):
         except (OSError, ValueError) as error:
             screen.failed(str(error))
         else:
+            self._steering_by_daemon.pop(endpoint, None)
             screen.deleted()
 
     @work(group="daemon-listener", exclusive=True)
@@ -2368,12 +2450,11 @@ class SosApp(App[None]):
             if remote:
                 self.workspace = client.info.get("workspace", "")
                 self.update_workspace_path()
+            self.runtime_info.pop("memoryMode", None)
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
-            for button in self.query(".dictate"):
-                button.can_focus = False
-                button.add_class("connected")
             self.reasoning_request = None
+            self.memory_mode_request = None
             self.connected = True
             self.starting = False
             self.set_status("Connected")
@@ -2392,9 +2473,9 @@ class SosApp(App[None]):
             raise
         except (OSError, ValueError, KeyError, TypeError) as error:
             retry_remote = remote and self.connected and isinstance(error, OSError)
-            for button in self.query(".dictate"):
-                button.remove_class("connected")
             for screen in self.screen_stack:
+                if isinstance(screen, MemoryScreen):
+                    screen.fail("Daemon disconnected")
                 if isinstance(screen, VoiceScreen) and screen.entry:
                     screen.cancel()
                     screen.notice("Daemon disconnected. Esc to close.")
@@ -2696,6 +2777,13 @@ class SosApp(App[None]):
             entry.text = ""
             await self.push_screen(SubsessionSettings(self.runtime_info))
             return True
+        if command == "/memory":
+            if "memoryMode" not in self.runtime_info:
+                await self.show_input_error("Update the daemon to use memory.")
+                return True
+            entry.text = ""
+            await self.push_screen(MemoryScreen())
+            return True
         if command == "/voice":
             entry.text = ""
             await self.push_screen(VoiceScreen())
@@ -2915,6 +3003,8 @@ class SosApp(App[None]):
             request["watch"] = True
         if session_id and kind != "session.new":
             request["sessionId"] = session_id
+        if kind == "session.attach" and session_id in self._steering:
+            request["steeringToken"] = self._steering[session_id][1]
         if kind == "session.rename":
             request["title"] = title
         try:
