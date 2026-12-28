@@ -14,9 +14,11 @@
   let search: HTMLInputElement;
   let viewport: HTMLDivElement;
   let query = $state('');
-  const results = $derived(searchSessions(sessions, query, pins));
+  const results = $derived(searchSessions(sessions, query));
   let top = $state(0), height = $state(0), stride = $state(32);
-  const pinnedSize = $derived(results.pinned.length ? results.pinned.length + 1 : 0);
+  // Buffer both sides for continuous scrolling and keyboard focus.
+  const start = $derived(Math.min(results.length, Math.max(0, Math.floor(top / stride) - 8)));
+  const end = $derived(Math.min(results.length, Math.ceil((top + height) / stride) + 8));
 
   onMount(() => {
     dialog.showModal();
@@ -30,16 +32,15 @@
   });
   export function close() { dialog.close(); }
   export async function focusPin(id: string) {
-    const pinned = pins.has(id);
-    const index = (pinned ? results.pinned : results.conversations).findIndex(item => item.id === id);
+    const index = results.findIndex(item => item.id === id);
     if (index < 0) return search.focus();
-    const y = (index + 1 + (pinned ? 0 : pinnedSize)) * stride;
-    if (y < top || y + stride > top + height) {
-      viewport.scrollTop = y - stride;
+    const y = index * stride;
+    if (y + stride <= top || y >= top + height) {
+      viewport.scrollTop = y;
       top = viewport.scrollTop;
       await tick();
     }
-    document.getElementById(`all-session-pin-${id}`)?.focus();
+    document.getElementById(`all-session-pin-${id}`)?.focus({ preventScroll: true });
   }
 </script>
 
@@ -66,24 +67,16 @@
   </div>
   {@render filters()}
   {@render selection()}
-  <!-- Headers and single-line rows share one measured stride, including on touch screens.
-       Keep a buffer on either side for continuous scrolling and keyboard focus. -->
-  {#snippet group(rows: Payload[], pinned: boolean, offset: number)}
-    {@const title = pinned ? 'Pinned sessions' : 'Sessions'}
-    {@const start = Math.min(rows.length, Math.max(0, Math.floor(top / stride) - offset - 8))}
-    {@const end = Math.max(0, Math.min(rows.length, Math.ceil((top + height) / stride) - offset + 8))}
-    <h3 class="recents-heading" bind:clientHeight={stride}>{title}</h3>
-    <nav class={pinned ? 'pinned-sessions' : 'recent-sessions'} aria-label={title}
-      style:padding-top="{start * stride}px" style:padding-bottom="{(rows.length - end) * stride}px">
-      {#each rows.slice(start, end) as session (session.id)}
-        {@render sessionRow(session, pinned, true)}
-      {/each}
-    </nav>
-  {/snippet}
+  <div class="row-measure" bind:clientHeight={stride}></div>
   <div class="sessions-scroll" bind:this={viewport} bind:clientHeight={height} onscroll={() => top = viewport.scrollTop}>
-    {#if results.pinned.length}{@render group(results.pinned, true, 1)}{/if}
-    {#if results.conversations.length}{@render group(results.conversations, false, pinnedSize + 1)}{/if}
-    {#if !results.pinned.length && !results.conversations.length}
+    {#if results.length}
+      <nav aria-labelledby="all-sessions-title"
+        style:padding-top="{start * stride}px" style:padding-bottom="{(results.length - end) * stride}px">
+        {#each results.slice(start, end) as session (session.id)}
+          {@render sessionRow(session, pins.has(session.id), true)}
+        {/each}
+      </nav>
+    {:else}
       <p class="session-search-empty secondary" role="status">{query.trim() || tags.length ? 'No matching sessions' : 'No saved sessions'}</p>
     {/if}
   </div>
@@ -95,6 +88,6 @@
   header { display: flex; align-items: center; justify-content: space-between; }
   .session-search { min-height: var(--control-height); background: var(--color-background); outline-offset: calc(-1 * var(--focus-ring-width)); }
   .sessions-scroll { overflow: auto; overscroll-behavior: contain; overflow-anchor: none; flex: 1; min-height: var(--menu-item-height); }
-  .recents-heading { display: flex; align-items: center; padding-block: 0; height: var(--menu-item-height); }
-  .sessions-scroll :global(.recent-session-row) { height: var(--menu-item-height); margin: 0; }
+  .row-measure { position: absolute; visibility: hidden; }
+  .row-measure, .sessions-scroll :global(.recent-session-row) { height: var(--menu-item-height); margin: 0; }
 </style>

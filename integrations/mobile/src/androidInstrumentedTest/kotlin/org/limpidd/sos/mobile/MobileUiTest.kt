@@ -457,20 +457,23 @@ class MobileUiTest {
         }
     }
 
-    @Test
-    fun moreSearchesAllSessionsAndOnlySelectingARowChangesTheConversation() {
+    private fun withConversationDrawer(catalog: List<Record>, test: (FixtureWire) -> Unit) {
         val wire = FixtureWire(obj("session_watch" to true, "session_pins" to true))
         val controller = wire.controller
-        val pinned = obj("id" to "pin", "title" to "Pinned notes", "pinned" to true)
-        val idle = List(36) { i -> obj("id" to "s$i", "title" to "Task $i", "updatedAt" to 100 - i) }
-        val hidden = obj("id" to "cache", "title" to "Offline cache", "tags" to listOf("mobile"))
-        val sessions = listOf(pinned) + idle.reversed() + hidden
+        var sessions = catalog
         wire.respond = { request ->
             fun reply(kind: String, vararg fields: Pair<String, Any?>) {
                 wire.replies.trySend(obj("type" to kind, "requestId" to request.str("requestId"), *fields))
             }
             when (request.kind) {
                 "session.list" -> reply("session.listed", "sessions" to sessions)
+                "session.set_pinned" -> {
+                    val id = request.str("sessionId")
+                    val pinned = request.flag("pinned")
+                    sessions = sessions.map { if (it.str("id") == id) Record(it + obj("pinned" to pinned)) else it }
+                    reply("session.pinned", "sessionId" to id, "pinned" to pinned)
+                    wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to sessions))
+                }
                 "session.attach" -> {
                     val id = request.str("sessionId")
                     reply("session.attach_started", "sessionId" to id, "session" to obj("id" to id), "messageCount" to 0, "purpose" to "page")
@@ -479,9 +482,6 @@ class MobileUiTest {
                 "btw.list" -> reply("btw.listed")
             }
         }
-        fun awaitRow(matcher: SemanticsMatcher) {
-            compose.waitUntil(5_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
-        }
         try {
             compose.runOnIdle {
                 controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
@@ -489,6 +489,94 @@ class MobileUiTest {
             }
             compose.waitUntil(5_000) { controller.state.value.connected }
             compose.onNodeWithContentDescription("Open conversations").performClick()
+            test(wire)
+        } finally {
+            compose.runOnUiThread { controller.close() }
+        }
+    }
+
+    private fun awaitRow(matcher: SemanticsMatcher) {
+        compose.waitUntil(5_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private val projects = listOf("A", "B", "C").mapIndexed { i, id ->
+        obj("id" to id, "title" to "Projet $id", "pinned" to (id == "B"),
+            "lastUserMessageAt" to (12 - i) * 3_600_000L, "updatedAt" to (13 + i) * 3_600_000L)
+    }
+
+    private fun assertProjectOrder() {
+        val dialog = hasAnyAncestor(isDialog())
+        awaitRow(hasText("Projet C") and dialog)
+        compose.onNode(hasText("Pinned sessions") and dialog).assertDoesNotExist()
+        compose.onNode(hasText("Sessions") and dialog).assertDoesNotExist()
+        val tops = projects.map { compose.onNode(hasText(it.str("title")) and dialog).getUnclippedBoundsInRoot().top }
+        assertTrue(tops[0] < tops[1] && tops[1] < tops[2])
+    }
+
+    @Test
+    fun moreKeepsAllPinnedSessionsInOrderAndOpensRowActionsSeparately() {
+        val pinned = projects.reversed().map { Record(it + obj("pinned" to true)) }
+        withConversationDrawer(pinned) { wire ->
+            awaitRow(hasText("Projet B"))
+            compose.onNodeWithText("More").performClick()
+            assertProjectOrder()
+            compose.onNode(hasContentDescription("More actions: Projet B") and hasAnyAncestor(isDialog())).performClick()
+            for (action in listOf("Rename", "Tags", "Delete")) compose.onNodeWithText(action).assertIsDisplayed()
+            compose.onNodeWithText("All sessions").assertIsDisplayed()
+            assertEquals("", wire.controller.state.value.sessionId)
+        }
+    }
+
+    @Test
+    fun moreKeepsOrderThroughSearchPinsAndSelectionAndOpensEitherKindOfRow() {
+        withConversationDrawer(projects.reversed()) { wire ->
+            val dialog = hasAnyAncestor(isDialog())
+            val search = compose.onNodeWithContentDescription("Search sessions")
+            awaitRow(hasText("Projet A"))
+            compose.onNodeWithText("Pinned sessions").assertIsDisplayed()
+            compose.onNodeWithText("Sessions").assertIsDisplayed()
+            assertTrue(compose.onNodeWithText("Projet B").getUnclippedBoundsInRoot().top <
+                compose.onNodeWithText("Projet A").getUnclippedBoundsInRoot().top)
+            compose.onNodeWithText("More").performClick()
+            assertProjectOrder()
+            search.performClick().performTextInput("Projet")
+            assertProjectOrder()
+            for ((action, next) in listOf("Unpin" to "Pin", "Pin" to "Unpin")) {
+                compose.onNode(hasContentDescription("$action session: Projet B") and dialog).performClick()
+                awaitRow(hasContentDescription("$next session: Projet B") and dialog)
+                assertProjectOrder()
+            }
+            compose.onNode(hasContentDescription("Conversation actions") and dialog).performClick()
+            compose.onNodeWithText("Select").performClick()
+            compose.onNode(hasText("0 selected") and dialog).assertIsDisplayed()
+            compose.onNode(hasText("Projet B") and dialog).performClick().assertIsOn()
+            compose.onNode(hasText("1 selected") and dialog).assertIsDisplayed()
+            compose.onNode(hasText("Cancel") and dialog).performClick()
+            assertEquals("", wire.controller.state.value.sessionId)
+            fun open(id: String) {
+                compose.onNode(hasText("Projet $id") and dialog).performClick()
+                compose.waitUntil(5_000) { wire.controller.state.value.sessionId == id }
+                compose.onNodeWithText("All sessions").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
+            }
+            open("B")
+            compose.onNodeWithContentDescription("Open conversations").performClick()
+            awaitRow(hasText("Projet B"))
+            compose.onNodeWithText("More").performClick()
+            search.assert(hasText(""))
+            assertProjectOrder()
+            open("A")
+        }
+    }
+
+    @Test
+    fun moreSearchesAndScrollsTheWholeCatalogAndHandlesEmptyResults() {
+        val pinned = obj("id" to "pin", "title" to "Pinned notes", "pinned" to true, "updatedAt" to 101)
+        val idle = List(36) { i -> obj("id" to "s$i", "title" to "Task $i", "updatedAt" to 100 - i) }
+        val hidden = obj("id" to "cache", "title" to "Offline cache", "tags" to listOf("mobile"))
+        val sessions = listOf(pinned) + idle.reversed() + hidden
+        withConversationDrawer(sessions) { wire ->
+            val controller = wire.controller
             awaitRow(hasText("Task 2"))
             compose.onNodeWithText("Task 3").assertDoesNotExist()
             compose.onNodeWithText("Offline cache").assertDoesNotExist()
@@ -504,7 +592,7 @@ class MobileUiTest {
             val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and dialog)
             list.performScrollToIndex(19)
             compose.waitUntil(5_000) {
-                list.performScrollToIndex(39)
+                list.performScrollToIndex(sessions.lastIndex)
                 compose.onAllNodes(hasText("Offline cache") and dialog).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNode(hasText("Offline cache") and dialog).assertIsDisplayed()
@@ -531,14 +619,18 @@ class MobileUiTest {
             awaitRow(hasText("Offline cache") and dialog)
             wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to idle))
             awaitRow(hasText("No matching sessions"))
+            compose.onNodeWithContentDescription("Clear search").performClick()
+            awaitRow(hasText("Task 0") and dialog)
+            wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to emptyList<Record>()))
+            awaitRow(hasText("No saved sessions") and dialog)
+            search.performTextInput("cache")
+            awaitRow(hasText("No matching sessions") and dialog)
             wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to sessions))
             awaitRow(hasText("Offline cache") and dialog)
             compose.onNode(hasText("Offline cache") and dialog).performClick()
             compose.waitUntil(5_000) { controller.state.value.sessionId == "cache" }
             compose.onNodeWithText("All sessions").assertDoesNotExist()
             compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
-        } finally {
-            compose.runOnIdle { controller.close() }
         }
     }
 

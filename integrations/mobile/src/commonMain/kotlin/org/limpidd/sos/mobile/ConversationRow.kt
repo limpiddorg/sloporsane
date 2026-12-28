@@ -44,8 +44,8 @@ private fun String.matchesTerm(term: String): Boolean {
 
 internal const val ConversationBatchSize = 20
 private const val SessionGraceMs = 10 * 60_000L
-internal data class ConversationPage(val pinned: List<Record>, val others: List<Record>, val hasMore: Boolean,
-                                     val refreshAt: Long? = null)
+internal data class ConversationPage(val rows: List<Record>, val hasMore: Boolean,
+                                     val pinned: List<Record> = emptyList(), val refreshAt: Long? = null)
 
 private val searchSpaces = Regex("\\s+")
 
@@ -79,11 +79,10 @@ internal class ConversationIndex(catalog: List<Record>) {
 
     // Scrolling only extends a view of the same ordered results.
     inner class Selection(private val query: String, private val pins: Set<String>, private val filter: Set<String> = emptySet()) {
-        private val recent by lazy { firstPage(pins) }
+        private val recent by lazy { firstPage() }
         private val matches by lazy {
             val terms = if (query.isBlank()) emptyList() else query.searchKey().split(searchSpaces).filter(String::isNotEmpty)
-            val pinned = mutableListOf<Record>()
-            val others = mutableListOf<Record>()
+            val rows = mutableListOf<Record>()
             for (i in ordered) {
                 val session = sessions[i]
                 if (filter.isNotEmpty() && tags[session.str("id")]?.containsAll(filter) != true) continue
@@ -91,14 +90,15 @@ internal class ConversationIndex(catalog: List<Record>) {
                     val entry = searchable[i]
                     if (!terms.all { entry.title.matchesTerm(it) || entry.workspace.matchesTerm(it) }) continue
                 }
-                if (session.str("id") in pins) pinned += session else others += session
+                rows += session
             }
-            pinned to others
+            rows
         }
+        private val compactGroups by lazy { matches.partition { it.str("id") in pins } }
 
         // Exceptions can be anywhere in the catalog, including beyond the first search page.
         fun compact(activity: Record, now: Long, workingId: String? = null): ConversationPage {
-            val (pinned, others) = matches
+            val (pinned, others) = compactGroups
             var refreshAt: Long? = null
             val visible = others.filterIndexed { position, session ->
                 if (position < 3 || session.flag("unseenCompletion")) return@filterIndexed true
@@ -111,25 +111,19 @@ internal class ConversationIndex(catalog: List<Record>) {
                 refreshAt = minOf(refreshAt ?: deadline, deadline)
                 true
             }
-            return ConversationPage(pinned, visible, others.size > visible.size, refreshAt)
+            return ConversationPage(visible, others.size > visible.size, pinned, refreshAt)
         }
 
         fun page(limit: Int = ConversationBatchSize): ConversationPage {
             if (limit == ConversationBatchSize && query.isBlank() && filter.isEmpty()) return recent
-            val (pinned, others) = matches
-            return ConversationPage(pinned, others.subList(0, minOf(limit, others.size)), others.size > limit)
+            return ConversationPage(matches.subList(0, minOf(limit, matches.size)), matches.size > limit)
         }
     }
 
-    private fun firstPage(pins: Set<String>): ConversationPage {
-        val pinned = mutableListOf<Int>()
+    private fun firstPage(): ConversationPage {
         val recent = IntArray(ConversationBatchSize)
         var count = 0
         for (i in sessions.indices) {
-            if (sessions[i].str("id") in pins) {
-                pinned += i
-                continue
-            }
             if (count == recent.size && times[i] <= times[recent.last()]) continue
             if (count < recent.size) count++
             var position = count - 1
@@ -139,8 +133,7 @@ internal class ConversationIndex(catalog: List<Record>) {
             }
             recent[position] = i
         }
-        pinned.sortWith { a, b -> times[b].compareTo(times[a]) }
-        return ConversationPage(pinned.map(sessions::get), List(count) { sessions[recent[it]] }, sessions.size > pinned.size + count)
+        return ConversationPage(List(count) { sessions[recent[it]] }, sessions.size > count)
     }
 }
 

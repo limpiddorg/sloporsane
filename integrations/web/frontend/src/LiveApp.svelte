@@ -20,7 +20,7 @@
   import ResumeDialog from './lib/ResumeDialog.svelte';
   import ConnectionDialog from './lib/ConnectionDialog.svelte';
   import SessionsDialog from './lib/SessionsDialog.svelte';
-  import { compactSessions, searchSessions } from './lib/session-search';
+  import { compactSessions, orderSessions } from './lib/session-search';
   import { legacyTags, forgetLegacyTags, splitTags } from './lib/session-tags';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPrompt from './lib/BashPrompt.svelte';
@@ -403,7 +403,7 @@
   const availableTags = $derived([...new Set<string>(catalog.flatMap(session => session.tags ?? []))].sort());
   const filteredSessions = $derived(!tagFilter.length ? catalog : catalog.filter(session =>
     tagFilter.every(tag => session.tags?.includes(tag))));
-  const sidebarSessions = $derived(searchSessions(filteredSessions, '', pinnedSessions));
+  const sessionLists = $derived(orderSessions(filteredSessions, pinnedSessions));
   const hasSessionFilters = $derived(tagFilter.length > 0);
   const activityById = $derived(live.sessionActivity);
   const working = $derived(!!live.outgoing || live.running || !!live.summary);
@@ -411,7 +411,7 @@
   let expiryTick = $state(0);
   const compact = $derived.by(() => {
     expiryTick;
-    return compactSessions(sidebarSessions.conversations, activityById, runningId, Date.now());
+    return compactSessions(sessionLists.conversations, activityById, runningId, Date.now());
   });
   $effect(() => {
     if (!Number.isFinite(compact.nextExpiry)) return;
@@ -1808,7 +1808,7 @@
     </div>
   {/snippet}
   {#if allSessions}
-    <SessionsDialog bind:this={sessionsDialog} sessions={filteredSessions} pins={pinnedSessions} tags={tagFilter}
+    <SessionsDialog bind:this={sessionsDialog} sessions={sessionLists.all} pins={pinnedSessions} tags={tagFilter}
       {sessionRow} actions={sessionActions} filters={sessionFilters} {selection} onclose={() => allSessions = false} />
   {/if}
   <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
@@ -1899,10 +1899,10 @@
           </nav>
         {/if}
       {/if}
-      {#if sidebarSessions.pinned.length}
+      {#if sessionLists.pinned.length}
         <h2 class="recents-heading" id="pinned-heading">Pinned sessions</h2>
         <nav class="pinned-sessions" aria-labelledby="pinned-heading">
-          {#each sidebarSessions.pinned as session (session.id)}
+          {#each sessionLists.pinned as session (session.id)}
             {@render sessionRow(session, true)}
           {/each}
         </nav>
@@ -1922,7 +1922,7 @@
         {#each compact.rows as session (session.id)}
           {@render sessionRow(session, false)}
         {:else}
-          {#if !pendingTitle && !sidebarSessions.pinned.length}
+          {#if !pendingTitle && !sessionLists.pinned.length}
             <p class="session-search-empty secondary">{hasSessionFilters ? 'No matching sessions' : 'No saved sessions'}</p>
           {/if}
         {/each}
