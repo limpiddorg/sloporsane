@@ -7,12 +7,44 @@ const root = resolve(import.meta.dirname, '../../..');
 const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'));
 const output = resolve(root, 'build-ai/web-unit/updates.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/updates.ts')], outfile: output, platform: 'node', format: 'esm', bundle: true });
-const { HostUpdates, RESUME_KEY, updating } = await import(pathToFileURL(output));
+const { HostUpdates, RESUME_KEY, updating, sidebarVersion, portalRelease } = await import(pathToFileURL(output));
 const offer = { enabled: true, phase: 'idle', current: 'v1.0.0', available: 'v1.0.1', offerId: 'host-offer' };
 function storage() {
   const values = new Map();
   globalThis.sessionStorage = { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
 }
+test('sidebar compares stable components numerically and does not require an install offer', () => {
+  const state = { ...offer, current: '1.9.0', available: 'v1.10.0' };
+  assert.deepEqual(sidebarVersion(state, 'dev'), { current: '1.9.0', available: '1.10.0' });
+  assert.deepEqual(sidebarVersion({ ...state, enabled: false }, 'v1.2.3'), { current: '1.2.3', available: '1.10.0' });
+  assert.equal(sidebarVersion({ ...state, current: 'v1.9.9', available: '2.0.0' }, 'dev').available, '2.0.0');
+  for (const available of ['v1.9.0', '1.8.99', 'v0.99.99', 'v1.10.0-rc', '1.10.01', '2.0', null, ['2.0.0']]) {
+    assert.deepEqual(sidebarVersion({ ...state, available }, 'dev'), { current: '1.9.0', available: '' });
+  }
+  assert.equal(sidebarVersion({ ...state, current: 'dev' }, 'v1.0.0').available, '');
+  assert.equal(sidebarVersion({ ...state, phase: 'failed' }, 'dev').available, '');
+  assert.equal(sidebarVersion({ ...state, phase: 'reconnecting' }, 'dev').available, '');
+});
+
+test('managed sidebar discovers once, never installs, and fails quietly offline or on invalid data', async t => {
+  const request = t.mock.method(globalThis, 'fetch');
+  await portalRelease('dev');
+  assert.equal(request.mock.callCount(), 0);
+  for (const [respond, expected] of [
+    [async () => Response.json({ version: 'v1.10.0' }), '1.10.0'],
+    [async () => new Response('invalid'), ''],
+    [async () => { throw new Error('offline'); }, ''],
+  ]) {
+    request.mock.mockImplementation(respond);
+    const updates = new HostUpdates(() => portalRelease('v1.9.0'), () => {});
+    await updates.poll();
+    assert.deepEqual(sidebarVersion(updates.state, 'v1.9.0'), { current: '1.9.0', available: expected });
+    await updates.start();
+    updates.close();
+  }
+  assert.deepEqual(request.mock.calls.map(call => call.arguments[0]), Array(3).fill('/webapp/releases/latest'));
+});
+
 test('lost start replies never replay installation and keep only return metadata', async () => {
   storage(); const calls = [];
   const updates = new HostUpdates(async (type, offerId) => {

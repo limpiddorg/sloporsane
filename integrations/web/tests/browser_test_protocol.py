@@ -3773,6 +3773,54 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sockets), 1)
         return sockets
 
+    async def test_sidebar_version_is_informational_on_desktop_and_narrow_screens(self):
+        page = self.page
+        calls = []
+
+        async def host(route):
+            calls.append(route.request.post_data_json)
+            await route.fulfill(json={'enabled': True, 'phase': 'idle', 'current': 'v1.9.0',
+                                      'available': 'v1.10.0', 'offerId': 'test-offer'})
+
+        await page.route('**/host/update', host)
+        await page.reload()
+        await page.get_by_role('button', name='Not now', exact=True).click()
+        await expect(page.locator('.sidebar-portal-status')).to_have_count(0)
+        row = page.locator('#session-sidebar .sidebar-brand + .web-version')
+        indicator = row.locator('span')
+        for width in (1200, 390):
+            await page.set_viewport_size({'width': width, 'height': 844})
+            if width == 390:
+                await expect(row).to_be_hidden()
+                await page.get_by_role('button', name='Saved sessions', exact=True).click()
+            await expect(page.locator('.web-version')).to_have_count(1)
+            await expect(row).to_have_text('1.9.0 [1.10.0 available]')
+            await expect(row).to_have_css('color', 'rgb(178, 191, 204)')
+            await expect(indicator).to_have_css('color', 'rgb(233, 196, 106)')
+            await expect(row).to_have_css('white-space', 'nowrap')
+            self.assertTrue(await indicator.evaluate('el => !el.closest("button, a, [role=button], [tabindex]")'))
+            await indicator.click()
+            await expect(indicator).not_to_be_focused()
+            await expect(page.get_by_role('dialog', name='Update SOS')).to_have_count(0)
+            if width == 1200:
+                await page.get_by_role('button', name='Collapse sidebar').click()
+                await expect(row).to_be_hidden()
+                await page.get_by_role('button', name='Expand sidebar').click()
+                await expect(row).to_be_visible()
+        self.assertEqual(calls, [{'type': 'update.status'}])
+
+    async def test_managed_version_precedes_portal_status_without_host_offers(self):
+        page = self.page
+        current = await page.locator('.web-version').inner_text()
+        await page.route('**/webapp/releases/latest', lambda route: route.fulfill(json={'version': 'v99.0.0'}))
+        sockets = await self.hold_handshake(managed=True)
+        sockets[0].send(json.dumps({'type': 'daemon.ready', 'protocolVersion': 7}))
+        await page.get_by_role('button', name='Saved sessions', exact=True).click()
+        await expect(page.locator('.web-version')).to_have_count(1)
+        await expect(page.locator('.sidebar-brand + .web-version + .sidebar-portal-status')).to_have_text('Connected to portal')
+        await expect(page.locator('.web-version')).to_have_text(current if current == 'dev' else f'{current} [99.0.0 available]')
+        await expect(page.get_by_role('button', name='Review update')).to_have_count(0)
+
     async def test_standalone_connection_dialog_and_daemon_selection(self):
         page = self.page
         sockets = await self.hold_handshake()

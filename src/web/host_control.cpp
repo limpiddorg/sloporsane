@@ -38,6 +38,8 @@ Json HostControl::status() const {
         const auto saved = readConfig(offer);
         result["available"] = saved.value("available", "");
         result["offerId"] = saved.value("offerId", "");
+        // A release without a host-issued offer is informational only.
+        result["enabled"] = !result.value("offerId", "").empty();
     }
     result["phase"] = phase(state);
     if (!std::filesystem::exists(offer) && result["phase"] == "idle" && std::chrono::steady_clock::now() - created < 60s) result["phase"] = "checking";
@@ -60,7 +62,7 @@ net::awaitable<void> HostControl::handle(Tcp::socket socket) {
         else if (type == "launcher.stop" && request.size() == 1) { stopping = true; response = {{"stopping", true}}; }
         else if (type == "update.start" && request.size() == 2 && request.contains("offerId")) {
             response = status();
-            if (helper.empty() || response.value("available", "").empty() ||
+            if (!response.at("enabled").get<bool>() || response.value("available", "").empty() ||
                 request.at("offerId") != response.value("offerId", "")) throw std::invalid_argument("No matching update offer");
             if (!started && response["phase"] == "idle") {
                 // The helper and private configuration are launch-owned, never browser supplied.

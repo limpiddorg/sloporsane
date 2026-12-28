@@ -41,12 +41,12 @@ class WebUpdatesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             updates.install(self.config)
 
-    def test_unverified_release_never_discovers_or_offers_an_update_even_with_a_stale_offer(self):
+    def test_unverified_installer_can_report_a_release_but_never_offer_installation(self):
         (self.folder / 'offer.json').write_text(json.dumps({'available': 'v1.0.1', 'offerId': 'stale'}))
-        with patch.object(updates, 'latest_update') as discover, patch.object(updates.os, 'execve') as execute:
+        with patch.object(updates, 'latest_update', return_value='v1.0.2') as discover, patch.object(updates.os, 'execve') as execute:
             updates.check(self.config)
-            discover.assert_not_called()
-            self.assertEqual(json.loads((self.folder / 'offer.json').read_text())['available'], '')
+            discover.assert_called_once_with('v1.0.0')
+            self.assertEqual(json.loads((self.folder / 'offer.json').read_text()), {'available': 'v1.0.2', 'offerId': ''})
             with self.assertRaisesRegex(ValueError, 'not enabled'):
                 updates.install(self.config)
             execute.assert_not_called()

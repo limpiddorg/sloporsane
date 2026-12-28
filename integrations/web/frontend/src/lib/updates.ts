@@ -2,6 +2,32 @@ export type UpdateState = { enabled: boolean; current?: string; available?: stri
 export const updating = (state: UpdateState) => !['idle', 'checking', 'completed', 'failed'].includes(state.phase);
 export const RESUME_KEY = 'sos.web.update-resume';
 
+const stable = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+export function sidebarVersion(update: UpdateState, bundled: string) {
+  const source = update.enabled && typeof update.current === 'string' ? update.current || bundled : bundled;
+  const installed = stable.exec(source);
+  const current = installed ? source.replace(/^v/, '') : source;
+  const latest = typeof update.available === 'string' && stable.exec(update.available);
+  if (installed && latest && !update.error && update.phase !== 'failed' && update.phase !== 'reconnecting') {
+    for (let i = 1; i <= 3; i++) {
+      if (installed[i] === latest[i]) continue;
+      if (BigInt(latest[i]) > BigInt(installed[i])) return { current, available: latest.slice(1).join('.') };
+      break;
+    }
+  }
+  return { current, available: '' };
+}
+
+// Managed pages have no host installer. Only read release metadata through the portal.
+export async function portalRelease(current: string): Promise<UpdateState> {
+  const state: UpdateState = { enabled: false, phase: 'idle' };
+  if (!stable.test(current)) return state;
+  const response = await fetch('/webapp/releases/latest', { signal: AbortSignal.timeout(5000) });
+  if (response.ok) state.available = (await response.json())?.version;
+  return state;
+}
+
 // A status read may be repeated; installation is never retried after a lost reply.
 export class HostUpdates {
   state: UpdateState = { enabled: false, phase: 'idle' };

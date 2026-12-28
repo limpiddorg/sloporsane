@@ -351,6 +351,12 @@ def create_app(settings=None, workloads=None):
         return HTMLResponse(document.replace('</head>',
             f'<meta name="sos-managed" content="{binding}" data-reconnect="1"></head>', 1))
 
+    @app.get('/webapp/releases/latest', include_in_schema=False)
+    async def web_release(request: Request):
+        web_worker(request)
+        version = await managed_web.latest_version()
+        return {'version': version} if version else {}
+
     @app.get('/assets/{name}', include_in_schema=False)
     def web_asset(name: str, request: Request):
         web_worker(request)

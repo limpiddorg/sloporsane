@@ -33,7 +33,7 @@
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
   import UpdateStatus from './lib/UpdateStatus.svelte';
-  import { HostUpdates, RESUME_KEY, updating, type UpdateState } from './lib/updates';
+  import { HostUpdates, RESUME_KEY, sidebarVersion, updating, type UpdateState } from './lib/updates';
   import { RecapIdle } from './lib/recap-idle';
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
@@ -119,6 +119,7 @@
   // Source-only previews supply a transport without importing fixtures into the app.
   const connection = untrack(() => createConnection(receiveState));
   let update = $state<UpdateState>({ enabled: false, phase: 'idle' });
+  let version = $derived(sidebarVersion(update, __SOS_VERSION__));
   const updates = new HostUpdates((type, offerId) => connection.hostUpdate(type, offerId), state => update = state);
   let identity = '';
   let savedSession = '';
@@ -1535,7 +1536,10 @@
   </dialog>
   {#if implementationSettings}<ImplementationSettings onclose={() => implementationSettings = false} />{/if}
   <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
-    <h1 class="sidebar-brand" class:with-portal-status={managedView}><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    <h1 class="sidebar-brand"><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    <span class="web-version sidebar-label" class:with-portal-status={managedView} aria-label="Version">
+      {version.current}{#if version.available}{' '}<span>[{version.available} available]</span>{/if}
+    </span>
     {#if managedView}
       <div class="sidebar-portal-status" class:portal-connected={live.connected} role="status" title={portalStatus}>
         <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
@@ -1740,7 +1744,6 @@
         onRequest={flowRequest} onOpenRun={item => openRun(item, inboxOpen)} onSelect={selectFlow} onBack={leaveInbox} onMenu={() => sidebarOpen = !sidebarOpen} />
     {/if}
     {#if inChat || !live.info.agent_flows}
-    <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
     {@const runHeader = run && !child && !implementing}
     <div class="session-heading">
       <div class="mobile-toolbar">
@@ -2111,7 +2114,6 @@
   .daemon-selection label { min-width: 0; font-size: var(--text-control); }
   .daemon-selection :is(input, select) { min-width: 0; width: 100%; min-height: var(--touch-target); font-size: var(--text-body); }
   .daemon-selection .dialog-actions { margin-top: var(--space-3); display: grid; grid-template-columns: 1fr 1fr; }
-  .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
   .run-host .composer-notices { gap: var(--space-3); margin-bottom: var(--space-3); }
