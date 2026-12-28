@@ -2834,8 +2834,9 @@ runs does not start the clock. Ordinary openings and catalog updates do not
 refresh the timestamp. It persists across reconnects and daemon restarts;
 absence means no known transition, not `updatedAt` or `lastOpenedAt`.
 The full `session.listed` and watched `sessions.changed` catalogs include
-this field when known. Compact lists can keep recently active discussions
-visible for ten minutes without changing sort order or pruning the catalog.
+this field when known. Web and mobile compact lists keep extra discussions
+visible for ten minutes after the later of `lastActiveEndedAt` and `lastOpenedAt`,
+without changing sort order or pruning the catalog.
 Each conversation persists up to 100 distinct terminal identities with their
 latest opening times in its SQLite metadata; the least recently opened is evicted.
 New conversations start with no terminal history; the persisted metadata requires

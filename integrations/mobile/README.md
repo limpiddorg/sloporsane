@@ -259,8 +259,9 @@ only when the daemon has no saved pin or unpin for that conversation.
 **Sessions** starts with **New session** and, when supported by the daemon,
 the **New temporary chat** icon. Below them are the three most recent unpinned
 sessions, plus all working sessions and unseen completions.
-Extra rows remain for ten minutes after the
-last signal clears. Tap **More** to see all sessions in one list, newest user
+Extra rows remain for ten minutes after the last signal clears or the session
+is opened, whichever comes later. They fade out before the gap closes.
+Tap **More** to see all sessions in one list, newest user
 message first. Pinning, searching by title or workspace and filtering by tag
 preserve that order. Opening a session dismisses the dialog.
 

@@ -44,6 +44,19 @@ export function sail(node: HTMLElement, options: { expiry: number; active: boole
     destroy() { clearTimeout(timer); observer.disconnect(); stop(); } };
 }
 
+// The keyed row stays mounted until the entire gap has closed. Re-entry cancels both phases.
+export function exitCompactRow(node: HTMLElement, finish: () => void) {
+  const height = node.getBoundingClientRect().height;
+  if (!height || document.hidden || !enabled(node)) return queueMicrotask(finish);
+  const animation = node.animate([
+    { opacity: 1, height: `${height}px`, easing: 'ease-in-out' },
+    { opacity: 0, height: `${height}px`, easing: 'ease-in-out' },
+    { opacity: 0, height: '0px' },
+  ], { duration: 2500, fill: 'forwards' });
+  animation.onfinish = finish;
+  return () => animation.cancel();
+}
+
 // Filtering, moving a pin or reopening must never look like the daemon deleted a chat.
 export function expireRow(node: HTMLElement, removed: () => boolean): TransitionConfig {
   if (node.dataset.activity !== 'sail' || !removed() || document.hidden || !enabled(node)) return { duration: 0 };

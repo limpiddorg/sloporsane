@@ -1,6 +1,8 @@
 package org.limpidd.sos.mobile
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -16,7 +18,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,6 +28,7 @@ import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.session_anchor
 import org.limpidd.sos.mobile.resources.session_hand
 import org.limpidd.sos.mobile.resources.session_sail
+import kotlin.math.roundToInt
 import kotlin.time.TimeMark
 
 internal expect fun decomposeForSearch(value: String): String
@@ -45,7 +50,10 @@ private fun String.matchesTerm(term: String): Boolean {
 internal const val ConversationBatchSize = 20
 private const val SessionGraceMs = 10 * 60_000L
 internal data class ConversationPage(val rows: List<Record>, val hasMore: Boolean,
-                                     val pinned: List<Record> = emptyList(), val refreshAt: Long? = null)
+                                     val pinned: List<Record> = emptyList(), val refreshAt: Long? = null,
+                                     val displayedRows: List<Record> = rows) {
+    val exiting = if (displayedRows.size == rows.size) emptyList() else (displayedRows - rows.toSet()).map { it.str("id") }
+}
 
 private val searchSpaces = Regex("\\s+")
 
@@ -97,7 +105,7 @@ internal class ConversationIndex(catalog: List<Record>) {
         private val compactGroups by lazy { matches.partition { it.str("id") in pins } }
 
         // Exceptions can be anywhere in the catalog, including beyond the first search page.
-        fun compact(activity: Record, now: Long, workingId: String? = null): ConversationPage {
+        fun compact(activity: Record, now: Long, workingId: String? = null, previous: List<Record> = emptyList()): ConversationPage {
             val (pinned, others) = compactGroups
             var refreshAt: Long? = null
             val visible = others.filterIndexed { position, session ->
@@ -105,13 +113,20 @@ internal class ConversationIndex(catalog: List<Record>) {
                 val id = session.str("id")
                 val status = activity.obj(id)
                 if (id == workingId || status.flag("working") || status.str("waitingFor").isNotEmpty()) return@filterIndexed true
-                val ended = session.long("lastActiveEndedAt") ?: return@filterIndexed false
-                val deadline = ended + SessionGraceMs
+                val latest = maxOf(session.long("lastActiveEndedAt") ?: 0L, session.long("lastOpenedAt") ?: 0L)
+                if (latest <= 0L) return@filterIndexed false
+                val deadline = latest + SessionGraceMs
                 if (deadline <= now) return@filterIndexed false
                 refreshAt = minOf(refreshAt ?: deadline, deadline)
                 true
             }
-            return ConversationPage(visible, others.size > visible.size, pinned, refreshAt)
+            // Retain departing rows only for display, using the current catalog's order, metadata and pins.
+            val retained = visible.mapTo(mutableSetOf()) { it.str("id") }
+            val rows = if (previous.all { it.str("id") in retained }) visible else {
+                previous.mapTo(retained) { it.str("id") }
+                others.filter { it.str("id") in retained }
+            }
+            return ConversationPage(visible, others.size > visible.size, pinned, refreshAt, rows)
         }
 
         fun page(limit: Int = ConversationBatchSize): ConversationPage {
@@ -245,10 +260,28 @@ internal fun ConversationEllipsis() {
     }
 }
 
+// Keep the clock outside LazyColumn so scrolling or a new catalog cannot restart an exit.
+@Composable
+internal fun compactExit(finished: () -> Unit): Modifier {
+    val opacity = remember { Animatable(1f) }
+    val height = remember { Animatable(1f) }
+    LaunchedEffect(Unit) {
+        opacity.animateTo(0f, tween(1250, easing = LinearEasing))
+        height.animateTo(0f, tween(1250))
+        finished()
+    }
+    return Modifier.layout { measurable, constraints ->
+        val row = measurable.measure(constraints)
+        layout(row.width, (row.height * height.value).roundToInt()) { row.place(0, 0) }
+    }.graphicsLayer { alpha = opacity.value }
+}
+
 @Composable
 internal fun ConversationRow(item: Record, activity: Record, current: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
                              animate: Boolean, open: () -> Unit, togglePin: (() -> Unit)?, rename: () -> Unit,
-                             editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null, expiry: TimeMark? = null) {
+                             editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null, expiry: TimeMark? = null,
+                             exit: Modifier? = null) {
+    val modifier = exit ?: Modifier
     val title = item.str("title").ifBlank { "Untitled conversation" }
     val elsewhere = !current && activity.str("openedBy").isNotEmpty()
     val temporary = item.flag("ephemeral")
@@ -256,14 +289,14 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
         !current && !elsewhere && item.flag("unseenCompletion"), temporary && !current && !elsewhere && expiry != null)
     val status = listOfNotNull(if (temporary) "Temporary chat" else null, if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
         signal?.description).joinToString(" · ")
-    val canOpen = !saving && (!elsewhere || shared)
-    val canEdit = !saving && !elsewhere
+    val canOpen = !saving && exit == null && (!elsewhere || shared)
+    val canEdit = !saving && exit == null && !elsewhere
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val titleColor = if (elsewhere) secondary else MaterialTheme.colorScheme.onSurface
     if (checked != null) {
-        Surface(shape = CompactShape, color = if (checked) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
+        Surface(modifier, shape = CompactShape, color = if (checked) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(checked, enabled = !saving && (checked || !elsewhere), role = Role.Checkbox, onValueChange = { open() })
+                .toggleable(checked, enabled = !saving && exit == null && (checked || !elsewhere), role = Role.Checkbox, onValueChange = { open() })
                 .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Checkbox(checked, onCheckedChange = null, enabled = !saving && (checked || !elsewhere),
@@ -276,7 +309,7 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
     }
     // Don't create an animated popup for every row when scrolling. Keep it through dismissal.
     var menu by remember(item.str("id"), canEdit) { mutableStateOf<Boolean?>(null) }
-    Surface(shape = CompactShape, color = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
+    Surface(modifier, shape = CompactShape, color = if (current) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
             selected = current
             if (status.isNotEmpty()) stateDescription = status
@@ -297,7 +330,9 @@ internal fun ConversationRow(item: Record, activity: Record, current: Boolean, b
                 DrawerGlyph(pin, if (pinned) MaterialTheme.colorScheme.onSurface else secondary.copy(alpha = 0.7f), filled = pinned)
             }
             Box {
-                IconButton({ menu = true }, Modifier.semantics { contentDescription = "More actions: $title" }, enabled = canEdit) {
+                IconButton({ menu = true }, Modifier.semantics { contentDescription = "More actions: $title" }, enabled = canEdit,
+                    colors = if (exit == null) IconButtonDefaults.iconButtonColors() else
+                        IconButtonDefaults.iconButtonColors(disabledContentColor = LocalContentColor.current)) {
                     ConversationEllipsis()
                 }
                 menu?.let { expanded -> DropdownMenu(expanded, { menu = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
