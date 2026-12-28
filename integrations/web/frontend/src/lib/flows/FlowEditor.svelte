@@ -16,7 +16,8 @@
     outputLabel, removeCondition, replacePolicy, toggleConnection, withInput } from './graph';
   import type { Agent, Flow, FlowRun } from './types';
 
-  let { flow, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
+  let { flow, menu, ready, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
+    menu: import('svelte').Snippet; ready: boolean;
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; switchSupport: boolean;
     flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
     onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
@@ -81,7 +82,7 @@
     }
   }
   async function save() {
-    if (saving) return;
+    if (saving || !ready) return;
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
@@ -159,6 +160,7 @@
 
 <form class="flow-editor" bind:this={form} novalidate onsubmit={event => { event.preventDefault(); void save(); }}>
   <header class="row">
+    {@render menu()}
     <input class="title" name="flowName" aria-label="Flow name" placeholder="Flow name" bind:value={draft.name} required disabled={saving} />
     <span class="context">/ {draft.id ? 'Edit flow' : 'New flow'}</span>
     <IconMenu class="add-node" label="Add node" title="Add node" disabled={saving} items={[
@@ -170,7 +172,7 @@
       <Icon name="plus" /><span class="add-label">Add node</span>
     </IconMenu>
     <Button variant="ghost" onclick={onCancel} disabled={saving}>Cancel</Button>
-    <Button type="submit" variant="primary" loading={saving}>Save flow</Button>
+    <Button type="submit" variant="primary" disabled={!ready} loading={saving}>Save flow</Button>
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div inert={saving}>

@@ -89,7 +89,7 @@ export class DaemonConnection {
   private transferTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private discardedTransfers = new Set<string>();
   private blockingHistory = '';
-  private pending = new Map<string, { type: string; questionId?: string; flowParts?: string[]; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, { type: string; detached?: boolean; questionId?: string; flowParts?: string[]; resolve: (value: Payload) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private sequence = 0;
   private epoch = '';
   private executionRequest = '';
@@ -232,7 +232,18 @@ export class DaemonConnection {
     clearTimeout(this.stableTimer);
     if (this.socket) this.stableTimer = setTimeout(() => { this.failures = 0; }, 10000);
   }
+  private leaveAttachment() {
+    // Keep acknowledgements for the originating composer, never apply them to the new view.
+    for (const [id, request] of this.pending) {
+      if (['message.send', 'flow.resume', 'flow.chat', 'session.history', 'implementation.state', 'implementation.history'].includes(request.type)) {
+        request.detached = true;
+        this.finishHistory(id);
+      }
+    }
+    this.executionRequest = '';
+  }
   private resetSession() {
+    this.leaveAttachment();
     if (this.restoringConnection) this.restored();
     const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision } = this.state;
     this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision };
@@ -367,11 +378,13 @@ export class DaemonConnection {
   }
   private background(type: string, fields: Payload = {}, blockingHistory = false) {
     const state = this.state;
+    const sessionId = state.session?.id;
     const request = type === 'session.list' ? this.refreshSessions() : this.request(type, fields, blockingHistory);
     void request.catch(error => {
       // Rejected background reads must not replace the connection diagnosis, or
       // write a stale error into a newly reconnected page.
       if (this.state !== state || !state.connected) return;
+      if (sessionId !== state.session?.id && fields.sessionId) return;
       if (blockingHistory) this.disconnected(`${error.message} Reconnect to restore history before making changes.`, false);
       else { state.error = error.message; this.publish(); }
     });
@@ -458,6 +471,12 @@ export class DaemonConnection {
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
     const type = event.type;
+    if (this.pending.get(event.requestId)?.detached) {
+      if (type === 'execution.preparing' || type === 'session.attach_started' || type === 'session.history_chunk') return;
+      if (type === 'session.created') this.background('session.list');
+      this.settle(event);
+      return;
+    }
     if (type === 'flow.chunk' || (type === 'flow.state' && event.parts)) {
       const request = this.pending.get(event.requestId);
       if (!request?.type.startsWith('flow.')) return;
@@ -586,6 +605,7 @@ export class DaemonConnection {
       } else if ((transfer.header.purpose ?? 'page') === 'page' &&
                  !(this.state.info.implementation_view && event.sessionId === this.state.info.discussion_id)) {
         const changed = this.state.session?.id !== event.sessionId;
+        if (changed) this.leaveAttachment();
         this.state.session = transfer.header.session;
         this.state.messages = records; this.state.page = transfer.header.page;
         this.state.restoring = !!this.blockingHistory || this.restoringConnection;

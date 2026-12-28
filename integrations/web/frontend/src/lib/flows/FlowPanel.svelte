@@ -14,10 +14,10 @@
   import JobOutput from './JobOutput.svelte';
   import { flowVersionLabel, isUnreadResult, runNumberLabel, runStatusLabel, type Flow, type FlowBatch, type FlowRun, type FlowState } from './types';
 
-  let { state: live, flowId, initialAgentId, inbox, hidden, ready, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onBack, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, inbox, hidden, ready, canChooseSession, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
-    hidden: boolean; onBack: () => void;
+    hidden: boolean; canChooseSession: boolean; onBack: () => void;
     ready: boolean; canDecide: (run: FlowRun) => boolean; onDecide: (run: FlowRun, approved: boolean) => void;
     triggers: boolean; timers: boolean; switchSupport: boolean; error: string;
     onRequest: (type: string, fields: Record<string, unknown>) => Promise<boolean>;
@@ -113,7 +113,7 @@
   }
 
   async function send(type: string, fields: Record<string, unknown>) {
-    if (busy) return false;
+    if (busy || !ready) return false;
     busy = true;
     try { return await onRequest(type, fields); }
     finally { busy = false; }
@@ -128,7 +128,7 @@
       if (!await send('flow.read', { runId: run.id })) break;
     }
   }
-  function canOpenJob(run: FlowRun) { return !!run.sessionId || (!busy && canClear(run)); }
+  function canOpenJob(run: FlowRun) { return run.sessionId ? canChooseSession : ready && !busy && canClear(run); }
   function openJob(run: FlowRun) {
     if (run.sessionId) onOpenRun(run);
     else if (canClear(run)) void clearNotifications([run]);
@@ -194,7 +194,8 @@
     {#if inbox && !hidden}
       {@const back = flowId === null ? 'Back to chat' : 'Back to flow'}
       <header class="inbox-header">
-        <button type="button" class="icon-control" aria-label={back} title={back} disabled={busy || !ready} onclick={onBack}><Icon name="chevronLeft" /></button>
+        {@render menu()}
+        <button type="button" class="icon-control" aria-label={back} title={back} disabled={busy || !canChooseSession} onclick={onBack}><Icon name="chevronLeft" /></button>
         <h1 class="type-section">Inbox</h1>
         <Button disabled={busy || !ready || !clearable.length} onclick={() => clearNotifications(clearable)}>Clear all</Button>
       </header>
@@ -205,7 +206,7 @@
               <h2 class="type-subsection clip" title={source.name}>{source.name}</h2>
             </div>
             {#each alerts as run (run.id)}
-              <InboxResult {run} task={requests.get(run.taskId)} disabled={busy || !ready} canDecide={canDecide(run)}
+              <InboxResult {run} task={requests.get(run.taskId)} {canChooseSession} disabled={busy || !ready} canDecide={canDecide(run)}
                 onDecide={approved => onDecide(run, approved)} onClear={() => clearNotifications([run])} onOpen={() => onOpenRun(run)} />
             {/each}
           </section>
@@ -214,7 +215,7 @@
     {/if}
     {#if flowId === '' || (flow && editing)}
       <div hidden={!!inbox}>
-        <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation} {switchSupport}
+        <FlowEditor flow={flow ?? null} {menu} {ready} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation} {switchSupport}
           onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
       </div>
     {:else if !inbox && flow}
@@ -228,7 +229,7 @@
         </h1>
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
         {#if !selected}
-          <Button variant="primary" disabled={busy} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
+          <Button variant="primary" disabled={busy || !ready} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
         {/if}
       </header>
       <div class="activity">
@@ -243,9 +244,9 @@
             {#if selecting}
               <Button variant="ghost" disabled={busy} onclick={cancelSelection}>Cancel</Button>
               <button type="button" class="icon-control trash" aria-label="Delete selected jobs" title="Delete selected jobs"
-                aria-haspopup="dialog" disabled={busy || !chosen.length} onclick={() => deleting = true}><Icon name="trash" /></button>
+                aria-haspopup="dialog" disabled={busy || !ready || !chosen.length} onclick={() => deleting = true}><Icon name="trash" /></button>
             {:else}
-              <Button class="select-jobs" disabled={busy || !agentRuns.some(run => run.canDelete)} onclick={() => selecting = true}>Select</Button>
+              <Button class="select-jobs" disabled={busy || !ready || !agentRuns.some(run => run.canDelete)} onclick={() => selecting = true}>Select</Button>
             {/if}
           {/if}
         </div>
@@ -262,7 +263,7 @@
               <div class="batch-actions">
                 <span class="sub">{count} pending · Oldest first</span>
                 {#if triggers && batch.canTrigger && count}
-                  <Button aria-haspopup="dialog" disabled={busy}
+                  <Button aria-haspopup="dialog" disabled={busy || !ready}
                     onclick={() => confirming = { ...batch, runIds: [...batch.runIds] }}>Trigger now with {count} {count === 1 ? 'result' : 'results'}</Button>
                 {/if}
               </div>
@@ -276,7 +277,7 @@
                     {/snippet}
                     {#snippet actions()}
                       <Button variant="ghost" title={runLabel(run)} aria-label="Open conversation: {runLabel(run)}"
-                        disabled={!run.sessionId} onclick={() => onOpenRun(run)}>Conversation</Button>
+                         disabled={!canChooseSession || !run.sessionId} onclick={() => onOpenRun(run)}>Conversation</Button>
                     {/snippet}
                     <JobOutput {run} />
                   </Disclosure>
@@ -292,7 +293,7 @@
             {@const target = items.find(run => run.status === 'running' && run.sessionId) ?? items.find(run => run.sessionId)}
             <div class="row tasks">
               {#if target}
-                <Button variant="ghost" class="task" title={taskLabel(task.id)} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
+                <Button variant="ghost" class="task" title={taskLabel(task.id)} disabled={!canChooseSession} onclick={() => onOpenRun(target)}><span class="clip">{taskLabel(task.id)}</span></Button>
               {:else}<span class="task clip" title={task.request}>{taskLabel(task.id)}</span>{/if}
               <span class="sub">{#if task.status === 'running'}<FlowSignals running />{:else}{task.status === 'no runs' ? 'No jobs' : label(task.status)}{/if}</span>
               {@render taskRuns(items)}
@@ -315,7 +316,7 @@
                       {@const run = byId.get(id)}
                       {#if run}
                         <Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)}
-                          disabled={!run.sessionId} onclick={() => onOpenRun(run)}><FlowSignals {run} />{runNumberLabel(run)}</Button>
+                          disabled={!canChooseSession || !run.sessionId} onclick={() => onOpenRun(run)}><FlowSignals {run} />{runNumberLabel(run)}</Button>
                       {/if}
                     {/each}
                   </div>
@@ -347,7 +348,7 @@
               {#if selecting}
                 <label class="control ghost run" title={runLabel(run)}>
                   <input type="checkbox" aria-label={`Select ${runLabel(run)}`}
-                    disabled={busy || !run.canDelete} value={run.id} bind:group={marked} />
+                    disabled={busy || !ready || !run.canDelete} value={run.id} bind:group={marked} />
                   {@render content()}
                 </label>
               {:else}
@@ -372,7 +373,7 @@
           {#if error}<Notice title={error} tone="error" />{/if}
           {#snippet actions()}
             <Button disabled={busy} onclick={() => confirming = undefined}>Cancel</Button>
-            <Button variant="primary" disabled={!canConfirm} loading={busy} onclick={trigger}>Trigger now</Button>
+            <Button variant="primary" disabled={!ready || !canConfirm} loading={busy} onclick={trigger}>Trigger now</Button>
           {/snippet}
         </FeatureDialog>
       {:else if deleting && chosen.length}
@@ -387,7 +388,7 @@
           {#if error || selectionError}<Notice title={error || selectionError} tone="error" />{/if}
           {#snippet actions()}
             <Button disabled={busy} onclick={closeDelete}>Cancel</Button>
-            <button type="button" class="icon-control trash" aria-label={action} title={action} disabled={busy}
+            <button type="button" class="icon-control trash" aria-label={action} title={action} disabled={busy || !ready}
               onclick={deleteJobs}><Icon name="trash" /></button>
           {/snippet}
         </FeatureDialog>
@@ -399,7 +400,7 @@
           {#if error}<Notice title={error} tone="error" />{/if}
           {#snippet actions()}
             <Button disabled={busy} onclick={closeTask}>Cancel</Button>
-            <Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!request.trim()}>Add task</Button>
+            <Button variant="primary" type="submit" form="flow-task" loading={busy} disabled={!ready || !request.trim()}>Add task</Button>
           {/snippet}
         </FeatureDialog>
       {/if}

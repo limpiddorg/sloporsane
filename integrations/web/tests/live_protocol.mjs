@@ -404,6 +404,27 @@ function navigationConnection(t) {
   return { connection, sent };
 }
 
+test('a late send and background history cannot replace a different attachment', async t => {
+  const { connection, sent } = navigationConnection(t);
+  const send = connection.request('message.send', { text: 'Original request' });
+  const history = connection.history();
+  const old = { ...header, requestId: sent[1].requestId };
+  connection.receive({ ...old, type: 'session.attach_started' });
+  const next = { ...header, sessionId: 'other', session: { id: 'other' }, messageCount: 0 };
+  connection.receive({ ...next, type: 'session.attach_started' });
+  connection.receive({ ...next, type: 'session.attached', live: { executing: true } });
+  connection.receive({ ...chunk, requestId: old.requestId });
+  connection.receive({ ...old, type: 'session.attached' });
+  await history;
+  connection.receive({ type: 'request.failed', requestId: sent[0].requestId, error: 'Rejected' });
+  await assert.rejects(send, /Rejected/);
+  assert.equal(connection.state.session.id, 'other');
+  assert.equal(connection.state.running, true);
+  assert.equal(connection.state.restoring, false);
+  assert.equal(connection.state.error, '');
+  assert.deepEqual(connection.state.messages, []);
+});
+
 test('image bytes and preview failures reach only the matching viewer', async t => {
   const { connection, sent } = navigationConnection(t);
   const events = [];

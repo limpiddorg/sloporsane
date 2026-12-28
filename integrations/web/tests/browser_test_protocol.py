@@ -31,6 +31,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_records = []
         self.worktrees = []
         self.histories = {}
+        self.held_attaches = set()
         self.attach_info = {}
         self.history_ready = asyncio.Event()
         self.history_ready.set()
@@ -118,6 +119,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'implementation.review':
                     await self.emit({'type': 'implementation.review.accepted', 'requestId': request_id, 'sessionId': self.session['id']}, writer)
                 elif kind in ('session.history', 'session.attach'):
+                    if kind == 'session.attach' and request['sessionId'] in self.held_attaches:
+                        continue
                     if self.history_error:
                         await self.emit({'type': 'request.failed', 'requestId': request_id, 'error': self.history_error}, writer)
                         continue
@@ -1638,17 +1641,17 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             await page.locator('.recent-session').filter(has_text=other['title']).click()
             await self.next_request('session.attach')
             current = page.locator('.recent-session[aria-current="page"]')
-            await expect(current).to_be_disabled()
-            await expect(page.get_by_label('Discussion draft', exact=True)).to_be_disabled()
-            await expect(current).to_contain_text(self.session['title'])
+            await expect(current).to_be_enabled()
+            await expect(page.get_by_label('Discussion draft', exact=True)).to_have_count(0)
+            await expect(current).to_contain_text(other['title'])
             await expect(current).to_have_css('opacity', '1')
             await expect(page.locator('.recent-session').filter(has_text=shared['title'])).to_have_css('opacity', '1')
             await expect(page.locator('.temporary-chat')).to_have_css('opacity', '1')
             await expect(page.locator('.conversation-actions')).to_have_css('opacity', '1')
-            await expect(mode).to_be_disabled()
-            await expect(mode).to_have_css('opacity', '1')
-            await expect(send).to_have_css('opacity', disabled_opacity)
-            await expect(page.locator('[data-message-id="old"]')).to_be_visible()
+            await expect(page.locator('.session-title')).to_have_text(other['title'])
+            await expect(page.locator('.temporary-chat')).to_be_enabled()
+            await expect(page.locator('.conversation-actions')).to_be_disabled()
+            await expect(page.locator('[data-message-id="old"]')).to_have_count(0)
             await expect(page.get_by_text('Restoring history', exact=True)).to_have_count(0)
             await expect(page.locator('.connection-dialog[open]')).to_have_count(0)
         finally:
@@ -3393,7 +3396,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Add to conversation')).to_be_disabled()
         await row.click()
         await page.clock.resume()
-        await self.check_buoy(page.get_by_role('dialog', name='Restoring your conversation'), dialog=True)
+        await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
+        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
         self.assertFalse(any(item['type'] == 'session.attach' for item in self.requests))
         self.history_ready.set()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], other['id'])
@@ -3468,14 +3472,29 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_reload_without_server_attachment_resumes_only_the_saved_conversation(self):
         page = self.page
+        state, self.attach_info = await self.validation_inbox()
         await page.get_by_label('Discussion draft', exact=True).fill('Never persist this draft')
         await self.lose_background_attachment()
         self.history_records = [{'id': 'saved', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Finished while away'}]}]
         self.history_ready.clear()
         await page.reload()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
-        await self.check_buoy(page.get_by_role('dialog', name='Restoring your conversation'), dialog=True)
+        await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
+        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=self.attach_info), self.writers[-1])
+        await page.set_viewport_size(dict(width=390, height=800))
+        menu = page.get_by_role('button', name='Saved sessions')
+        await menu.click()
+        await page.get_by_role('button', name='Delivery').click(timeout=2000)
+        await expect(page.get_by_role('button', name='Add task')).to_be_disabled()
+        await menu.click()
+        await page.get_by_role('button', name='Inbox', exact=True).click(timeout=2000)
+        await expect(page.locator('.result')).to_have_count(2)
         self.history_ready.set()
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_enabled()
+        await menu.click()
+        await page.get_by_role('button', name=self.session['title'], exact=True).click()
+        self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
         await expect(page.get_by_text('Finished while away', exact=True)).to_be_visible()
         await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('')
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
@@ -3649,6 +3668,56 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(attention).to_have_count(0)
         await expect(draft).to_have_value('Keep this next question.')
 
+    async def test_workspace_tabs_during_planning_send_and_pending_preview(self):
+        page = self.page
+        parent = self.session
+        branch = dict(parent, id='b' * 32, title='Plan')
+        info = dict(implementation_view=True, discussion_id=parent['id'])
+        self.history_records = [dict(id='parent', role='user', content=[dict(type='text', text='Parent history')])]
+        await self.send_history('planning', branch, [], info=info)
+        draft = page.get_by_label('Planning draft', exact=True)
+        await draft.fill('Plan this')
+        await draft.press('Enter')
+        sent = await self.next_request('message.send')
+        self.history_ready.clear()
+        discussion = page.get_by_role('tab', name='Discussion')
+        implement = page.get_by_role('tab', name='Implement')
+        await discussion.click(timeout=2000)
+        await expect(discussion).to_have_attribute('aria-selected', 'true')
+        self.assertEqual((await self.next_request('session.history'))['sessionId'], parent['id'])
+        await page.set_viewport_size(dict(width=390, height=800))
+        await discussion.press('ArrowRight')
+        await expect(implement).to_have_attribute('aria-selected', 'true')
+        await draft.fill('Follow up')
+        await discussion.click(timeout=2000)
+        await implement.click(timeout=2000)
+        self.history_ready.set()
+        await self.emit(dict(type='request.failed', requestId=sent['requestId'], error='Rejected planning request'))
+        await expect(draft).to_have_value('Plan this\nFollow up')
+        await expect(implement).to_have_attribute('aria-selected', 'true')
+        await expect(page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
+        await expect(page.get_by_text('Parent history')).to_have_count(0)
+        self.assertEqual([r['type'] for r in self.requests if r['type'] in ('session.history', 'message.send',
+                         'implementation.view', 'implementation.close')], ['message.send', 'session.history'])
+
+    async def test_return_to_planning_while_switching_to_idle_discussion(self):
+        page = self.page
+        branch = dict(self.session, id='b' * 32, title='Plan')
+        info = dict(implementation_view=True, discussion_id=self.session['id'])
+        await self.send_history('planning', branch, [], info=info)
+        draft = page.get_by_label('Planning draft', exact=True)
+        await draft.fill('Planning notes')
+        await page.get_by_role('tab', name='Discussion').click()
+        view = await self.next_request('implementation.view')
+        await page.get_by_role('tab', name='Implement').click(timeout=2000)
+        await expect(draft).to_have_value('Planning notes')
+        await self.send_history(view['requestId'], self.session, [], info={})
+        back = await self.next_request('implementation.view')
+        self.assertEqual(back['branchId'], branch['id'])
+        await self.send_history(back['requestId'], branch, [], info=info)
+        await expect(draft).to_have_value('Planning notes')
+        await expect(page.get_by_role('tab', name='Implement')).to_have_attribute('aria-selected', 'true')
+
     async def test_planning_and_discussion_keep_separate_drafts_and_selected_history(self):
         page = self.page
         parent = self.session
@@ -3741,13 +3810,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await new.click(timeout=2000)
         reset = await self.next_request('session.new')
         await self.emit({'type': 'session.created', 'requestId': send['requestId'], 'session': self.session})
-        await expect(self.page).to_have_title('[Running] Bash prompt test · SOS')
-        await expect(new).to_be_disabled()
-        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
+        await expect(self.page.locator('.session-title')).to_have_text('New chat')
         await expect(new).to_be_enabled()
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
+        await expect(self.page.locator('.chat-composer .mode-pill').first).to_be_enabled()
         await expect(self.page).to_have_title('New session · SOS')
         await expect(draft).to_have_value('')
-        self.assertFalse(any(item['type'] == 'execution.cancel' for item in self.requests))
+        self.assertEqual([r for r in self.requests if r['type'] in ('message.send', 'session.new', 'execution.cancel')], [send, reset])
 
     async def test_rejected_first_send_stays_in_new_chat_after_switch(self):
         await self.emit({'type': 'session.reset', 'info': {}})
@@ -3767,6 +3836,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         reset = await self.next_request('session.new')
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
         await expect(draft).to_have_value('Rejected first message')
+        self.assertEqual([r for r in self.requests if r['type'] == 'message.send'], [send])
 
     async def test_temporary_chat_is_opt_in_for_one_conversation(self):
         temporary = self.page.get_by_role('button', name='New temporary chat', exact=True)
@@ -4568,6 +4638,170 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         info = dict(agent_flows=True, flow_human_validation=True)
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
         return state, info
+
+    async def first_send_with_inbox(self):
+        await self.emit(dict(type='session.reset', info={}))
+        await expect(self.page).to_have_title('New session · SOS')
+        state, self.attach_info = await self.validation_inbox()
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('First request')
+        await draft.press('Enter')
+        send = await self.next_request('message.send')
+        await expect(self.page.locator('.user-message').filter(has_text=send['text'])).to_have_count(1)
+        self.session = dict(self.session, id='c' * 32, title='First discussion')
+        self.history_records = [dict(id='saved-first', role='user', content=[dict(type='text', text=send['text'])])]
+        return state, send
+
+    async def test_first_send_keeps_draft_while_visiting_flow_and_inbox(self):
+        page = self.page
+        _, send = await self.first_send_with_inbox()
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Follow-up draft')
+        await expect(page.get_by_role('button', name='Queue message')).to_be_disabled()
+        inbox = page.get_by_role('button', name='Inbox', exact=True)
+        await inbox.click(timeout=2000)
+        await page.get_by_role('button', name='Back to chat').click(timeout=2000)
+        await expect(draft).to_have_value('Follow-up draft')
+        await expect(page.locator('.user-message').filter(has_text=send['text'])).to_have_count(1)
+        await page.get_by_role('button', name='Delivery').click(timeout=2000)
+        node = page.get_by_role('button', name='Show Human validation jobs')
+        await node.click()
+        await expect(page.locator('.row .run')).to_have_count(2)
+        await inbox.click()
+        await expect(page.locator('.result')).to_have_count(2)
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_disabled()
+        await expect(page.get_by_role('button', name='Reject', exact=True).first).to_be_disabled()
+        await self.emit(dict(type='session.created', requestId=send['requestId'], session=self.session, info=self.attach_info))
+        await self.emit(dict(type='harness.message_arrived', sessionId=self.session['id'], messages=self.history_records))
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_enabled()
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(page.locator('.row .run')).to_have_count(2)
+        await page.get_by_role('button', name=self.session['title'], exact=True).click()
+        await expect(draft).to_have_value('Follow-up draft')
+        await expect(page.locator('[data-message-id="saved-first"]')).to_be_visible()
+        await expect(page.locator('.user-message').filter(has_text=send['text'])).to_have_count(1)
+        self.assertEqual([r for r in self.requests if r['type'] in ('message.send', 'message.queue', 'execution.cancel',
+                         'flow.read', 'flow.decide', 'session.attach', 'session.new')], [send])
+
+    async def test_resume_while_sending_then_reject_after_attachment(self):
+        page = self.page
+        _, send = await self.first_send_with_inbox()
+        self.session.update(updatedAt=1000, workspace='/projects/main', title='Existing discussion')
+        self.history_records = [dict(id='other', role='user', content=[dict(type='text', text='Other message')])]
+        await self.emit(dict(type='session.listed', sessions=[self.session]))
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('/resume ')
+        await draft.press('Enter')
+        await page.get_by_role('radio', name=re.compile('Existing discussion')).click(timeout=2000)
+        self.history_ready.clear()
+        await page.get_by_role('button', name='Resume', exact=True).click()
+        await self.next_request('session.attach')
+        await page.get_by_role('button', name='Delivery').click(timeout=2000)
+        await expect(page.get_by_role('button', name='Add task')).to_be_disabled()
+        await page.get_by_role('button', name='Inbox', exact=True).click()
+        self.history_ready.set()
+        await self.next_request('btw.list')
+        await self.emit(dict(type='request.failed', requestId=send['requestId'], error='Rejected first request'))
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_enabled()
+        await expect(page.get_by_text('Rejected first request')).to_have_count(0)
+        await page.get_by_role('button', name='Existing discussion', exact=True).click()
+        await expect(page.get_by_text('Other message')).to_be_visible()
+        await expect(draft).to_have_value('')
+        await page.get_by_role('button', name='New chat', exact=True).click()
+        reset = await self.next_request('session.new')
+        await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=self.attach_info))
+        await expect(draft).to_have_value(send['text'])
+        self.assertEqual([r for r in self.requests if r['type'] == 'message.send'], [send])
+
+    async def confirm_validation_visit(self, state):
+        job = state['runs'][-1]
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], job['sessionId'])
+        read = await self.next_request('flow.read')
+        self.assertEqual(read['runId'], job['id'])
+        job['unread'] = False
+        await self.emit(dict(type='flow.state', requestId=read['requestId'], flowRevision=2, state=state))
+        return read
+
+    async def test_narrow_first_send_opens_inbox_job_and_returns_to_created_chat(self):
+        page = self.page
+        await page.set_viewport_size(dict(width=360, height=800))
+        state, send = await self.first_send_with_inbox()
+        await page.get_by_role('button', name='Saved sessions').click()
+        await page.get_by_role('button', name='Inbox', exact=True).click(timeout=2000)
+        await page.get_by_role('button', name='Saved sessions').click()
+        await page.get_by_role('button', name='Close sessions', exact=True).click()
+        await page.locator('.result').first.click(timeout=2000)
+        read = await self.confirm_validation_visit(state)
+        await self.emit(dict(type='session.created', requestId=send['requestId'], session=self.session, info=self.attach_info))
+        await page.get_by_role('button', name='Back to Inbox').first.click(timeout=2000)
+        await expect(page.locator('.result')).to_have_count(2)
+        await page.get_by_role('button', name='Back to chat').click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
+        await expect(page.locator('[data-message-id="saved-first"]')).to_be_visible()
+        await expect(page.locator('.user-message').filter(has_text=send['text'])).to_have_count(1)
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('')
+        self.assertEqual([r for r in self.requests if r['type'] in ('message.send', 'flow.read', 'flow.decide',
+                         'execution.cancel', 'session.new')], [send, read])
+
+    async def test_flow_job_navigation_during_pending_history(self):
+        page = self.page
+        state, self.attach_info = await self.validation_inbox()
+        self.history_ready.clear()
+        await self.emit(dict(type='execution.completed', info=self.attach_info))
+        await self.next_request('session.history')
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_disabled()
+        await page.get_by_role('button', name='Delivery').click(timeout=2000)
+        await page.get_by_role('button', name='Show Human validation jobs').click()
+        await page.get_by_role('button', name='Inbox', exact=True).click()
+        await expect(page.locator('.result').first).to_be_enabled()
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_disabled()
+        await page.get_by_role('button', name='Back to flow').click(timeout=2000)
+        await page.locator('.row .run').first.click(timeout=2000)
+        self.history_ready.set()
+        await self.confirm_validation_visit(state)
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(page.locator('.row .run')).to_have_count(2)
+        self.assertFalse(any(r['type'] in ('message.send', 'flow.decide', 'execution.cancel') for r in self.requests))
+
+    async def test_late_job_attach_and_new_chat_do_not_redirect_inbox(self):
+        page = self.page
+        state, self.attach_info = await self.validation_inbox()
+        self.history_ready.clear()
+        await page.get_by_role('button', name='Inbox', exact=True).click()
+        await page.locator('.result').first.click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], state['runs'][-1]['sessionId'])
+        await page.get_by_role('button', name='Delivery').click(timeout=2000)
+        await page.get_by_role('button', name='Show Human validation jobs').click()
+        await expect(page.locator('.row .run')).to_have_count(2)
+        await page.get_by_role('button', name='New chat', exact=True).click(timeout=2000)
+        self.history_ready.set()
+        reset = await self.next_request('session.new')
+        await page.get_by_role('button', name='Inbox', exact=True).click(timeout=2000)
+        await expect(page.locator('.result')).to_have_count(2)
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_disabled()
+        await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=self.attach_info))
+        await expect(page).to_have_title('New session · SOS')
+        await expect(page.get_by_role('heading', name='Inbox')).to_be_visible()
+        await expect(page.get_by_role('button', name='Approve', exact=True).first).to_be_enabled()
+        self.assertFalse(any(r['type'] in ('flow.read', 'flow.decide', 'message.send', 'execution.cancel') for r in self.requests))
+
+    async def test_failed_inbox_attach_does_not_redirect_later_conversation(self):
+        page = self.page
+        state, self.attach_info = await self.validation_inbox()
+        other = dict(self.session, id='b' * 32, title='Selected discussion')
+        self.histories[other['id']] = (other, [dict(id='selected', role='user', content=[dict(type='text', text='Selected')])])
+        await self.emit(dict(type='session.listed', sessions=[self.session, other]))
+        self.held_attaches.add(state['runs'][-1]['sessionId'])
+        await page.get_by_role('button', name='Inbox', exact=True).click()
+        await page.locator('.result').first.click()
+        pending = await self.next_request('session.attach')
+        await page.get_by_role('button', name=other['title'], exact=True).click(timeout=2000)
+        await self.emit(dict(type='request.failed', requestId=pending['requestId'], error='Cannot open previous job'))
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], other['id'])
+        await expect(page.locator('[data-message-id="selected"]')).to_be_visible()
+        await expect(page.get_by_text('Cannot open previous job')).to_have_count(0)
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
+        self.assertFalse(any(r['type'] in ('flow.read', 'flow.decide', 'message.send', 'execution.cancel') for r in self.requests))
 
     async def test_flow_inbox_decisions_return_on_success_and_restore_original_chat(self):
         page = self.page

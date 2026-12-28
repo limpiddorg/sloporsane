@@ -134,9 +134,11 @@ async def check_screens(page, url, artifacts):
         await expect(page.get_by_text('Technical checks do not replace human validation.', exact=True)).to_have_count(0)
         if name == 'Historical implementation':
             await expect(page.get_by_role('button', name='Version', exact=True)).to_have_text('Archived · read-only')
-        if name in ('Restoring history', 'Disconnected'):
-            title = 'Restoring your conversation' if name == 'Restoring history' else 'Connection lost'
-            await expect(page.get_by_role('dialog', name=title)).to_be_visible()
+        if name == 'Restoring history':
+            await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
+            await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+        if name == 'Disconnected':
+            await expect(page.get_by_role('dialog', name='Connection lost')).to_be_visible()
         if name == 'Sane · Interrupted':
             await expect(page.locator('.implementation-main > [role="alert"]')).to_have_count(0)
             await page.get_by_role('button', name='2. Check input cases', exact=True).click()
