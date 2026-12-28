@@ -5,8 +5,8 @@
   import ValidationActions from './ValidationActions.svelte';
   import { runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './types';
 
-  let { run, task, disabled, canDecide, onDecide, onClear, onOpen }: {
-    run: FlowRun; task?: string; disabled: boolean; canDecide: boolean;
+  let { run, task, disabled, canChooseSession, canDecide, onDecide, onClear, onOpen }: {
+    run: FlowRun; task?: string; disabled: boolean; canChooseSession: boolean; canDecide: boolean;
     onDecide: (approved: boolean) => void; onClear: () => void; onOpen: () => void;
   } = $props();
   const name = $derived(`${run.agentName} ${runNumberLabel(run)}`);
@@ -41,7 +41,7 @@
 </script>
 
 <div class="inbox-row" class:validation={run.awaitingDecision} role="group" aria-label={name}>
-  <Button class="result" variant="ghost" title={label} aria-label={label} {disabled}
+  <Button class="result" variant="ghost" title={label} aria-label={label} disabled={!canChooseSession}
     aria-disabled={!run.sessionId || undefined} tabindex={run.sessionId ? 0 : -1}
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={cancel}
     onclick={event => { if (run.sessionId && (!moved || !event.detail)) onOpen(); }}>

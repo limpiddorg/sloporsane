@@ -75,8 +75,7 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .flow-input { margin-top: var(--space-3); padding-top: var(--space-3); border-top: var(--border-width) solid var(--border-default); overflow-wrap: anywhere; }
 .recent-session { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--menu-item-height); padding: var(--space-2) var(--control-padding-x); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-primary); font-size: var(--text-control); text-align: left; white-space: nowrap; }
 .recent-session-row { display: flex; align-items: center; }
-/* Temporary request locks should not dim the sidebar or the outgoing conversation. */
-.switching-session .native-workspace .session-lock:is(:disabled, [aria-disabled='true'], .pace-choice),
+/* Temporary action locks should not dim the sidebar. */
 .recent-session-row.departing .recent-session:disabled,
 .recent-session-row.departing .icon-control:disabled:not(.unsupported),
 .sidebar-busy .new-chat-actions button:disabled,

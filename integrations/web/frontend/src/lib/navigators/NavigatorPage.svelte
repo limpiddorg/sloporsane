@@ -10,7 +10,7 @@
   import VoyageRoute from './VoyageRoute.svelte';
   import { dateLabel, listenerEvent, voyageTitle, type Navigator, type PanelProps } from './types';
 
-  let { navigator, state: catalog, section, busy, error, oncommand, onselect, onvoyage }: PanelProps & { navigator: Navigator } = $props();
+  let { navigator, state: catalog, section, busy, canChooseSession, error, oncommand, onselect, onvoyage }: PanelProps & { navigator: Navigator } = $props();
   let action = $state.raw<Action>();
   let search = $state(false), query = $state('');
   let memoryScope = $state('');
@@ -111,12 +111,12 @@
     <button class="icon-control" type="button" aria-label={search ? 'Close search' : 'Search voyages'} onclick={() => search = !search}>
       {#if search}<Icon name="close" />{:else}<Search size={16} />{/if}
     </button>
-    <Button variant="primary" disabled={busy} onclick={() => onvoyage(navigator.id)}><Icon name="plus" /> New voyage</Button>
+    <Button variant="primary" disabled={!canChooseSession} onclick={() => onvoyage(navigator.id)}><Icon name="plus" /> New voyage</Button>
   </div>
   <div class="list">
     <div class="grid labels"><span>Voyage</span><span>Started by</span><span>Status</span><span>Updated</span></div>
     {#each voyages as voyage (voyage.sessionId)}
-      <button type="button" class="grid entry" disabled={busy} onclick={() => onvoyage(navigator.id, voyage.sessionId)}>
+      <button type="button" class="grid entry" disabled={!canChooseSession} onclick={() => onvoyage(navigator.id, voyage.sessionId)}>
         <strong>{voyageTitle(voyage)}</strong>
         <span class="event">{#if voyage.source === 'You'}<MessageCircle size={16} />{:else}<Icon name="link" />{/if}{voyage.source}</span>
         <span class:accent={voyage.running}>{voyage.running ? 'Running' : 'Completed'}</span>

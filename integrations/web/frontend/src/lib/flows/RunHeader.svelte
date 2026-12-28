@@ -5,9 +5,9 @@
   import FlowSignals from './FlowSignals.svelte';
   import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './types';
 
-  let { run, task, inputs, outputs, disabled, fromInbox, onOpen, onBack, onFork }: {
+  let { run, task, inputs, outputs, disabled, canChooseSession, fromInbox, onOpen, onBack, onFork }: {
     run: FlowRun; task?: string; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
-    fromInbox: boolean;
+    fromInbox: boolean; canChooseSession: boolean;
     onOpen: (run: FlowRun) => void; onBack: () => void; onFork?: () => void;
   } = $props();
   function items(runs: FlowRun[], group: string, icon: 'chevronLeft' | 'chevronRight') {
@@ -27,7 +27,7 @@
   <FlowSignals {run} />
   <h1 class="session-title"><span class="agent-name">{run.agentName}</span> <span class="secondary">{runNumberLabel(run)}{run.manual ? ' · Manual' : ''}</span></h1>
   <div class="actions">
-    <IconMenu label="Triggers" class="triggers" items={links} disabled={disabled || !links.length} align="end">
+    <IconMenu label="Triggers" class="triggers" items={links} disabled={!canChooseSession || !links.length} align="end">
       {#snippet itemContent(index)}
         {@const link = links[index]}
         <span class="trigger-job" title={link.label}><FlowSignals run={link.item} /><span class="agent-name">{link.name}</span></span>

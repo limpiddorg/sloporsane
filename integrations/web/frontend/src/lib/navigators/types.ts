@@ -67,6 +67,7 @@ export interface PanelProps {
   onMenu?: () => void;
   error?: string;
   busy?: boolean;
+  canChooseSession: boolean;
 }
 
 export function voyageTitle(voyage: Voyage) {
