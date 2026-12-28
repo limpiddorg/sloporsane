@@ -1899,6 +1899,26 @@ class MobileControllerTest {
     }
 
     @Test
+    fun initialAndNewChatsUseTheDaemonsEffectiveWorkspace() = runTest {
+        withController(info = obj("workspace" to "/initial")) { controller, (wire) ->
+            assertEquals("/initial", controller.state.value.info.str("workspace"))
+            val sent = firstMessage(controller, wire)
+            assertFalse("workspace" in sent)
+            wire.reply(sent, "message.accepted", "session" to session("s1"))
+            wire.emit("execution.completed")
+            runCurrent()
+            controller.task { controller.freshSession() }
+            runCurrent()
+            val reset = wire.take("session.new")
+            assertFalse("workspace" in reset)
+            wire.reply(reset, "session.reset", "info" to obj("workspace" to "/new-default"))
+            runCurrent()
+            assertEquals("/new-default", controller.state.value.info.str("workspace"))
+            assertFalse("workspace" in firstMessage(controller, wire))
+        }
+    }
+
+    @Test
     fun workspaceChangesKeepConversationAndDraftAndPreviewUsesAnArrayOfPaths() = runTest {
         withController { controller, (wire) ->
             connectSession(controller, wire)

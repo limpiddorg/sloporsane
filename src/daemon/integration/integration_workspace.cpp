@@ -1,9 +1,11 @@
 #include "integration.hpp"
 #include "../desktop/desktop.hpp"
 #include "../mcp/connections.hpp"
+#include "../mcp/json_file.hpp"
 #include "../session/agent_worktree.hpp"
 #include "../snapshots/git_snapshot.hpp"
 #include "../transport/await_future.hpp"
+#include <agent-runtime/common/path_resolution.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
 #include <asio/thread_pool.hpp>
@@ -309,6 +311,23 @@ void Integration::readWorktrees(const IntegrationRequest& request) {
     });
 }
 
+fs::path Integration::newConversationWorkspace() const {
+    if (!peer || !peer->usesWorkspaceDefaults()) return currentWorkspace();
+    try {
+        const auto defaults = mcp::JsonFile(PathResolution::workspaceDefaultsFile()).read();
+        const fs::path target = defaults.value(peer->workspaceDefaultsKey.string(), "");
+        // Never follow a replacement symlink to a different permission root.
+        if (target.is_absolute() && target.native().find('\0') == std::string::npos &&
+                fs::is_directory(target) && fs::canonical(target) == target && ::access(target.c_str(), R_OK | X_OK) == 0) {
+            registry.requireWorkspaceAvailable(target);
+            return target;
+        }
+    } catch (const std::exception&) {
+        // Unreadable state or a worktree being removed must not prevent a new chat.
+    }
+    return peer->launchWorkspace;
+}
+
 asio::awaitable<json> Integration::workspaceBrowser(const IntegrationRequest& request) {
     const auto source = currentWorkspace();
     if (source.empty()) throw std::logic_error("No current workspace");
@@ -448,6 +467,18 @@ asio::awaitable<void> Integration::recoverMissingWorktree() {
     events->push(WorkspaceChanged{false});
 }
 
+namespace {
+void saveWorkspaceDefault(const fs::path& launch, const fs::path& target) {
+    try {
+        mcp::JsonFile(PathResolution::workspaceDefaultsFile()).update([&](json& defaults) {
+            defaults[launch.string()] = target.string();
+        });
+    } catch (const std::exception&) {
+        throw std::runtime_error("Could not save the default folder. Try again.");
+    }
+}
+}
+
 asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequest& request) {
     try {
         if (closing) throw std::runtime_error("Conversation is no longer attached");
@@ -476,7 +507,8 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
                 const auto path = std::filesystem::path(arguments.at("path").get<std::string>());
                 if (!path.is_absolute() || path.native().find('\0') != std::string::npos) throw std::invalid_argument("Workspace path must be absolute");
                 const auto target = std::filesystem::canonical(path);
-                if (!std::filesystem::is_directory(target)) throw std::invalid_argument("Workspace destination must be an existing directory");
+                if (!std::filesystem::is_directory(target) || ::access(target.c_str(), R_OK | X_OK) != 0)
+                    throw std::invalid_argument("Workspace destination must be an accessible directory");
                 return nlohmann::json{{"workspace", target.string()}, {"permission_root", target.string()}, {"switched", true}};
             }
             AgentWorktree worktrees(workspace);
@@ -490,6 +522,7 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
             const auto target = std::filesystem::path(result.at("workspace").get<std::string>());
             registry.requireWorkspaceAvailable(target);
             pendingWorkspace = target;
+            const auto draftOwner = session ? nullptr : peer;
             if (!session) {
                 IntegrationRequest initial; initial.workspace = source.string();
                 session = registry.create(makeSessionInfo(initial));
@@ -497,7 +530,20 @@ asio::awaitable<nlohmann::json> Integration::handleWorkspace(const WorkspaceRequ
                 subscribe();
             }
             const auto created = action == "create" ? AgentWorktree::identity(target) : std::string{};
-            co_await session->switchWorkspace(target, target, false, created);
+            std::function<void()> saveDefault;
+            if (!request.defaultKey.empty()) saveDefault = [&] { saveWorkspaceDefault(request.defaultKey, target); };
+            try {
+                co_await session->switchWorkspace(target, target, false, created, std::move(saveDefault));
+            } catch (...) {
+                // A failed picker action must not silently attach an empty conversation.
+                if (draftOwner && !request.defaultKey.empty() && (peers.empty() || (peers.size() == 1 && peers.front() == draftOwner))) {
+                    const auto id = session->getInfo().id;
+                    attachment.reset();
+                    session.reset();
+                    registry.deleteSession(id);
+                }
+                throw;
+            }
             pendingWorkspace.clear();
             permissions->setExecutionRoot(target);
             result["configuration_workspace"] = session->getInfo().configurationDirectory().string();

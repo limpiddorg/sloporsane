@@ -27,6 +27,7 @@ std::filesystem::path PathResolution::daemonTokenFile() { return dataDirectory()
 std::filesystem::path PathResolution::configFile() { return configDirectory() / "config.json"; }
 std::filesystem::path PathResolution::skillsDirectory() { return configDirectory() / "skills"; }
 std::filesystem::path PathResolution::sessionsDirectory() { return stateDirectory() / "sessions"; }
+std::filesystem::path PathResolution::workspaceDefaultsFile() { return stateDirectory() / "workspace-defaults.json"; }
 std::filesystem::path PathResolution::daemonLog() { return stateDirectory() / "sosd.log"; }
 std::filesystem::path PathResolution::installedAppsDirectory() { return dataDirectory() / "app"; }
 std::filesystem::path PathResolution::updatesDirectory() { return stateDirectory() / "updates"; }

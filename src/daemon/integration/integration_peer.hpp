@@ -30,8 +30,9 @@ public:
     }
 
     bool isRemote() const { return channel->isRemote(); }
-    bool newSessionsUseLaunchWorkspace() const { return isRemote() || kind == "web"; }
+    bool usesWorkspaceDefaults() const { return isRemote() || kind == "web"; }
     std::filesystem::path launchWorkspace; // Follows this connection across session handoffs.
+    std::filesystem::path workspaceDefaultsKey; // Original launch, even if worktree removal relocates the peer.
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
     std::string terminalSessionId;

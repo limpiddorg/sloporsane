@@ -3069,6 +3069,64 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_have_value('Keep this draft')
         self.assertEqual([item['path'] for item in self.requests if item['type'] == 'worktree.switch'], [target])
 
+    async def test_folder_selection_and_retry_setting_current_folder_as_default(self):
+        page = self.page
+        root, target = '/projects/main', '/projects/main/docs'
+        await self.finish_workspace_turn(root)
+        await page.set_viewport_size({'width': 320, 'height': 640})
+        await page.get_by_role('button', name=f'Choose workspace: {root}', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Choose workspace')
+        path = dialog.get_by_label('Folder path')
+        select = dialog.get_by_role('button', name='Select', exact=True)
+        default = dialog.get_by_role('button', name='Select and set as default')
+        await expect(path).to_have_value(root)
+        await expect(dialog.get_by_role('button', name='New folder')).to_be_disabled()
+        await path.fill(target)
+        await expect(select).to_be_disabled()
+        await expect(default).to_be_disabled()
+        await path.press('Enter')
+        await expect(default).to_be_enabled()
+        self.assertTrue(await dialog.evaluate('d => d.scrollWidth <= d.clientWidth'))
+        await select.click()
+        request = await self.next_request('workspace.switch')
+        self.assertEqual(request['path'], target)
+        self.assertNotIn('set_as_default', request)
+        await self.emit({'type': 'worktree.switched', 'requestId': request['requestId'], 'info': {'workspace': target}})
+        await expect(dialog).to_have_count(0)
+
+        await page.get_by_role('button', name=f'Choose workspace: {target}', exact=True).click()
+        await default.click()
+        request = await self.next_request('workspace.switch')
+        self.assertEqual(request['path'], target)
+        self.assertIs(request['set_as_default'], True)
+        await expect(select).to_be_disabled()
+        await expect(default).to_be_disabled()
+        await self.emit({'type': 'request.failed', 'requestId': request['requestId'], 'error': 'Cannot save default folder'})
+        await expect(dialog.get_by_role('alert')).to_contain_text('Cannot save default folder')
+        await expect(path).to_have_value(target)
+        await expect(select).to_be_enabled()
+        await default.click()
+        retry = await self.next_request('workspace.switch')
+        self.assertEqual(retry['path'], target)
+        self.assertIs(retry['set_as_default'], True)
+        await self.emit({'type': 'worktree.switched', 'requestId': retry['requestId'], 'info': {'workspace': target}})
+        await expect(dialog).to_have_count(0)
+        await expect(page.get_by_text('Cannot save default folder')).to_have_count(0)
+
+    async def test_first_message_after_reset_uses_daemon_workspace(self):
+        page = self.page
+        await self.finish_workspace_turn('/projects/previous')
+        await page.get_by_role('button', name='New chat', exact=True).click()
+        reset = await self.next_request('session.new')
+        target = '/projects/default'
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'workspace': target, 'info': {'workspace': target}})
+        await expect(page.get_by_role('button', name=f'Choose workspace: {target}', exact=True)).to_be_enabled()
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('First message')
+        await draft.press('Enter')
+        first = await self.next_request('message.send')
+        self.assertEqual(first['workspace'], target)
+
     async def test_tool_titles_use_live_permissions_and_lazy_history_metadata(self):
         call = {'type': 'tool_call', 'toolName': 'bash', 'callId': 'shell', 'arguments': {'mainCommand': 'python'}}
         await self.emit({'type': 'provider.message_arrived', 'messages': [{'id': 'shell-call', 'role': 'assistant', 'content': [call]}]})

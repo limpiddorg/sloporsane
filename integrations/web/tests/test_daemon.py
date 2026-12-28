@@ -23,6 +23,7 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         (ROOT / 'build-ai/tmp').mkdir(parents=True, exist_ok=True)
         self.directory = self.enterContext(tempfile.TemporaryDirectory(dir=ROOT / 'build-ai/tmp'))
         self.path = str(Path(self.directory).relative_to(Path.cwd()) / 's.sock')
+        self.configured_workspace = self.directory
         self.requests = []
         self.writers = []
         self.tasks = set()
@@ -64,7 +65,8 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
                 if kind == 'integration.close':
                     break
                 if kind == 'integration.configure':
-                    await self.emit(writer, {'type': 'integration.configured', 'requestId': request, 'info': {}})
+                    await self.emit(writer, {'type': 'integration.configured', 'requestId': request,
+                                             'workspace': self.configured_workspace, 'info': {'workspace': self.configured_workspace}})
                 elif kind == 'session.list':
                     await self.emit(writer, {'type': 'session.listed', 'requestId': request, 'sessions': [self.session]})
                 elif kind in ('session.attach', 'session.history'):
@@ -461,6 +463,18 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         socket = await self.connect()
         ready = await self.until(socket, 'daemon.ready')
         self.assertIsNone(ready['live']['question'])
+        await socket.close()
+
+    async def test_initial_conversation_uses_daemon_default_without_changing_launch(self):
+        self.configured_workspace = '/selected'
+        socket = await self.connect()
+        ready = await self.until(socket, 'daemon.ready')
+        configured = await self.wait_request('integration.configure')
+        self.assertEqual(configured['kind'], 'web')
+        self.assertEqual(configured['workspace'], self.directory)
+        self.assertEqual(ready['info']['workspace'], '/selected')
+        await socket.send_json({'type': 'message.send', 'requestId': 'send', 'text': 'Hello', 'workspace': self.directory})
+        self.assertEqual((await self.wait_request('message.send'))['workspace'], '/selected')
         await socket.close()
 
     async def test_new_conversation_uses_daemon_workspace_not_browser_or_launch_workspace(self):

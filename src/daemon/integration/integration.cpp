@@ -73,6 +73,8 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
         if (remoteWorkspace.empty()) remoteWorkspace = std::filesystem::current_path();
         permissions->configure(remoteWorkspace, ExecutionMode::SANE, true);
         peer->launchWorkspace = permissions->root();
+        peer->workspaceDefaultsKey = peer->launchWorkspace;
+        idleWorkspace = newConversationWorkspace();
     }
     if (peer) {
         peers.push_back(peer);
@@ -123,6 +125,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
         result["configuration_workspace"] = info.configurationDirectory().string();
     } else if (!permissions->root().empty()) {
         result["workspace"] = currentWorkspace().string();
+        if (viewer && viewer->usesWorkspaceDefaults()) result["configuration_workspace"] = permissions->root().string();
     }
     result["model"] = selected.model;
     result["provider"] = selected.provider;
@@ -377,7 +380,7 @@ void Integration::subscribe() {
         if (check) check();
         auto result = std::make_shared<std::promise<nlohmann::json>>();
         auto future = result->get_future();
-        asio::post(executor, [queue, arguments, result] { queue->push(WorkspaceRequest{arguments, result}); });
+        asio::post(executor, [queue, arguments, result] { queue->push(WorkspaceRequest{arguments, result, {}}); });
         // Once submitted, resolve the transition even if cancellation arrives. The
         // worker must adopt the committed workspace before observing cancellation.
         return future.get();
@@ -486,8 +489,11 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         const auto action = request.type == "workspace.switch" ? "switch_directory" : request.type.substr(9);
         if (action != "switch_directory" && peer->mode != ExecutionMode::SLOP)
             throw std::logic_error("Use the native worktree tool to create or switch in Sane; the picker requires Slop");
+        if (request.setWorkspaceDefault && (!peer->usesWorkspaceDefaults() || peer->workspaceDefaultsKey.empty()))
+            throw std::logic_error("Default folders are available on web and remote connections only");
         permissions->setMode(peer->mode);
-        co_await handleWorkspace(WorkspaceRequest{{{"action", action}, {"name", request.worktreeName}, {"path", request.worktreePath}}, result});
+        co_await handleWorkspace(WorkspaceRequest{{{"action", action}, {"name", request.worktreeName}, {"path", request.worktreePath}},
+            result, request.setWorkspaceDefault ? peer->workspaceDefaultsKey : std::filesystem::path{}});
         auto output = future.get();
         output["type"] = action == "delete" ? "worktree.deleted" : "worktree.switched";
         output["requestId"] = request.requestId;
@@ -710,9 +716,14 @@ asio::awaitable<nlohmann::json> Integration::handleProvider(const IntegrationReq
     if (!providerConnection.authenticating()) providerAuthOwner.reset();
     if (selecting) {
         co_await stopExecution();
-        saveSession();
-        detachSession();
-        resetConversationDefaults();
+        if (peer && peer->usesWorkspaceDefaults() && btwRuns.empty()) {
+            // Provider selection also opens a fresh draft, without a session.new request.
+            newSession(request, newConversationWorkspace());
+        } else {
+            saveSession();
+            detachSession();
+            resetConversationDefaults();
+        }
     }
     if (request.providerRequest->command == ProviderCommand::SELECT_MODEL) applyCurrentSelection();
     reply["requestId"] = request.requestId;
@@ -763,9 +774,13 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
             peer->mode = request.mode;
             peer->implementationSummaries = request.implementationSummaries;
             peer->kind = request.integrationKind;
+            if (!peer->isRemote() && peer->usesWorkspaceDefaults()) {
+                peer->workspaceDefaultsKey = peer->launchWorkspace;
+                idleWorkspace = newConversationWorkspace();
+            }
         }
         return {{"type", "integration.configured"}, {"requestId", request.requestId},
-            {"mode", executionModeName(permissions->mode())}, {"workspace", permissions->root().string()}};
+            {"mode", executionModeName(permissions->mode())}, {"workspace", currentWorkspace().string()}};
     }
     if (request.type == "mode.set") {
         if (session && !session->getInfo().discussionId.empty() && request.mode != ExecutionMode::SANE)
@@ -875,15 +890,14 @@ void Integration::applyCurrentSelection() {
     session->applySelection(selected, std::move(replacement));
 }
 
-nlohmann::json Integration::newSession(const IntegrationRequest& request) {
+nlohmann::json Integration::newSession(const IntegrationRequest& request, std::filesystem::path workspace) {
     requireIdleSession();
-    const bool fromLaunch = peer && peer->newSessionsUseLaunchWorkspace();
+    const bool fromLaunch = peer && peer->usesWorkspaceDefaults();
     if (fromLaunch && !btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before choosing a workspace");
-    const auto workspace = fromLaunch ? peer->launchWorkspace : currentWorkspace();
     if (fromLaunch) registry.requireWorkspaceAvailable(workspace);
     // A resumed live session can have a different permission root than the tab that joined it.
     const bool reconfigure = peer && (peer->isRemote() || permissionOwner.lock() != peer ||
-        (fromLaunch && permissions->root() != workspace));
+        (fromLaunch && permissions->root() != peer->launchWorkspace));
     if (reconfigure) {
         permissions->configure(peer->launchWorkspace, ExecutionMode::SANE, true);
         permissionOwner = peer;
@@ -914,7 +928,7 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
     }
     const bool preserve = session && (peers.size() > 1 || session->isExecuting() || !btwRuns.empty() ||
         (implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running"));
-    if (fresh && !preserve) co_return newSession(request);
+    if (fresh && !preserve) co_return newSession(request, newConversationWorkspace());
     if (!remote && !permissions->isConfigured()) throw std::logic_error("Configure the integration workspace before attaching a session");
     const auto checkView = [&](const Integration& context) {
         if (context.session->getInfo().id != request.sessionId &&
@@ -946,9 +960,10 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
     // unavailable destination must leave the current conversation attached.
     auto target = preserve ? std::make_shared<Integration>(io, std::unique_ptr<MessageChannel>{}, registry,
         titleGenerator, reasoningEffortsLoader, IntegrationHealthSettings{}, providers, summaryProvider, btwProvider, mcps) : shared_from_this();
-    if (fresh && peer->newSessionsUseLaunchWorkspace()) {
-        registry.requireWorkspaceAvailable(peer->launchWorkspace);
-        target->idleWorkspace = peer->launchWorkspace;
+    if (fresh && peer->usesWorkspaceDefaults()) {
+        // Resolve once, before the handoff, so the destination is reserved while the peer moves.
+        target->idleWorkspace = newConversationWorkspace();
+        registry.requireWorkspaceAvailable(target->idleWorkspace);
     } else if (preserve && !remote) {
         // Keep the authorized local root, never the source turn's approvals.
         target->permissions->configure(peer->launchWorkspace, ExecutionMode::SANE);
@@ -1154,7 +1169,7 @@ asio::awaitable<void> Integration::restorePeer(const Reattach& item) {
         }
         if (peer != source) { reattaching = false; co_return; }
         source->joining = false;
-        if (item.request.type == "session.new") co_await sendReply(newSession(item.request));
+        if (item.request.type == "session.new") co_await sendReply(newSession(item.request, currentWorkspace()));
         else co_await sendAttachedHistory(item.request, item.live);
         if (pingPending()) co_await sendReply(peer->makePing());
     } catch (...) { disconnectPeer(source); }
@@ -1404,7 +1419,7 @@ SessionInfo Integration::makeSessionInfo(const IntegrationRequest& request) {
     const auto selected = providerConnection.selection();
     SessionInfo info;
     info.ephemeral = temporaryDraft;
-    info.workspace = peer && peer->newSessionsUseLaunchWorkspace() && request.type == "message.send"
+    info.workspace = peer && peer->usesWorkspaceDefaults() && request.type == "message.send"
         ? currentWorkspace() : std::filesystem::path(request.workspace);
     info.model = selected.model;
     info.provider = selected.provider;

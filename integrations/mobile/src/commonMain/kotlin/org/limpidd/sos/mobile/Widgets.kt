@@ -127,9 +127,9 @@ internal fun SecondaryButton(label: String, enabled: Boolean, icon: ChatIcon? = 
 }
 
 @Composable
-internal fun SelectionButton(selecting: Boolean, enabled: Boolean, click: () -> Unit) {
+internal fun SelectionButton(selecting: Boolean, enabled: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
     val color = MaterialTheme.colorScheme.onSurface
-    TextButton(onClick = click, enabled = enabled, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp),
+    TextButton(onClick = click, enabled = enabled, shape = CompactShape, modifier = modifier.heightIn(min = 48.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = if (selecting) Color.Transparent else color.copy(alpha = .08f), contentColor = color)) {
         Text(if (selecting) "Cancel" else "Select")
     }

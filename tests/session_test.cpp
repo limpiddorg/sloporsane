@@ -188,8 +188,8 @@ protected:
     std::shared_ptr<ProviderState> provider = std::make_shared<ProviderState>();
     std::vector<ReplyPush> notifications;
     int constructed = 0;
-    fs::path implementationData, configurationDirectory;
-    std::optional<std::string> previousData, previousConfig;
+    fs::path implementationData, configurationDirectory, stateDirectory;
+    std::optional<std::string> previousData, previousConfig, previousState;
     void exerciseReviewRework(const std::string& pace, bool revisePlan = false, bool activeSuccessor = false);
     void wakeWaitingParent(bool changeMode);
     void exerciseFailedFlowResume(bool removeWorktree);
@@ -216,10 +216,14 @@ protected:
         configurationDirectory = directory.string() + "-config";
         fs::create_directories(configurationDirectory);
         setenv("XDG_CONFIG_HOME", configurationDirectory.c_str(), 1);
+        if (const auto* value = std::getenv("XDG_STATE_HOME")) previousState = value;
+        stateDirectory = configurationDirectory / "state";
+        setenv("XDG_STATE_HOME", stateDirectory.c_str(), 1);
     }
     void TearDown() override {
         std::error_code error; fs::remove_all(directory, error);
         if (previousConfig) setenv("XDG_CONFIG_HOME", previousConfig->c_str(), 1); else unsetenv("XDG_CONFIG_HOME");
+        if (previousState) setenv("XDG_STATE_HOME", previousState->c_str(), 1); else unsetenv("XDG_STATE_HOME");
         fs::remove_all(configurationDirectory, error);
         if (!implementationData.empty()) {
             if (previousData) setenv("XDG_DATA_HOME", previousData->c_str(), 1); else unsetenv("XDG_DATA_HOME");
@@ -5449,6 +5453,170 @@ TEST_F(SessionTest, WebNewSessionReturnsToLaunchWorkspaceAndResumeKeepsTheWorktr
         EXPECT_EQ(resumed.at("info").at("workspace"), created.at("workspace"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(15), std::chrono::milliseconds(2000));
+}
+
+asio::awaitable<void> configureWorkspace(ConnectionSocket& client, fs::path launch, fs::path expected, std::string kind = "web") {
+    co_await receiveEvent(client);
+    co_await client.send({{"type", "integration.configure"}, {"kind", kind}, {"workspace", launch.string()}, {"mode", "sane"}});
+    const auto configured = co_await discussionEvent(client, "integration.configured");
+    EXPECT_EQ(configured.at("workspace"), expected.string());
+    EXPECT_EQ(configured.at("info").at("workspace"), expected.string());
+    if (kind == "web") EXPECT_EQ(configured.at("info").at("configuration_workspace"), fs::canonical(launch).string());
+}
+
+TEST_F(SessionTest, WorkspaceDefaultSurvivesRestartAndMobileReplacementReachesConnectedWeb) {
+    const auto first = directory / "first", visit = directory / "visit", replacement = directory / "replacement";
+    for (const auto& folder : {first, visit, replacement}) fs::create_directory(folder);
+    std::string saved;
+    healthExchange([&](ConnectionSocket& web) -> asio::awaitable<void> {
+        co_await configureWorkspace(web, directory / ".", directory);
+        co_await web.send({{"type", "workspace.switch"}, {"path", (first / ".").string()}, {"set_as_default", true}});
+        EXPECT_EQ((co_await discussionEvent(web, "worktree.switched")).at("workspace"), first.string());
+        co_await web.send({{"type", "workspace.switch"}, {"path", visit.string()}});
+        const auto selected = co_await discussionEvent(web, "worktree.switched");
+        saved = selected.at("sessionId").get<std::string>();
+        co_await web.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await discussionEvent(web, "session.reset")).at("workspace"), first.string());
+        co_await web.send({{"type", "message.send"}, {"workspace", visit.string()}, {"text", "Start fresh"}});
+        const auto created = co_await discussionEvent(web, "session.created");
+        EXPECT_EQ(created.at("session").at("workspace"), first.string());
+        EXPECT_EQ(created.at("info").at("configuration_workspace"), directory.string());
+        co_await discussionEvent(web, "execution.completed");
+        co_await web.send({{"type", "integration.close"}});
+    });
+    ASSERT_FALSE(saved.empty());
+
+    SessionRegistry registry(directory / "sessions", factory());
+    asio::io_context io;
+    asio::local::stream_protocol::socket local(io), browser(io), remote(io), phone(io);
+    asio::local::connect_pair(local, browser);
+    asio::local::connect_pair(remote, phone);
+    ConnectionSocket web(std::move(browser)), mobile(std::move(phone));
+    auto tab = std::make_shared<Integration>(io, ConnectionSocket(std::move(local)), registry);
+    auto app = std::make_shared<Integration>(io, std::make_unique<RemoteSessionChannel>(ConnectionSocket(std::move(remote))),
+        registry, SessionTitleGenerator{}, Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, nullptr,
+        CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, nullptr, directory);
+    auto tabRun = asio::co_spawn(io, tab->run(), asio::use_future);
+    auto appRun = asio::co_spawn(io, app->run(), asio::use_future);
+    auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        co_await configureWorkspace(web, directory, first);
+        const auto ready = co_await receiveEvent(mobile);
+        EXPECT_EQ(ready.at("info").at("workspace"), first.string());
+        EXPECT_EQ(ready.at("info").at("configuration_workspace"), directory.string());
+        co_await mobile.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await discussionEvent(mobile, "session.reset")).at("workspace"), first.string());
+        co_await mobile.send({{"type", "session.attach"}, {"sessionId", saved}});
+        EXPECT_EQ((co_await discussionEvent(mobile, "session.attached")).at("info").at("workspace"), visit.string());
+        co_await mobile.send({{"type", "workspace.switch"}, {"path", replacement.string()}, {"set_as_default", true}});
+        EXPECT_EQ((co_await discussionEvent(mobile, "worktree.switched")).at("workspace"), replacement.string());
+        co_await web.send({{"type", "workspace.info"}});
+        EXPECT_EQ((co_await discussionEvent(web, "workspace.info")).at("workspace"), first.string());
+        co_await web.send({{"type", "session.new"}});
+        const auto reset = co_await discussionEvent(web, "session.reset");
+        EXPECT_EQ(reset.at("workspace"), replacement.string());
+        EXPECT_EQ(reset.at("info").at("workspace"), replacement.string());
+        // Leaving a shared session takes the handoff path; keep the other viewer in place.
+        co_await web.send({{"type", "session.attach"}, {"sessionId", saved}});
+        co_await discussionEvent(web, "session.attached");
+        co_await mobile.send({{"type", "workspace.switch"}, {"path", visit.string()}});
+        co_await discussionEvent(mobile, "worktree.switched");
+        co_await web.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await discussionEvent(web, "session.reset")).at("workspace"), replacement.string());
+        co_await mobile.send({{"type", "workspace.info"}});
+        EXPECT_EQ((co_await discussionEvent(mobile, "workspace.info")).at("workspace"), visit.string());
+        co_await mobile.send({{"type", "workspace.switch"}, {"path", directory.string()}, {"set_as_default", true}});
+        co_await discussionEvent(mobile, "worktree.switched");
+        co_await web.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await discussionEvent(web, "session.reset")).at("workspace"), directory.string());
+        co_await web.send({{"type", "integration.close"}});
+        co_await mobile.send({{"type", "integration.close"}});
+    }, asio::use_future);
+    io.run_for(std::chrono::seconds(5));
+    ASSERT_EQ(interaction.wait_for(std::chrono::seconds(0)), std::future_status::ready);
+    interaction.get();
+    for (auto* run : {&tabRun, &appRun}) {
+        ASSERT_EQ(run->wait_for(std::chrono::seconds(0)), std::future_status::ready);
+        run->get();
+    }
+}
+
+TEST_F(SessionTest, WorkspaceDefaultsIsolateLaunchesIgnoreLocalTuiAndFallBackForMissingFolders) {
+    const auto defaults = stateDirectory / "sos/workspace-defaults.json";
+    const auto other = directory / "other", target = directory / "target";
+    fs::create_directory(other);
+    fs::create_directory(target);
+    fs::create_directories(defaults.parent_path());
+    std::ofstream(defaults) << json{{directory.string(), target.string()}};
+    healthExchange([&](ConnectionSocket& web) -> asio::awaitable<void> {
+        co_await configureWorkspace(web, other, other);
+        co_await web.send({{"type", "workspace.switch"}, {"path", directory.string()}, {"set_as_default", true}});
+        co_await discussionEvent(web, "worktree.switched");
+        co_await web.send({{"type", "integration.close"}});
+    });
+    const json expected{{directory.string(), target.string()}, {other.string(), directory.string()}};
+    EXPECT_EQ(json::parse(fs_tools::readText(defaults)), expected);
+    healthExchange([&](ConnectionSocket& tui) -> asio::awaitable<void> {
+        co_await configureWorkspace(tui, directory, directory, "tui");
+        co_await tui.send({{"type", "workspace.switch"}, {"path", other.string()}});
+        co_await discussionEvent(tui, "worktree.switched");
+        co_await tui.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await discussionEvent(tui, "session.reset")).at("workspace"), other.string());
+        co_await tui.send({{"type", "workspace.switch"}, {"path", other.string()}, {"set_as_default", true}});
+        co_await discussionEvent(tui, "request.failed");
+        co_await tui.send({{"type", "integration.close"}});
+    });
+    ASSERT_TRUE(fs::remove(target));
+    healthExchange([&](ConnectionSocket& web) -> asio::awaitable<void> {
+        co_await configureWorkspace(web, directory, directory);
+        std::ofstream(target) << "Not a directory";
+        co_await web.send({{"type", "session.new"}});
+        EXPECT_EQ((co_await discussionEvent(web, "session.reset")).at("workspace"), directory.string());
+        co_await web.send({{"type", "integration.close"}});
+    });
+    EXPECT_EQ(json::parse(fs_tools::readText(defaults)), expected);
+}
+
+TEST_F(SessionTest, WebProviderSelectionOpensDraftInLatestDefault) {
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    auth->set("openai", ProviderCredential{.key = "fake-key"});
+    auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json");
+    const auto target = directory / "project";
+    fs::create_directory(target);
+    healthExchange([&](ConnectionSocket& web) -> asio::awaitable<void> {
+        co_await configureWorkspace(web, directory, directory);
+        co_await web.send({{"type", "workspace.switch"}, {"path", target.string()}, {"set_as_default", true}});
+        co_await discussionEvent(web, "worktree.switched");
+        co_await web.send({{"type", "provider.select"}, {"provider", "openai"}, {"model", "gpt-5.4"}});
+        EXPECT_EQ((co_await discussionEvent(web, "provider.selected")).at("info").at("workspace"), target.string());
+        co_await web.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), preferences);
+}
+
+TEST_F(SessionTest, WorkspaceDefaultRejectsInvalidSwitchAndRetriesFailedSaveWithoutMoving) {
+    const auto defaults = stateDirectory / "sos/workspace-defaults.json";
+    const auto target = directory / "target";
+    const json select{{"type", "workspace.switch"}, {"path", target.string()}, {"set_as_default", true}};
+    healthExchange([&](ConnectionSocket& web) -> asio::awaitable<void> {
+        co_await configureWorkspace(web, directory, directory);
+        co_await web.send(select);
+        EXPECT_EQ((co_await receiveWebEvent(web)).at("type"), "request.failed");
+        EXPECT_FALSE(fs::exists(defaults));
+        fs::create_directory(target);
+        fs::create_directories(defaults); // A directory cannot be replaced by the preferences file.
+        co_await web.send(select);
+        const auto failed = co_await receiveWebEvent(web);
+        EXPECT_EQ(failed.at("type"), "request.failed");
+        EXPECT_FALSE(failed.value("error", "").empty());
+        co_await web.send({{"type", "workspace.info"}});
+        EXPECT_EQ((co_await discussionEvent(web, "workspace.info")).at("workspace"), directory.string());
+        co_await web.send({{"type", "session.list"}});
+        EXPECT_TRUE((co_await discussionEvent(web, "session.listed")).at("sessions").empty());
+        fs::remove(defaults);
+        co_await web.send(select);
+        EXPECT_EQ((co_await discussionEvent(web, "worktree.switched")).at("workspace"), target.string());
+        co_await web.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
+    EXPECT_EQ(json::parse(fs_tools::readText(defaults)).at(directory.string()), target.string());
 }
 
 TEST_F(SessionTest, RemovedExternalWorktreeRestoresPrimaryButNotForMissingSubfolders) {

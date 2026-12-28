@@ -199,7 +199,7 @@ void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
 }
 
 asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
-    bool replacingSource, std::string creationIdentity) {
+    bool replacingSource, std::string creationIdentity, std::function<void()> saveDefault) {
     if (!state.info.discussionId.empty() || !state.info.activeImplementationId.empty() || !state.info.executionWorkspace.empty())
         throw std::logic_error("Close the active Implement before switching worktrees");
     const auto previous = state.info;
@@ -215,10 +215,18 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     permissionRoot = root;
     preparedTurn.reset();
     std::exception_ptr failure;
-    try { save(); } catch (...) { failure = std::current_exception(); }
+    bool saved = false;
+    try {
+        save();
+        saved = true;
+        if (saveDefault) saveDefault();
+    } catch (...) { failure = std::current_exception(); }
     if (failure) {
         state.info = previous;
         permissionRoot = oldRoot;
+        // The preference is published only after the session commit. Undo that
+        // commit on publication failure before the agent adopts the destination.
+        if (saved) save();
         auto rollback = std::async(std::launch::async, [files = turnFiles, previous, oldRoot] {
             if (files) files->switchWorkspace(previous.workspace, oldRoot);
         });

@@ -4213,6 +4213,61 @@ class MobileUiTest {
     }
 
     @Test
+    fun folderSelectionOnNarrowScreensCanRetryWithoutSavingTheDefault() {
+        val info = obj("workspace" to "/fixture")
+        val wire = FixtureWire(info)
+        val controller = wire.controller
+        var closed = false
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.runOnIdle {
+                compose.activity.setContent {
+                    SosTheme { Box(Modifier.requiredWidth(320.dp)) {
+                        FoldersScreen(controller.state.collectAsState().value, controller) { closed = true }
+                    } }
+                }
+            }
+            val select = compose.onNodeWithText("Select")
+            val save = compose.onNodeWithText("Select and set as default")
+            select.assertIsDisplayed().assertIsNotEnabled()
+            save.assertIsDisplayed().assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals("workspace.browse", wire.request.kind)
+                assertEquals("/fixture", wire.request.str("path"))
+                wire.replies.trySend(obj("type" to "workspace.entries", "requestId" to wire.request.str("requestId"), "path" to "/fixture"))
+            }
+            val field = compose.onNode(hasSetTextAction())
+            field.performTextReplacement("/unverified")
+            select.assertIsNotEnabled()
+            save.assertIsNotEnabled()
+            field.performTextReplacement("/fixture")
+            save.assertIsEnabled().performClick()
+            select.assertIsNotEnabled()
+            save.assertIsNotEnabled()
+            compose.runOnIdle {
+                assertEquals("workspace.switch", wire.request.kind)
+                assertEquals("/fixture", wire.request.str("path"))
+                assertTrue(wire.request.flag("set_as_default"))
+                wire.replies.trySend(obj("type" to "request.failed", "requestId" to wire.request.str("requestId"), "error" to "Save failed"))
+            }
+            compose.onNodeWithText("Save failed").assertIsDisplayed()
+            save.assertIsEnabled()
+            select.assertIsEnabled().performClick()
+            compose.runOnIdle {
+                assertFalse(closed)
+                assertEquals("workspace.switch", wire.request.kind)
+                assertEquals("/fixture", wire.request.str("path"))
+                assertFalse("set_as_default" in wire.request)
+                wire.replies.trySend(obj("type" to "worktree.switched", "requestId" to wire.request.str("requestId"), "info" to info))
+            }
+            compose.runOnIdle { assertTrue(closed) }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
     fun thinkingSliderStaysInPlaceUntilTheDaemonConfirms() {
         val info = obj("provider" to "fixture", "model" to "example-model", "reasoning" to "low",
             "reasoning_levels" to listOf("low", "medium", "high"))
