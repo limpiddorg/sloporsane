@@ -421,13 +421,26 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             }
             if (all) filters()
             if (pinned.isNotEmpty()) {
-                item { Muted("Pinned", Modifier.padding(12.dp)) }
+                item { Muted("Pinned sessions", Modifier.padding(12.dp)) }
                 rows(pinned, true)
             }
             if (!all || !empty) item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Muted("Sessions", Modifier.weight(1f).padding(12.dp))
                     if (!all && state.connected) Actions()
+                }
+            }
+            if (!all && !selecting) item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !changing,
+                        shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                        NewChatIcon()
+                        Text("New session", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !changing,
+                        modifier = Modifier.semantics { contentDescription = "New temporary chat" }) {
+                        ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
+                    }
                 }
             }
             if (!state.connected) item { Muted("Connect a daemon to see conversations.") }
@@ -486,19 +499,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         LocalAndroidRelease.current?.let { DrawerVersion(it) }
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        if (selecting) {
-            SelectionHeader()
-        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !changing,
-                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                NewChatIcon()
-                Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-            }
-            if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !changing,
-                modifier = Modifier.semantics { contentDescription = "New temporary chat" }) {
-                ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
-            }
-        }
+        if (selecting) SelectionHeader()
         if (!selecting && state.connected && state.agentFlows) {
             Muted("Flows", Modifier.padding(12.dp))
             val dashboard = state.flowDashboard

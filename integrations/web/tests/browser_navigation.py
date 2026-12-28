@@ -31,11 +31,11 @@ async def check_worktrees(page, project, sent):
     await dialog.get_by_role('button', name='Create', exact=True).click()
     await expect(dialog).to_have_count(0)
     await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
-    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
     # This empty session must survive refresh without attach, generation or another switch.
     attached = sum(item['type'] == 'session.attach' for item in sent)
     await page.reload()
-    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
     await expect(toggle).to_be_checked()
     await command(page, 'worktree')
     current = dialog.get_by_role('button', name='sos/browser-parity', exact=False)
@@ -70,7 +70,7 @@ async def check_worktrees(page, project, sent):
     await dialog.get_by_role('button', name='Close', exact=True).click()
     assert sum(item['type'] == 'worktree.create' for item in sent) == 1
     assert sum(item['type'] == 'session.attach' for item in sent) == attached
-    await page.get_by_role('button', name='New chat', exact=True).click()
+    await page.get_by_role('button', name='New session', exact=True).click()
     await expect(toggle).to_be_checked()
 
 
@@ -91,7 +91,7 @@ async def check_turn_navigation(page, project, provider, sent):
     await page.get_by_role('button', name='Allow once', exact=True).click()
     await expect(page.get_by_text('Navigation fixture is ready.', exact=True)).to_be_visible(timeout=15000)
     await expect(page.get_by_role('button', name='Cancel execution', exact=True)).to_have_count(0)
-    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
     target = project / 'navigation.txt'
     original = target.read_text()
     await expect(undo).to_be_enabled()
@@ -177,7 +177,7 @@ async def check_turn_navigation(page, project, provider, sent):
     await confirmation.get_by_role('button', name='Continue', exact=True).click()
     await expect(draft).to_have_value('Create a navigation fixture.')
     assert not target.exists()
-    await page.get_by_role('button', name='New chat', exact=True).click()
+    await page.get_by_role('button', name='New session', exact=True).click()
     await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
     await expect(draft).to_have_value('')
     await expect(toggle).to_be_checked()
@@ -485,5 +485,5 @@ async def check_flow_navigation(page, project, command):
     await expect(conversation).not_to_contain_text('Continue in the fork only.')
     await expect(conversation).not_to_contain_text('Independent chat reply.')
     await expect(draft).to_have_count(0)
-    await page.get_by_role('button', name='New chat', exact=True).click()
+    await page.get_by_role('button', name='New session', exact=True).click()
     await expect(draft).to_be_enabled()

@@ -255,8 +255,11 @@ Only removal from the daemon catalog dissolves the row. A filled pin marks a pin
 are shared with the web app through the daemon. Older device pins are imported
 only when the daemon has no saved pin or unpin for that conversation.
 
-**Sessions** shows the three most recent unpinned sessions, plus all working
-sessions and unseen completions. Extra rows remain for ten minutes after the
+**Pinned sessions** appears above **Sessions** only when there are pins.
+**Sessions** starts with **New session** and, when supported by the daemon,
+the **New temporary chat** icon. Below them are the three most recent unpinned
+sessions, plus all working sessions and unseen completions.
+Extra rows remain for ten minutes after the
 last signal clears. Tap **More** to scroll through all sessions or search by
 title or workspace. Opening a session dismisses the dialog.
 
@@ -405,7 +408,7 @@ upgrading the portal to enable automatic renewal for that profile.
 1. Set up a provider with `/connect` in the composer, using device authorization or an API key,
    or reuse one already configured on the daemon. OpenAI and MCP browser OAuth
    require a local integration on the daemon host.
-2. Open the menu and tap a conversation to resume it, or tap **New chat** to return to an empty chat.
+2. Open the menu and tap a conversation to resume it, or tap **New session** to return to an empty chat.
    A new session starts only when you send a message in the daemon's configured workspace.
    Try this first in a disposable workspace
    with **Ask before** selected. In Slop, request a harmless write, disconnect
@@ -416,9 +419,9 @@ upgrading the portal to enable automatic renewal for that profile.
 
 On launch, the app reconnects to the selected profile and reopens its last
 confirmed conversation. Each profile remembers its own session ID on this device.
-An incomplete switch does not replace it. **New chat** clears it. If the daemon
+An incomplete switch does not replace it. **New session** clears it. If the daemon
 confirms that the saved conversation no longer exists, the app forgets it for that
-profile and opens an empty **New chat**. Nothing is sent until you send a message.
+profile and opens an empty chat. Nothing is sent until you send a message.
 Other restoration errors keep the saved conversation available for retry.
 
 Tap either line of the model and reasoning control in the composer to open

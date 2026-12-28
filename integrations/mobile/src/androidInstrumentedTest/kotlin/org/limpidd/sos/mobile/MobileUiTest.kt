@@ -384,9 +384,77 @@ class MobileUiTest {
         assertTrue(menu.getUnclippedBoundsInRoot().left <= tools.getUnclippedBoundsInRoot().left)
         menu.performClick()
         compose.onNodeWithText("Daemon", substring = false).assertIsDisplayed()
-        compose.onNodeWithText("Sessions").assertIsDisplayed()
-        compose.onNodeWithText("New chat").performClick()
+        val newChat = compose.onNodeWithText("New session").assertIsDisplayed().assertIsEnabled()
+        compose.onNodeWithContentDescription("New temporary chat").assertDoesNotExist()
+        assertTrue(compose.onNodeWithText("Sessions").assertIsDisplayed().getUnclippedBoundsInRoot().bottom <= newChat.getUnclippedBoundsInRoot().top)
+        newChat.performClick()
         chatLogo.assertIsDisplayed()
+    }
+
+    @Test
+    fun chatActionsScrollUnderTheSessionsHeadingOnANarrowDrawer() {
+        val wire = FixtureWire(obj("session_watch" to true, "session_pins" to true, "temporary_chats" to true))
+        val controller = wire.controller
+        val historyBusy = mutableStateOf(false)
+        val fresh = mutableListOf<Boolean>()
+        wire.respond = { request ->
+            if (request.kind == "session.list") wire.replies.trySend(obj("type" to "session.listed",
+                "requestId" to request.str("requestId"), "sessions" to emptyList<Record>()))
+        }
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    val state = controller.state.collectAsState().value.copy(agentFlows = true, historyBusy = historyBusy.value)
+                    SosTheme {
+                        Box(Modifier.requiredWidth(320.dp)) {
+                            ConversationsDrawer(true, true, state, controller, false, {}, {}, { fresh += it }, {}, {})
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("No saved sessions").fetchSemanticsNodes().isNotEmpty() }
+            val chat = compose.onNodeWithText("New session")
+            val temporary = compose.onNodeWithContentDescription("New temporary chat")
+            val sessions = compose.onNodeWithText("Sessions")
+            val more = compose.onNodeWithText("More").assertIsDisplayed().getUnclippedBoundsInRoot()
+            compose.onNodeWithText("Pinned sessions").assertDoesNotExist()
+            assertTrue(sessions.getUnclippedBoundsInRoot().bottom <= chat.getUnclippedBoundsInRoot().top)
+            assertTrue(chat.getUnclippedBoundsInRoot().bottom <= compose.onNodeWithText("No saved sessions").getUnclippedBoundsInRoot().top)
+            compose.runOnIdle { historyBusy.value = true }
+            chat.assertIsNotEnabled()
+            temporary.assertIsNotEnabled()
+            compose.runOnIdle { historyBusy.value = false }
+            compose.onNodeWithContentDescription("Conversation actions").performClick()
+            compose.onNodeWithText("Select").performClick()
+            chat.assertDoesNotExist()
+            temporary.assertDoesNotExist()
+            compose.onNodeWithText("Cancel").performClick()
+
+            val pins = List(24) { obj("id" to "p$it", "title" to "Pin $it", "pinned" to true) }
+            wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true,
+                "sessions" to pins + listOf(obj("id" to "recent", "title" to "Latest"))))
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Pinned sessions").fetchSemanticsNodes().isNotEmpty() }
+            val flows = compose.onNode(hasText("Flows") and hasClickAction()).getUnclippedBoundsInRoot()
+            val pinned = compose.onNodeWithText("Pinned sessions").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(flows.bottom <= pinned.top)
+            assertTrue(pinned.bottom <= compose.onNodeWithText("Pin 0").getUnclippedBoundsInRoot().top)
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToKey("p23")
+            val heading = sessions.assertIsDisplayed().getUnclippedBoundsInRoot()
+            val normal = chat.assertIsDisplayed().getUnclippedBoundsInRoot()
+            val icon = temporary.assertIsDisplayed().getUnclippedBoundsInRoot()
+            val latest = compose.onNodeWithText("Latest").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(compose.onNodeWithText("Pin 23").getUnclippedBoundsInRoot().bottom <= heading.top)
+            assertTrue(heading.bottom <= minOf(normal.top, icon.top))
+            assertTrue(normal.right <= icon.left && icon.top < normal.bottom && normal.top < icon.bottom)
+            assertTrue(maxOf(normal.bottom, icon.bottom) <= latest.top && latest.bottom <= more.top)
+            assertEquals(more, compose.onNodeWithText("More").assertIsDisplayed().getUnclippedBoundsInRoot())
+            chat.assertIsEnabled().performClick()
+            temporary.assertIsEnabled().performClick()
+            compose.runOnIdle { assertEquals(listOf(false, true), fresh) }
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
     }
 
     @Test
@@ -429,6 +497,7 @@ class MobileUiTest {
             val more = compose.onNodeWithText("More")
             more.performClick()
             val dialog = hasAnyAncestor(isDialog())
+            compose.onNode(hasText("New session") and dialog).assertDoesNotExist()
             awaitRow(hasText("Task 0") and dialog)
             search.assertIsDisplayed().assert(hasText(""))
             compose.onNode(hasContentDescription("Unpin session: Pinned notes") and dialog).assertIsDisplayed()
@@ -481,7 +550,7 @@ class MobileUiTest {
             .getUnclippedBoundsInRoot()
         val daemon = compose.onNodeWithText("Daemon").getUnclippedBoundsInRoot()
         assertTrue(settings.bottom <= version.top && version.bottom <= daemon.top)
-        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithText("New session").performClick()
         compose.onNodeWithContentDescription("Open conversations").performClick()
         compose.onAllNodesWithText(BuildConfig.VERSION_NAME).assertCountEquals(1)
     }
@@ -2850,13 +2919,16 @@ class MobileUiTest {
         val inbox = compose.onNodeWithText("Flow Inbox")
         val heading = compose.onNode(hasText("Flows") and !hasClickAction())
         val flows = compose.onNode(hasText("Flows") and hasClickAction())
-        val newChat = compose.onNodeWithText("New chat").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val newChat = compose.onNodeWithText("New session").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val sessions = compose.onNodeWithText("Sessions").assertIsDisplayed().getUnclippedBoundsInRoot()
         val hand = hasContentDescription("Awaiting decision")
         val headingBounds = heading.assertIsDisplayed().getUnclippedBoundsInRoot()
         val inboxBounds = inbox.assertIsDisplayed().assert(unread and !hand).getUnclippedBoundsInRoot()
-        assertTrue(newChat.bottom <= headingBounds.top)
+        val flowBounds = flows.assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(headingBounds.bottom <= inboxBounds.top)
-        assertTrue(inboxBounds.bottom <= flows.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        assertTrue(inboxBounds.bottom <= flowBounds.top)
+        assertTrue(flowBounds.bottom <= sessions.top)
+        assertTrue(sessions.bottom <= newChat.top)
         compose.onNodeWithContentDescription("Conversation actions").performClick()
         compose.onNodeWithText("Select").performClick()
         heading.assertDoesNotExist()
@@ -2938,7 +3010,7 @@ class MobileUiTest {
         compose.onNodeWithText("Delivery").assert(!unread)
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         compose.onNodeWithContentDescription("Open conversations").performClick()
-        assertEquals(newChat.top, compose.onNodeWithText("New chat").assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        assertEquals(newChat.top, compose.onNodeWithText("New session").assertIsDisplayed().getUnclippedBoundsInRoot().top)
         compose.onNodeWithText("New flow").assertDoesNotExist()
         assertEquals(headingBounds.top, heading.assertIsDisplayed().getUnclippedBoundsInRoot().top)
         assertEquals(inboxBounds.top, inbox.assertIsDisplayed().assert(!unread and !hand).getUnclippedBoundsInRoot().top)

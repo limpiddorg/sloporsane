@@ -208,7 +208,7 @@ async def check_parity(page, project, provider, provider_port, sent):
     queued = [item for item in sent if item['type'] == 'message.queue']
     assert queued[-1]['text'] == 'Queued one\nQueued two'
     assert queued[-1]['previousQueueId'] == queued[-2]['requestId']
-    new_chat = page.get_by_role('button', name='New chat', exact=True)
+    new_chat = page.get_by_role('button', name='New session', exact=True)
     await new_chat.click()
     await expect(page.get_by_label('Pending message', exact=True)).to_have_count(0)
     original = page.locator('.recent-session-row').filter(has=page.locator('#session-status-' + queued[-1]['sessionId']))
@@ -325,7 +325,7 @@ async def check_parity(page, project, provider, provider_port, sent):
       node.dispatchEvent(new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData:data}));
     }''')
     await draft.fill('/literal pasted draft')
-    await page.get_by_role('button', name='New chat', exact=True).click()
+    await page.get_by_role('button', name='New session', exact=True).click()
     await dialog('Confirm action').get_by_role('button', name='Continue', exact=True).click()
     await expect(toggle).to_be_checked()
     await toggle.click()

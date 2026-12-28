@@ -105,9 +105,9 @@ async def check_large_diff(page, project, provider, sent, frame_bytes):
     provider.large_diff = True
     provider.objective = provider.plan = False
     provider.construction = 0
-    await page.get_by_role('button', name='New chat', exact=True).click()
+    await page.get_by_role('button', name='New session', exact=True).click()
     await expect(page.locator('.home-intro')).to_be_visible()
-    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
     draft = page.get_by_label('Discussion draft', exact=True)
     await expect(draft).to_be_enabled()
     await draft.fill('Change the short marker next to the large historical context.')
@@ -218,7 +218,7 @@ async def smoke(packaged=False, docker_image=None):
                     page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(json.loads(data))))
                     page.on('websocket', lambda ws: ws.on('framereceived', measure))
                     await page.goto(server.public_url)
-                    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+                    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
                     await expect(page.locator('.home-intro img')).to_have_css('opacity', '0.17')
                     await expect(page.locator('.home-mark')).to_have_count(0)
                     await expect(page.get_by_role('heading', name='Sessions', exact=True)).to_be_visible()
@@ -259,9 +259,9 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(page.locator('.session-sidebar')).to_have_css('width', '260px')
                     await page.set_viewport_size({'width': 390, 'height': 700})
                     await page.get_by_role('button', name='Saved sessions', exact=True).click()
-                    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_visible()
+                    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_visible()
                     await page.get_by_role('button', name='Close sessions', exact=True).click()
-                    await expect(page.get_by_role('button', name='New chat', exact=True)).not_to_be_visible()
+                    await expect(page.get_by_role('button', name='New session', exact=True)).not_to_be_visible()
                     toggle = page.get_by_role('switch', name='Slop mode', exact=True)
                     await expect(toggle).not_to_be_checked()
                     await page.get_by_label('Discussion draft', exact=True).fill('Keep my mode draft')
@@ -473,7 +473,7 @@ async def smoke(packaged=False, docker_image=None):
                     await command('model.list')
                     await command('model.select', provider=created['created_provider'], model='browser-test-model', context_limit=65536)
                     await page.get_by_role('button', name='Reconnect').click()
-                    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+                    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
                     await check_worktrees(page, project, sent)
                     # The quick picker uses the full ordered catalog and waits for selection acknowledgement.
                     provider.catalog_ready = asyncio.Event()
@@ -537,8 +537,8 @@ async def smoke(packaged=False, docker_image=None):
                     await expect(menu.get_by_role('menuitemradio')).to_have_count(1)
                     await page.get_by_label('Discussion draft', exact=True).click(position={'x': 12, 'y': 12})
                     await expect(menu).to_have_count(0)
-                    await page.get_by_role('button', name='New chat', exact=True).click()
-                    await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+                    await page.get_by_role('button', name='New session', exact=True).click()
+                    await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
                     await check_turn_navigation(page, project, provider, sent)
                     # The fixture peer may have timed out while only the browser was active.
                     await peer.close()

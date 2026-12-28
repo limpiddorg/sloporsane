@@ -103,7 +103,7 @@ async def smoke(executable, *, native_only=False, image=None):
                         page.on('request', lambda request: external.append(request.url) if not request.url.startswith(url) else None)
                         page.on('websocket', lambda ws: ws.on('framesent', lambda data: sent.append(json.loads(data))))
                         await page.goto(url)
-                        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled(timeout=20000)
+                        await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled(timeout=20000)
                         await expect(page.locator('.home-intro img')).to_be_visible()
                         await expect(page.locator('.home-mark')).to_have_count(0)
                         for label in ('Discussion', 'Older messages', 'Newer messages', 'Latest', 'Refresh sessions'):
@@ -152,7 +152,7 @@ async def smoke(executable, *, native_only=False, image=None):
                         await expect(page.get_by_label('Discussion draft', exact=True)).to_have_value('Keep an unsent local draft')
                         await page.screenshot(path=str(artifacts / 'standalone-discussion.png'), full_page=True)
                         await page.reload()
-                        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled(timeout=15000)
+                        await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled(timeout=15000)
                         await page.keyboard.press('Control+q')
                         await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
                         await expect(page.get_by_role('button', name='Reconnect')).to_be_visible()
