@@ -1,12 +1,73 @@
 import asyncio
 from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import uuid
 
+from fastapi.testclient import TestClient
+import httpx
+
+from app import PASSWORDS, create_app
 from webapp import ManagedWeb
+
+
+class WebReleaseTest(unittest.TestCase):
+    path = '/webapp/releases/latest'
+    url = 'https://portal.example.test'
+
+    def setUp(self):
+        self.upstream = self.enterContext(patch.object(httpx.AsyncHTTPTransport, 'handle_async_request'))
+        self.manager = Mock()
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        accounts = Path(directory) / 'accounts.json'
+        accounts.write_text(json.dumps({'alice': PASSWORDS.hash('test')}))
+        self.settings = {'PORTAL_URL': self.url, 'SESSION_KEY': 's' * 32, 'WEB_IMAGE': 'test',
+                         'LOCAL_ACCOUNTS_FILE': str(accounts)}
+
+    def client(self):
+        with patch('webapp.ssl.create_default_context'):
+            app = create_app(self.settings, self.manager)
+        return self.enterContext(TestClient(app, base_url=self.url))
+
+    def login(self, client):
+        response = client.post('/api/auth/login', headers={'Origin': self.url},
+                               data={'username': 'alice', 'password': 'test'})
+        self.assertEqual(response.status_code, 204)
+
+    def test_only_authenticated_users_can_read_cached_version(self):
+        client = self.client()
+        self.assertEqual(client.get(self.path).status_code, 401)
+        self.upstream.assert_not_awaited()
+        self.login(client)
+        self.upstream.return_value = httpx.Response(200, json={'version': 'v1.2.3', 'url': 'ignored'})
+        for _ in range(2):
+            response = client.get(self.path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'version': 'v1.2.3'})
+        self.upstream.assert_awaited_once()
+        request, = self.upstream.await_args.args
+        self.assertEqual(str(request.url), 'https://limpidd.com/api/releases/latest')
+        self.assertNotIn('cookie', request.headers)
+        self.assertFalse(self.manager.worker.return_value.mock_calls)
+        client.cookies.clear()
+        self.assertEqual(client.get(self.path).status_code, 401)
+
+    def test_unavailable_or_invalid_release_is_silent(self):
+        for result in (httpx.ConnectError('offline'), TimeoutError(), httpx.Response(503),
+                       httpx.Response(200, content='not JSON'), httpx.Response(200, json={'version': 'v1.2.3-rc'}),
+                       httpx.Response(200, json={'version': 'v1.2.3', 'padding': ' ' * 16_384})):
+            with self.subTest(result=result):
+                client = self.client()
+                self.login(client)
+                self.upstream.side_effect = [result]
+                response = client.get(self.path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {})
 
 
 class ManagedWebTest(unittest.IsolatedAsyncioTestCase):

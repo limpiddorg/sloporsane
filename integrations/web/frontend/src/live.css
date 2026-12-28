@@ -1,7 +1,9 @@
 .live-shell .session-sidebar { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-6) var(--space-4) var(--space-4); overflow: hidden; background: var(--color-background); }
-.sidebar-brand { display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3) var(--space-7); }
+.sidebar-brand { display: flex; align-items: center; justify-content: space-between; padding: var(--space-2) var(--space-3) 0; }
 .sidebar-brand img { width: var(--brand-wordmark-width); height: auto; display: block; }
-.sidebar-brand.with-portal-status { padding-bottom: 0; }
+.web-version { padding: 0 var(--space-3) var(--space-3); color: var(--color-text-secondary); font-size: var(--text-description); line-height: var(--leading-control); white-space: nowrap; }
+.web-version.with-portal-status { padding-bottom: 0; }
+.web-version span { color: var(--color-attention); }
 .sidebar-portal-status { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3) var(--space-3); color: var(--color-text-secondary); font-size: var(--text-description); font-weight: var(--font-weight-medium); line-height: var(--leading-control); }
 .sidebar-portal-status.portal-connected .ds-icon { color: var(--color-connected); }
 .live-shell .sidebar-action { justify-content: flex-start; background: transparent; border-color: transparent; font-weight: var(--font-weight-regular); }

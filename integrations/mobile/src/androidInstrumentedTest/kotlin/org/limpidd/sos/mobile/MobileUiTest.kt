@@ -28,6 +28,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -385,6 +387,52 @@ class MobileUiTest {
         compose.onNodeWithText("Conversations").assertIsDisplayed()
         compose.onNodeWithText("New chat").performClick()
         chatLogo.assertIsDisplayed()
+    }
+
+    @Test
+    fun drawerShowsInstalledVersionOnceBeforeSelectingADaemon() {
+        compose.onNodeWithContentDescription("Open conversations").performClick()
+        val settings = compose.onNodeWithContentDescription("Settings").getUnclippedBoundsInRoot()
+        val version = compose.onNodeWithText(BuildConfig.VERSION_NAME).assertIsDisplayed().assertHasNoClickAction()
+            .getUnclippedBoundsInRoot()
+        val daemon = compose.onNodeWithText("Daemon").getUnclippedBoundsInRoot()
+        assertTrue(settings.bottom <= version.top && version.bottom <= daemon.top)
+        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithContentDescription("Open conversations").performClick()
+        compose.onAllNodesWithText(BuildConfig.VERSION_NAME).assertCountEquals(1)
+    }
+
+    @Test
+    fun drawerOffersTheOfficialApkOnlyAfterConfirmation() {
+        val opened = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { opened += uri }
+        }
+        val endpoint = Endpoint("Workstation", "wss://example.test")
+        val state = MobileState(Endpoints(endpoint.id, listOf(endpoint)), endpoint = endpoint.id)
+        val activity = compose.activity
+        compose.runOnIdle {
+            val controller = ViewModelProvider(activity)[MobileViewModel::class.java].controller
+            activity.setContent {
+                CompositionLocalProvider(LocalAndroidRelease provides AndroidRelease("1.2.3", "1.2.4"),
+                    LocalUriHandler provides handler) {
+                    SosTheme { ConversationsDrawer(true, true, state, controller, false, {}, {}, {}, {}, {}) }
+                }
+            }
+        }
+        val version = compose.onNodeWithText("1.2.3").assertHasNoClickAction().getUnclippedBoundsInRoot()
+        val offer = compose.onNodeWithText("[1.2.4 available]")
+        val bounds = offer.getUnclippedBoundsInRoot()
+        assertTrue(version.top == bounds.top && version.right < bounds.left)
+        offer.performClick()
+        compose.onNodeWithText("Download SOS 1.2.4?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Download APK").assertDoesNotExist()
+        assertTrue(opened.isEmpty())
+        offer.performClick()
+        compose.onNodeWithText("Download APK").performClick()
+        compose.onNodeWithText("Workstation").assertIsDisplayed()
+        assertEquals(listOf("https://github.com/limpiddorg/sloporsane/releases/latest/download/sos-android.apk"), opened)
     }
 
     @Test

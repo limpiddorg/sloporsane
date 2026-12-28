@@ -2,6 +2,7 @@
 // Dynamic payloads (tool arguments, runtime metadata) remain opaque JSON at this boundary.
 import { restoredDraft } from './attachments';
 import { finalReply } from './activity';
+import { portalRelease } from './updates';
 import type { FlowState } from './flows/types';
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
@@ -121,7 +122,9 @@ export class DaemonConnection {
   subscribe(listener: (event: Payload) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   constructor(private changed: (state: LiveState) => void) {}
   async hostUpdate(type: string, offerId?: string) {
-    if (document.querySelector('meta[name="sos-managed"]')) return { enabled: false, phase: 'idle' };
+    if (document.querySelector('meta[name="sos-managed"]')) {
+      return type === 'update.status' ? portalRelease(__SOS_VERSION__) : { enabled: false, phase: 'idle' };
+    }
     const response = await fetch('/host/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type, ...(offerId ? { offerId } : {}) }), signal: AbortSignal.timeout(7000) });
     if (!response.ok) throw new Error('Host update control is unavailable.');

@@ -89,6 +89,16 @@ else:
         with urlopen(Request(self.origin + '/host/update', json.dumps(operation).encode(), headers=headers), timeout=8) as response:
             return json.load(response)
 
+    def test_release_without_an_offer_is_read_only(self):
+        (self.state / 'offer.json').write_text(json.dumps({'available': 'v1.0.2', 'offerId': ''}))
+        status = self.request({'type': 'update.status'})
+        self.assertFalse(status['enabled'])
+        self.assertEqual(status['available'], 'v1.0.2')
+        for identity in ('', 'accepted-offer'):
+            self.assertIn('error', self.request({'type': 'update.start', 'offerId': identity}))
+        self.assertEqual(self.request({'type': 'update.status'})['phase'], 'idle')
+        self.assertFalse((self.state / 'starts').exists())
+
     def test_explicit_offer_idempotency_origin_and_no_generic_host_execution(self):
         for operation in [{'type': 'launcher.stop'}, {'type': 'update.start', 'offerId': 'accepted-offer', 'command': 'bad'},
                           {'type': 'update.status', 'url': 'https://other.invalid'}]:
