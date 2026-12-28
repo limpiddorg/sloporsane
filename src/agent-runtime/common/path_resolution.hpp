@@ -17,6 +17,7 @@ struct PathResolution {
     static std::filesystem::path configFile();
     static std::filesystem::path skillsDirectory();
     static std::filesystem::path sessionsDirectory();
+    static std::filesystem::path workspaceDefaultsFile();
     static std::filesystem::path daemonLog();
     static std::filesystem::path installedAppsDirectory();
     static std::filesystem::path updatesDirectory();

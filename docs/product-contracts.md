@@ -701,10 +701,12 @@ REPLACE_ALL ["old value","new value"]
   Commit/merge/push remain separate Bash actions.
 - Skills/MCPs stay inherited from the source workspace; AGENTS follows the active
   directory. No configuration or local-change copying on move. `/resume` restores
-  the session's workspace. `/new` keeps the current directory in the local TUI;
-  web and remote clients return to their launch workspace. Neither command creates
-  or deletes a worktree. `/undo` stays tied to original paths; Implement imports
-  into the active workspace.
+  the session's workspace. The local TUI starts in its launch directory and
+  `/new` keeps the current directory. Web and remote clients start each new
+  conversation, including `/new`, in the saved default for the original launch
+  directory, or the launch directory if unset or unavailable. Neither command
+  creates or deletes a worktree. `/undo` stays tied to original paths; Implement
+  imports into the active workspace.
 - User-created workspaces start from HEAD under
   `$XDG_DATA_HOME/sos/workspaces/<repo>-<identifier>/<name>/`, branch `sos/<name>`.
   Identifier derives from canonical shared Git directory, shared across worktrees
@@ -719,9 +721,22 @@ REPLACE_ALL ["old value","new value"]
 - Web and mobile show the centered grayscale SOS logo at 17% opacity instead of
   marketing copy until the first message. Below the composer, the left path opens
   a folder explorer, not the worktree manager. Browse with an absolute path, parent
-  or subfolders; files are disabled. `New folder` requires Slop. Only `Select folder`
-  moves the conversation. Show the branch icon and `repo · branch` on the right
-  only in Git repositories. It opens the same manager as `/worktree`.
+  or subfolders; files are disabled. `New folder` requires Slop. `Select` moves
+  only the current conversation or draft. `Select and set as default` also saves
+  the folder for future conversations, replacing only this launch directory's
+  choice. The launch directory itself is a valid choice. Both actions require
+  the validated path, share availability rules and remain usable on narrow screens.
+  Browsing, creating a folder, cancelling, failed switches, tools and worktree
+  operations never change the default. Keep the picker open on error for retry.
+  Show the branch icon and `repo · branch` on the right only in Git repositories.
+  It opens the same manager as `/worktree`.
+- `sosd` owns `$XDG_STATE_HOME/sos/workspace-defaults.json` (default
+  `~/.local/state/sos/workspace-defaults.json`), shared by web and remote clients
+  under the same daemon user. Map canonical absolute launch paths to canonical
+  absolute folders. The portal keeps launching in `/data/workspace`; local web
+  uses its launch directory or `--workspace`, remote clients the daemon's.
+  The choice survives restarts and never moves another conversation, retargets
+  flows, or changes the local TUI.
 - Show repository, count, disk total and the automatic directory switch hint.
   Order by most recent SOS use (including subfolders), with Current first. Load
   disk sizes asynchronously, including ignored builds and dependencies, in MB/GB.

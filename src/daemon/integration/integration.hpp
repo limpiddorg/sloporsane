@@ -79,6 +79,7 @@ struct IntegrationRequest {
     std::string branchId;
     std::string objectiveId;
     std::string worktreeName, worktreePath, worktreeCleanup;
+    bool setWorkspaceDefault = false;
     std::vector<std::string> worktreePaths;
     std::string confirmation;
     bool acceptLoss = false;
@@ -177,6 +178,7 @@ private:
     struct WorkspaceRequest {
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
+        std::filesystem::path defaultKey;
     };
     using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply, DesktopFrame>;
     bool dispatching = false;
@@ -201,6 +203,7 @@ private:
     std::filesystem::path pendingWorkspace;
     std::filesystem::path idleWorkspace;
     std::filesystem::path currentWorkspace() const;
+    std::filesystem::path newConversationWorkspace() const;
     std::shared_ptr<QuestionState> questions = std::make_shared<QuestionState>();
     std::map<std::string, std::shared_ptr<BtwRun>> btwRuns;
     std::uint64_t btwTransfer = 0;
@@ -260,7 +263,7 @@ private:
     std::string mcpOAuthName, mcpOAuthIdentity;
     nlohmann::json handlePermissions(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> selectPermissions(const IntegrationRequest& request);
-    nlohmann::json newSession(const IntegrationRequest& request);
+    nlohmann::json newSession(const IntegrationRequest& request, std::filesystem::path workspace);
     asio::awaitable<nlohmann::json> attachSession(const IntegrationRequest& request);
     asio::awaitable<void> prepareAttachment(const std::string& sessionId, bool remote, core::CancellationCheck cancelled);
     asio::awaitable<void> recoverTurn(const SessionRegistry::InterruptedTurn& turn);

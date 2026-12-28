@@ -96,9 +96,9 @@ internal fun Panel(modifier: Modifier = Modifier, color: Color = Slate, content:
 }
 
 @Composable
-internal fun SelectionButton(selecting: Boolean, enabled: Boolean, click: () -> Unit) {
+internal fun SelectionButton(selecting: Boolean, enabled: Boolean, modifier: Modifier = Modifier, click: () -> Unit) {
     val color = MaterialTheme.colorScheme.onSurface
-    TextButton(onClick = click, enabled = enabled, shape = CompactShape,
+    TextButton(onClick = click, enabled = enabled, modifier = modifier, shape = CompactShape,
         colors = ButtonDefaults.textButtonColors(containerColor = color.copy(alpha = .08f), contentColor = color)) {
         Text(if (selecting) "Cancel" else "Select")
     }

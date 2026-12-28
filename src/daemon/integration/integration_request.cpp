@@ -67,6 +67,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "workspace.browse" || request.type == "workspace.mkdir" || request.type == "workspace.switch") {
         request.worktreePath = json.value("path", "");
         request.worktreeName = json.value("name", "");
+        if (request.type == "workspace.switch") request.setWorkspaceDefault = json.value("set_as_default", false);
     } else if (request.type == "worktree.preview" || request.type == "worktree.remove") {
         request.worktreeCleanup = json.value("cleanup", "");
         json.at("paths").get_to(request.worktreePaths);

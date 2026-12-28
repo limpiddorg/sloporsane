@@ -10,9 +10,9 @@ connection with `{"type":"daemon.unavailable","error":"..."}` and closes it; exi
 connections are unaffected. A sosd started during activation exits with code 75
 before listening. Clients report either case and never treat that socket as stale. Incoming frames are limited to 16 MiB. Malformed requests close the
 connection; valid requests that fail return `request.failed` with an error string.
-On WebSocket connections, `daemon.ready.info.workspace` is the daemon's launch
-workspace. Remote `session.new` returns to this workspace, and a first message
-creates a session there. Client-supplied workspace fields do not override it.
+On WebSocket connections, `daemon.ready.info.workspace` is the effective folder
+for a new conversation, resolved from the daemon's launch workspace. The first
+message uses that folder; client-supplied workspace fields cannot override it.
 `session.attach` still opens the recorded workspace of the selected session.
 When `session.attach` joins or refreshes a live session on either transport,
 including a session already open in another integration, `session.attached`
@@ -152,13 +152,20 @@ requesting peer. There is no background subscription, public endpoint or replay.
 
 Workspace controls and `/worktree` use these additive protocol-7 requests:
 
-- `workspace.info` returns the conversation or launch `workspace` and, in Git,
+- `workspace.info` returns the conversation or draft `workspace` and, in Git,
   `repository` and `branch`. `workspace.browse` with an absolute `path` returns
   `workspace.entries` with canonical `path`, `parent`, `folders` and `files`.
   `workspace.mkdir` adds a single `name` below `path` in Slop and returns the
   new folder's entries. Neither changes the active workspace. `workspace.switch`
   takes an existing absolute directory and returns `worktree.switched` like a
   worktree switch, but accepts non-Git directories and is also available in Sane.
+  The optional boolean `set_as_default` defaults to false. Only an explicit
+  `true` from a Unix `kind: "web"` or WebSocket peer also saves the selected
+  `path` for future conversations. For example:
+  `{"type":"workspace.switch","path":"/data/workspace/project","set_as_default":true}`.
+  The same restrictions apply to both actions. A refused switch never saves a
+  preference. A save error returns `request.failed`, not `worktree.switched`;
+  leave the selection available for retry. Tools and Git actions never set it.
 - `worktree.list` returns `worktree.listed`, `worktrees`, `workspace` and `info`.
   Rows include `primary`, `external`, `current`, `opened`, `locked`, `selectable`
   and `lastUsed` (Unix milliseconds, zero if unknown). Missing flags are false.
@@ -198,7 +205,7 @@ Workspace controls and `/worktree` use these additive protocol-7 requests:
 Worktree create/switch return `worktree.switched`, `workspace`, `configuration_workspace`,
 `sessionId`, `info`, and a notice; every response echoes `requestId`. They require
 Slop, no active generation, summary, BTW or Implement. Listing is available in
-Sane. Before the first message, listing uses the configured launch workspace;
+Sane. Before the first message, listing uses the effective draft workspace;
 a successful mutation creates a durable empty conversation without a model call.
 Existing conversations retain their identity and history. Failures return
 `request.failed`; UI errors do not close the picker or discard the entered name.
@@ -1844,7 +1851,8 @@ Before using a saved session, the integration identifies its launch workspace:
 {"type":"integration.configure","requestId":"configure","workspace":"/absolute/launch-directory","mode":"sane","kind":"tui"}
 ```
 
-Response: `integration.configured`, with `mode` and canonical `workspace`.
+Response: `integration.configured`, with `mode` and the effective canonical
+`workspace`, also in `info.workspace`. This may differ from the launch directory.
 The optional `kind` identifies the integration (`tui`, `web`, or another name of
 1–32 lowercase ASCII letters, digits, hyphens or underscores). It defaults to
 `unknown` and does not grant authorization. `web` peers receive session events.
@@ -1852,7 +1860,7 @@ The optional `terminalSessionId` string (maximum 256 bytes) is an opaque termina
 identity resolved by the client, never from the shared daemon's environment.
 Omit it when no reliable identity is available. It is grouping metadata, not an
 authorization credential. Older clients may omit it.
-This root is immutable for the connection. A first `message.send` may establish
+The launch root is immutable for the connection. A first `message.send` may establish
 it from its workspace if no explicit configuration was supplied. Attaching a
 saved session requires prior configuration and does not authorize that session's
 workspace implicitly.
@@ -3000,11 +3008,19 @@ turn. No new session or agent is created until the next `message.send`.
 Also valid when already unattached. `session.reset` returns the next workspace in
 both `workspace` and `info.workspace`. The local TUI clears the view after
 acknowledgement and keeps the current directory.
-Unix `kind: "web"` clients return to the launch workspace from `integration.configure`
-(including the managed portal). WebSocket clients return to the daemon's launch
-workspace. For web and remote clients, a stale `message.send.workspace` cannot
-override this directory. No worktree is created or removed. A saved session resumes
-in its own last workspace. If a linked worktree was removed outside SOS, an idle
+Unix `kind: "web"` uses the launch workspace from `integration.configure`
+(including `/data/workspace` on the managed portal). WebSocket clients use the
+daemon's launch workspace. On initial connection and every `session.new`, `sosd`
+looks up that original canonical path in `$XDG_STATE_HOME/sos/workspace-defaults.json`
+(fallback `~/.local/state/sos/workspace-defaults.json`). This per-user JSON object
+maps absolute canonical launch paths to absolute canonical selected directories.
+Updates atomically replace just the requested entry, even after a switch or attach.
+Missing or unusable preferences fall back to launch without rewriting the file.
+The effective folder does not replace the flow identity or configuration root.
+The local TUI neither reads nor sets this preference. For web and remote clients,
+a stale `message.send.workspace` cannot override the effective directory. No worktree
+is created or removed. A saved session resumes in its own last workspace.
+If a linked worktree was removed outside SOS, an idle
 Discussion or flow job returns to its repository's Primary on attach or the next
 direct send. Both `session.workspace` and `info.workspace` reflect the persisted
 move. An unrelated missing folder or an unidentifiable Primary still fails on load.
