@@ -22,12 +22,12 @@ public:
     bool canWait() const override;
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override;
     void stop() override;
+    std::unique_lock<std::mutex> lockJournal() const { return std::unique_lock(tree->mutex); }
     void advance();
     nlohmann::json summary() const;
     std::shared_ptr<Agent> liveAgent(const std::string& id) const;
     const std::string turn;
 private:
-    static constexpr std::size_t MAX_PARALLEL = 8;
     using Clock = std::chrono::steady_clock;
     struct Timer {
         std::optional<Clock::time_point> start;

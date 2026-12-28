@@ -55,6 +55,14 @@ ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::f
     reasoningCache = PathResolution::reasoningCacheFile();
     try { reasoningLevels = mcp::JsonFile(reasoningCache).read().get<decltype(reasoningLevels)>(); }
     catch (const std::exception&) { /* A missing or unreadable cache does not prevent startup. */ }
+    // Older Codex cache entries bypass catalog discovery, even after a restart.
+    for (auto& [key, levels] : reasoningLevels) {
+        if (std::find(levels.begin(), levels.end(), "ultra") == levels.end()) continue;
+        const auto parts = nlohmann::json::parse(key, nullptr, false);
+        if (parts.is_array() && parts.size() == 3 && parts[0] == "openai" &&
+            (parts[2] == authMethodName(AuthMethod::BROWSER) || parts[2] == authMethodName(AuthMethod::DEVICE)))
+            std::erase(levels, "ultra");
+    }
 }
 
 static std::optional<int> loadCodexRemaining(std::shared_ptr<AuthStore> store, ProviderConnections::CodexUsageLoader load) {
@@ -146,6 +154,18 @@ ProviderSelection ProviderConnections::selection() const {
     }
     if (result.reasoning.empty()) throw std::runtime_error("Configured reasoning effort must not be empty");
     return result;
+}
+
+ExecutionMode ProviderConnections::defaultExecutionMode() const {
+    const auto data = readPrivateJson(config);
+    // Missing or malformed preferences must never enable writes.
+    return data.contains("mode") && data.at("mode") == "slop" ? ExecutionMode::SLOP : ExecutionMode::SANE;
+}
+
+void ProviderConnections::saveExecutionMode(ExecutionMode mode) {
+    auto data = readPrivateJson(config);
+    data["mode"] = executionModeName(mode);
+    writePrivateJson(config, data);
 }
 
 SubsessionSettings ProviderConnections::subsessionSettings() const {
@@ -268,6 +288,20 @@ void ProviderConnections::select(const ProviderSelection& selection) {
     data["model"] = selection.model;
     data["reasoning"] = reasoning;
     data["context_limit"] = selection.contextLimit ? nlohmann::json(*selection.contextLimit) : nlohmann::json(nullptr);
+    writePrivateJson(config, data);
+}
+
+MemoryMode ProviderConnections::defaultMemoryMode() const {
+    const auto data = readPrivateJson(config);
+    const auto mode = data.value("memoryMode", nlohmann::json{});
+    if (mode == "read_only") return MemoryMode::READ_ONLY;
+    if (mode == "read_write") return MemoryMode::READ_WRITE;
+    return MemoryMode::OFF;
+}
+
+void ProviderConnections::setDefaultMemoryMode(MemoryMode mode) {
+    auto data = readPrivateJson(config);
+    data["memoryMode"] = memoryModeName(mode);
     writePrivateJson(config, data);
 }
 

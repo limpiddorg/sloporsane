@@ -40,6 +40,8 @@ set(DAEMON_SESSION_TEST_SOURCES
     history_chunks_test.cpp
     session_history_view_test.cpp
     session_journal_test.cpp
+    memory_store_test.cpp
+    navigator_store_test.cpp
     compaction_test.cpp
     provider_auth_test.cpp
     permission_test.cpp

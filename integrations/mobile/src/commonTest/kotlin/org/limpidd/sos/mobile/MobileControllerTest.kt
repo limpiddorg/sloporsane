@@ -2,6 +2,12 @@
 
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.async
@@ -148,11 +154,99 @@ class MobileControllerTest {
     }
 
     @Test
-    fun onlyFinishedUnreadJobsSignalAResult() {
+    fun unreadRunningAndFinishedJobsSignalAResultButQueuedJobsDoNot() {
         for (status in listOf("running", "queued", "success", "failure", "error")) {
             val run = FlowRun(status = status)
             assertFalse(run.unreadResult)
-            assertEquals(status != "running" && status != "queued", run.copy(unread = true).unreadResult)
+            assertEquals(status != "queued", run.copy(unread = true).unreadResult)
+        }
+    }
+
+    private class FlowPush : ReplyPush {
+        val cleared = mutableListOf<String>()
+        override fun clearFlowNotification(endpoint: String) { cleared += endpoint }
+        override fun prepare(target: ReplyTarget): Record? = null
+        override fun bind(reference: String, target: ReplyTarget) = Unit
+        override fun disable(endpoint: String) = Unit
+    }
+
+    @Test
+    fun openingTheJobWithoutTappingItsPushClearsOnlyAfterTheReadIsConfirmed() = runTest {
+        val push = FlowPush()
+        fun snapshot(unread: Boolean) = Record(flowSnapshot + obj("flows" to listOf(Flow("f").payload()), "runs" to listOf(
+            obj("id" to "job", "flowId" to "f", "sessionId" to "s1", "status" to "success", "unread" to unread))))
+        withController(storage = MemoryStorage().apply { this.push = push }, info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 0)
+            runCurrent()
+            assertTrue(push.cleared.isEmpty())
+            wire.emit("sessions.changed", "flowRevision" to 1, "catalogChanged" to false)
+            controller.foreground(false)
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot(true), "flowRevision" to 1)
+            runCurrent()
+            controller.foreground(true)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.discussionVisible(false)
+            connectSession(controller, wire)
+            wire.assertNoRequest()
+            assertTrue(push.cleared.isEmpty())
+
+            controller.discussionVisible(true)
+            runCurrent()
+            val read = wire.take("flow.read")
+            assertEquals("job", read.str("runId"))
+            assertTrue(push.cleared.isEmpty())
+            wire.reply(read, "flow.state", "state" to snapshot(false), "flowRevision" to 2)
+            runCurrent()
+            assertEquals(listOf("wss://daemon.test/sos"), push.cleared)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun flowPushSurvivesFailedAndPartialReadsUntilTheLastUnreadResultAcrossFlows() = runTest {
+        val push = FlowPush()
+        fun snapshot(first: Boolean, last: Boolean) = Record(flowSnapshot + obj(
+            "flows" to listOf(Flow("f").payload(), Flow("g").payload()), "runs" to listOf(
+                obj("id" to "one", "flowId" to "f", "status" to "error", "unread" to first),
+                obj("id" to "two", "flowId" to "g", "status" to "failure", "unread" to last),
+                obj("id" to "pending", "flowId" to "g", "status" to "waiting", "humanValidation" to true,
+                    "awaitingDecision" to true, "unread" to false))))
+        withController(storage = MemoryStorage().apply { this.push = push }, info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot(true, true), "flowRevision" to 2)
+            runCurrent()
+            connectSession(controller, wire) // An unrelated conversation.
+            wire.assertNoRequest()
+            assertTrue(push.cleared.isEmpty())
+
+            controller.readFlow(controller.state.value.flowState.runs.single { it.id == "one" })
+            runCurrent()
+            val first = wire.take("flow.read")
+            assertEquals("one", first.str("runId"))
+            wire.reply(first, "flow.state", "state" to snapshot(false, true), "flowRevision" to 3)
+            runCurrent()
+            wire.assertNoRequest()
+            assertTrue(push.cleared.isEmpty())
+
+            fun clearLast(): Record {
+                controller.clearFlowNotifications(controller.state.value.flowState.clearableNotifications)
+                runCurrent()
+                return wire.take("flow.read").also { assertEquals("two", it.str("runId")) }
+            }
+            wire.reply(clearLast(), "request.failed", "error" to "Could not save")
+            runCurrent()
+            assertTrue(push.cleared.isEmpty())
+            wire.reply(clearLast(), "flow.state", "state" to snapshot(false, false), "flowRevision" to 2)
+            runCurrent()
+            assertTrue(push.cleared.isEmpty())
+            wire.reply(clearLast(), "flow.state", "state" to snapshot(false, false), "flowRevision" to 4)
+            runCurrent()
+            assertEquals(listOf("wss://daemon.test/sos"), push.cleared)
+            assertTrue(controller.state.value.flowState.inbox.single().second.single().awaitingDecision)
+            wire.assertNoRequest()
         }
     }
 
@@ -163,7 +257,7 @@ class MobileControllerTest {
         val flows = listOf(Flow("f").payload(), Flow("g").payload())
         fun snapshot(first: Boolean, second: Boolean, late: String, other: Boolean = true) = Record(flowSnapshot + obj("flows" to flows, "runs" to listOf(
             run("two", "error", owner = "b", unread = second), run("read-elsewhere", "failure", unread = first),
-            run("one", "success", unread = first), run("late", late),
+            run("late", late), run("one", "running", unread = first),
             run("read", "failure", unread = false), run("queued", "queued"),
             Record(run("pending", "waiting") + obj("humanValidation" to true, "awaitingDecision" to true)),
             run("other-flow", "success", flow = "g", unread = other))))
@@ -179,6 +273,7 @@ class MobileControllerTest {
             runCurrent()
             val first = wire.take("flow.read")
             assertEquals("one", first.str("runId"))
+            assertEquals("running", first.str("status"))
             controller.clearFlowNotifications(inbox.clearableNotifications)
             runCurrent()
             wire.assertNoRequest()
@@ -187,6 +282,7 @@ class MobileControllerTest {
             assertTrue(controller.state.value.flowBusy)
             val second = wire.take("flow.read")
             assertEquals("two", second.str("runId"))
+            assertEquals("error", second.str("status"))
             wire.reply(second, "flow.state", "state" to snapshot(false, false, "failure"), "flowRevision" to 3)
             runCurrent()
             val third = wire.take("flow.read")
@@ -233,7 +329,7 @@ class MobileControllerTest {
     }
 
     @Test
-    fun flowPushUsesOnlySupportedProfilesAndOpensFlowsWithoutReadingAJob() = runTest {
+    fun flowPushRenewsSupportedProfilesAndOpensInboxWithoutReadingAJob() = runTest {
         val storage = MemoryStorage()
         val endpoint = "wss://daemon.test/sos"
         val payload = obj("delivery" to "a".repeat(64), "references" to listOf("b".repeat(64)))
@@ -268,20 +364,107 @@ class MobileControllerTest {
             assertFalse("flowPush" in refresh)
             wire.reply(refresh, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
             runCurrent()
-            controller.listFlows()
+            var opened = false
+            val tap = ReplyTarget(endpoint, "", flows = true, flowReference = "b".repeat(64))
+            controller.openReply(tap, openInbox = { opened = true })
             runCurrent()
             val renewal = wire.take("flow.list")
             assertEquals(payload, renewal.obj("flowPush"))
-            wire.reply(renewal, "flow.state", "state" to flowSnapshot, "flowRevision" to 17)
-            var opened = false
-            controller.openReply(ReplyTarget(endpoint, "", flows = true)) { opened = true }
+            assertEquals(tap.flowReference, renewal.str("flowPushReference"))
+            val result = obj("id" to "run", "sessionId" to "s1", "status" to "success", "unread" to true)
+            val validation = obj("id" to "v", "sessionId" to "s2", "status" to "waiting", "humanValidation" to true,
+                "awaitingDecision" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to listOf(result, validation)))
+            wire.reply(renewal, "flow.state", "state" to snapshot, "flowRevision" to 17)
             runCurrent()
             assertTrue(opened)
+            assertTrue(controller.state.value.flowState.runs.first().unread)
+            assertTrue(controller.state.value.flowState.runs.last().awaitingDecision)
             wire.assertNoRequest()
         }
         withController(storage = storage, info = flowInfo) { _, (wire) ->
             wire.take("session.list")
             assertFalse("flowPush" in wire.take("flow.list"))
+        }
+    }
+
+    @Test
+    fun pushOnlyOpensTheExactSessionAfterAnInFlightRefresh() = runTest {
+        val tap = ReplyTarget("wss://daemon.test/sos", "", flows = true, flowReference = "c".repeat(64))
+        withController(info = Record(flowInfo + obj("flow_push" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val initial = wire.take("flow.list")
+            var opened = false
+            controller.openReply(tap, openDiscussion = { opened = true }, openInbox = { fail("Unexpected Inbox") })
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(initial, "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val lookup = wire.take("flow.list")
+            assertEquals(tap.flowReference, lookup.str("flowPushReference"))
+            val other = obj("id" to "newer", "sessionId" to "s2", "status" to "success", "unread" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to flowSnapshot.items("runs") + other))
+            wire.reply(lookup, "flow.chunk", "partIndex" to 0, "data" to snapshot.toString())
+            wire.reply(lookup, "flow.state", "parts" to 1, "flowRevision" to 2, "flowPushRunId" to "run")
+            runCurrent()
+            val attach = wire.take("session.attach")
+            assertEquals("s1", attach.str("sessionId"))
+            wire.history(attach, session("s1"), emptyList())
+            runCurrent()
+            wire.finishBtwList()
+            assertTrue(opened)
+            assertEquals("run", controller.state.value.flowRun?.id)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun tappingDualDeliveryWhileRestoringTheJobDoesNotAcknowledgeIt() = runTest {
+        val tap = ReplyTarget("wss://daemon.test/sos", "", flows = true, flowReference = "e".repeat(64))
+        withController(info = Record(flowInfo + obj("flow_push" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val initial = wire.take("flow.list")
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val attach = wire.take("session.attach")
+            var opened = false
+            controller.openReply(tap, openInbox = { opened = true })
+            runCurrent()
+            val result = obj("id" to "run", "sessionId" to "s1", "status" to "success", "unread" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to listOf(result)))
+            wire.reply(initial, "flow.state", "state" to snapshot, "flowRevision" to 1)
+            wire.history(attach, session("s1"), emptyList())
+            runCurrent()
+            val requests = wire.drain()
+            assertEquals(listOf("btw.list", "flow.list"), requests.map { it.kind }.sorted())
+            wire.reply(requests.single { it.kind == "flow.list" }, "flow.state", "state" to snapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(opened)
+            wire.assertNoRequest()
+            controller.discussionVisible(true)
+            runCurrent()
+            assertEquals("run", wire.take("flow.read").str("runId"))
+        }
+    }
+
+    @Test
+    fun validationOrMissingFlowTargetsAlwaysOpenInbox() = runTest {
+        val tap = ReplyTarget("wss://daemon.test/sos", "", flows = true, flowReference = "d".repeat(64))
+        withController(info = Record(flowInfo + obj("flow_push" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            val validation = obj("id" to "v", "sessionId" to "s2", "humanValidation" to true, "awaitingDecision" to true)
+            val snapshot = Record(flowSnapshot + obj("runs" to listOf(validation)))
+            for (id in listOf("v", "deleted")) {
+                var opened = false
+                controller.openReply(tap, openInbox = { opened = true })
+                runCurrent()
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot, "flowRevision" to 2, "flowPushRunId" to id)
+                runCurrent()
+                assertTrue(opened)
+                wire.assertNoRequest()
+            }
         }
     }
 
@@ -329,6 +512,7 @@ class MobileControllerTest {
             val submit = wire.take("flow.submit")
             assertEquals("f", submit.str("flowId"))
             assertEquals("implement", submit.str("request"))
+            assertFalse("taskNumber" in submit)
             assertFalse("mode" in submit)
             assertFalse("workspace" in submit)
             wire.assertNoRequest()
@@ -338,13 +522,63 @@ class MobileControllerTest {
             assertEquals("No provider", controller.state.value.flowError)
             assertFalse(controller.state.value.flowBusy)
             assertEquals("", controller.state.value.failure)
-            controller.readFlow("run")
+            controller.readFlow(FlowRun(id = "run", status = "success", unread = true))
             runCurrent()
             val read = wire.take("flow.read")
             assertEquals("run", read.str("runId"))
+            assertEquals("success", read.str("status"))
             wire.reply(read, "flow.state", "flowRevision" to 3, "state" to saved)
             runCurrent()
             assertNull(controller.state.value.flowError)
+        }
+    }
+
+    @Test
+    fun agentMemoryUsesTheFlowSnapshotAndNeverChangesTheConversation() = runTest {
+        val info = Record(flowInfo + obj("memoryMode" to "read_write"))
+        val build = FlowAgent(id = "a", name = "Build", instructions = "Build it.")
+        val review = build.copy(id = "b", name = "Review", mode = "sane")
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review)))
+        withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            val initial = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "defaultMemoryMode" to "read_only"))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val state = controller.state.value.flowState
+            assertEquals(MemoryMode.READ_ONLY, state.defaultMemoryMode)
+            val draft = FlowDraft(state.flows.single())
+            draft.select(review.id)
+            draft.update(draft.agent.copy(memoryMode = MemoryMode.OFF))
+            wire.assertNoRequest()
+            controller.saveFlow(assertNotNull(draft.prepareSave(modelSelection = false)))
+            runCurrent()
+            val save = wire.take("flow.save")
+            val definition = save.obj("flow")
+            assertTrue(definition.flag("memorySupport"))
+            val (input, a, b) = definition.getValue("stages").jsonArray.single().jsonArray.map { it.jsonObject }
+            assertFalse("memoryMode" in input || "memoryMode" in a)
+            assertEquals("off", b.str("memoryMode"))
+            val saved = Record(initial + obj("flows" to listOf(definition), "defaultMemoryMode" to "read_write"))
+            wire.reply(save, "flow.state", "state" to saved, "flowRevision" to 2)
+            runCurrent()
+            val reopened = controller.state.value.flowState
+            assertEquals(MemoryMode.READ_WRITE, reopened.defaultMemoryMode)
+            assertEquals(listOf(null, null, MemoryMode.OFF), reopened.flows.single().stages.single().map { it.memoryMode })
+            assertEquals(info, controller.state.value.info)
+            wire.assertNoRequest()
+        }
+        withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertNull(controller.state.value.flowState.defaultMemoryMode)
+            controller.saveFlow(flow.copy(stages = listOf(listOf(build.copy(memoryMode = MemoryMode.READ_ONLY)))))
+            runCurrent()
+            wire.assertNoRequest()
+            assertNotNull(controller.state.value.flowError)
+            controller.saveFlow(flow)
+            runCurrent()
+            assertFalse("memorySupport" in wire.take("flow.save").obj("flow"))
         }
     }
 
@@ -529,6 +763,179 @@ class MobileControllerTest {
     }
 
     @Test
+    fun retentionRequiresCapabilityAndSeparateValidDurations() = runTest {
+        val saved = FlowRetention(JobAge(30, "days"), false)
+        val initial = RetentionDraft(saved)
+        assertEquals("Off", saved.label)
+        val manual = initial.copy(amount = "7")
+        val draft = initial.copy(amount = "1", unit = "months", automatic = true)
+        assertEquals("7 days", manual.age?.label)
+        assertEquals("On · 1 month", draft.policy?.label)
+        assertEquals(saved, initial.policy)
+        assertEquals(9999, draft.copy(amount = "9999").age?.amount)
+        for (invalid in listOf("", "0", "10000", "-1", "+1", "1.5", "1e3")) assertNull(draft.copy(amount = invalid).policy)
+        assertNull(draft.copy(unit = "years").age)
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowRetention)
+            assertNull(controller.state.value.flowState.retention)
+            controller.saveFlowRetention(saved) { fail() }
+            controller.purgeFlowConversations(saved.age) { fail() }
+            runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun retentionSavesOnlyAfterAckAndPurgesUsingTheConfirmedAgeAndReturnedCount() = runTest {
+        withController(info = Record(flowInfo + obj("flow_retention" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val off = obj("amount" to 30, "unit" to "days", "automatic" to false)
+            val on = obj("amount" to 3, "unit" to "months", "automatic" to true)
+            val initial = Record(flowSnapshot + obj("retention" to off))
+            val saved = Record(flowSnapshot + obj("retention" to on))
+            val empty = obj("retention" to on, "flows" to emptyList<Record>(), "tasks" to emptyList<Record>(),
+                "runs" to emptyList<Record>(), "queues" to emptyList<Record>())
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val policy = FlowRetention(JobAge(3, "months"), true)
+            val manual = JobAge(7, "days")
+            controller.saveFlowRetention(policy.copy(age = JobAge(0, "days"))) { fail() }
+            controller.purgeFlowConversations(JobAge(10000, "months")) { fail() }
+            runCurrent()
+            wire.assertNoRequest()
+
+            var acknowledged = false
+            controller.saveFlowRetention(policy) { acknowledged = true }
+            runCurrent()
+            val save = wire.take("flow.retention")
+            assertEquals(Record(on + obj("type" to "flow.retention", "requestId" to save.str("requestId"))), save)
+            assertFalse(acknowledged)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            wire.reply(save, "flow.state", "flowRevision" to 2, "state" to saved)
+            runCurrent()
+            assertTrue(acknowledged)
+            assertEquals(policy, controller.state.value.flowState.retention)
+
+            val results = mutableListOf<String>()
+            controller.purgeFlowConversations(manual) { results.add(purgeResult(it)) }
+            controller.purgeFlowConversations(manual) { fail() }
+            runCurrent()
+            val purge = wire.take("flow.purge")
+            assertEquals(obj("type" to "flow.purge", "requestId" to purge.str("requestId"), "amount" to 7, "unit" to "days", "confirmed" to true), purge)
+            wire.assertNoRequest()
+            wire.reply(purge, "flow.chunk", "partIndex" to 0, "data" to empty.toString())
+            runCurrent()
+            assertEquals(saved.flowState(), controller.state.value.flowState)
+            assertTrue(results.isEmpty())
+            // The global count includes retired jobs not present on this dashboard.
+            wire.reply(purge, "flow.state", "parts" to 1, "flowRevision" to 3, "deleted" to 4)
+            runCurrent()
+            assertEquals(empty.flowState(), controller.state.value.flowState)
+            assertEquals("Deleted 4 job conversations.", results.single())
+            controller.purgeFlowConversations(manual) { results.add(purgeResult(it)) }
+            runCurrent()
+            wire.reply(wire.take("flow.purge"), "flow.state", "flowRevision" to 3, "state" to empty, "deleted" to 0)
+            runCurrent()
+            assertEquals("No conversations to delete.", results.last())
+            assertEquals("Deleted 1 job conversation.", purgeResult(1))
+
+            controller.purgeFlowConversations(manual) { fail() }
+            runCurrent()
+            wire.reply(wire.take("flow.purge"), "flow.state", "flowRevision" to 3, "state" to empty)
+            runCurrent()
+            assertEquals("Missing deletion count.", controller.state.value.flowError)
+
+            controller.purgeFlowConversations(manual) { fail() }
+            runCurrent()
+            val failed = wire.take("flow.purge")
+            val changed = Record(empty + obj("retention" to off, "retentionError" to "Automatic deletion failed."))
+            wire.emit("sessions.changed", "flowRevision" to 4, "catalogChanged" to false)
+            runCurrent()
+            wire.reply(failed, "request.failed", "error" to "Deletion failed.")
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "flowRevision" to 4, "state" to changed)
+            runCurrent()
+            assertEquals("Deletion failed.", controller.state.value.flowError)
+            assertEquals("Off", controller.state.value.flowState.retention?.label)
+            assertEquals("Automatic deletion failed.", controller.state.value.flowState.retentionError)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun flowSharingRequiresExplicitSupportAndBoundsTheTrimmedString() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertFalse(controller.state.value.flowSharing)
+            controller.exportFlow("f", { fail(it) }) { fail() }
+            controller.importFlow("SOSF1:abc", { fail(it) }) { fail() }
+            runCurrent()
+            wire.assertNoRequest()
+        }
+        withController(info = obj("agent_flows" to true, "flow_sharing" to true)) { controller, (wire) ->
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertTrue(controller.state.value.flowSharing)
+            val limit = "SOSF1:".padEnd(512 * 1024, 'x')
+            val errors = mutableListOf<String>()
+            for (invalid in listOf(" \n", limit + "x", limit.dropLast(1) + "é")) {
+                controller.importFlow(invalid, { errors += it }) { fail() }
+                runCurrent()
+            }
+            assertEquals(3, errors.size)
+            wire.assertNoRequest()
+            controller.importFlow("\n$limit ", { fail(it) }) { fail() }
+            runCurrent()
+            assertEquals(limit, wire.take("flow.import").str("blueprint"))
+        }
+    }
+
+    @Test
+    fun sharingUsesOnlyAnOpaqueStringAndSelectsTheConfirmedCopyWithoutStartingWork() = runTest {
+        withController(info = obj("agent_flows" to true, "flow_sharing" to true)) { controller, (wire) ->
+            val original = Flow("f", "Shipping")
+            val initial = Record(flowSnapshot + obj("flows" to listOf(original.payload())))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            var exported = ""
+            controller.exportFlow("f", { fail(it) }) { exported = it }
+            runCurrent()
+            val export = wire.take("flow.export")
+            assertEquals(obj("type" to "flow.export", "requestId" to export.str("requestId"), "flowId" to "f"), export)
+            wire.reply(export, "flow.chunk", "partIndex" to 0, "data" to initial.toString())
+            wire.reply(export, "flow.state", "flowId" to "f", "flowRevision" to 1, "parts" to 1, "blueprint" to "SOSF1:abc-_XYZ")
+            runCurrent()
+            assertEquals("SOSF1:abc-_XYZ", exported)
+            var selected = ""
+            var error = ""
+            controller.importFlow("incomplete", { error = it }) { selected = it }
+            runCurrent()
+            wire.reply(wire.take("flow.import"), "request.failed", "error" to "Incomplete flow string.")
+            runCurrent()
+            assertEquals("Incomplete flow string.", error)
+            assertEquals("", selected)
+            assertNull(controller.state.value.flowError)
+            assertEquals(initial.flowState(), controller.state.value.flowState)
+            repeat(2) { controller.importFlow(" \n$exported\t", { fail(it) }) { selected = it } }
+            runCurrent()
+            val request = wire.take("flow.import")
+            assertEquals(obj("type" to "flow.import", "requestId" to request.str("requestId"), "blueprint" to exported), request)
+            val copy = original.copy(id = "copy")
+            val updated = Record(initial + obj("flows" to listOf(original.payload(), copy.payload())))
+            wire.reply(request, "flow.state", "flowId" to "copy", "flowRevision" to 2, "state" to updated)
+            runCurrent()
+            assertEquals("copy", selected)
+            assertEquals(updated.flowState(), controller.state.value.flowState)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun removingAFlowRequiresCurrentDaemonApprovalAndKeepsTheAttachedConversation() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
@@ -694,6 +1101,30 @@ class MobileControllerTest {
     }
 
     @Test
+    fun deletingFailuresStopsIfTheNextJobSucceededElsewhere() = runTest {
+        withController(info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            val agent = FlowAgent(id = "build")
+            val flow = Flow("f", "Delivery", listOf(listOf(agent)))
+            fun job(id: String, status: String) = obj("id" to id, "flowId" to flow.id, "agentId" to agent.id,
+                "status" to status, "canDelete" to true)
+            fun snapshot(vararg jobs: Record) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to jobs.toList()))
+            val initial = snapshot(job("a", "failure"), job("b", "failure"))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val selection = FlowJobSelection(FlowJobTabKey(flow.id, agent.id, "failure"))
+            controller.deleteFlowRuns(setOf("a", "b"), selection::visibleRuns)
+            runCurrent()
+            val first = wire.take("flow.delete")
+            assertEquals("a", first.str("runId"))
+            wire.reply(first, "flow.state", "state" to snapshot(job("b", "success")), "flowRevision" to 2)
+            runCurrent()
+            wire.assertNoRequest()
+            assertNotNull(controller.state.value.flowError)
+        }
+    }
+
+    @Test
     fun watchedFlowRevisionsCoalesceAndIncompleteSnapshotsNeverReplaceState() = runTest {
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
@@ -807,13 +1238,15 @@ class MobileControllerTest {
         val waiting = obj("id" to "job", "flowId" to "f", "sessionId" to "validator", "humanValidation" to true,
             "awaitingDecision" to true, "status" to "waiting", "unread" to true)
         fun snapshot(job: Record) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to listOf(job)))
-        withController(info = Record(flowInfo + obj("flow_human_validation" to true))) { controller, (wire) ->
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "flow_decision_text" to true))
+        withController(info = info) { controller, (wire) ->
             wire.take("session.list")
             fun reply(request: Record, revision: Int, job: Record) {
                 wire.reply(request, "flow.state", "state" to snapshot(job), "flowRevision" to revision)
                 runCurrent()
             }
             reply(wire.take("flow.list"), 1, Record(waiting + obj("status" to "running")))
+            assertTrue(controller.state.value.flowDashboard.inbox.isEmpty())
             connectSession(controller, wire)
             controller.editDraft("Still editing")
             fun current() = controller.state.value.flowState.runs.single()
@@ -825,6 +1258,7 @@ class MobileControllerTest {
             runCurrent()
             reply(wire.take("flow.list"), 2, waiting)
             val job = current()
+            assertEquals(listOf(job), controller.state.value.flowDashboard.inbox.single().second)
             decide(job.copy(sessionId = "other"))
             decide(job.copy(id = "stale"))
             decide(job)
@@ -888,7 +1322,7 @@ class MobileControllerTest {
         val validation = FlowAgent(id = "v", humanValidation = true, name = "Human validation", notifyArrival = true)
         val flow = Flow(id = "f", stages = listOf(listOf(validation)))
         fun snapshot(status: String) = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "runs" to listOf(
-            obj("id" to "job", "agentId" to validation.id, "sessionId" to "s1", "humanValidation" to true,
+            obj("id" to "job", "flowId" to flow.id, "agentId" to validation.id, "sessionId" to "s1", "humanValidation" to true,
                 "sourceName" to "Implement", "status" to status, "awaitingDecision" to (status == "waiting")))))
         withController(info = flowInfo) { controller, (wire) ->
             wire.take("session.list")
@@ -920,6 +1354,8 @@ class MobileControllerTest {
             controller.decideFlow(run, false)
             runCurrent()
             val refused = wire.take("flow.chat")
+            assertTrue(controller.state.value.flowDashboard.inbox.isEmpty())
+            assertFalse(flowIndicators(controller.state.value.flowDashboard.runs).awaitingDecision)
             assertEquals(obj("type" to "flow.chat", "requestId" to refused.str("requestId"), "runId" to run.id,
                 "sessionId" to run.sessionId, "text" to "/check literally"), refused)
             wire.assertNoRequest()
@@ -927,6 +1363,7 @@ class MobileControllerTest {
             runCurrent()
             assertEquals("/check literally", controller.state.value.draft.text)
             assertEquals("Busy", controller.state.value.failure)
+            assertEquals(listOf(run), controller.state.value.flowDashboard.inbox.single().second)
             repeat(2) { number ->
                 controller.editDraft("Check $number", commands = false)
                 controller.chatFlow(run)
@@ -934,15 +1371,19 @@ class MobileControllerTest {
                 val chat = wire.take("flow.chat")
                 wire.reply(chat, "message.accepted", "session" to session("s1"))
                 runCurrent()
+                assertTrue(controller.state.value.flowDashboard.inbox.isEmpty())
+                assertTrue(controller.state.value.flowRun!!.awaitingDecision)
                 controller.decideFlow(run, true)
                 runCurrent()
                 wire.assertNoRequest()
                 wire.reply(chat, "execution.completed")
                 runCurrent()
                 assertEquals(run, controller.state.value.waitingValidation)
+                assertEquals(listOf(run), controller.state.value.flowDashboard.inbox.single().second)
                 assertTrue(controller.state.value.draft.blank)
             }
             var decisions = 0
+            controller.editDraft("Old daemon draft", commands = false)
             controller.decideFlow(run, false) { decisions++ }
             controller.decideFlow(run, true) { decisions++ }
             runCurrent()
@@ -951,6 +1392,7 @@ class MobileControllerTest {
                 "sessionId" to run.sessionId, "approved" to false), reject)
             wire.assertNoRequest()
             assertEquals(run, controller.state.value.flowRun)
+            assertEquals(listOf(run), controller.state.value.flowDashboard.inbox.single().second)
             wire.reply(reject, "request.failed", "error" to "Not saved")
             runCurrent()
             wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("waiting"), "flowRevision" to 1)
@@ -962,10 +1404,12 @@ class MobileControllerTest {
             runCurrent()
             val approve = wire.take("flow.decide")
             assertTrue(approve.flag("approved"))
+            assertFalse("text" in approve)
             assertEquals(0, decisions)
             wire.reply(approve, "flow.state", "state" to snapshot("success"), "flowRevision" to 2)
             runCurrent()
             assertEquals("Approved", controller.state.value.flowRun?.statusLabel)
+            assertEquals("Old daemon draft", controller.state.value.draft.text)
             assertNull(controller.state.value.waitingValidation)
             assertEquals(1, decisions)
             controller.decideFlow(run, false)
@@ -976,16 +1420,69 @@ class MobileControllerTest {
     }
 
     @Test
+    fun validationDecisionSendsOnlyNonblankTextAndClearsOnlyTheConfirmedDraft() = runTest {
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "flow_decision_text" to true))
+        val text = "  /check literally\nAdd the year to the date range.  "
+        fun snapshot(status: String, note: String = "") = Record(flowSnapshot + obj("runs" to listOf(
+            obj("id" to "gate", "sessionId" to "s1", "humanValidation" to true, "status" to status,
+                "awaitingDecision" to (status == "waiting"), "decisionText" to note))))
+        for (approved in listOf(false, true)) withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            fun reply(request: Record, status: String = "waiting", note: String = "") {
+                wire.reply(request, "flow.state", "state" to snapshot(status, note), "flowRevision" to 1)
+                runCurrent()
+            }
+            reply(wire.take("flow.list"))
+            connectSession(controller, wire)
+            val run = assertNotNull(controller.state.value.waitingValidation)
+            fun decide(): Record {
+                controller.decideFlow(run, approved)
+                controller.chatFlow(run)
+                runCurrent()
+                val request = wire.take("flow.decide")
+                wire.assertNoRequest()
+                return request
+            }
+            controller.editDraft(" \n ", commands = false)
+            val bare = decide()
+            assertFalse("text" in bare)
+            wire.reply(bare, "request.failed", "error" to "Busy")
+            runCurrent()
+            reply(wire.take("flow.list"))
+            controller.editDraft(text, commands = false)
+            val first = decide()
+            assertEquals(obj("type" to "flow.decide", "requestId" to first.str("requestId"), "runId" to run.id,
+                "sessionId" to run.sessionId, "approved" to approved, "text" to text), first)
+            assertEquals(text, controller.state.value.draft.text)
+            wire.reply(first, "request.failed", "error" to "Not saved")
+            runCurrent()
+            reply(wire.take("flow.list"))
+            assertEquals(text, controller.state.value.draft.text)
+            assertEquals("Not saved", controller.state.value.flowError)
+            val retry = decide()
+            assertEquals(text, retry.str("text"))
+            if (!approved) controller.editDraft("New draft", commands = false)
+            reply(retry, if (approved) "success" else "failure", text)
+            assertNull(controller.state.value.flowError)
+            assertEquals(text, controller.state.value.flowRun?.decisionText)
+            assertEquals(if (approved) "" else "New draft", controller.state.value.draft.text)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun decisionAfterLeavingValidationUpdatesFlowsWithoutNavigating() = runTest {
         val job = obj("id" to "job", "sessionId" to "s1", "humanValidation" to true)
-        fun snapshot(status: String) = Record(flowSnapshot + obj("runs" to listOf(
-            Record(job + obj("status" to status, "awaitingDecision" to (status == "waiting"))))))
-        withController(info = Record(flowInfo + obj("flow_human_validation" to true))) { controller, (wire) ->
+        fun snapshot(status: String) = Record(flowSnapshot + obj("runs" to listOf(Record(job + obj(
+            "status" to status, "awaitingDecision" to (status == "waiting"), "decisionText" to if (status == "failure") "Not ready" else "")))))
+        val info = Record(flowInfo + obj("flow_human_validation" to true, "flow_decision_text" to true))
+        withController(info = info) { controller, (wire) ->
             wire.take("session.list")
             wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot("waiting"), "flowRevision" to 1)
             runCurrent()
             controller.editDraft("Unsent draft")
             connectSession(controller, wire)
+            controller.editDraft("Not ready", commands = false)
             var returned = false
             controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), false) { returned = true }
             runCurrent()
@@ -999,6 +1496,8 @@ class MobileControllerTest {
             assertFalse(returned)
             assertEquals("Unsent draft", controller.state.value.draft.text)
             assertEquals("Rejected", controller.state.value.flowState.runs.single().statusLabel)
+            connectSession(controller, wire)
+            assertTrue(controller.state.value.draft.blank)
             wire.assertNoRequest()
         }
     }
@@ -1058,6 +1557,96 @@ class MobileControllerTest {
             controller.editDraft("Old action")
             controller.resumeFlow(run)
             runCurrent()
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun switchFollowUpsKeepOneJobAndWaitForTheNewActivationEvenAfterCompletion() = runTest {
+        withController(info = Record(flowInfo + obj("flow_switch" to true))) { controller, (wire) ->
+            wire.take("session.list")
+            val text = "  /new is literal here\nRestore drafts on web and mobile.  "
+            val correction = "Correction: mobile only."
+            fun result(name: String, matched: Boolean, reason: String) = obj("id" to name, "name" to name,
+                "satisfied" to matched, "reason" to reason)
+            val none = listOf(result("Web", false, "No web."), result("Mobile", false, "No mobile."))
+            val both = listOf(result("Web", true, "Browser."), result("Mobile", true, "App."))
+            val mobile = listOf(result("Web", false, "Excluded."), result("Mobile", true, "App only."))
+            val history = mutableListOf<Record>()
+            fun refresh(revision: Int, activation: String, message: String, results: List<Record>) {
+                if (revision > 1) {
+                    wire.emit("sessions.changed", "flowRevision" to revision)
+                    runCurrent()
+                }
+                val job = obj("id" to "run", "sessionId" to "s1", "anchor" to "work", "taskId" to "1", "switchNode" to true,
+                    "switchActivation" to activation, "switchMessage" to message, "switchHistory" to history,
+                    "status" to if (results.isEmpty()) "running" else "success", "canReevaluate" to results.isNotEmpty(), "results" to results)
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to Record(flowSnapshot + obj("runs" to listOf(job))),
+                    "flowRevision" to revision)
+                runCurrent()
+            }
+            refresh(1, "start", "", none)
+            val work = textRecord("work", "user", "Implement")
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), listOf(work), info = obj("flow_message_queue" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val run = assertNotNull(controller.state.value.resumableFlowRun)
+            controller.editDraft(" \n ", commands = false)
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.editDraft(text, commands = false)
+            controller.resumeFlow(run)
+            controller.resumeFlow(run)
+            runCurrent()
+            val send = wire.take("flow.resume")
+            assertEquals(obj("type" to "flow.resume", "requestId" to send.str("requestId"), "runId" to "run",
+                "sessionId" to "s1", "text" to text, "switchActivation" to "start"), send)
+            wire.assertNoRequest()
+            wire.reply(send, "request.failed", "error" to "Try again.")
+            runCurrent()
+            assertEquals(Draft(text, commands = false), controller.state.value.draft)
+            assertEquals("Try again.", controller.state.value.failure)
+            controller.resumeFlow(run)
+            runCurrent()
+            val retry = wire.take("flow.resume")
+            wire.reply(retry, "message.accepted", "session" to session("s1"))
+            wire.emit("harness.message_arrived", "messages" to listOf(textRecord("again", "user", text)))
+            history += obj("id" to "start", "status" to "success", "results" to none)
+            refresh(2, "second", text, emptyList())
+            assertTrue(controller.state.value.draft.blank)
+            assertNull(controller.state.value.resumableFlowRun)
+            assertFalse(controller.state.value.canQueue)
+            wire.reply(retry, "execution.completed")
+            refresh(3, "second", text, both)
+            val second = assertNotNull(controller.state.value.resumableFlowRun)
+            controller.editDraft(correction, commands = false)
+            controller.resumeFlow(run)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.resumeFlow(second)
+            runCurrent()
+            val next = wire.take("flow.resume")
+            assertEquals("second", next.str("switchActivation"))
+            assertEquals(correction, next.str("text"))
+            wire.reply(next, "message.accepted", "session" to session("s1"))
+            wire.reply(next, "execution.completed", "messages" to listOf(textRecord("fix", "user", correction)))
+            runCurrent()
+            assertEquals(Work.IDLE, controller.state.value.work)
+            assertNull(controller.state.value.resumableFlowRun)
+            history += obj("id" to "second", "status" to "success", "message" to text, "results" to both)
+            refresh(4, "third", correction, mobile)
+            val done = controller.state.value
+            assertEquals("third", done.resumableFlowRun?.switchActivation)
+            assertEquals("run", done.flowState.runs.single().id)
+            val rows = project(done.records)
+            val discussion = assertNotNull(done.runDiscussion(rows))
+            assertEquals("work", discussion.visibleRows(rows).single().key)
+            assertEquals(listOf("", text, correction), discussion.evaluations.map { it.message })
+            assertEquals(listOf(emptyList(), listOf("Web", "Mobile"), listOf("Mobile")),
+                discussion.evaluations.map { turn -> turn.results.filter { it.satisfied }.map { it.name } })
             wire.assertNoRequest()
         }
     }
@@ -1279,9 +1868,7 @@ class MobileControllerTest {
 
     @Test
     fun retractionExpiresAndFailuresNeverRestoreTheSentDraft() = runTest {
-        withController { controller, (wire) ->
-            wire.emit("mode.updated", "mode" to "slop")
-            runCurrent()
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
             val sent = firstMessage(controller, wire)
             assertTrue(sent.flag("retractable"))
             assertEquals("slop", sent.str("mode"))
@@ -1444,6 +2031,26 @@ class MobileControllerTest {
                 assertFalse(busy)
             }
             wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun initialAndNewChatsUseTheDaemonsEffectiveWorkspace() = runTest {
+        withController(info = obj("workspace" to "/initial")) { controller, (wire) ->
+            assertEquals("/initial", controller.state.value.info.str("workspace"))
+            val sent = firstMessage(controller, wire)
+            assertFalse("workspace" in sent)
+            wire.reply(sent, "message.accepted", "session" to session("s1"))
+            wire.emit("execution.completed")
+            runCurrent()
+            controller.task { controller.freshSession() }
+            runCurrent()
+            val reset = wire.take("session.new")
+            assertFalse("workspace" in reset)
+            wire.reply(reset, "session.reset", "info" to obj("workspace" to "/new-default"))
+            runCurrent()
+            assertEquals("/new-default", controller.state.value.info.str("workspace"))
+            assertFalse("workspace" in firstMessage(controller, wire))
         }
     }
 
@@ -1644,6 +2251,119 @@ class MobileControllerTest {
             assertEquals("first", wire.take("session.attach").str("sessionId"))
         }
         withController { controller, (wire) -> assertFalse("replyPush" in firstMessage(controller, wire)) }
+    }
+
+    @Test
+    fun notificationHighlightsOnlyTheFinalBodyAfterACompleteAttach() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            val target = ReplyTarget(controller.state.value.endpoint, "away")
+            controller.openReply(target)
+            runCurrent()
+            val request = wire.take("session.attach")
+            assertEquals(target.session, request.str("sessionId"))
+            val unseen = Record(session("away") + obj("unseenCompletion" to true))
+            val records = listOf(textRecord("old", "assistant", "Older reply"), textRecord("u", "user", "Request"),
+                textRecord("progress", "assistant", "Checking"), obj("id" to "group", "role" to "activity", "content" to emptyList<Record>()),
+                textRecord("a", "assistant", "First part"), Record(textRecord("a", "assistant", "**Done**") + obj("textPart" to 2)))
+            wire.historyStart(request, unseen, records.size)
+            records.forEachIndexed { index, record -> wire.historyRecord(request, "away", index, record) }
+            runCurrent()
+            assertEquals("s1", controller.state.value.sessionId)
+            assertNull(controller.state.value.unseenReply)
+            wire.historyEnd(request, "away", records.size)
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to listOf(session("away")))
+            runCurrent()
+            wire.finishBtwList()
+            val highlight = assertNotNull(controller.state.value.unseenReply)
+            assertEquals("**Done**", project(controller.state.value.records).filterIsInstance<MessageRow>().single { highlight.matches("away", it) }.text)
+            controller.task { controller.loadPage("before") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("away"), records.take(1))
+            runCurrent()
+            assertEquals(highlight, controller.state.value.unseenReply)
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), session("away"), records)
+            runCurrent()
+            assertEquals(highlight, controller.state.value.unseenReply)
+            assertTrue(highlight.start())
+            wire.emit("session.updated", "session" to session("away"))
+            runCurrent()
+            assertFalse(assertNotNull(controller.state.value.unseenReply).start())
+            controller.task { controller.loadPage("latest") }
+            runCurrent()
+            wire.history(wire.take("session.history"), unseen, records)
+            runCurrent()
+            assertNull(controller.state.value.unseenReply)
+            connectSession(controller, wire)
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to listOf(unseen))
+            controller.task { controller.attach("away") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("away"), records)
+            runCurrent()
+            assertNull(controller.state.value.unseenReply)
+            wire.finishBtwList()
+            connectSession(controller, wire)
+            controller.task { controller.attach("away") }
+            runCurrent()
+            val next = textRecord("next", "assistant", "Another reply")
+            wire.history(wire.take("session.attach"), unseen, records + textRecord("u2", "user", "More") + next)
+            runCurrent()
+            val second = assertNotNull(controller.state.value.unseenReply)
+            val row = project(controller.state.value.records).last() as MessageRow
+            assertTrue(second.matches("away", row))
+            assertFalse(highlight.matches("away", row))
+            assertTrue(second.start())
+            assertFalse(second.start())
+        }
+    }
+
+    @Test
+    fun switchingBeforeDisplayDoesNotHighlightAnotherSessionOrLiveReply() = runTest {
+        withController { controller, (wire) ->
+            val reply = textRecord("a", "assistant", "Same message ID")
+            fun attach(id: String, running: Boolean) {
+                controller.task { controller.attach(id) }
+                runCurrent()
+                wire.history(wire.take("session.attach"), Record(session(id) + obj("unseenCompletion" to true)),
+                    listOf(reply), live = obj("executing" to running))
+                runCurrent()
+                wire.finishBtwList()
+            }
+            attach("one", running = false)
+            val first = assertNotNull(controller.state.value.unseenReply)
+            attach("two", running = true)
+            assertNull(controller.state.value.unseenReply)
+            assertFalse(first.matches("two", project(controller.state.value.records).single() as MessageRow))
+            wire.emit("execution.completed", "messages" to listOf(textRecord("new", "assistant", "Live reply")))
+            runCurrent()
+            assertNull(controller.state.value.unseenReply)
+        }
+    }
+
+    @Test
+    fun missingFinalBodyDoesNotFallBackToEarlierText() {
+        val unseen = Record(session("s1") + obj("unseenCompletion" to true))
+        val previous = textRecord("previous", "assistant", "Older reply")
+        val user = textRecord("u", "user", "Request")
+        for (last in listOf(user, textRecord("a", "assistant", " "), textRecord("tool", "tool", "result"),
+            Record(previous + obj("recap" to true)), Record(previous + obj("compaction" to emptyRecord)))) {
+            assertNull(HistoryPage(unseen, emptyRecord, listOf(previous, user, last), emptyRecord).unseenReply())
+        }
+        assertNull(HistoryPage(unseen, obj("hasNewer" to true), listOf(previous), emptyRecord).unseenReply())
+    }
+
+    @Test
+    fun bothMotionPreferencesFadeToZeroAfterThreeSeconds() {
+        for (reduced in listOf(false, true)) {
+            val peak = if (reduced) .13f else 1f
+            assertEquals(peak, replyLight(0, reduced))
+            assertEquals(peak, replyLight(1900, reduced))
+            assertEquals(peak / 2, replyLight(2450, reduced))
+            assertEquals(0f, replyLight(3000, reduced))
+            assertEquals(0f, replyLight(3100, reduced))
+        }
     }
 
     @Test
@@ -2430,6 +3150,94 @@ class MobileControllerTest {
     }
 
     @Test
+    fun memoryModeUsesConfirmedSessionInfoAndLeavesTheDraftAlone() = runTest {
+        withController { controller, (wire) ->
+            connectSession(controller, wire)
+            assertEquals(MemoryMode.OFF, controller.state.value.memoryMode)
+            assertFailsWith<IllegalStateException> { controller.setMemoryMode(controller.state.value, MemoryMode.READ_WRITE) }
+            wire.assertNoRequest()
+            wire.emit("session.updated", "info" to obj("memoryMode" to "unknown"))
+            runCurrent()
+            controller.editDraft("Next question")
+            val target = controller.state.value
+            assertEquals(MemoryMode.OFF, target.memoryMode)
+            val change = async { controller.setMemoryMode(target, MemoryMode.READ_ONLY) }
+            runCurrent()
+            val request = wire.take("memory.set")
+            assertEquals("read_only", request.str("memoryMode"))
+            assertEquals(MemoryMode.OFF, controller.state.value.memoryMode)
+            wire.reply(request, "memory.updated", "info" to obj("memoryMode" to "read_only"))
+            change.await()
+            assertEquals(MemoryMode.READ_ONLY, controller.state.value.memoryMode)
+            val failure = async { runCatching { controller.setMemoryMode(target, MemoryMode.OFF) } }
+            runCurrent()
+            val off = wire.take("memory.set")
+            assertEquals("off", off.str("memoryMode"))
+            wire.reply(off, "request.failed", "error" to "Not saved")
+            assertEquals("Not saved", failure.await().exceptionOrNull()?.message)
+            assertEquals(MemoryMode.READ_ONLY, controller.state.value.memoryMode)
+            wire.emit("session.updated", "info" to obj("memoryMode" to "read_write"))
+            runCurrent()
+            assertEquals(MemoryMode.READ_WRITE, controller.state.value.memoryMode)
+            assertEquals("Next question", controller.state.value.draft.text)
+            assertEquals(target.records, controller.state.value.records)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun sharedMemoryManagementWorksWhileOffAndRejectsStaleWorkspaceActions() = runTest {
+        withController(info = obj("memoryMode" to "off", "workspace" to "/fixture")) { controller, (wire) ->
+            val target = controller.state.value
+            val global = async { controller.listMemories(target, MemoryScope.GLOBAL) }
+            runCurrent()
+            val listing = wire.take("memory.list")
+            assertEquals("global", listing.str("scope"))
+            wire.reply(listing, "memory.listed", "scope" to "global", "memories" to emptyList<Record>())
+            assertTrue(global.await().isEmpty())
+
+            val scope = MemoryScope.REPOSITORY
+            val summary = obj("id" to "m1", "title" to "Search", "description" to "Rank matches", "scope" to "repository",
+                "date" to "2026-06-15", "sourceSession" to "s1")
+            val list = async { controller.listMemories(target, scope) }
+            runCurrent()
+            val repository = wire.take("memory.list")
+            assertEquals("repository", repository.str("scope"))
+            wire.reply(repository, "memory.listed", "scope" to "repository", "memories" to listOf(summary))
+            assertEquals(listOf(summary), list.await())
+            val read = async { controller.readMemory(target, scope, "m1") }
+            runCurrent()
+            val detail = wire.take("memory.read")
+            assertEquals("m1", detail.str("id"))
+            val memory = Record(summary + obj("content" to "Sort by relevance."))
+            wire.reply(detail, "memory.detail", "memory" to memory)
+            assertEquals(memory, read.await())
+
+            val draft = MemoryDraft("Ranking", "Order", "Rank first.\nLimit next.")
+            val save = async { controller.updateMemory(target, scope, "m1", draft) }
+            runCurrent()
+            val update = wire.take("memory.update")
+            assertEquals("m1", update.str("id"))
+            assertEquals(draft, MemoryDraft(update))
+            assertFalse("scope" in update || "date" in update || "sourceSession" in update)
+            val saved = Record(memory + obj("title" to "Ranking", "description" to "Order", "content" to "Confirmed"))
+            wire.reply(update, "memory.saved", "memory" to saved)
+            assertEquals(saved, save.await())
+            val remove = async { controller.deleteMemory(target, "m1") }
+            runCurrent()
+            val deletion = wire.take("memory.delete")
+            assertEquals("m1", deletion.str("id"))
+            wire.reply(deletion, "memory.deleted", "id" to "m1")
+            remove.await()
+            wire.emit("session.updated", "info" to obj("workspace" to "/elsewhere"))
+            runCurrent()
+            assertFailsWith<IllegalArgumentException> { controller.deleteMemory(target, "m1") }
+            assertEquals(MemoryMode.OFF, controller.state.value.memoryMode)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
     fun explicitReasoningWaitsForConfirmationAndDoesNotChangeTheRunningTurn() = runTest {
         withController { controller, (wire) ->
             val message = connectSession(controller, wire)
@@ -2521,11 +3329,200 @@ class MobileControllerTest {
     }
 
     @Test
+    fun steeringStaysWithTheOriginalProfileEvenForTheSameSessionId() = runTest {
+        val storage = MemoryStorage()
+        val other = Endpoint("", "wss://daemon.test/sos", portal = PortalAccount("https://portal.test", "alice"), lastSession = "s1")
+        storage.savePreferences(Endpoints(other.id, listOf(other)).encode())
+        storage.saveToken(other.id, "0".repeat(64))
+        withController(connectionCount = 3, storage = storage) { controller, (first, second, third) ->
+            val sent = firstMessage(controller, first)
+            first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "d".repeat(64))
+            runCurrent()
+            val original = controller.state.value.endpoints.saved.single { it.id != other.id }
+            controller.select(other)
+            runCurrent()
+            val attach = second.take("session.attach")
+            assertFalse("steeringToken" in attach)
+            second.history(attach, session("s1"), emptyList())
+            runCurrent()
+            second.finishBtwList()
+            controller.select(original)
+            runCurrent()
+            assertEquals("d".repeat(64), third.take("session.attach").str("steeringToken"))
+        }
+    }
+
+    @Test
+    fun steeringSurvivesRepeatedDropsOnlyWhileTheAcceptedTurnIsLive() = runTest {
+        val token = "a1".repeat(32)
+        val storage = MemoryStorage()
+        withController(connectionCount = 4, storage = storage) { controller, (first, second, third, fourth) ->
+            connectSession(controller, first)
+            val sent = firstMessage(controller, first)
+            first.reply(sent, "message.accepted", "session" to session("s1"), "steeringToken" to token)
+            runCurrent()
+            assertFalse(token in storage.preferences().orEmpty())
+            assertFalse(token in controller.state.value.toString())
+
+            first.drop()
+            advanceTimeBy(1_000)
+            val resume = second.take("session.attach")
+            assertEquals(token, resume.str("steeringToken"))
+            second.history(resume, session("s1"), emptyList(), info = queueInfo,
+                live = obj("executing" to true, "turnRequestId" to sent.str("requestId")))
+            runCurrent()
+            second.finishBtwList()
+            controller.editDraft("Follow-up")
+            controller.submit()
+            runCurrent()
+            val queue = second.take("message.queue")
+            assertFalse("steeringToken" in queue)
+            second.drop()
+            advanceTimeBy(2_000)
+            val retry = third.take("session.attach")
+            assertEquals(token, retry.str("steeringToken"))
+            third.history(retry, session("s1"), emptyList(), info = queueInfo,
+                live = obj("executing" to true, "turnRequestId" to queue.str("requestId")))
+            runCurrent()
+            third.finishBtwList()
+            third.drop()
+            advanceTimeBy(4_000)
+            assertFalse("steeringToken" in fourth.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun manualNavigationAndReconnectKeepEachTurnPrivateUntilRestart() = runTest {
+        val storage = MemoryStorage()
+        withController(connectionCount = 2, storage = storage) { controller, (first, second) ->
+            val sent = firstMessage(controller, first)
+            first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "b".repeat(64))
+            runCurrent()
+            controller.task { controller.freshSession() }
+            runCurrent()
+            first.reply(first.take("session.new"), "session.reset")
+            runCurrent()
+            val other = firstMessage(controller, first)
+            first.reply(other, "session.created", "session" to session("s2"), "steeringToken" to "c".repeat(64))
+            first.emit("sessions.changed", "activity" to obj("s1" to obj("working" to true), "s2" to obj("working" to true)))
+            runCurrent()
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            val manual = first.take("session.attach")
+            assertEquals("b".repeat(64), manual.str("steeringToken"))
+            first.history(manual, session("s1"), emptyList(),
+                live = obj("executing" to true, "turnRequestId" to sent.str("requestId")))
+            runCurrent()
+            first.finishBtwList()
+            controller.disconnect().join()
+            controller.start()
+            runCurrent()
+            val restored = second.take("session.attach")
+            assertEquals("b".repeat(64), restored.str("steeringToken"))
+            second.history(restored, session("s1"), emptyList())
+            runCurrent()
+            second.finishBtwList()
+            controller.task { controller.attach("s2") }
+            runCurrent()
+            val back = second.take("session.attach")
+            assertEquals("c".repeat(64), back.str("steeringToken"))
+            second.history(back, session("s2"), emptyList(), live = obj("executing" to true, "turnRequestId" to other.str("requestId")))
+            runCurrent()
+            second.finishBtwList()
+            second.assertNoRequest()
+        }
+        withController(storage = storage) { _, (wire) ->
+            assertFalse("steeringToken" in wire.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun detachedCompletionForgetsOnlyItsOwnTokenAndDoesNotInterruptTheOpenQueue() = runTest {
+        withController { controller, (wire) ->
+            val sent = firstMessage(controller, wire)
+            wire.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "a".repeat(64))
+            runCurrent()
+            controller.task { controller.attach("s2") }
+            runCurrent()
+            val open = wire.take("session.attach")
+            assertFalse("steeringToken" in open)
+            val live = obj("executing" to true, "turnRequestId" to "peer", "queued" to obj("requestId" to "q", "text" to "Next"))
+            wire.history(open, session("s2"), emptyList(), live = live, info = queueInfo)
+            runCurrent()
+            wire.finishBtwList()
+            wire.emit("sessions.changed", "activity" to obj("s2" to obj("working" to true)))
+            wire.emit("execution.completed", "sessionId" to "s1")
+            runCurrent()
+            assertEquals("peer", controller.state.value.turnRequestId)
+            assertEquals("Next", controller.state.value.pending?.text)
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            assertFalse("steeringToken" in wire.take("session.attach"))
+        }
+    }
+
+    @Test
+    fun onlyTheQueuedSenderCanResumeAContinuedTurn() = runTest {
+        for (kind in listOf("execution.completed", "message.queued", "message.queue_changed")) {
+            withController(connectionCount = 2) { controller, (first, second) ->
+                val sent = firstMessage(controller, first)
+                first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "a".repeat(64))
+                runCurrent()
+                controller.editDraft("Next turn")
+                controller.submit()
+                runCurrent()
+                val queue = first.take("message.queue")
+                val turn = queue.str("requestId")
+                val token = "f".repeat(64)
+                if (kind == "execution.completed") first.reply(queue, "message.queued", "sessionId" to "s1")
+                else first.emit("execution.completed")
+                val fields = arrayOf("sessionId" to "s1", "continued" to turn, "steeringToken" to token)
+                if (kind == "message.queued") first.reply(queue, kind, *fields) else first.emit(kind, *fields)
+                runCurrent()
+                assertNull(controller.state.value.pending)
+                assertEquals(turn, controller.state.value.turnRequestId)
+                assertFalse(token in controller.state.value.toString())
+                first.assertNoRequest()
+                first.drop()
+                advanceTimeBy(1_000)
+                val resume = second.take("session.attach")
+                assertEquals(token, resume.str("steeringToken"), kind)
+                second.history(resume, session("s1"), emptyList(), info = queueInfo, live = obj("executing" to true, "turnRequestId" to turn))
+                runCurrent()
+                second.finishBtwList()
+                second.emit("execution.completed", "continued" to "another-client", "steeringToken" to "e".repeat(64))
+                runCurrent()
+                controller.task { controller.attach("s1") }
+                runCurrent()
+                assertFalse("steeringToken" in second.take("session.attach"))
+            }
+        }
+    }
+
+    @Test
+    fun endedAndRetractedTurnsLeaveNoSteeringTokenForReconnect() = runTest {
+        for (event in listOf("execution.completed", "execution.failed", "execution.cancelled", "message.retracted")) {
+            withController(connectionCount = 2) { controller, (first, second) ->
+                val sent = firstMessage(controller, first)
+                first.reply(sent, "session.created", "session" to session("s1"), "steeringToken" to "c".repeat(64))
+                first.emit("harness.message_arrived", "messages" to listOf(textRecord("u", "user", "First message")))
+                if (event == "execution.completed") first.emit(event, "continued" to "queued-successor")
+                else first.emit(event, "sessionId" to "s1", "messageId" to "u")
+                runCurrent()
+                first.drop()
+                advanceTimeBy(1_000)
+                assertFalse("steeringToken" in second.take("session.attach"), event)
+            }
+        }
+    }
+
+    @Test
     fun reattachesToLivePermissionWithoutResubmittingOrLosingDrafts() = runTest {
         withController(connectionCount = 2) { controller, (first, second) ->
             val sent = firstMessage(controller, first)
             val message = textRecord("m1", "user", sent.str("text"))
-            first.reply(sent, "session.created", "session" to session("s1"), "info" to queueInfo)
+            val token = "a".repeat(64)
+            first.reply(sent, "session.created", "session" to session("s1"), "info" to queueInfo, "steeringToken" to token)
             first.emit("harness.message_arrived", "messages" to listOf(message))
             val permission = obj("type" to "permission.requested", "permissionId" to "p1", "toolName" to "write", "sessionId" to "s1")
             first.emit(permission)
@@ -2544,6 +3541,7 @@ class MobileControllerTest {
             advanceTimeBy(1_000)
             val attach = second.take("session.attach")
             assertEquals("s1", attach.str("sessionId"))
+            assertEquals(token, attach.str("steeringToken"))
             assertFalse(controller.state.value.canCompose)
             assertTrue(controller.state.value.permission.isEmpty())
             controller.replyPermission("p1", "yes")
@@ -2596,6 +3594,7 @@ class MobileControllerTest {
             advanceTimeBy(1_000)
             val attach = second.take("session.attach")
             assertEquals("s1", attach.str("sessionId"))
+            assertFalse("steeringToken" in attach)
             second.history(attach, session("s1"), listOf(textRecord("m1", "user", sent.str("text"))))
             runCurrent()
             second.finishBtwList()
@@ -2832,6 +3831,90 @@ class MobileControllerTest {
         assertTrue(running.copy(queueEdit = QueueEdit("q", Draft("Sending"))).needsSwitchConfirmation)
         assertTrue(running.copy(work = Work.SENDING, unconfirmed = Draft("Sending")).needsSwitchConfirmation)
         assertFalse(running.copy(work = Work.IDLE, draft = Draft("Keep me")).needsSwitchConfirmation)
+    }
+
+    @Test
+    fun daemonDefaultControlsTheFirstSendOnConnectAndAfterProviderSelection() = runTest {
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
+            assertEquals("slop", controller.state.value.mode)
+            assertEquals("slop", firstMessage(controller, wire).str("mode"))
+        }
+        withController { controller, (wire) ->
+            assertEquals("sane", controller.state.value.mode)
+            controller.task { controller.ask("provider.select", "provider" to "fixture") }
+            runCurrent()
+            wire.reply(wire.take("provider.select"), "provider.selected", "info" to obj("mode" to "slop"))
+            runCurrent()
+            assertEquals("slop", controller.state.value.mode)
+            assertEquals("slop", firstMessage(controller, wire).str("mode"))
+        }
+    }
+
+    @Test
+    fun confirmedModeAppliesBeforeAnySendAndNewChatUsesTheDaemonDefault() = runTest {
+        withController { controller, (wire) ->
+            controller.setMode("slop")
+            runCurrent()
+            val switch = wire.take("mode.set")
+            assertEquals("slop", switch.str("mode"))
+            assertFalse("remember" in switch)
+            assertEquals("sane", controller.state.value.mode)
+            wire.reply(switch, "mode.updated", "mode" to "slop")
+            runCurrent()
+            assertEquals("slop", controller.state.value.mode)
+            controller.task { controller.freshSession() }
+            runCurrent()
+            val reset = wire.take("session.new")
+            assertFalse("mode" in reset)
+            wire.reply(reset, "session.reset", "info" to obj("mode" to "slop"))
+            runCurrent()
+            assertEquals("slop", controller.state.value.mode)
+            assertEquals("slop", firstMessage(controller, wire).str("mode"))
+        }
+    }
+
+    @Test
+    fun attachedSlopNeverOverridesNewChatOrLegacySaneFallback() = runTest {
+        for (reset in listOf(obj("mode" to "sane"), emptyRecord, obj("mode" to "invalid"))) {
+            withController { controller, (wire) ->
+                controller.task { controller.attach("old") }
+                runCurrent()
+                wire.history(wire.take("session.attach"), obj("id" to "old", "mode" to "slop"), emptyList(),
+                    info = obj("mode" to "slop"))
+                runCurrent()
+                wire.finishBtwList()
+                assertEquals("slop", controller.state.value.mode)
+                controller.task { controller.freshSession() }
+                runCurrent()
+                wire.reply(wire.take("session.new"), "session.reset", "info" to reset)
+                runCurrent()
+                assertEquals("sane", controller.state.value.mode)
+                assertEquals("sane", firstMessage(controller, wire).str("mode"))
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
+    fun pendingModeBlocksStaleSendsAndRejectionPreservesTheConfirmedModeAndDraft() = runTest {
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
+            controller.editDraft("Keep this")
+            controller.setMode("sane")
+            runCurrent()
+            val switch = wire.take("mode.set")
+            controller.submit()
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(switch, "request.failed", "error" to "Mode unavailable")
+            runCurrent()
+            assertEquals("Mode unavailable", controller.state.value.failure)
+            assertEquals("Keep this", controller.state.value.draft.text)
+            assertEquals("slop", controller.state.value.mode)
+            wire.assertNoRequest()
+            controller.submit()
+            runCurrent()
+            assertEquals("slop", wire.take("message.send").str("mode"))
+        }
     }
 
     @Test
@@ -3166,8 +4249,7 @@ class MobileControllerTest {
 
     @Test
     fun deletedConversationsOfferCleanupOneRepositoryAtATimeEvenIfALaterDeleteFails() = runTest {
-        withController { controller, (wire) ->
-            wire.emit("mode.updated", "mode" to "slop")
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
             val cleanup = WorktreeCleanup(controller)
             val first = obj("paths" to listOf("/a/one"), "cleanup" to "keep")
             val second = obj("paths" to listOf("/b/two", "/b/three"), "cleanup" to "remove")
@@ -3661,6 +4743,111 @@ class MobileControllerTest {
     }
 
     @Test
+    fun desktopMapsPixelCentersThroughLetterboxingZoomAndPan() {
+        val portrait = Size(400f, 700f).desktopBounds(800, 600, 1f, Offset.Zero)
+        assertEquals(Rect(0f, 200f, 400f, 500f), portrait)
+        assertEquals(Offset(.25f, 200.25f), portrait.desktopPoint(Offset(.5f / 800, .5f / 600)))
+        assertEquals(Offset(399.75f, 499.75f), portrait.desktopPoint(Offset(799.5f / 800, 599.5f / 600)))
+        val landscape = Size(1000f, 600f).desktopBounds(800, 600, 1f, Offset.Zero)
+        assertEquals(Rect(100f, 0f, 900f, 600f), landscape)
+        val zoom = Size(1000f, 600f).desktopBounds(800, 600, 2f, Offset(150f, -50f))
+        assertEquals(Rect(-150f, -350f, 1450f, 850f), zoom)
+        assertEquals(Offset(51f, -49f), zoom.desktopPoint(Offset(100.5f / 800, 150.5f / 600)))
+    }
+
+    @Test
+    fun desktopClicksStayAtTheirPixelAndExpireAcrossFramesAndFullScreen() = runTest {
+        withController { controller, (wire) ->
+            controller.task { controller.attach("s1") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("s1"), emptyList(), info = obj("desktop_view" to true))
+            runCurrent()
+            wire.finishBtwList()
+            val viewer = DesktopViewer(testScheduler.timeSource) { DesktopImage }
+            val target = assertNotNull(controller.state.value.desktopTarget(null))
+            val watch = controller.task { viewer.watch(controller, target) }
+            fun request(action: String, previous: Record? = null) = wire.take("desktop.view").also {
+                assertEquals(action, it.str("action"))
+                if (previous == null) assertFalse("afterFrame" in it)
+                else assertEquals(previous["requestId"], it["afterFrame"])
+            }
+            fun reply(request: Record, vararg fields: Pair<String, Any?>) {
+                wire.reply(request, "desktop.view", "sessionId" to "s1", "active" to true, "desktopId" to "desk",
+                    "width" to 800, "height" to 600, *fields)
+                runCurrent()
+            }
+            fun rings(reduced: Boolean = false) = assertNotNull(viewer.frame).pulses.mapNotNull { it.ring(reduced) }
+            runCurrent()
+            reply(request("status"))
+            viewer.toggle()
+            runCurrent()
+            val first = request("frame")
+            reply(first)
+            assertNull(viewer.frame?.pointer)
+            assertTrue(rings().isEmpty())
+            advanceTimeBy(250); runCurrent()
+            val second = request("frame", first)
+            val click = obj("x" to 100, "y" to 150)
+            val center = Offset(100.5f / 800, 150.5f / 600)
+            reply(second, "pointer" to obj("x" to 799, "y" to 599), "clicks" to listOf(click, click,
+                obj("x" to -1, "y" to 2), obj("x" to 800, "y" to 0), obj("x" to 1, "y" to 600),
+                obj("x" to "100", "y" to 0), obj("x" to 0, "y" to .5), obj("x" to 1), null, false))
+            assertEquals(Offset(799.5f / 800, 599.5f / 600), viewer.frame?.pointer)
+            assertEquals(DesktopRing(center, 8f, 1f), rings().single())
+            val still = rings(reduced = true).single()
+            viewer.fullScreen = true
+            advanceTimeBy(140)
+            assertEquals(still, rings(reduced = true).single())
+            assertEquals(2, rings().size)
+            advanceTimeBy(60)
+            assertTrue(rings(reduced = true).isEmpty())
+            assertTrue(rings().first().radius in 8f..24f)
+            assertTrue(rings().first().alpha < rings().last().alpha)
+            advanceTimeBy(50); runCurrent()
+            val third = request("frame", second)
+            reply(third, "pointer" to obj("x" to 0, "y" to 0))
+            assertEquals(Offset(.5f / 800, .5f / 600), viewer.frame?.pointer)
+            assertEquals(listOf(center, center), rings().map { it.center })
+            assertEquals(still, rings(reduced = true).single())
+            advanceTimeBy(150)
+            assertTrue(rings(reduced = true).isEmpty())
+            assertEquals(center, rings().single().center)
+            advanceTimeBy(140)
+            viewer.fullScreen = false
+            assertTrue(rings().isEmpty())
+            val fourth = request("frame", third)
+            reply(fourth, "pointer" to obj("x" to 800, "y" to 10), "clicks" to click)
+            assertNull(viewer.frame?.pointer)
+            assertTrue(assertNotNull(viewer.frame).pulses.isEmpty())
+            advanceTimeBy(250); runCurrent()
+            val stale = request("frame", fourth)
+            viewer.toggle()
+            viewer.toggle()
+            reply(stale, "pointer" to click, "clicks" to listOf(click))
+            assertNull(viewer.frame)
+            val other = obj("x" to 10, "y" to 15)
+            reply(request("frame"), "clicks" to List(64) { click } + listOf(other, other))
+            assertEquals(2, rings().size)
+            advanceTimeBy(125)
+            assertEquals(32, rings().count { it.center == center })
+            assertEquals(1, rings().count { it.center != center })
+            advanceTimeBy(125); runCurrent()
+            assertEquals(66, rings().size)
+            advanceTimeBy(150)
+            assertTrue(rings(reduced = true).isEmpty())
+            advanceTimeBy(250)
+            assertTrue(rings().isEmpty())
+            val pending = wire.take("desktop.view")
+            viewer.toggle()
+            reply(pending)
+            assertNull(viewer.frame)
+            runCurrent()
+            reply(request("status"))
+            watch.cancel()
+        }
+    }
+
+    @Test
     fun desktopReaderRequiresBothEchoesAndDropsHistoryAfterFollowUp() = runTest {
         withController { controller, (wire) ->
             val summary = obj("turn" to "u", "items" to listOf(obj("id" to "child")))
@@ -3731,6 +4918,17 @@ class MobileControllerTest {
             wire.assertNoRequest()
         }
     }
+}
+
+private object DesktopImage : ImageBitmap {
+    override val width = 800
+    override val height = 600
+    override val colorSpace = ColorSpaces.Srgb
+    override val hasAlpha = false
+    override val config = ImageBitmapConfig.Argb8888
+    override fun prepareToDraw() = Unit
+    override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int, bufferOffset: Int, stride: Int) =
+        error("Desktop cues must not inspect image pixels")
 }
 
 private val queueInfo = obj("message_queue" to true, "workspace" to "/fixture")

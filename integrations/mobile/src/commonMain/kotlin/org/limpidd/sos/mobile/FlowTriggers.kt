@@ -28,6 +28,8 @@ internal data class TriggerCondition(
     override fun payload() = obj("agentId" to agentId, "event" to event, "count" to count).withCondition(conditionId)
 }
 
+internal fun FlowRule.triggerCondition() = TriggerCondition(agentId, event, conditionId = conditionId)
+
 internal data class TriggerTimer(
     val timerId: String, val durationSeconds: Int = 60,
     val deadline: TimeMark? = null, override val satisfied: Boolean = false,
@@ -64,6 +66,8 @@ internal data class TriggerGroup(
 
     @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
     fun addTimer() = copy(children = children + TriggerTimer(Uuid.random().toString()))
+
+    fun addCondition(rule: FlowRule) = copy(children = children + rule.triggerCondition())
 
     val hasTimers: Boolean get() = children.any { it is TriggerTimer || it is TriggerGroup && it.hasTimers }
 
@@ -129,6 +133,13 @@ internal class TriggerOrder(private val tree: TriggerGroup) {
             }
         }
         visit(tree, 0)
+    }
+
+    val canRemove get() = rows.size > 1
+
+    fun missingRules(rules: List<FlowRule>): List<FlowRule> {
+        val ports = rows.filterIsInstance<TriggerCondition>().mapTo(mutableSetOf()) { it.agentId to it.conditionId }
+        return rules.filter { it.event != "input" && (it.agentId to it.conditionId) !in ports }
     }
 
     fun move(leaf: TriggerLeaf, toRow: Int, depth: Int): TriggerGroup {

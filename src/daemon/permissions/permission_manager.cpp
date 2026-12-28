@@ -40,7 +40,7 @@ void PermissionManager::configure(const std::filesystem::path& root, ExecutionMo
         callDirectories.clear();
         shellCommands.clear();
         mcpTools.clear();
-        flowInputs.clear();
+        flowApprovals.clear();
         manualActions.clear();
         editsApproved = false;
         verifier = {};
@@ -76,7 +76,7 @@ void PermissionManager::setImplementationPhase(ImplementationPhase phase) {
     callDirectories.clear();
     shellCommands.clear();
     mcpTools.clear();
-    flowInputs.clear();
+    flowApprovals.clear();
     editsApproved = false;
     ++policyVersion;
     changed.notify_all();
@@ -90,7 +90,7 @@ void PermissionManager::setPermissionMode(PermissionMode mode, Verifier check, i
         callDirectories.clear();
         shellCommands.clear();
         mcpTools.clear();
-        flowInputs.clear();
+        flowApprovals.clear();
         editsApproved = false;
     }
     permissionMode = mode;
@@ -129,7 +129,8 @@ bool PermissionManager::approved(const ToolPermissionRequest& request) const {
         return std::any_of(directories.begin(), directories.end(), [&](const auto& root) { return contains(root, path); });
     }
     if (request.permission == "edit") return editsApproved;
-    if (request.permission == "flow") return request.always.size() == 1 && flowInputs.contains(request.always.front());
+    if (request.permission == "flow") return request.always.size() == 1 &&
+        flowApprovals.contains({request.toolName, request.always.front()});
     if (request.permission == "mcp")
         return !request.always.empty() && std::all_of(request.always.begin(), request.always.end(),
             [&](const auto& binding) { return mcpTools.contains(binding); });
@@ -143,7 +144,8 @@ void PermissionManager::remember(const ToolPermissionRequest& request) {
     if (request.permission == "external_directory")
         directories.push_back(std::filesystem::weakly_canonical(request.metadata.at("parentDir").get<std::string>()));
     else if (request.permission == "edit") editsApproved = true;
-    else if (request.permission == "flow" && request.always.size() == 1) flowInputs.insert(request.always.front());
+    else if (request.permission == "flow" && request.always.size() == 1)
+        flowApprovals.emplace(request.toolName, request.always.front());
     else if (request.permission == "bash") shellCommands.insert(request.always.begin(), request.always.end());
     else if (request.permission == "mcp") mcpTools.insert(request.always.begin(), request.always.end());
 }
@@ -155,6 +157,11 @@ PermissionAnswer PermissionManager::ask(const ToolPermissionRequest& request, co
     if (workspace.empty()) throw std::logic_error("Integration workspace is not configured");
     if (request.permission == "tool") callDirectories.erase(request.subsession);
     requireAllowed(request);
+    // Ask requires a fresh decision for each deletion, even on a manual replay.
+    if (permissionMode == PermissionMode::ASK && request.toolName == "delete_flow") {
+        if (request.permission == "tool") return {};
+        if (request.permission == "flow") return waitForApproval(request, checkCancelled, lock);
+    }
     if (request.manuallyApproved) {
         std::string id;
         if (request.permission == "tool") {
@@ -272,6 +279,8 @@ void PermissionManager::reply(const std::string& id, PermissionDecision decision
         throw std::invalid_argument("Permission request is no longer pending");
     if (decision != PermissionDecision::YES && decision != PermissionDecision::NO && decision != PermissionDecision::ALWAYS)
         throw std::invalid_argument("Invalid permission reply");
+    if (decision == PermissionDecision::ALWAYS && pending->request.toolName == "delete_flow")
+        throw std::invalid_argument("Flow deletion requires a one-time decision");
     pending->answer = decision;
     changed.notify_all();
 }

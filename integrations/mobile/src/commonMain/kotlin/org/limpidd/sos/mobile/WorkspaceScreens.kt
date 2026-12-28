@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -126,6 +128,28 @@ internal fun ConnectionEditor(endpoint: Endpoint, state: MobileState, controller
         }, dismissButton = {
             TextButton(onClick = { if (busy) controller.cancelConnect() else close() }) { Text("Cancel") }
         })
+}
+
+internal data class AndroidRelease(val installed: String, val available: String? = null)
+internal val LocalAndroidRelease = compositionLocalOf<AndroidRelease?> { null }
+
+@Composable
+private fun DrawerVersion(release: AndroidRelease) {
+    val style = MaterialTheme.typography.bodySmall
+    Row(Modifier.padding(start = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(release.installed, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        release.available?.let { version ->
+            var confirming by remember(version) { mutableStateOf(false) }
+            val uri = LocalUriHandler.current
+            Text("[$version available]", Modifier.clickable(role = Role.Button) { confirming = true },
+                style = style, color = Sand, maxLines = 1)
+            if (confirming) Confirm("Download SOS $version?",
+                "Open the official APK download from GitHub? SOS won’t install it for you.",
+                "Download APK", { confirming = false }) {
+                runCatching { uri.openUri("https://github.com/limpiddorg/sloporsane/releases/latest/download/sos-android.apk") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -450,23 +474,18 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
                 modifier = Modifier.padding(start = 12.dp).size(52.dp, 24.dp))
             var showing by remember(open) { mutableStateOf(false) }
+            var memory by remember(showing) { mutableStateOf(false) }
             IconButton(onClick = { showing = true }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
                 ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
             }
-            if (showing) SettingsSheet(state, { showing = false }, settings) { field, value ->
+            if (memory) MemoryManager(state, controller) { memory = false }
+            else if (showing) SettingsSheet(state, { showing = false }, settings, { memory = true }) { field, value ->
                 controller.ask("subsessions.configure", field to value)
             }
         }
+        LocalAndroidRelease.current?.let { DrawerVersion(it) }
         DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        val showFlows = !selecting && state.connected && state.agentFlows
-        if (showFlows && visible && state.flowState.inbox.isNotEmpty()) {
-            TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
-                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
-                Text("Inbox", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-            }
-        }
         if (selecting) {
             SelectionHeader()
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -480,12 +499,22 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
             }
         }
-        if (showFlows) {
+        if (!selecting && state.connected && state.agentFlows) {
+            Muted("Flows", Modifier.padding(12.dp))
+            val dashboard = state.flowDashboard
+            if (visible) {
+                TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
+                    shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                    ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(28.dp).padding(4.dp))
+                    Text(Screen.INBOX.title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                    InboxSignals(dashboard)
+                }
+            }
             TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
                 shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                ChatIcon.Flows.Draw(LocalContentColor.current, Modifier.size(20.dp))
+                val indicators = remember(visible, dashboard) { if (visible) dashboard.menuIndicators() else null }
+                FlowMenuIcon(indicators != null && indicators.running > 0)
                 Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                if (visible) FlowSignals(state.flowState.runs, state.flowState.flows)
             }
         }
         if (open) Failure(state.failure, controller::clearError)

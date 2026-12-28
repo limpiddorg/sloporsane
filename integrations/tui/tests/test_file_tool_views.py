@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.style import Style
 
 from async_fixture import wait_until
-from sos_tui.config import DEPTH_MD, MUTED_COLOR, TITLE_MD
+from sos_tui.config import DEPTH_MD, MODE_COLORS, MUTED_COLOR, TITLE_MD
 from sos_tui.history_detail import ActivityDetailRequested, HistoryToolView
 from sos_tui.history_viewport import HistoryActivity
 from sos_tui.manual_approval import ManualApprovalView
@@ -107,7 +107,7 @@ class FileToolViewsTest(unittest.IsolatedAsyncioTestCase):
             CSS = ".conversation-history Collapsible > Contents { padding: 0 0 0 4; }"
 
             def get_css_variables(self):
-                return {**super().get_css_variables(), "muted": MUTED_COLOR, "title-md": TITLE_MD,
+                return {**super().get_css_variables(), **MODE_COLORS, "muted": MUTED_COLOR, "title-md": TITLE_MD,
                         "input-background": MUTED_COLOR, "depth-md": DEPTH_MD}
         self.app = FileToolsApp()
         self.pilot = await self.enterAsyncContext(self.app.run_test(size=(100, 40)))

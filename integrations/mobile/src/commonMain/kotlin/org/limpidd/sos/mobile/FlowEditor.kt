@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -15,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -39,7 +41,7 @@ private fun newNode(kind: FlowNodeKind): FlowAgent {
     val id = Uuid.random().toString()
     return when (kind) {
         FlowNodeKind.INPUT -> FlowAgent(id, kind.title, "list-checks", policy = "any", input = true)
-        FlowNodeKind.AGENT -> FlowAgent(id, policy = "any")
+        FlowNodeKind.AGENT -> FlowAgent(id, policy = "any", notifyFailure = true, inboxFailure = true)
         FlowNodeKind.SWITCH -> FlowAgent(id, kind.title, "diamond", mode = "sane", policy = "any", switchNode = true,
             conditions = listOf(newCondition()), criterion = "", onSuccess = "", onFailure = "")
         FlowNodeKind.HUMAN_VALIDATION -> FlowAgent(id, kind.title, "user-round-check", policy = "any", humanValidation = true,
@@ -64,13 +66,16 @@ private fun FlowAgent.withoutSource(id: String, conditionId: String? = null): Fl
     val removed = rules.find(::matches) ?: return this
     val remaining = rules.filterNot(::matches)
     if (removed.event == "input") return copy(rules = remaining)
-    val count = remaining.count { it.event != "input" }
-    val updated = trigger?.changePort(id, null, conditionId)
-    val empty = count == 0 && updated?.hasTimers != true
+    val verdicts = remaining.filterNot { it.event == "input" }
+    val count = verdicts.size
+    val updated = trigger?.changePort(id, null, conditionId)?.let {
+        // Disconnecting the last counted port can leave other routed results without a trigger.
+        if (it.children.isEmpty()) TriggerGroup(children = verdicts.map { rule -> rule.triggerCondition() }) else it
+    }
     return copy(rules = if (count < 2) remaining.map { it.copy(required = false) } else remaining,
         policy = if (count < 2) "any" else policy,
         minimum = minimum.coerceAtMost(count.coerceAtLeast(1)),
-        trigger = updated?.let { if (empty) TriggerGroup() else it })
+        trigger = updated)
 }
 
 internal fun FlowAgent.replacePolicy(): FlowAgent {
@@ -184,8 +189,7 @@ internal class FlowDraft(initial: Flow) {
                 val linked = node.copy(rules = node.rules + link)
                 when {
                     output.event == "input" || node.humanValidation || node.switchNode -> linked
-                    node.trigger != null -> linked.copy(trigger = node.trigger.copy(
-                        children = node.trigger.children + TriggerCondition(output.source, output.event, conditionId = output.conditionId)))
+                    node.trigger != null -> linked.copy(trigger = node.trigger.addCondition(link))
                     node.verdictRules.isNotEmpty() -> linked
                     flowTriggers -> linked.replacePolicy()
                     else -> linked.copy(policy = "any")
@@ -251,18 +255,18 @@ internal class FlowDraft(initial: Flow) {
 @Composable
 internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit,
                         onCancel: () -> Unit, flowTriggers: Boolean, flowTimers: Boolean = false, modelController: MobileController? = null,
-                        flowHumanValidation: Boolean = false, flowSwitch: Boolean = false) {
+                        flowHumanValidation: Boolean = false, flowSwitch: Boolean = false, defaultMemoryMode: MemoryMode? = null) {
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
     var settings by remember(initial.id) { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (initial.id.isEmpty()) "New flow" else "Edit flow", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
             Button(onClick = {
                 val flow = draft.prepareSave(modelSelection = modelController != null)
                 if (flow != null) onSave(flow) else settings = draft.focus?.onCanvas == false
-            }, enabled = canSave) { Text("Save flow") }
+            }, enabled = canSave, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("Save flow") }
         }
         Failure(draft.focus?.takeIf { it.onCanvas }?.message.orEmpty().ifEmpty { error.orEmpty() })
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -273,7 +277,10 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             }
             FlowGraphViewport(draft.flow.id) { vertical ->
                 FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true },
-                    onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy, vertical = vertical)
+                    onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy, vertical = vertical,
+                    memoryButton = if (defaultMemoryMode == null) null else { agent ->
+                        AgentMemory(agent, defaultMemoryMode, !busy, compact = true, update = draft::update)
+                    })
             }
         }
     }
@@ -283,7 +290,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Text("Node settings", style = MaterialTheme.typography.titleMedium)
             Failure(draft.focus?.message.orEmpty())
             Column(Modifier.weight(1f, fill = false).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                NodeSettings(draft, !busy, modelController)
+                NodeSettings(draft, !busy, modelController, defaultMemoryMode)
                 if (!draft.agent.switchNode) {
                     if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Saving updates notifications and rechecks pending results. New jobs use the saved settings.")
                     if (flowTriggers && !draft.agent.input && !draft.agent.humanValidation) TriggerSettings(draft, !busy, flowTimers)
@@ -292,7 +299,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (draft.canRemove) DeleteButton("Remove node", !busy) { draft.remove(); settings = false }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = { settings = false }) { Text("Done") }
+                Button(onClick = { settings = false }, shape = CompactShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
             }
         }
     }
@@ -302,8 +309,8 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
 private fun AddNodeButton(enabled: Boolean, flowHumanValidation: Boolean, flowSwitch: Boolean, insert: (FlowNodeKind) -> Unit) {
     var choosing by remember(enabled) { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { choosing = true }, enabled = enabled) { Text("Add node") }
-        DropdownMenu(choosing, { choosing = false }, containerColor = WorkspaceBottom, shape = CompactShape) {
+        SecondaryButton("Add node", enabled, ChatIcon.Plus) { choosing = true }
+        DropdownMenu(choosing, { choosing = false }, containerColor = Slate, shape = CompactShape) {
             for (kind in FlowNodeKind.entries) {
                 if (kind == FlowNodeKind.HUMAN_VALIDATION && !flowHumanValidation) continue
                 if (kind == FlowNodeKind.SWITCH && !flowSwitch) continue
@@ -334,9 +341,13 @@ internal fun Modifier.choiceBackground(active: Boolean) = semantics { selected =
     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (active) .08f else 0f))
 
 @Composable
-private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: MobileController?) {
+private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: MobileController?, defaultMemoryMode: MemoryMode?) {
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
+    if (agent.humanValidation) {
+        AgentCheck("Enable", agent.humanValidationEnabled, enabled) { draft.update(agent.copy(humanValidationEnabled = it)) }
+        Muted("When disabled, this node succeeds immediately without human validation or notification.")
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!agent.switchNode) IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Choose icon and color" }) {
             FlowAgentIcon(agent)
@@ -359,11 +370,13 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
             val source = draft.flow.stages.single().first { it.id == rule.agentId }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FlowAgentIcon(source)
-                Text("${source.label} / ${source.outputLabel(FlowOutput(source.id, rule.event))}", style = MaterialTheme.typography.bodyMedium)
+                val label = source.outputLabel(FlowOutput(source.id, rule.event))
+                Text(verdictSuffix("${source.label} / $label", label, flowVerdictColor(rule.event)), style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Muted("Each matching result creates a separate job for you to approve or reject.")
-        AgentCheck("Notify me when a job arrives", agent.notifyArrival, enabled) { draft.update(agent.copy(notifyArrival = it)) }
+        if (agent.humanValidationEnabled) Muted("Each matching result creates a separate job for you to approve or reject.")
+        AgentCheck("Push notifications", agent.notifyArrival, enabled) { draft.update(agent.copy(notifyArrival = it)) }
+        Muted("When a decision is needed, it appears in Inbox even if push is off.")
         return
     }
     Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -382,17 +395,54 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
     if (modelController != null) FlowModelSettings(modelController, agent.selection, draft.canInheritModel, enabled) {
         draft.update(agent.copy(selection = it))
     }
+    if (defaultMemoryMode != null) AgentMemory(agent, defaultMemoryMode, enabled, compact = false, update = draft::update)
     draft.Input("Instructions", agent.instructions, enabled, 3) { draft.update(agent.copy(instructions = it)) }
     draft.Input("What counts as success?", agent.criterion, enabled, 2) { draft.update(agent.copy(criterion = it)) }
     draft.Input("Output on success", agent.onSuccess, enabled, 2) { draft.update(agent.copy(onSuccess = it)) }
     draft.Input("Output on failure", agent.onFailure, enabled, 2) { draft.update(agent.copy(onFailure = it)) }
-    Muted("Notify me")
+    Text("Push notifications", style = MaterialTheme.typography.titleMedium)
     FlowActions {
-        AgentCheck("Running", agent.notify, enabled) { draft.update(agent.copy(notify = it)) }
-        AgentCheck("Success", agent.notifySuccess, enabled) { draft.update(agent.copy(notifySuccess = it)) }
-        AgentCheck("Failure", agent.notifyFailure, enabled) { draft.update(agent.copy(notifyFailure = it)) }
+        AgentCheck("Running", agent.notifyRunning, enabled) { draft.update(agent.copy(notifyRunning = it)) }
+        AgentCheck("Success", agent.notifySuccess, enabled, SaneModeColor) { draft.update(agent.copy(notifySuccess = it)) }
+        AgentCheck("Failure", agent.notifyFailure, enabled, SlopModeColor) { draft.update(agent.copy(notifyFailure = it)) }
     }
-    Muted("Success and Failure show an anchor and notify your phone if enabled. Running only shows activity.")
+    Text("Receive in Inbox", style = MaterialTheme.typography.titleMedium)
+    FlowActions {
+        AgentCheck("Running", agent.inboxRunning, enabled) { draft.update(agent.copy(inboxRunning = it)) }
+        AgentCheck("Success", agent.inboxSuccess, enabled, SaneModeColor) { draft.update(agent.copy(inboxSuccess = it)) }
+        AgentCheck("Failure", agent.inboxFailure, enabled, SlopModeColor) { draft.update(agent.copy(inboxFailure = it)) }
+    }
+    HorizontalDivider()
+    AgentCheck("Show activity while running", agent.notify, enabled) { draft.update(agent.copy(notify = it)) }
+}
+
+@Composable
+private fun AgentMemory(agent: FlowAgent, defaultMode: MemoryMode, enabled: Boolean, compact: Boolean, update: (FlowAgent) -> Unit) {
+    val current = agent.memoryMode ?: defaultMode
+    var choosing by remember(agent.id) { mutableStateOf(false) }
+    if (compact) {
+        IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.size(48.dp)
+            .semantics { contentDescription = "Memory for ${agent.label}: ${current.label}" }) {
+            MemoryIcon(current, Depth)
+        }
+    } else SettingsGroup {
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) { choosing = true }
+            .heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MemoryIcon(current, Depth)
+            Text("Memory", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(current.label, style = MaterialTheme.typography.titleSmall)
+            Chevron(MaterialTheme.colorScheme.onSurfaceVariant, -90f)
+        }
+    }
+    if (choosing) SettingsPanel("Memory", { choosing = false }) {
+        Muted("New jobs for ${agent.label}")
+        MemoryModeChoices(current, enabled, Depth) { mode ->
+            // Even the displayed default is an explicit choice when tapped.
+            update(agent.copy(memoryMode = mode))
+            choosing = false
+        }
+    }
 }
 
 @Composable
@@ -437,14 +487,7 @@ private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Bool
     }
     if (group != null) {
         val sources = draft.flow.stages.single().associateBy { it.id }
-        FlowTriggerTree(group, sources, rules, enabled) { draft.update(agent.copy(trigger = it)) }
-        if (flowTimers && rules.isNotEmpty()) OutlinedButton(onClick = { draft.update(agent.copy(trigger = group.addTimer())) },
-            modifier = Modifier.semantics { contentDescription = "Add timer" }, enabled = enabled,
-            shape = CompactShape, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            ChatIcon.Plus.Draw(LocalContentColor.current)
-            Spacer(Modifier.width(4.dp))
-            ChatIcon.Clock.Draw(LocalContentColor.current)
-        }
+        FlowTriggerTree(group, sources, rules, enabled, flowTimers) { draft.update(agent.copy(trigger = it)) }
     } else if (rules.isNotEmpty()) {
         for (rule in rules.filter { it.event == "condition" }) {
             val source = draft.flow.stages.single().first { it.id == rule.agentId }
@@ -461,11 +504,12 @@ private fun TriggerSettings(draft: FlowDraft, enabled: Boolean, flowTimers: Bool
 }
 
 @Composable
-private fun AgentCheck(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+private fun AgentCheck(label: String, checked: Boolean, enabled: Boolean, tint: Color = Color.Unspecified, change: (Boolean) -> Unit) {
     Row(Modifier.heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = change),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Checkbox(checked, null, Modifier.size(20.dp), enabled = enabled)
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        val color = if (enabled) tint else Color.Unspecified
+        Text(label, Modifier.verdictContrast(color), style = MaterialTheme.typography.bodyMedium, color = color)
     }
 }
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import TabBar from './TabBar.svelte';
-  let { label, items, value = $bindable(''), children }: { label: string; items: { id: string; label: string }[]; value?: string; children: Snippet<[string]> } = $props();
+  let { label, items, value = $bindable(''), children }: { label: string; items: { id: string; label: string; verdict?: string }[]; value?: string; children: Snippet<[string]> } = $props();
   const id = $props.id();
 </script>
 <div class="ds-tabs">

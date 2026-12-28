@@ -73,6 +73,7 @@ available. HTML conversion for `webfetch` uses libxml2
 `nlohmann/json` (3.12.0 minimum). CMake uses a compatible installed version
 or downloads version 3.12.0 through `FetchContent`.
 OpenSSL Crypto is required for cryptographic randomness and OpenAI OAuth PKCE.
+The daemon uses zlib 1.2.9 or later for flow blueprints (`zlib1g-dev` on Ubuntu).
 The Codex WebSocket transport uses IXWebSocket 11.4.6 (downloaded by CMake)
 with OpenSSL SSL, TLS verification enabled, and HTTP fallback if the handshake fails.
 Skill frontmatter uses `yaml-cpp` 0.8, found on the system or downloaded by CMake.
@@ -567,9 +568,10 @@ and its arguments. No SQLite migration is required.
 The following paragraphs describe the base **Ask before** policy.
 
 Each execution context has a `PermissionManager`. Connections keep their own
-Sane/Slop selection and launch workspace. The displayed mode
-changes immediately, but active-turn permissions remain unchanged; the new mode
-applies to the next user message.
+Sane/Slop selection and launch workspace. An explicit `mode.set` immediately
+saves `mode` in `config.json` for future conversations, independently of model
+and permission settings. The displayed mode changes immediately, but active-turn
+permissions remain unchanged; the new mode applies to the next user message.
 The mode saved in SQLite and reflected in `info.json` corresponds to the last
 user-message launch and is restored on attachment; `mode` is required in current
 metadata. The initial prompt explains both modes and announces the first message's

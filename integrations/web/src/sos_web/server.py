@@ -55,8 +55,8 @@ def main(argv=None):
     from sos_web.updates import WEB_UPDATES_VERIFIED
     if getattr(sys, 'frozen', False) and stable_version(VERSION) is not None and not args.image:
         command.extend(['--version', 'v' + VERSION.removeprefix('v')])
-        if WEB_UPDATES_VERIFIED:
-            command.extend(['--update-helper', sys.executable])
+        # Discovery is read-only. The release gate still controls installation and restart.
+        command.extend(['--update-helper', sys.executable])
         if args.update_state and WEB_UPDATES_VERIFIED:
             command.extend(['--update-state', str(args.update_state.resolve(strict=True))])
     os.execv(str(binary), command)

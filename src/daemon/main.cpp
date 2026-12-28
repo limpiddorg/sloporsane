@@ -242,6 +242,12 @@ int main(int argc, char* argv[]) {
                 CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps);
             dispatcher.dispatchTriggeredJobs();
         });
+        registry.startNavigatorTimers(io, [&] {
+            Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{},
+                Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{}, providers,
+                CompactionService::ProviderFactory{}, Integration::BtwProviderFactory{}, mcps);
+            dispatcher.dispatchDueNavigators();
+        });
         asio::co_spawn(io, acceptConnections(io, server, registry, connections, initialIdle, stopping, providers, mcps,
              nextId, remoteWorkspace), listenerFinished);
         if (remote) asio::co_spawn(io, acceptConnections(io, *remote, registry, connections, initialIdle, stopping,
