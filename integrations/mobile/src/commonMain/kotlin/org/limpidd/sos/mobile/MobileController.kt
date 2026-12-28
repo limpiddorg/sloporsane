@@ -634,6 +634,10 @@ internal class MobileController(
         if (revision < flowRevision) return null
         flowRevision = revision
         update { it.copy(flowState = snapshot) }
+        // One Android notification covers all unread results for this profile, including validation arrivals.
+        if (kind == "flow.read" && snapshot.runs.none { it.unreadResult }) {
+            runCatching { storage.push?.clearFlowNotification(s.endpoint) }
+        }
         return reply
     }
 

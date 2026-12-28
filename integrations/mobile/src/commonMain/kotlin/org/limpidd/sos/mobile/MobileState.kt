@@ -31,6 +31,7 @@ internal interface ReplyPush {
     fun observe(target: ReplyTarget, title: String, visible: Boolean) {}
     fun prepare(target: ReplyTarget): Record?
     fun prepareFlows(endpoint: String): Record? = null
+    fun clearFlowNotification(endpoint: String) {}
     fun bind(reference: String, target: ReplyTarget)
     fun disable(endpoint: String)
 }

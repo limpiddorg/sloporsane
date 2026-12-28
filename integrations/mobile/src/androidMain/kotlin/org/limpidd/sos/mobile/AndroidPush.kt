@@ -126,6 +126,9 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         return obj("delivery" to keys.str("delivery"), "references" to references)
     }
 
+    override fun clearFlowNotification(endpoint: String) =
+        ReplyNotifications.clear(context, ReplyTarget(endpoint, "", flows = true))
+
     // First messages get a session ID only once the daemon starts the turn.
     override fun bind(reference: String, target: ReplyTarget) = bindRoutes(listOf(reference), target)
 
@@ -243,7 +246,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
             }
         }
         editor.apply()
-        ReplyNotifications.clear(context, ReplyTarget(endpoint, "", flows = true))
+        clearFlowNotification(endpoint)
         background.launch { runCatching { request(keys.str("management")) } }
     }
 

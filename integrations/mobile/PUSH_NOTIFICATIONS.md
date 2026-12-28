@@ -27,6 +27,8 @@ Repeat after closing the app and changing profiles. The tap uses the original ev
 
 The phone supplies 32 single-use routes for the next requested events, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The Inbox remains available independently of Android delivery.
 
+Without tapping the alert, return to SOS and open a job result. Once the daemon confirms the read, the phone removes that profile's **Flows** alert if no unread results remain. Check with two jobs: the first read keeps the alert, the last removes it. A failed read keeps the alert. Replies and alerts for other profiles should remain, with the group summary disappearing only after its last child.
+
 ## Grouped replies
 
 The summary opens the oldest outstanding conversation when Android forwards the tap (some devices expand the stack instead). Each child opens its own conversation. Repeated replies update the title and destination without resetting the original order. Check that tapping the summary after A, B and C reply opens A, navigating to C inside SOS removes C, and the remaining entry opens B.

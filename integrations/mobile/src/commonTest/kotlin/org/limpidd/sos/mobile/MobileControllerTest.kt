@@ -162,6 +162,94 @@ class MobileControllerTest {
         }
     }
 
+    private class FlowPush : ReplyPush {
+        val cleared = mutableListOf<String>()
+        override fun clearFlowNotification(endpoint: String) { cleared += endpoint }
+        override fun prepare(target: ReplyTarget): Record? = null
+        override fun bind(reference: String, target: ReplyTarget) = Unit
+        override fun disable(endpoint: String) = Unit
+    }
+
+    @Test
+    fun openingTheJobWithoutTappingItsPushClearsOnlyAfterTheReadIsConfirmed() = runTest {
+        val push = FlowPush()
+        fun snapshot(unread: Boolean) = Record(flowSnapshot + obj("flows" to listOf(Flow("f").payload()), "runs" to listOf(
+            obj("id" to "job", "flowId" to "f", "sessionId" to "s1", "status" to "success", "unread" to unread))))
+        withController(storage = MemoryStorage().apply { this.push = push }, info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 0)
+            runCurrent()
+            assertTrue(push.cleared.isEmpty())
+            wire.emit("sessions.changed", "flowRevision" to 1, "catalogChanged" to false)
+            controller.foreground(false)
+            runCurrent()
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot(true), "flowRevision" to 1)
+            runCurrent()
+            controller.foreground(true)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.discussionVisible(false)
+            connectSession(controller, wire)
+            wire.assertNoRequest()
+            assertTrue(push.cleared.isEmpty())
+
+            controller.discussionVisible(true)
+            runCurrent()
+            val read = wire.take("flow.read")
+            assertEquals("job", read.str("runId"))
+            assertTrue(push.cleared.isEmpty())
+            wire.reply(read, "flow.state", "state" to snapshot(false), "flowRevision" to 2)
+            runCurrent()
+            assertEquals(listOf("wss://daemon.test/sos"), push.cleared)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun flowPushSurvivesFailedAndPartialReadsUntilTheLastUnreadResultAcrossFlows() = runTest {
+        val push = FlowPush()
+        fun snapshot(first: Boolean, last: Boolean) = Record(flowSnapshot + obj(
+            "flows" to listOf(Flow("f").payload(), Flow("g").payload()), "runs" to listOf(
+                obj("id" to "one", "flowId" to "f", "status" to "error", "unread" to first),
+                obj("id" to "two", "flowId" to "g", "status" to "failure", "unread" to last),
+                obj("id" to "pending", "flowId" to "g", "status" to "waiting", "humanValidation" to true,
+                    "awaitingDecision" to true, "unread" to false))))
+        withController(storage = MemoryStorage().apply { this.push = push }, info = flowInfo) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to snapshot(true, true), "flowRevision" to 2)
+            runCurrent()
+            connectSession(controller, wire) // An unrelated conversation.
+            wire.assertNoRequest()
+            assertTrue(push.cleared.isEmpty())
+
+            controller.readFlow(controller.state.value.flowState.runs.single { it.id == "one" })
+            runCurrent()
+            val first = wire.take("flow.read")
+            assertEquals("one", first.str("runId"))
+            wire.reply(first, "flow.state", "state" to snapshot(false, true), "flowRevision" to 3)
+            runCurrent()
+            wire.assertNoRequest()
+            assertTrue(push.cleared.isEmpty())
+
+            fun clearLast(): Record {
+                controller.clearFlowNotifications(controller.state.value.flowState.clearableNotifications)
+                runCurrent()
+                return wire.take("flow.read").also { assertEquals("two", it.str("runId")) }
+            }
+            wire.reply(clearLast(), "request.failed", "error" to "Could not save")
+            runCurrent()
+            assertTrue(push.cleared.isEmpty())
+            wire.reply(clearLast(), "flow.state", "state" to snapshot(false, false), "flowRevision" to 2)
+            runCurrent()
+            assertTrue(push.cleared.isEmpty())
+            wire.reply(clearLast(), "flow.state", "state" to snapshot(false, false), "flowRevision" to 4)
+            runCurrent()
+            assertEquals(listOf("wss://daemon.test/sos"), push.cleared)
+            assertTrue(controller.state.value.flowState.inbox.single().second.single().awaitingDecision)
+            wire.assertNoRequest()
+        }
+    }
+
     @Test
     fun clearingNotificationsReadsOnlyTheGlobalSnapshotAndSkipsPendingAndLaterResults() = runTest {
         fun run(id: String, status: String, owner: String = "a", flow: String = "f", unread: Boolean = true) =
