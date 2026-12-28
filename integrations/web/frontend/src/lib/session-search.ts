@@ -8,6 +8,7 @@ export interface SearchableSession {
   lastUserMessageAt?: number;
   unseenCompletion?: boolean;
   lastActiveEndedAt?: number;
+  lastOpenedAt?: number;
 }
 
 const normalize = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -48,8 +49,7 @@ export function searchSessions<T extends SearchableSession>(sessions: T[], query
   });
 }
 
-// Operate on the complete, ordered unpinned group. Opening the list or receiving
-// another snapshot never starts a grace period: only the daemon dates transitions.
+// Only successful openings and activity transitions dated by the daemon extend visibility.
 export function compactSessions<T extends SearchableSession>(
   sessions: T[], activity: Record<string, SessionActivity>, runningId: string | undefined, now: number,
 ) {
@@ -58,8 +58,9 @@ export function compactSessions<T extends SearchableSession>(
     if (index < 3 || session.unseenCompletion) return true;
     const status = session.id ? activity[session.id] : undefined;
     if (status?.working || status?.waitingFor || (runningId && session.id === runningId)) return true;
-    if (!session.lastActiveEndedAt) return false;
-    const expires = session.lastActiveEndedAt + 10 * 60_000;
+    const recent = Math.max(session.lastActiveEndedAt ?? 0, session.lastOpenedAt ?? 0);
+    if (!recent) return false;
+    const expires = recent + 10 * 60_000;
     if (expires <= now) return false;
     nextExpiry = Math.min(nextExpiry, expires);
     return true;

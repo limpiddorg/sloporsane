@@ -417,7 +417,7 @@ class MobileUiTest {
             val chat = compose.onNodeWithText("New session")
             val temporary = compose.onNodeWithContentDescription("New temporary chat")
             val sessions = compose.onNodeWithText("Sessions")
-            val more = compose.onNodeWithText("More").assertIsDisplayed().getUnclippedBoundsInRoot()
+            compose.onNodeWithText("More").assertIsDisplayed()
             compose.onNodeWithText("Pinned sessions").assertDoesNotExist()
             assertTrue(sessions.getUnclippedBoundsInRoot().bottom <= chat.getUnclippedBoundsInRoot().top)
             assertTrue(chat.getUnclippedBoundsInRoot().bottom <= compose.onNodeWithText("No saved sessions").getUnclippedBoundsInRoot().top)
@@ -439,6 +439,7 @@ class MobileUiTest {
             val pinned = compose.onNodeWithText("Pinned sessions").assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue(flows.bottom <= pinned.top)
             assertTrue(pinned.bottom <= compose.onNodeWithText("Pin 0").getUnclippedBoundsInRoot().top)
+            val more = compose.onNodeWithText("More").assertIsDisplayed().getUnclippedBoundsInRoot()
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToKey("p23")
             val heading = sessions.assertIsDisplayed().getUnclippedBoundsInRoot()
             val normal = chat.assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -453,6 +454,64 @@ class MobileUiTest {
             temporary.assertIsEnabled().performClick()
             compose.runOnIdle { assertEquals(listOf(false, true), fresh) }
         } finally {
+            compose.runOnIdle { controller.close() }
+        }
+    }
+
+    @Test
+    fun compactDrawerFadesBeforeCollapsingAndRestoresAReopenedSessionImmediately() {
+        val wire = FixtureWire(obj("session_watch" to true))
+        val controller = wire.controller
+        val clock = compose.mainClock
+        val initial = "ABC".map { obj("id" to "$it", "title" to "$it") }
+        wire.respond = { request ->
+            if (request.kind == "session.list") wire.replies.trySend(obj("type" to "session.listed",
+                "requestId" to request.str("requestId"), "sessions" to initial))
+        }
+        fun update(title: String, opened: Long? = null) {
+            val catalog = listOf(obj("id" to "D", "title" to "D")) + initial.take(2) +
+                obj("id" to "C", "title" to title, "lastOpenedAt" to opened)
+            wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to catalog))
+        }
+        fun await(title: String) = compose.waitUntil(5_000) {
+            clock.advanceTimeByFrame()
+            compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+        }
+        fun top(title: String) = compose.onNodeWithText(title).getUnclippedBoundsInRoot().top
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent {
+                    val state = controller.state.collectAsState()
+                    CompositionLocalProvider(LocalReducedMotion provides false) {
+                        SosTheme { ConversationsDrawer(true, true, state.value, controller, false, {}, {}, {}, {}, {}) }
+                    }
+                }
+            }
+            await("C")
+            val settled = top("More")
+            clock.autoAdvance = false
+            update("C")
+            await("D")
+            val full = top("More")
+            assertTrue(full > settled)
+            assertTrue(listOf("D", "A", "B", "C", "More").map(::top).zipWithNext().all { (a, b) -> a < b })
+            clock.advanceTimeBy(600)
+            update("Renamed")
+            await("Renamed")
+            clock.advanceTimeBy(400)
+            assertEquals(full, top("More"))
+            clock.advanceTimeBy(650)
+            assertTrue(top("More") > settled && top("More") < full)
+            update("Reopened", System.currentTimeMillis())
+            await("Reopened")
+            assertEquals(full, top("More"))
+            clock.advanceTimeBy(3000)
+            compose.onAllNodesWithText("Reopened").assertCountEquals(1)
+            compose.onNodeWithText("Reopened").assertIsEnabled()
+            assertEquals(full, top("More"))
+        } finally {
+            clock.autoAdvance = true
             compose.runOnIdle { controller.close() }
         }
     }

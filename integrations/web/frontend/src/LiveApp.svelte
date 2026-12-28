@@ -68,7 +68,7 @@
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { appear, loop, resize } from './lib/ui/motion';
-  import { expireRow, sail, signalMotion, swapSignal } from './lib/ui/sessionMotion';
+  import { exitCompactRow, expireRow, sail, signalMotion, swapSignal } from './lib/ui/sessionMotion';
   import wordmark from './assets/logomark-white.png';
   import ReadingPane from './lib/ReadingPane.svelte';
   import SafeContent from './lib/SafeContent.svelte';
@@ -418,6 +418,18 @@
     const timer = setTimeout(() => expiryTick++, Math.max(0, compact.nextExpiry - Date.now()));
     return () => clearTimeout(timer);
   });
+  const compactIds = $derived(new Set(compact.rows.map(row => row.id)));
+  let displayedRows = $state.raw<Payload[]>([]);
+  $effect.pre(() => {
+    // Retain departing rows in catalog order, but never retain a deleted, filtered or pinned row.
+    const departing = new Set(untrack(() => displayedRows).map(row => row.id).filter(id => !compactIds.has(id)));
+    displayedRows = departing.size
+      ? sessionLists.conversations.filter(row => compactIds.has(row.id) || departing.has(row.id))
+      : compact.rows;
+  });
+  function finishExit(id: string) {
+    if (!compactIds.has(id)) displayedRows = displayedRows.filter(row => row.id !== id);
+  }
   const showFlowList = $derived(live.info.agent_flows && !selecting && !hasSessionFilters);
   const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
@@ -1919,8 +1931,11 @@
             <LoadingBuoy active={live.connected} />
           </div>
         {/if}
-        {#each compact.rows as session (session.id)}
-          {@render sessionRow(session, false)}
+        {#each displayedRows as session (session.id)}
+          {@const leaving = !compactIds.has(session.id)}
+          <div inert={leaving} {@attach node => leaving ? exitCompactRow(node, () => finishExit(session.id)) : undefined}>
+            {@render sessionRow(session, false)}
+          </div>
         {:else}
           {#if !pendingTitle && !sessionLists.pinned.length}
             <p class="session-search-empty secondary">{hasSessionFilters ? 'No matching sessions' : 'No saved sessions'}</p>

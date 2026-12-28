@@ -276,8 +276,85 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await expect(button).to_be_in_viewport(ratio=1)
                     await button.click(trial=True)
 
+    async def test_compact_session_fades_before_more_moves_and_stays_searchable(self):
+        page = self.page
+        nav = page.locator('.sidebar-sessions .recent-sessions')
+        titles = nav.locator('.recent-session-title')
+        more = page.locator('button.sessions-more')
+        await expect(titles).to_have_text([self.session['title']])
+        self.session['title'] = 'A'
+        await self.emit({'type': 'execution.completed'})
+        await expect(titles).to_have_text(['A'])
+        rows = [{'id': title.lower() * 32, 'title': title, 'lastUserMessageAt': 4 - i}
+                for i, title in enumerate('DABC')]
+        await self.emit({'type': 'session.listed', 'sessions': rows[1:]})
+        await expect(titles).to_have_text(list('ABC'))
+        height = (await nav.locator('.recent-session-row').last.bounding_box())['height']
+        final_y = (await more.bounding_box())['y']
+        snapshot = {'type': 'sessions.changed', 'sessions': rows, 'activity': {}}
+        await self.emit(snapshot)
+        await expect(titles).to_have_text(list('DABC'))
+        leaving = nav.locator(':scope > [inert]')
+        await expect(leaving).to_have_text('C')
+        animation = await leaving.evaluate_handle('node => node.getAnimations()[0]')
+        await animation.evaluate('a => a.pause()')
+        self.assertEqual(await animation.evaluate('a => a.effect.getTiming().duration'), 2500)
+        await expect(nav.get_by_role('button', name='D', exact=True)).to_be_visible()
+        for ms, opacity, space in [(0, 1, 1), (625, .5, 1), (1250, 0, 1), (1875, 0, .5), (2499, 0, 0)]:
+            await animation.evaluate('(a, ms) => a.currentTime = ms', ms)
+            self.assertAlmostEqual(await leaving.evaluate('n => +getComputedStyle(n).opacity'), opacity, delta=.01)
+            self.assertAlmostEqual((await more.bounding_box())['y'], final_y + space * height, delta=.1)
+            self.assertAlmostEqual((await leaving.bounding_box())['height'], space * height, delta=.1)
+            if ms == 625:
+                await self.emit(snapshot)
+                picker = await self.open_sessions()
+                await picker.get_by_role('searchbox').fill('C')
+                await expect(picker.locator('.recent-session-title')).to_have_text(['C'])
+                await page.keyboard.press('Escape')
+                await expect(picker).to_be_hidden()
+                self.assertEqual(await animation.evaluate('a => a.playState'), 'paused')
+        await animation.evaluate('a => a.finish()')
+        await expect(titles).to_have_text(list('DAB'))
+        self.assertEqual((await more.bounding_box())['y'], final_y)
+        picker = await self.open_sessions()
+        await expect(picker.locator('.recent-session-title')).to_have_text(list('DABC'))
+
+    async def test_compact_opening_expires_without_a_snapshot_and_reopening_cancels_exit(self):
+        page = self.page
+        nav = page.locator('.sidebar-sessions .recent-sessions')
+        titles = nav.locator('.recent-session-title')
+        await expect(titles).to_have_text([self.session['title']])
+        await page.clock.install()
+        await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        now = await page.evaluate('Date.now()')
+        rows = [{'id': title.lower() * 32, 'title': title, 'lastUserMessageAt': 4 - i}
+                for i, title in enumerate('DABC')]
+        rows[-1]['lastOpenedAt'] = now - 599_000
+        snapshot = {'type': 'sessions.changed', 'sessions': rows, 'activity': {}}
+        await self.emit(snapshot)
+        await expect(titles).to_have_text(list('DABC'))
+        await page.clock.run_for(999)
+        leaving = nav.locator(':scope > [inert]')
+        await expect(leaving).to_have_count(0)
+        await page.clock.run_for(1)
+        await expect(leaving).to_have_text('C')
+        full_height = (await leaving.bounding_box())['height']
+        await leaving.evaluate('node => node.getAnimations()[0].currentTime = 1800')
+        rows[-1].update(lastOpenedAt=now + 1000, lastActiveEndedAt=now - 600_000)
+        await self.emit(snapshot)
+        await expect(leaving).to_have_count(0)
+        await expect(titles).to_have_text(list('DABC'))
+        restored = nav.locator(':scope > div').last
+        await expect(restored).to_have_css('opacity', '1')
+        self.assertEqual((await restored.bounding_box())['height'], full_height)
+        await page.clock.fast_forward(600_000)
+        await expect(leaving).to_have_text('C')
+        await leaving.evaluate('node => node.getAnimations()[0].finish()')
+        await expect(titles).to_have_text(list('DAB'))
+
     async def test_sidebar_shows_three_latest_plus_working_unseen_and_recently_finished(self):
         page = self.page
+        await page.emulate_media(reduced_motion='reduce')
         nav = page.get_by_role('navigation', name='Sessions', exact=True)
         titles = nav.locator('.recent-session-title')
         await expect(titles).to_have_text([self.session['title']])
@@ -287,9 +364,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         now = await page.evaluate('Date.now()')
         rows = [{'id': f'{i:032x}', 'title': f'Chat {i}', 'lastUserMessageAt': 100 - i} for i in range(9)]
         rows[0]['pinned'] = True
-        rows[4].update(updatedAt=now, lastOpenedAt=now)
+        rows[4].update(updatedAt=now, lastOpenedAt=now - 600_000)
         rows[6]['unseenCompletion'] = True
-        rows[7]['lastActiveEndedAt'] = now - 599_000
+        rows[7].update(lastActiveEndedAt=now - 599_000, lastOpenedAt=now - 600_000)
         rows[8]['lastActiveEndedAt'] = now - 10 * 60_000
         activity = {rows[i]['id']: {'working': True} for i in (0, 1, 5)}
         activity[rows[4]['id']] = {'openedBy': 'mobile'}

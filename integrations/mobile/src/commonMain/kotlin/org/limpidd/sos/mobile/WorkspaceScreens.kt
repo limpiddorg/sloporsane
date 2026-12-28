@@ -350,9 +350,13 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 }
                 dissolving = emptySet()
                 while (true) {
+                    val prior = page
                     val next = withContext(Dispatchers.Default) {
-                        if (all) selection.page(count) else selection.compact(activity, sessionTime(), workingId)
+                        if (all) selection.page(count) else selection.compact(activity, sessionTime(), workingId,
+                            if (reduced) emptyList() else prior?.displayedRows.orEmpty())
                     }
+                    // A row may have finished collapsing while the worker was filtering the catalog.
+                    if (page !== prior) continue
                     page = next
                     val deadline = next.refreshAt ?: break
                     delay(deadline - sessionTime())
@@ -377,7 +381,15 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             Failure(state.failure, controller::clearError)
         }
         val pinned = page?.pinned.orEmpty()
-        val rows = page?.rows.orEmpty()
+        val rows = page?.displayedRows.orEmpty()
+        val exits = page?.exiting.orEmpty().associateWith { id ->
+            key(id) {
+                compactExit {
+                    val current = page ?: return@compactExit
+                    if (id in current.exiting) page = current.copy(displayedRows = current.displayedRows.filterNot { it.str("id") == id })
+                }
+            }
+        }
         val shared = state.info.flag("shared_sessions")
         val endpointUrl = state.endpoint
         val expiries = state.sessionExpiries
@@ -393,7 +405,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             }
             limit += ConversationBatchSize
         }
-        LazyColumn(Modifier.weight(1f), state = listState) {
+        LazyColumn(Modifier.weight(1f, fill = all), state = listState) {
             fun androidx.compose.foundation.lazy.LazyListScope.conversations(records: List<Record>) {
                 items(records, key = { it.str("id") }, contentType = { "conversation" }) { item ->
                     val id = item.str("id")
@@ -402,6 +414,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         return@items
                     }
                     val pinned = id in pins
+                    val exit = exits[id]
                     ConversationRow(item, activity.obj(id), id == currentId, id == workingId, shared, pinned,
                         changing, animate, {
                             if (selecting) checked = if (id in checked) checked - id else checked + id
@@ -409,7 +422,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         },
                         if (supportsPins) ({ change { controller.setPinned(endpointUrl, id, !pinned) } }) else null,
                         { editing = item }, { controller.clearError(); tagging = id }, { deleting = item },
-                        checked = if (selecting) id in checked else null, expiry = expiries[id])
+                        checked = if (selecting) id in checked else null, expiry = expiries[id], exit = exit)
                 }
             }
             if (!all) {

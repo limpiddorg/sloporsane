@@ -2884,6 +2884,57 @@ class MobileControllerTest {
     }
 
     @Test
+    fun compactGraceUsesTheLaterDaemonOpeningOrEndWithoutReordering() {
+        val now = 1_755_000_000_000L
+        val idle = "ABC".map { obj("id" to "$it", "lastUserMessageAt" to 10) }
+        val older = listOf(
+            obj("id" to "D", "lastUserMessageAt" to 3, "lastOpenedAt" to now - 599_000),
+            obj("id" to "E", "lastUserMessageAt" to 2, "lastOpenedAt" to now, "lastActiveEndedAt" to now - 600_000),
+            obj("id" to "F", "lastUserMessageAt" to 1, "lastOpenedAt" to now - 599_999, "lastActiveEndedAt" to now - 1),
+            obj("id" to "G", "lastUserMessageAt" to 0, "lastOpenedAt" to 0, "updatedAt" to now))
+        val selection = ConversationIndex(idle + older.reversed()).Selection("", emptySet())
+        val initial = selection.compact(emptyRecord, now)
+        assertEquals(idle + older.take(3), initial.rows)
+        assertEquals(now + 1000, initial.refreshAt)
+        val expired = selection.compact(emptyRecord, now + 1000, previous = initial.displayedRows)
+        assertEquals(idle + older.slice(1..2), expired.rows)
+        assertEquals(initial.rows, expired.displayedRows)
+        assertEquals(listOf("D"), expired.exiting)
+        assertEquals(now + 599_999, expired.refreshAt)
+        assertEquals(idle, selection.compact(emptyRecord, now + 600_000).rows)
+        assertEquals(idle + older, selection.page().rows)
+    }
+
+    @Test
+    fun compactExitsKeepOnlyCurrentUnpinnedRowsAndCancelOnReturn() {
+        fun rows(ids: String) = ids.map { obj("id" to "$it", "title" to "$it") }
+        fun project(catalog: List<Record>, previous: ConversationPage? = null, activity: Record = emptyRecord): ConversationPage {
+            val index = ConversationIndex(catalog)
+            return index.Selection("", index.pins).compact(activity, 1_755_000_000_000, previous = previous?.displayedRows.orEmpty())
+        }
+        val first = project(rows("ABC"))
+        val displaced = project(rows("DABC"), first)
+        assertEquals(rows("DAB"), displaced.rows)
+        assertTrue(displaced.hasMore)
+        assertEquals(rows("DABC"), displaced.displayedRows)
+        assertEquals(listOf("C"), displaced.exiting)
+        val renamed = obj("id" to "C", "title" to "Renamed")
+        val updated = rows("EDAB") + renamed
+        val overlapping = project(updated + updated, displaced)
+        assertEquals(updated, overlapping.displayedRows)
+        assertEquals(listOf("B", "C"), overlapping.exiting)
+        val resumed = project(updated, overlapping, obj("C" to obj("working" to true)))
+        assertEquals(updated, resumed.displayedRows)
+        assertEquals(listOf("B"), resumed.exiting)
+        assertEquals(first, project(rows("ABC"), resumed))
+        val pinned = obj("id" to "C", "pinned" to true)
+        val moved = project(rows("EDA") + pinned, overlapping)
+        assertEquals(listOf(pinned), moved.pinned)
+        assertEquals(rows("EDA"), moved.rows)
+        assertTrue(moved.exiting.isEmpty())
+    }
+
+    @Test
     fun pinsComeFromDaemonAndLegacyPinsAreClearedOnlyAfterAck() = runTest {
         val storage = MemoryStorage()
         val profile = Endpoint("Fixture", "wss://daemon.test/sos", pins = setOf("old"))
