@@ -10,6 +10,10 @@
 {{- if not (or .Values.identity.issuer .Values.identity.localAccountsSecret) -}}
 {{- fail "Configure identity.issuer or identity.localAccountsSecret" -}}
 {{- end -}}
+{{- $duration := .Values.identity.sessionDurationSeconds | toJson -}}
+{{- if or (not (regexMatch "^[1-9][0-9]{0,7}$" $duration)) (gt (int $duration) 34560000) -}}
+{{- fail "identity.sessionDurationSeconds must be an integer between 1 and 34560000" -}}
+{{- end -}}
 {{- if gt (len .Release.Name) 50 -}}
 {{- fail "The release name must not exceed 50 characters" -}}
 {{- end -}}
@@ -146,6 +150,19 @@ data:
       }
     }
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-sessions
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.storage.className }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -188,6 +205,7 @@ spec:
               httpHeaders: [{name: Host, value: {{ $host | quote }}}]
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            - {name: sessions, mountPath: /var/lib/sos}
             {{- if .Values.webapp.enabled }}
             - {name: web-assets, mountPath: /var/run/sos-web-assets, readOnly: true}
             - {name: web-tls, mountPath: /etc/sos-web-tls, readOnly: true}
@@ -229,6 +247,8 @@ spec:
               valueFrom:
                 secretKeyRef: {name: {{ $secret | quote }}, key: oidc-client-secret}
             {{- end }}
+            - {name: SESSION_DURATION_SECONDS, value: {{ $duration | quote }}}
+            - {name: SESSION_DB_PATH, value: /var/lib/sos/sessions.sqlite}
             - name: SESSION_KEY
               valueFrom:
                 secretKeyRef: {name: {{ $secret | quote }}, key: session-key}
@@ -237,6 +257,7 @@ spec:
             {{- end }}
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+        - {name: sessions, persistentVolumeClaim: {claimName: {{ $name }}-sessions}}
         {{- if .Values.webapp.enabled }}
         - {name: web-assets, emptyDir: {sizeLimit: 32Mi}}
         - {name: web-tls, secret: {secretName: {{ required "webapp.tlsSecret is required" .Values.webapp.tlsSecret | quote }}, defaultMode: 288}}

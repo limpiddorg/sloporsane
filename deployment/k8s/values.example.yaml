@@ -9,6 +9,8 @@ identity:
   clientId: sos-remote
   existingSecret: sos-identity
   allowedEmails: [alice@example.net]
+  # Applies only when localAccountsSecret enables password sign-in.
+  sessionDurationSeconds: 604800
 ingress:
   className: traefik
   tlsSecret: sos-tls

@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager, closing
 from datetime import datetime
 import hmac
 from html import escape
@@ -30,6 +31,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import HTTPConnection
 
+from sessions import PortalSessions
 from terminal import TerminalSessions
 from workloads import Worker, WorkerError, Workloads
 from webapp import ASSETS, ManagedWeb
@@ -38,7 +40,8 @@ from webapp import ASSETS, ManagedWeb
 LOGGER = logging.getLogger(__name__)
 FRONTEND = Path(__file__).resolve().parent / 'frontend' / 'build'
 SESSION_COOKIE = '__Host-sos'
-SESSION_AGE = 3600
+OIDC_AGE = 3600
+DEFAULT_SESSION_DURATION = 7 * 86400
 FORM_LIMIT = 4096
 SESSION_SCHEME = APIKeyCookie(name=SESSION_COOKIE, scheme_name='PortalSession', auto_error=False)
 PASSWORDS = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
@@ -78,6 +81,7 @@ class Dashboard(BaseModel):
     vm_status: PowerStatus
     account: str
     csrf: str
+    session_duration: int | None
     endpoint: str
     worker_name: str
     memory_limit: str | None
@@ -144,16 +148,27 @@ def create_app(settings=None, workloads=None):
         raise ValueError('Configure an authentication method and a session key of at least 32 characters')
     dummy_hash = PASSWORDS.hash(secrets.token_urlsafe(32)) if accounts else None
     password_slots = BoundedSemaphore(2)
+    duration = settings.get('SESSION_DURATION_SECONDS', str(DEFAULT_SESSION_DURATION))
+    if not re.fullmatch(r'[1-9][0-9]{0,7}', duration) or int(duration) > 400 * 86400:
+        raise ValueError('SESSION_DURATION_SECONDS must be an integer between 1 and 34560000')
+    password_age = int(duration)
+    sessions = PortalSessions(settings.get('SESSION_DB_PATH', ':memory:'))
+    signing_age = max(password_age, OIDC_AGE)
 
-    app = FastAPI(title='SOS Portal API', docs_url=None, redoc_url=None, redirect_slashes=False)
+    @asynccontextmanager
+    async def lifespan(app):
+        with closing(sessions.db):
+            yield
+
+    app = FastAPI(title='SOS Portal API', docs_url=None, redoc_url=None, redirect_slashes=False, lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=settings['SESSION_KEY'], session_cookie=SESSION_COOKIE,
-                       max_age=SESSION_AGE, https_only=True, same_site='lax')
+                       max_age=signing_age, https_only=True, same_site='lax')
     app.mount('/_app', StaticFiles(directory=FRONTEND / '_app', check_dir=False), name='assets')
     app.mount('/brand', StaticFiles(directory=FRONTEND / 'brand', check_dir=False), name='brand')
     manager = workloads if workloads is not None else Workloads.in_cluster(settings)
     terminal_enabled = settings.get('TERMINAL_ENABLED') == 'true'
-    terminals = TerminalSessions() if terminal_enabled else None
-    managed_web = ManagedWeb() if settings.get('WEB_IMAGE') else None
+    terminals = TerminalSessions(sessions) if terminal_enabled else None
+    managed_web = ManagedWeb(sessions) if settings.get('WEB_IMAGE') else None
     portal_authority = urlsplit(portal_url).netloc
     identity = None
     if issuer:
@@ -165,20 +180,43 @@ def create_app(settings=None, workloads=None):
                                     client_kwargs={'scope': 'openid email', 'code_challenge_method': 'S256',
                                                    'timeout': 10, 'verify': verify})
 
+    async def sign_out(request):
+        if key := request.session.get('sid'):
+            sessions.revoke(key)
+            sessions.reschedule(key)
+            if managed_web:
+                await managed_web.release_tabs(key)
+        request.session.clear()
+
     def sign_in(request, method, subject, account):
         request.session.clear()
-        expiry = int(time.time()) + SESSION_AGE
+        expiry = time.time() + (password_age if method == 'password' else OIDC_AGE)
+        try:
+            key = sessions.sign_in(expiry)
+        except OverflowError:
+            raise HTTPException(503, 'Sign-in is busy. Try again shortly.') from None
         request.session.update(method=method, subject=subject, email=account, csrf=secrets.token_urlsafe(32),
-                               expires_at=expiry)
-        if managed_web:
-            try:
-                request.session['sid'] = managed_web.sign_in(expiry)
-            except OverflowError:
-                raise HTTPException(503, 'Sign-in is busy. Try again shortly.') from None
+                               sid=key, expires_at=expiry)
+
+    def renew(request):
+        if request.session['method'] != 'password':
+            return
+        key = request.session['sid']
+        expiry = sessions.renew(key, password_age)
+        if not expiry:
+            raise HTTPException(401, 'Sign in to continue.')
+        request.session['expires_at'] = expiry
+        from_thread.run_sync(sessions.reschedule, key)
 
     @app.middleware('http')
     async def protect(request, call_next):
         response = await call_next(request)
+        # Starlette uses the same max_age for verifying and issuing cookies. Keep
+        # the shorter method's browser lifetime in sync with its server deadline.
+        cookie = response.headers.get('set-cookie', '')
+        if cookie.startswith(SESSION_COOKIE + '='):
+            age = password_age if request.session.get('method') == 'password' else OIDC_AGE
+            response.headers['set-cookie'] = cookie.replace(f'Max-Age={signing_age};', f'Max-Age={age};')
         # The prerendered page carries SvelteKit's script hashes in its CSP meta tag.
         policy = "frame-ancestors 'none'"
         if request.url.path == '/webapp/' and response.status_code == 200:
@@ -214,9 +252,7 @@ def create_app(settings=None, workloads=None):
     async def login(request: Request):
         if identity is None:
             raise HTTPException(404, 'SSO is not configured.')
-        if managed_web:
-            await managed_web.revoke(request.session.get('sid'))
-        request.session.clear()
+        await sign_out(request)
         if managed_web and request.query_params.get('open') == 'webapp':
             request.session['open_webapp'] = True
         try:
@@ -268,13 +304,8 @@ def create_app(settings=None, workloads=None):
             password_slots.release()
         if not verified or not digest:
             raise HTTPException(401, 'Incorrect username or password.')
-        def finish_login():
-            sign_in(request, 'password', name, name)
-        if managed_web:
-            from_thread.run(managed_web.revoke, request.session.get('sid'))
-            from_thread.run_sync(finish_login)
-        else:
-            finish_login()
+        from_thread.run(sign_out, request)
+        sign_in(request, 'password', name, name)
         return Response(status_code=204)
 
     def authenticated_worker(request: HTTPConnection, cookie: str | None) -> Worker:
@@ -285,13 +316,25 @@ def create_app(settings=None, workloads=None):
         external = method in ('oidc', None) and identity is not None and account in allowed
         if (not cookie or not (native or external) or not subject or not session.get('csrf')
                 or session.get('expires_at', 0) <= time.time()
-                or (managed_web is not None and not managed_web.valid(session.get('sid')))):
+                or not sessions.valid(session.get('sid'))):
             session.clear()
             raise HTTPException(401, 'Sign in to continue.')
         return manager.worker(NATIVE_ISSUER if native else issuer, subject)
 
     def current_worker(request: Request, cookie: Annotated[str | None, Depends(SESSION_SCHEME)]) -> Worker:
         return authenticated_worker(request, cookie)
+
+    @app.post('/api/auth/renew', status_code=204, response_class=Response)
+    def renew_session(request: Request, _worker: Annotated[Worker, Depends(current_worker)]):
+        if (request.headers.get('origin') != portal_url or not hmac.compare_digest(
+                request.headers.get('x-sos-csrf', '').encode(), request.session['csrf'].encode())):
+            raise HTTPException(403, 'Invalid session renewal.')
+        renew(request)
+        return Response(status_code=204)
+
+    @app.get('/session.js', include_in_schema=False)
+    def session_script():
+        return FileResponse(FRONTEND / 'session.js', media_type='text/javascript')
 
     @app.get('/', include_in_schema=False)
     def index():
@@ -328,7 +371,7 @@ def create_app(settings=None, workloads=None):
         except HTTPException:
             await socket.close(code=1008)
             return
-        await terminals.open(socket, worker, socket.session['expires_at'])
+        await terminals.open(socket, worker, socket.session['sid'])
 
     def web_worker(connection):
         if not managed_web or connection.headers.getlist('host') != [portal_authority]:
@@ -343,13 +386,17 @@ def create_app(settings=None, workloads=None):
             if error.status_code != 401:
                 raise
             return RedirectResponse('/?open=webapp', status_code=303)
+        renew(request)
         status = worker.web_status()
         if status != 'Ready':
             return HTMLResponse(f'<h1>Web app unavailable</h1><p>{escape(status)}</p><a href="/">Back to Overview</a>', status_code=503)
         document = (ASSETS / 'index.html').read_text(encoding='utf-8')
         binding = managed_web.binding(request.session['sid'])
-        return HTMLResponse(document.replace('</head>',
-            f'<meta name="sos-managed" content="{binding}" data-reconnect="1"></head>', 1))
+        metadata = f'<meta name="sos-managed" content="{binding}" data-reconnect="1">'
+        if request.session['method'] == 'password':
+            metadata += (f'<meta name="sos-session" content="{request.session["csrf"]}" data-duration="{password_age}">'
+                         '<script defer src="/session.js"></script>')
+        return HTMLResponse(document.replace('</head>', metadata + '</head>', 1))
 
     @app.get('/webapp/releases/latest', include_in_schema=False)
     async def web_release(request: Request):
@@ -410,8 +457,11 @@ def create_app(settings=None, workloads=None):
     @app.get('/api/daemon', response_model=Dashboard,
              responses={401: {'model': ErrorResponse}, 503: {'model': ErrorResponse}})
     def dashboard(request: Request, worker: Annotated[Worker, Depends(current_worker)]):
+        if request.headers.get('x-sos-poll') != '1':
+            renew(request)
         worker.ensure()
         return {'account': request.session['email'], 'csrf': request.session['csrf'],
+                'session_duration': password_age if request.session['method'] == 'password' else None,
                 'endpoint': worker.endpoint, 'worker_name': worker.name, **worker.details(),
                 'tokens': worker.tokens(), 'terminal_enabled': terminal_enabled, 'webapp_enabled': managed_web is not None}
 
@@ -464,10 +514,10 @@ def create_app(settings=None, workloads=None):
         if not hmac.compare_digest(form.get('csrf', '').encode(), request.session['csrf'].encode()):
             raise HTTPException(403, 'Invalid CSRF token. Refresh the portal and try again.')
         if action == 'logout':
-            if managed_web:
-                from_thread.run(managed_web.revoke, request.session['sid'])
-            request.session.clear()
-        elif action in ('start-vm', 'stop-vm'):
+            from_thread.run(sign_out, request)
+            return Response(status_code=204)
+        renew(request)
+        if action in ('start-vm', 'stop-vm'):
             worker.power_vm(action == 'start-vm')
         elif action in ('start', 'stop'):
             worker.scale(action == 'start')

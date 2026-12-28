@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 import re
-import secrets
 import ssl
 import time
 import uuid
@@ -83,13 +82,12 @@ class WebTab:
 
 
 class ManagedWeb:
-    def __init__(self):
+    def __init__(self, sessions):
         self.tls = ssl.create_default_context(cafile=str(TLS / 'workers-ca.pem'))
         self.tls.load_cert_chain(TLS / 'portal.crt', TLS / 'portal.key')
         self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.sessions = {}
+        self.sessions = sessions
         self.tabs = defaultdict(dict)
-        self.expiry_timers = {}
         self.active = 0
         self.release_lock = asyncio.Lock()
         self.release_expires = 0
@@ -102,26 +100,11 @@ class ManagedWeb:
                 self.release_expires = time.monotonic() + (300 if self.release_version else 30)
             return self.release_version
 
-    def sign_in(self, expires):
-        now = time.time()
-        self.sessions = {key: end for key, end in self.sessions.items() if end > now}
-        if len(self.sessions) >= 4096:
-            raise OverflowError('Too many portal sessions')
-        key = secrets.token_hex(32)
-        self.sessions[key] = expires
-        return key
-
-    def valid(self, key):
-        return self.sessions.get(key, 0) > time.time()
-
     @staticmethod
     def binding(key):
         return hashlib.sha256(('webapp:' + key).encode()).hexdigest()
 
-    async def revoke(self, key):
-        self.sessions.pop(key, None)
-        if timer := self.expiry_timers.pop(key, None):
-            timer.cancel()
+    async def release_tabs(self, key):
         tabs = self.tabs.pop(key, {})
         for tab in tabs.values():
             tab.closing.set()
@@ -157,16 +140,12 @@ class ManagedWeb:
             finally:
                 previous.replacing = False
         # No await between checking ownership/capacity and registering the new transport.
-        if not self.valid(key):
+        if not self.sessions.valid(key):
             return await reject('session ended', 1008)
         if self.active >= MAX_CONNECTIONS:
             return await reject('portal connection limit')
         if not previous and len(self.tabs.get(key, {})) >= MAX_CONNECTIONS:
             return await reject('session tab limit')
-        expires = self.sessions[key]
-        if key not in self.expiry_timers:
-            self.expiry_timers[key] = asyncio.get_running_loop().call_later(
-                max(0, expires - time.time()), lambda: asyncio.create_task(self.revoke(key)))
         current = WebTab(worker.web_host, page, attempt)
         self.tabs[key][identity] = current
         self.active += 1
@@ -175,8 +154,8 @@ class ManagedWeb:
         try:
             await socket.accept(subprotocol=f'sos.web.{page}.{attempt}' if page else None)
             LOGGER.info('Managed WebSocket %s accepted', trace)
-            if not current.closing.is_set() and self.valid(key):
-                async with asyncio.timeout(max(0, expires - time.time())):
+            if not current.closing.is_set() and self.sessions.valid(key):
+                async with self.sessions.watch(key):
                     outcome = await self.proxy(socket, key, identity, current)
         except WebSocketDisconnect as error:
             outcome = f'browser close code={error.code}'
@@ -193,14 +172,15 @@ class ManagedWeb:
             if self.tabs.get(key, {}).get(identity) is current:
                 # The worker bounds detached integrations with a ten-second reload grace.
                 asyncio.get_running_loop().call_later(12, self.forget, key, identity, current)
-            if not self.valid(key):
-                outcome = 'session expired' if time.time() >= expires else 'session revoked'
+            expires = self.sessions.expiry(key)
+            if expires <= time.time():
+                outcome = 'session expired' if expires else 'session revoked'
             elif current.closing.is_set():
                 outcome = 'replaced by reconnect'
             LOGGER.info('Managed WebSocket %s ended after %.3fs: %s', trace, time.monotonic() - started, outcome)
-        if not self.valid(key):
+        if expires <= time.time():
             code, reason = 4401, 'Sign in again from the portal.'
-            await self.revoke(key)
+            await self.release_tabs(key)
         elif current.closing.is_set():
             code, reason = 1000, 'Connection replaced.'
         else:
@@ -214,7 +194,7 @@ class ManagedWeb:
         async with connect(f'wss://{current.host}:8444/sos?client={identity}', ssl=self.tls,
                            origin=PRIVATE_ORIGIN, proxy=None, open_timeout=5, close_timeout=1,
                            max_size=MAX_FRAME, max_queue=4) as upstream:
-            if not self.valid(key):
+            if not self.sessions.valid(key):
                 await asyncio.wait_for(upstream.send('{"type":"integration.close"}'), 2)
                 return 'session ended during handshake'
             if current.closing.is_set():

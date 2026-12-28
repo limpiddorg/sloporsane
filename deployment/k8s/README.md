@@ -24,7 +24,8 @@ and mutations require the CSRF value returned by `GET /api/daemon`.
 
 Use a Kubernetes namespace dedicated to this release, a NetworkPolicy-capable
 CNI, a WebSocket-capable Ingress controller and a `ReadWriteOnce` storage class
-that supports PVC cloning. Keep the Kubernetes API and worker Services
+that supports PVC cloning. The portal also needs a dedicated 1 GiB volume for
+[portal sessions](#portal-sessions). Keep the Kubernetes API and worker Services
 private. The chart does not install an identity provider, an ingress controller,
 DNS records, a storage driver or a certificate issuer.
 
@@ -247,6 +248,26 @@ explicitly when ready to interrupt active runs.
 
 ## Lifecycle and isolation
 
+### Portal sessions
+
+Password sign-in keeps the browser signed in for one week of inactivity by
+default. Authenticated use of the portal or managed web app renews that window.
+Background dashboard polls and WebSocket heartbeats do not count as activity.
+Signing out revokes that login and closes its web app and terminal connections.
+Set `identity.sessionDurationSeconds`
+to an integer from `1` to `34560000` (the 400-day browser cookie limit); the
+default is `604800`. OIDC sessions keep their fixed one-hour lifetime. This
+setting does not change mobile device keys or integration token lifetimes.
+
+The chart sets `SESSION_DURATION_SECONDS` and stores the portal's SQLite database
+at `SESSION_DB_PATH` (`/var/lib/sos/sessions.sqlite`). Only the portal mounts the
+release's `<release>-sos-sessions` PVC, even when managed web is disabled. Use a
+`storage.className` (or cluster default) that supports SQLite file locking and
+allows writes by the portal's `fsGroup` 10001. Keep one portal process and one
+replica with the `Recreate` strategy. Preserve both the PVC and the identity
+Secret's `session-key` across restarts and upgrades to keep logins valid.
+The first upgrade from an in-memory portal requires a fresh sign-in.
+
 ### Mobile connections
 
 [SOS Mobile](../../integrations/mobile/README.md#connect-and-verify) can pair
@@ -326,8 +347,8 @@ Use an unencrypted PEM signing key in that Secret. Keep both CAs dedicated to a
 single release, manage expiry and rotation as deployment operations, and restrict
 access to these Secrets. The portal does not put internal credentials in the
 browser. Serve the portal and web app as one browser trust boundary; assets come
-from the chart's trusted web image, not from user worker pods. Managed web requires
-one portal process and one replica. Portal restarts invalidate logins when enabled.
+from the chart's trusted web image, not from user worker pods. Portal restarts
+interrupt WebSocket connections but preserve valid [portal sessions](#portal-sessions).
 The local kind setup generates its own test-only certificates automatically.
 
 - The first authorized visit starts the daemon. A visit after explicit Stop
@@ -379,9 +400,9 @@ The local kind setup generates its own test-only certificates automatically.
 - The portal has namespaced permission to create workloads and manage their
   token Secrets. Keep unrelated workloads and credentials out of its namespace.
   The portal does not use cluster-wide permissions.
-- Provisioned workloads and volumes are not Helm-owned. `helm uninstall`
-  removes the portal and gateway, not the provisioned workloads or data. The
-  daemon NetworkPolicy is retained so remaining workers stay isolated. Stop
+- Worker workloads and volumes are not Helm-owned. `helm uninstall` removes
+  the portal, its session PVC and the gateway, not the workers or their data.
+  The daemon NetworkPolicy is retained so remaining workers stay isolated. Stop
   workers before uninstalling, and use the `sos.dev/worker` label to identify
   per-user resources for administration. Deleting the namespace or a PVC may
   delete user data. Keep the release name, issuer and daemon domain stable.
