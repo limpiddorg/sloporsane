@@ -55,6 +55,14 @@ ProviderConnections::ProviderConnections(std::shared_ptr<AuthStore> auth, std::f
     reasoningCache = PathResolution::reasoningCacheFile();
     try { reasoningLevels = mcp::JsonFile(reasoningCache).read().get<decltype(reasoningLevels)>(); }
     catch (const std::exception&) { /* A missing or unreadable cache does not prevent startup. */ }
+    // Older Codex cache entries bypass catalog discovery, even after a restart.
+    for (auto& [key, levels] : reasoningLevels) {
+        if (std::find(levels.begin(), levels.end(), "ultra") == levels.end()) continue;
+        const auto parts = nlohmann::json::parse(key, nullptr, false);
+        if (parts.is_array() && parts.size() == 3 && parts[0] == "openai" &&
+            (parts[2] == authMethodName(AuthMethod::BROWSER) || parts[2] == authMethodName(AuthMethod::DEVICE)))
+            std::erase(levels, "ultra");
+    }
 }
 
 static std::optional<int> loadCodexRemaining(std::shared_ptr<AuthStore> store, ProviderConnections::CodexUsageLoader load) {
