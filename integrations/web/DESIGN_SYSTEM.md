@@ -135,6 +135,12 @@ and sinks over the last five seconds. Its 20 × 30 atlas has one row per second.
 On confirmed catalog removal the row dissolves into particles and collapses.
 Reduced motion skips transitions and samples the countdown once per second.
 
+When an unseen reply first comes into view, `CompletionWaves.svelte` tints the
+whole reply in Depth for three seconds, fading over the last 1100ms. Two SVG
+waves travel in opposite directions along the bottom of the highlight. Each
+SVG stays 96px tall unless the reply is shorter, in which case it fits the
+highlight. Reduced motion keeps the tint and fade without waves.
+
 Only the main workspace receives a subtle background-to-lighter-bottom gradient
 (`--color-workspace-bottom`). The website's ASCII sea sits behind the composer at
 28% opacity. The resting sea starts 42px above the composer, with six additional

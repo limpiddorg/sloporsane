@@ -73,7 +73,7 @@
     background: linear-gradient(100deg, color-mix(in srgb, currentColor 6%, transparent),
       color-mix(in srgb, currentColor 12%, transparent), color-mix(in srgb, currentColor 6%, transparent));
   }
-  svg { position: absolute; bottom: 0; left: 0; width: 240%; height: 100%; }
+  svg { position: absolute; bottom: 0; left: 0; width: 240%; height: min(100%, 96px); }
   path { fill: currentColor; fill-opacity: .1; }
   .glint { fill: none; stroke: currentColor; stroke-opacity: .22; stroke-width: 2; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 </style>
