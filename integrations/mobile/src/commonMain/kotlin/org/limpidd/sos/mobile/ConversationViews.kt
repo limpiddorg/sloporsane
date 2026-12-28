@@ -66,7 +66,7 @@ internal fun SideConversationScreen(state: MobileState, controller: MobileContro
         if (selected?.retry?.isNotEmpty() == true) RetryNotice(selected.retry)
         else if (running) Progress("Answering side question…", Lagoon)
         if (!available) Muted("Open a live conversation with at least one message to use side conversations.")
-        Field("Side question", text, { drafts[id] = it }, lines = 2)
+        Field("Side question", text, { drafts[id] = it }, lines = 2, visualTransformation = draftQuotes)
         Button(onClick = {
             val target = id
             scope.launch { send.run {

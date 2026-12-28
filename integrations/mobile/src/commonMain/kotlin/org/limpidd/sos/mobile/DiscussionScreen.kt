@@ -812,7 +812,7 @@ private fun ComposerBody(enabled: Boolean, focus: FocusRequester, content: @Comp
 @Composable
 private fun ComposerField(input: TextFieldValue, placeholder: String, focus: FocusRequester, focused: MutableState<Boolean>,
                           enabled: Boolean, readOnly: Boolean = false,
-                          transformation: VisualTransformation = VisualTransformation.None,
+                          transformation: VisualTransformation = draftQuotes,
                           onEdit: (TextFieldValue) -> Unit) {
     val textStyle = MaterialTheme.typography.bodyLarge
     BasicTextField(input, onEdit, modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused.value = it.isFocused },
@@ -1119,6 +1119,7 @@ internal fun contextUsage(info: Record): ContextUsage {
 private fun DraftEditor(text: String, close: () -> Unit, save: (String) -> Unit) {
     var draft by remember { mutableStateOf(text) }
     AlertDialog(onDismissRequest = close, title = { Text("Edit draft") }, text = {
-        Field("Message", draft, { draft = it }, lines = 2, modifier = Modifier.heightIn(min = 200.dp, max = 470.dp))
+        Field("Message", draft, { draft = it }, lines = 2, modifier = Modifier.heightIn(min = 200.dp, max = 470.dp),
+            visualTransformation = draftQuotes)
     }, confirmButton = { Button(onClick = { save(draft) }) { Text("Keep draft") } }, dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
 }

@@ -2111,11 +2111,11 @@
                       {@render sendTimer()}
                       <span>{run.awaitingDecision ? 'Ask a question' : runAction}</span>
                     </div>
-                    <textarea rows="3" aria-label={switchJob ? 'Switch message' : run.awaitingDecision ? `Message ${recipient}` :
+                    <CommandDraft rows={3} aria-label={switchJob ? 'Switch message' : run.awaitingDecision ? `Message ${recipient}` :
                       canQueueRun ? 'Job message' : 'Resume message'}
                       placeholder={switchJob ? 'Message Switch to re-evaluate all conditions' : run.awaitingDecision ? `Message ${recipient}…` :
                         canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
-                      bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
+                      bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey} />
                     <div class="chat-composer-toolbar">
                       <div class="composer-toolbar-start" role="status">
                         {#if running}<LoadingBuoy />Working

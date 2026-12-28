@@ -213,13 +213,13 @@ internal fun FlowActions(content: @Composable () -> Unit) = FlowRow(
 internal fun Field(label: String, value: String, change: (String) -> Unit, secret: Boolean = false, lines: Int = 1,
                    modifier: Modifier = Modifier, search: Boolean = false, enabled: Boolean = true, isError: Boolean = false,
                    keyboardOptions: KeyboardOptions = KeyboardOptions.Default, colors: TextFieldColors = fieldColors(),
-                   keyboardActions: KeyboardActions = KeyboardActions.Default) {
+                   keyboardActions: KeyboardActions = KeyboardActions.Default, visualTransformation: VisualTransformation = VisualTransformation.None) {
     TextField(value, change, modifier.fillMaxWidth().then(if (search) Modifier.semantics { contentDescription = label } else Modifier),
         label = if (search) null else ({ Text(label) }), placeholder = if (search) ({ Muted(label) }) else null,
         enabled = enabled, isError = isError, singleLine = lines == 1, minLines = lines,
         shape = CompactShape,
         colors = colors, keyboardActions = keyboardActions,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = if (secret) PasswordVisualTransformation() else visualTransformation,
         keyboardOptions = if (secret) KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false) else keyboardOptions)
 }
 

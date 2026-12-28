@@ -318,7 +318,7 @@ internal fun ValidationActions(run: FlowRun, enabled: Boolean, withText: Boolean
 internal fun FlowWorkMessage(discussion: FlowRunDiscussion, request: String) {
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(request, style = MaterialTheme.typography.bodyLarge)
+            Text(remember(request) { userText(request) }, style = MaterialTheme.typography.bodyLarge)
             for (input in discussion.workInputs) Column {
                 FlowVerdict(input.statusLabel, discussion.workInputLabel(input), input.verdictColor)
                 FlowJobOutput(input)

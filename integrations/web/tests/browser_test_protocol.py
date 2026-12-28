@@ -4600,6 +4600,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(header, type='btw.finished'))
         await expect(self.page.locator('.review-thread .conversation-record')).to_have_count(count)
 
+    async def test_review_quotes_are_visible_through_the_native_field(self):
+        review = await self.open_review()
+        await self.page.get_by_role('button', name='Review step for validation', exact=True).click()
+        draft = review.get_by_label('Review draft', exact=True)
+        await draft.fill("Explain 'this change'")
+        await expect(draft.locator('+ .draft-ink .inline-quote')).to_have_text("'this change'")
+        await expect(draft).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+
     async def test_review_approval_does_not_take_focus_or_block_read_only_send(self):
         review = await self.open_review()
         await self.page.get_by_role('button', name='Review step for validation', exact=True).click()
@@ -4940,6 +4948,56 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         back = await self.next_request('session.attach')
         self.assertEqual((back['sessionId'], back['steeringToken']), (self.session['id'], token))
         self.assertNotIn(token, await self.page.evaluate('JSON.stringify([localStorage, sessionStorage])'))
+
+    async def test_inline_quotes_from_draft_through_reopen(self):
+        page = self.page
+        await self.emit({'type': 'execution.completed'})
+        await expect(page).to_have_title('Bash prompt test · SOS')
+        draft = page.get_by_label('Discussion draft', exact=True)
+        ink = draft.locator('+ .draft-ink')
+        await draft.fill('Avant ')
+        await draft.press_sequentially('"bonjour')
+        await expect(ink.locator('.inline-quote')).to_have_text('"bonjour')
+        await draft.press_sequentially('" après')
+        await expect(ink.locator('.inline-quote')).to_have_text('"bonjour"')
+        self.assertEqual(await draft.evaluate('e => e.selectionStart'), len('Avant "bonjour" après'))
+
+        long_quote = '"' + 'words ' * 35 + 'end"'
+        text = f'''Avant "bonjour" après
+> {long_quote} and "draft
+L'utilisateur dit 'c'est prêt'.'''
+        closed = ['"bonjour"', long_quote, "'c'est prêt'"]
+        await draft.fill(text)
+        await draft.evaluate('e => e.setSelectionRange(6, 15)')
+        await page.get_by_label('Choose documents', exact=True).set_input_files(
+            {'name': 'test "A".txt', 'mimeType': 'text/plain', 'buffer': b'Attachment'})
+        await expect(page.get_by_role('button', name='Remove test "A".txt', exact=True)).to_be_enabled()
+        self.assertEqual(await draft.evaluate('e => e.value.slice(e.selectionStart, e.selectionEnd)'), '"bonjour"')
+        await expect(ink).to_have_js_property('textContent', text)
+        await expect(ink.locator('.inline-quote')).to_have_text([*closed[:2], '"draft', closed[2]])
+        await expect(ink.locator('.inline-quote').first).to_have_css('color', 'rgb(233, 196, 106)')
+        await expect(ink.locator('.quote-line')).to_have_css('background-color', 'rgb(37, 45, 56)')
+        self.assertTrue(await ink.locator('.quote-line').evaluate('e => e.offsetHeight > parseFloat(getComputedStyle(e).lineHeight)'))
+        await draft.press('Enter')
+        request = await self.next_request('message.send')
+        sent = text + '\n\nAttached document "test \\"A\\".txt":\nAttachment'
+        self.assertEqual(request['text'], sent)
+        message = page.locator('.user-message .plain-message')
+        await expect(message.locator('.inline-quote')).to_have_text(closed)
+        self.history_records = [
+            {'id': 'user', 'role': 'user', 'content': [{'type': 'text', 'text': sent}]},
+            {'id': 'assistant', 'role': 'assistant', 'content': [{'type': 'text', 'text': 'Reply "bonjour"'}]}]
+        await self.emit({'type': 'message.accepted', 'requestId': request['requestId']})
+        await self.emit({'type': 'harness.message_arrived', 'messages': self.history_records[:1]})
+        await self.emit({'type': 'execution.completed'})
+        await expect(page.get_by_text('Reply "bonjour"')).to_be_visible()
+        await page.reload()
+        await expect(page.get_by_text('Reply "bonjour"')).to_be_visible()
+        await expect(page.locator('.conversation .inline-quote')).to_have_text(closed)
+        await expect(message.locator('.inline-quote').first).to_have_css('color', 'rgb(233, 196, 106)')
+        await expect(message.locator('.quote-line')).to_have_css('background-color', 'rgb(17, 20, 25)')
+        self.assertEqual(await message.inner_text(), sent)
+
 
     async def test_first_message_acknowledgement_keeps_subsequent_typing(self):
         await self.emit({'type': 'session.reset', 'info': {}})

@@ -27,6 +27,9 @@
 .ds-icon-xl { width: var(--icon-xl); height: var(--icon-xl); }
 .spinner { display: inline-block; flex: none; width: var(--icon-sm); height: var(--icon-sm); border: var(--border-width) solid currentColor; border-right-color: transparent; border-radius: var(--radius-full); }
 input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea:not(.chat-composer textarea) { min-height: var(--control-height); padding: var(--space-2) var(--control-padding-x); border: var(--border-width) solid var(--border-strong); border-radius: var(--radius-sm); background: var(--color-control); color: var(--color-text-primary); font-size: var(--text-control); line-height: var(--leading-control); }
+.command-draft:not(.chat-composer .command-draft) { border-radius: var(--radius-sm); background: var(--color-control); }
+.command-draft:not(.chat-composer .command-draft) textarea { background: transparent; }
+.draft-ink:not(.chat-composer .draft-ink) { inset: var(--border-width); padding: var(--space-2) var(--control-padding-x); font-size: var(--text-control); line-height: var(--leading-control); }
 input::placeholder { color: var(--color-text-secondary); }
 [aria-invalid='true'] { border-color: var(--color-error); }
 .ds-field { display: grid; gap: var(--space-2); min-width: 0; font-size: var(--text-control); }

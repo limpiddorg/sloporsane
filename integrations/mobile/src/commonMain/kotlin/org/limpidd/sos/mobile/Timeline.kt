@@ -321,7 +321,6 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         record.str("role") == "system" && row.key.startsWith("background_") -> Muted(row.text)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
-            val metadata = record.obj("metadata")
             val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }
             if (work != null && work.previousContext.isNotEmpty()) key(work.source.id, work.attached) {
                 PreviousContext(work.previousContext, markdown)
@@ -334,27 +333,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 }
                 if (work != null) FlowWorkMessage(work, if (work.source.humanValidation) row.text else work.request ?: row.text)
                 else if (row.text.isNotEmpty()) SelectionContainer {
-                    val skills = metadata.words("invoked_skills")
-                    Text(buildAnnotatedString {
-                        row.text.lines().forEachIndexed { i, line ->
-                            if (i > 0) append('\n')
-                            when {
-                                line.startsWith('>') -> withStyle(SpanStyle(color = Sand, background = Ink)) { append("▌ ${line.removePrefix(">").trimStart()}") }
-                                i == 0 && skills.isNotEmpty() -> {
-                                    var rest = line
-                                    for (skill in skills) {
-                                        val prefix = rest.takeWhile(Char::isWhitespace)
-                                        val token = "/$skill"
-                                        if (!rest.drop(prefix.length).startsWith(token)) break
-                                        append(prefix); withStyle(SpanStyle(color = Mint)) { append(token) }
-                                        rest = rest.drop(prefix.length + token.length)
-                                    }
-                                    append(rest)
-                                }
-                                else -> append(line)
-                            }
-                        }
-                    }, style = MaterialTheme.typography.bodyLarge)
+                    Text(remember(row) { row.userText() }, style = MaterialTheme.typography.bodyLarge)
                 }
                 val attachments = remember(row) { row.userImages() }
                 if (files != null && openImage != null && attachments.isNotEmpty()) {
