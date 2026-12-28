@@ -31,7 +31,9 @@ SessionDatabase connect(const fs::path& path) {
     return SessionDatabase(path);
 }
 
-void validate(const std::string& value, const std::string& field, std::size_t limit) {
+}
+
+void validateMemoryText(const std::string& value, const std::string& field, std::size_t limit) {
     if (value.size() > limit || value.find_first_not_of(" \t\r\n") == std::string::npos)
         throw std::invalid_argument("Memory " + field + " must be nonblank and at most " + std::to_string(limit) + " bytes");
     if (std::ranges::any_of(value, [](unsigned char c) { return c < ' ' && c != '\t' && c != '\n' && c != '\r'; }) ||
@@ -47,10 +49,11 @@ void validate(const std::string& value, const std::string& field, std::size_t li
     if (std::regex_search(value, SECRET)) throw std::invalid_argument("Memory cannot contain credentials or secrets");
 }
 
+namespace {
 void bindFields(Statement& query, const MemoryEntry& entry) {
-    validate(entry.title, "title", MemoryStore::MAX_TITLE_BYTES);
-    validate(entry.description, "description", MemoryStore::MAX_DESCRIPTION_BYTES);
-    validate(entry.content, "content", MemoryStore::MAX_CONTENT_BYTES);
+    validateMemoryText(entry.title, "title", MemoryStore::MAX_TITLE_BYTES);
+    validateMemoryText(entry.description, "description", MemoryStore::MAX_DESCRIPTION_BYTES);
+    validateMemoryText(entry.content, "content", MemoryStore::MAX_CONTENT_BYTES);
     query.bind(1, entry.title);
     query.bind(2, entry.description);
     query.bind(3, entry.content);
@@ -116,7 +119,7 @@ MemoryEntry MemoryStore::read(const std::string& id) const {
 
 MemoryEntry MemoryStore::save(const MemoryEntry& entry) {
     if (!entry.id.empty()) throw std::invalid_argument("New memory entries cannot specify an ID");
-    if (!entry.sourceSession.empty()) validate(entry.sourceSession, "source session", 128);
+    if (!entry.sourceSession.empty()) validateMemoryText(entry.sourceSession, "source session", 128);
     auto db = connect(path);
     Statement query(db, "INSERT INTO memories(title,description,content,scope_key,source_session) VALUES(?,?,?,?,?) "
         "RETURNING id,scope_key,title,description,content,date,source_session");

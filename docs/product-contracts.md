@@ -891,6 +891,26 @@ REPLACE_ALL ["old value","new value"]
   cancellation, distinguish loading from empty data, recover from errors, and
   show saved state only after daemon acknowledgement.
 
+## Navigators and voyages
+
+- A Navigator has a stable identity, role, private notes, linked flows,
+  Conavigators and listeners in its launch workspace. Every conversation with
+  one is a voyage, backed by a single persistent Discussion. Ordinary
+  subsessions and flow jobs retain their existing lifetimes and permissions.
+- Bind each turn to the configuration in effect when it starts. Apply edits on
+  the next turn. Keep old flow definitions readable after changes or deletion;
+  never replay an action or recover permissions from a revision.
+- Navigator notes span its voyages. Voyage notes belong to one Discussion.
+  The Discussion memory mode controls model access to notes. A Navigator can
+  consult recent conversation text from its own other voyages, not their tool
+  transcripts or another Navigator's journal.
+- Conavigator links apply across voyages. A shared exchange connects two
+  distinct voyages and contains only explicitly shared messages. Listeners
+  belong to the Navigator, identify their author and can be removed by the user.
+  Model-initiated sharing and listener creation require Slop and permission.
+- The web client manages Navigators. Other clients can resume the underlying
+  Discussion without taking ownership of the role or its revision history.
+
 ## Skills
 
 - Discover `<workspace>/.sos/skills/` then `$XDG_CONFIG_HOME/sos/skills/`, workspace

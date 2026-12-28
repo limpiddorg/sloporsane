@@ -95,6 +95,10 @@ set(DAEMON_SESSION_SOURCES
     providers/provider_connection.cpp
     integration/integration_request.cpp
     integration/integration_memory.cpp
+    integration/integration_navigator.cpp
+    integration/integration_navigator_dispatch.cpp
+    navigators/navigator_store.hpp
+    navigators/navigator_store.cpp
     memory/memory_mode.hpp
     memory/memory_store.hpp
     memory/memory_store.cpp

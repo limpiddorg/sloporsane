@@ -192,6 +192,19 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
     state.discussionAgent->setFlowTools(std::move(handler), mode == ExecutionMode::SLOP);
 }
 
+void Session::setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated, std::string notes) {
+    if (executing) throw std::logic_error("Cannot replace Navigator during execution");
+    pendingNavigator.reset();
+    const auto& history = journal->summaries();
+    if (!handler || !state.info.discussionId.empty() || state.info.flowJob || state.info.flowSwitch ||
+        (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
+    pendingNavigator.emplace(std::move(context), std::move(handler),
+        [access = memoryAccess, automated] { return !automated && access->load() == MemoryMode::READ_WRITE; },
+        false, automated, [access = memoryAccess, notes = std::move(notes)] {
+            return access->load() == MemoryMode::OFF ? std::string{} : notes;
+        });
+}
+
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
     if (executing) throw std::logic_error("Cannot replace workspace handler during execution");
     workspaceHandler = std::move(handler);
@@ -799,6 +812,7 @@ std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase 
 }
 
 void Session::continueTurn() {
+    auto navigator = std::exchange(pendingNavigator, {});
     const auto mode = state.info.mode;
     if (executing || state.info.frozen || !state.info.activeImplementationId.empty() ||
         (!state.info.discussionId.empty() && mode != ExecutionMode::SANE))
@@ -824,13 +838,14 @@ void Session::continueTurn() {
             "never blindly repeat a command or assume an approval. Ask if the outcome cannot be verified."}}});
     const auto& summaries = journal->summaries();
     const auto user = std::ranges::find_if(summaries.rbegin(), summaries.rend(), &Message::startsTurn);
-    runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id);
+    runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id, {}, false, nullptr, std::move(navigator));
 }
 
 Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
     std::string flowPrompt, nlohmann::json switchConditions) {
+    auto navigator = std::exchange(pendingNavigator, {});
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
         throw std::logic_error("Switch jobs only accept read-only evaluations");
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
@@ -922,7 +937,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions));
+        runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions), std::move(navigator));
     } catch (...) {
         cancel();
         if (state.info.flowSwitch && factory) {
@@ -954,7 +969,8 @@ SessionJournal::SubsessionHistory Session::subsessionHistory(const std::string& 
 }
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil, bool flowTurn, nlohmann::json switchConditions) {
+        std::chrono::steady_clock::time_point graceUntil, bool flowTurn, nlohmann::json switchConditions,
+        std::optional<Agent::Navigator> navigator) {
     if (state.info.discussionId.empty() && !state.info.flowSwitch) {
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
@@ -996,8 +1012,10 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executionReasoning = state.info.reasoning;
     if (!state.info.flowSwitch) prepareAutomaticCompaction();
     executionStartedAt = startedAt;
+    if (flowTurn) navigator.reset();
+    if (navigator) navigator->slop = state.info.mode == ExecutionMode::SLOP;
     // A validation reply is ordinary prose, even if it happens to contain verdict JSON.
-    execution = state.discussionAgent->run(startedAt, flowTurn && !isValidation(), {}, std::move(switchConditions));
+    execution = state.discussionAgent->run(startedAt, flowTurn && !isValidation(), {}, std::move(switchConditions), std::move(navigator));
     executing = true;
 }
 

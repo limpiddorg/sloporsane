@@ -35,6 +35,34 @@ test('a pushed catalog refreshes the sidebar without switching the active conver
   assert.equal(connection.requests[0].type, 'session.list');
 });
 
+test('Navigator snapshots survive New chat and refresh for confirmed voyages, not partial transfers', () => {
+  const connection = new Connection(() => {});
+  const lists = () => connection.requests.filter(request => request.type === 'navigator.list').length;
+  const info = { navigators: true };
+  connection.receive({ type: 'daemon.ready', protocolVersion: 7, info });
+  assert.equal(lists(), 1);
+  const state = { navigators: [{ id: 'marketing', voyages: [] }], flows: [] };
+  connection.receive({ type: 'navigator.state', state });
+  connection.receive({ type: 'session.reset', info });
+  assert.deepEqual(connection.state.navigators, state);
+  connection.receive({ type: 'session.created', session: { id: 'first' }, info });
+  assert.equal(lists(), 2);
+  connection.receive({ ...header, type: 'session.attach_started', info });
+  connection.receive(chunk);
+  assert.equal(lists(), 2);
+  connection.receive({ ...header, type: 'session.attached' });
+  assert.equal(lists(), 3);
+  connection.receive({ type: 'sessions.changed', activity: {} });
+  assert.equal(lists(), 4);
+  connection.receive({ type: 'navigator.state', state: { navigators: [], flows: [] } });
+  assert.deepEqual(connection.state.navigators.navigators, []);
+  assert.equal(connection.state.session.id, 's');
+  assert.deepEqual(connection.state.messages, [record]);
+  connection.receive({ type: 'daemon.ready', protocolVersion: 7, info: {} });
+  connection.receive({ type: 'sessions.changed', activity: {} });
+  assert.equal(lists(), 4);
+});
+
 test('history requires correlation, contiguous parts and exact completion count', () => {
   for (const change of [{ requestId: 'other' }, { sessionId: 'other' }, { messageIndex: 1 }, { partIndex: 1 }, { data: 'invalid' }]) {
     assert.throws(() => new HistoryTransfer(header).append({ ...chunk, ...change }));

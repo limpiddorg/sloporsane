@@ -28,6 +28,8 @@ struct IntegrationRequest {
     std::string type;
     std::string requestId;
     std::string sessionId;
+    std::string navigatorId;
+    nlohmann::json navigatorCommand;
     std::string messageId, imageId;
     std::string direction = "latest";
     std::string anchor;
@@ -152,6 +154,7 @@ public:
     std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
     void dispatchTriggeredJobs();
+    void dispatchDueNavigators();
 
 private:
     struct Disconnected {};
@@ -323,6 +326,19 @@ private:
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
+    nlohmann::json handleNavigator(const IntegrationRequest& request);
+    nlohmann::json navigatorAction(const std::string& workspace, const std::string& sessionId,
+        const nlohmann::json& args);
+    int prepareVoyage(const std::string& workspace, bool recovering = false);
+    void triggerNavigator(const std::string& workspace, const std::string& navigatorId, const std::string& listenerId);
+    void shareVoyage(const std::string& workspace, const std::string& sessionId,
+        const std::string& peerId, const std::string& text);
+    void finishVoyage(const std::string& workspace, const std::string& sessionId);
+    std::string launchVoyage(const std::string& workspace, const std::string& navigatorId,
+        const std::string& sessionId, const std::string& source, const std::string& text);
+    asio::awaitable<void> launchVoyageTurn();
+    std::string voyageRequest;
+    bool automaticVoyageTurn = false;
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
     Agent::FlowHandler flowHandler(const IntegrationRequest& request);
     TurnFiles::NavigateFlows flowNavigation();

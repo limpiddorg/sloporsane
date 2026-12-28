@@ -677,6 +677,49 @@ images, but not permission grants, side conversations, or undo snapshots. The
 fork uses the existing workspace without modifying its files or starting a model
 turn.
 
+## Navigators
+
+`info.navigators` advertises the Navigator catalog for the connection's launch
+workspace. The web client requests `navigator.list` on connection and refreshes
+on `sessions.changed`. Each successful `navigator.*` request returns
+`navigator.state` with the same `requestId` and `state: {navigators, flows}`.
+`navigator.save` also returns the stable `navigatorId`. Use `request.failed`
+for conflicts and invalid references. Do not retry mutations automatically.
+
+```json
+{"type":"navigator.save","requestId":"n1","name":"Reviewer","prompt":"Review migrations","flowIds":[],"conavigatorIds":[]}
+{"type":"message.send","requestId":"m1","navigatorId":"<id>","text":"Check this migration"}
+```
+
+Supply `navigatorId` only on the first message of a new persistent Discussion.
+The resulting `session.created` ID is the voyage ID. Attach, resume and send
+follow-up messages as for any other Discussion. A voyage's `turns` associate
+user message `anchor` values with immutable `revision` numbers. The Navigator's
+`revisions` include the saved role, links, listener configuration and historical
+flow definitions. These are inspection data, not permission grants or live jobs.
+
+All edits specify `navigatorId`. Supply the current `revision` when replacing
+the name, prompt and link lists with `navigator.save`, adding a listener with
+`navigator.listen`, or removing one by `id` with `navigator.unlisten`.
+
+- `navigator.note`: supply `text`, optionally `sessionId` for a voyage note,
+  and `id` to edit an existing note. Empty text with an ID deletes the note.
+- `navigator.share`: supply `sessionId`, linked `peerId` and `text`. Start or
+  resume a separate voyage on the destination. Only explicit shared messages
+  appear in both voyages' `exchanges`; private answers are not forwarded.
+- `navigator.listen`: supply `listener` with `name`, `text`, optional
+  `targetSessionId` (otherwise start a new voyage), and `kind`: `interval`
+  with positive integer `minutes`, `voyage` with a linked Conavigator's
+  `sourceSessionId`, or `webhook`.
+- `navigator.trigger`: supply a webhook listener `id`. This uses the existing
+  daemon connection, not a public HTTP route. Only the saved task is dispatched.
+
+Automated turns run in Sane with a restricted read-only tool catalog. Targets
+must be idle, detached Discussions without pending recovery or redo. Missed
+intervals coalesce. A successful human-led turn can trigger completion listeners;
+automatic events cannot trigger more events. Failed background dispatches are
+logged, not queued for replay.
+
 ## Agent flows
 
 `info.agent_flows` advertises the flow commands. Web and native mobile clients

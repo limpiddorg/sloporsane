@@ -674,6 +674,113 @@ json toolBatch(const std::string& id, const std::vector<std::pair<std::string, j
     return {{"id", id}, {"status", "completed"}, {"output", output}};
 }
 
+TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    bool writable = true;
+    std::vector<json> requests;
+    Agent::Navigator navigator{"private-role-revision", [&](const json& args, const auto& check) {
+        check();
+        requests.push_back(args);
+        if (args.at("action") == "read") writable = false;
+        return json::object();
+    }, [&] { return writable; }};
+    navigator.notes = [&] { return writable ? "private-voyage-note" : ""; };
+    provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
+        const bool voyage = fake->calls <= 2;
+        EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), voyage);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), fake->calls == 1);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_share", &ToolDefinition::id), 0);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_listen", &ToolDefinition::id), 0);
+        EXPECT_EQ(std::ranges::count_if(fake->received, [](const json& item) {
+            return item.value("role", "") == "system" && item.dump().contains("private-role-revision");
+        }), voyage);
+        EXPECT_TRUE(fake->received.dump().contains("other-memory"));
+        EXPECT_EQ(fake->received.dump().contains("private-voyage-note"), fake->calls == 1);
+        if (fake->calls != 1) return answer();
+        return toolBatch("voyage", {
+            {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_note", {{"scope", "voyage"}, {"text", "Review migrations"}}},
+            {"navigator_read", {{"sessionId", "prior"}}},
+            {"navigator_note", {{"scope", "navigator"}, {"id", "old"}, {"text", ""}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setMemorySource([](const auto&) { return Agent::MemoryContext{"other-memory"}; });
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "voyage"}, {"text", "Review migrations"}},
+        {{"action", "read"}, {"sessionId", "prior"}}}));
+    EXPECT_FALSE(json(agent.getMessages()).dump().contains("private-role-revision"));
+    agent.append({"user2", MessageRole::USER, {TextContent{"Next"}}});
+    agent.run().get();
+    EXPECT_FALSE(fake->received.dump().contains("private-role-revision"));
+    // A non-principal worker must not gain access even if a Navigator is supplied.
+    agent.setDiscussionInput({}, {}, {});
+    agent.append({"user3", MessageRole::USER, {TextContent{"Separate request"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_FALSE(fake->received.dump().contains("private-role-revision"));
+}
+
+TEST(AgentTest, AutomatedNavigatorCannotUseDiscussionToolsOrSharedMemory) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
+        for (const auto& tool : tools)
+            EXPECT_TRUE(tool.id == "navigator_read" || tool.id == "read" || tool.id == "glob" || tool.id == "grep");
+        EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), 1);
+        EXPECT_FALSE(fake->received.dump().contains("other-memory"));
+        if (fake->calls != 1) return answer();
+        return toolBatch("event", {{"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_note", {{"scope", "voyage"}, {"text", "Remember this"}}},
+            {"navigator_read", {{"sessionId", "prior"}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setMemorySource([](const auto&) { return Agent::MemoryContext{"other-memory"}; });
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<json> requests;
+    Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }, [] { return true; }, true, true};
+    agent.append({"user", MessageRole::USER, {TextContent{"Event"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "read"}, {"sessionId", "prior"}}}));
+}
+
+TEST(AgentTest, NavigatorMutationsRequireValidArgumentsAndIndividualSlopPermission) {
+    auto provider = std::make_unique<FakeProvider>();
+    const json interval{{"kind", "interval"}, {"name", "Follow up"}, {"minutes", 15}, {"text", "Check progress"}};
+    provider->generateTools = [&, first = true](const auto& tools) mutable {
+        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), 0);
+        if (!std::exchange(first, false)) return answer();
+        return toolBatch("voyage", {
+            {"navigator_read", {{"sessionId", "other"}, {"action", "share"}}},
+            {"navigator_listen", {{"listener", {{"kind", "webhook"}, {"name", "Test"}, {"text", "Hello"}}}}},
+            {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_listen", {{"listener", interval}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<std::string> prompts;
+    agent.setPermissionHandler([&](const ToolPermissionRequest& request, const auto&) {
+        if (request.permission == "tool") return PermissionAnswer{};
+        EXPECT_EQ(request.permission, "flow");
+        EXPECT_TRUE(request.always.empty());
+        prompts.push_back(request.toolName);
+        return PermissionAnswer{request.toolName == "navigator_share" ? PermissionDecision::AI_REFUSED : PermissionDecision::YES};
+    }, ".");
+    std::vector<json> requests;
+    Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }, [] { return false; }, true};
+    agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(prompts, (std::vector<std::string>{"navigator_share", "navigator_listen"}));
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "listen"}, {"listener", interval}}}));
+}
+
 TEST(AgentTest, SwitchRequiresExactlyOneCompleteDecisionPerFrozenCondition) {
     const json conditions = json::array({{{"id", "a"}, {"name", "Build"}}, {{"id", "b"}, {"name", "Tests"}}});
     const json build{{"id", "a"}, {"satisfied", true}, {"reason", "Compiled"}};

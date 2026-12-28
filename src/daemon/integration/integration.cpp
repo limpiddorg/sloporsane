@@ -1,6 +1,7 @@
 #include "integration.hpp"
 #include "../desktop/desktop.hpp"
 #include "../flows/flow_store.hpp"
+#include "../navigators/navigator_store.hpp"
 #include "../transport/await_future.hpp"
 #include "../session/history_chunks.hpp"
 #include "../session/implementation_worktree.hpp"
@@ -132,6 +133,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["model"] = selected.model;
     result["provider"] = selected.provider;
     result["memoryMode"] = memoryModeName(currentMemoryMode());
+    result["navigators"] = true;
     if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
         const auto remaining = codexRemaining(selected, type == "execution.completed" ||
             type == "execution.failed" || type == "execution.cancelled");
@@ -336,13 +338,14 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         catch (const std::exception&) {
             const auto type = json->value("type", "");
             if (!type.starts_with("mcp.") && type != "permissions.select" && type != "subsessions.configure" &&
-                !type.starts_with("memory.") &&
+                !type.starts_with("memory.") && !type.starts_with("navigator.") && !json->contains("navigatorId") &&
                 type != "flow.chat" && type != "flow.decide" && type != "flow.resume" && !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
             request.type = type == "permissions.select" ? "permissions.invalid" :
                 type == "subsessions.configure" ? "subsessions.invalid" :
                 type.starts_with("flow.") ? "flow.invalid" :
+                type.starts_with("navigator.") || json->contains("navigatorId") ? "navigator.invalid" :
                 type.starts_with("memory.") ? "memory.invalid" :
                 type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
@@ -471,6 +474,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type.starts_with("memory.")) co_return co_await handleMemory(request);
+    if (request.type.starts_with("navigator.")) co_return handleNavigator(request);
     if (request.type.starts_with("flow.")) co_return co_await handleFlow(request);
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type == "desktop.view" || request.type == "desktop.image") co_return co_await desktopRequest(request);
@@ -1032,6 +1036,8 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
         if (!co_await session->prepareAgent(cancelled) || closing) co_return;
         turnRequestId = "recovery_" + turn.sessionId + "_" + std::to_string(session->messageCount());
         if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
+        if (const auto workspace = registry.voyageWorkspace(turn.sessionId); !workspace.empty())
+            prepareVoyage(workspace, true);
         session->continueTurn();
     }
 }
@@ -1583,6 +1589,21 @@ void Integration::selectSender(const IntegrationRequest& request) {
 asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationRequest& request) {
     if (request.text.find_first_not_of(" \r\n\t") == std::string::npos && request.images.empty()) throw std::invalid_argument("Message must not be empty");
     requireIdleSession();
+    const auto launch = !request.queuedLaunchWorkspace.empty() ? request.queuedLaunchWorkspace :
+        peer ? peer->launchWorkspace : request.queuedRoot;
+    std::string voyageWorkspace;
+    if (!request.navigatorId.empty()) {
+        if (session || temporaryDraft || launch.empty() || !peer || request.saneRequest || request.implementationRequest)
+            throw std::invalid_argument("Start a voyage in a new, persistent Discussion");
+        voyageWorkspace = launch.string();
+        const auto catalog = registry.navigators().state(voyageWorkspace, registry.flows());
+        if (std::ranges::none_of(catalog.at("navigators"), [&](const auto& nav) { return nav.at("id") == request.navigatorId; }))
+            throw std::invalid_argument("Unknown Navigator in this workspace");
+    } else if (session && session->getInfo().discussionId.empty() && flowRunId.empty()) {
+        voyageWorkspace = registry.voyageWorkspace(session->getInfo().id);
+        if (!voyageWorkspace.empty() && launch != voyageWorkspace)
+            throw std::logic_error("Open this voyage in its Navigator's launch workspace");
+    }
     if (viewingArchive) throw std::logic_error("Archived Implement is read-only");
     if (session && !session->getInfo().discussionId.empty() && ensureImplementationRun().exists())
         throw std::logic_error("Use the read-only review chat after implementation starts");
@@ -1646,6 +1667,10 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             if (closing) co_return nullptr;
             co_return cancelledReply(request, info, startedAt);
         }
+        if (!voyageWorkspace.empty()) {
+            const auto& createdInfo = session->getInfo();
+            registry.navigators().bind(voyageWorkspace, request.navigatorId, createdInfo.id, createdInfo.title, "You");
+        }
         providerConnection.restoreSelection(ProviderSelection{info.provider, info.model, info.reasoning, info.contextLimit});
     }
     if (!session->agentReady()) {
@@ -1701,6 +1726,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         }
     }
     Session::SentTurn turn;
+    automaticVoyageTurn = false;
+    const int voyageRevision = voyageWorkspace.empty() ? 0 : prepareVoyage(voyageWorkspace);
     try {
         turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
             request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
@@ -1712,6 +1739,10 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             registry.flows().discardSwitchTurn(std::exchange(flowRunId, {}));
         } else if (resumingFlow) finishFlowTurn(error.what());
         throw;
+    }
+    if (voyageRevision) {
+        try { registry.navigators().record(voyageWorkspace, previous.id, turn.userId, voyageRevision); }
+        catch (...) { session->cancel(); throw; }
     }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
     if (!flowRunId.empty()) {
@@ -1845,6 +1876,7 @@ asio::awaitable<nlohmann::json> Integration::retractMessage(const IntegrationReq
     co_await stopExecution();
     if (selectedMode) permissions->setMode(*selectedMode);
     co_await session->retract(saved->turn.id, std::move(saved->previous));
+    if (!registry.voyageWorkspace(request.sessionId).empty()) registry.navigators().retract(request.sessionId, saved->turn.userId);
     queuedMessage.reset();
     pendingPermission = pendingQuestion = nullptr;
     turnRequestId.clear();
@@ -1965,6 +1997,14 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
             finishFlowTurn(turnCompleted && !closing ? "" : failure, event.type == AgentEventType::EXECUTION_CANCELLED);
         }
         if (retracting) co_return nullptr;
+        if (turnCompleted && !closing && !automaticVoyageTurn && flowRunId.empty() && !queuedMessage) {
+            try {
+                const auto& id = session->getInfo().id;
+                if (const auto workspace = registry.voyageWorkspace(id); !workspace.empty()) finishVoyage(workspace, id);
+            } catch (const std::exception& error) {
+                std::cerr << "[sosd] Could not dispatch voyage listeners: " << error.what() << '\n';
+            }
+        }
         if (turnCompleted && !closing)
             for (auto& push : watch.subscribers) notifyReply(std::move(push));
         co_await finishImplementationStep(event);
@@ -2174,6 +2214,9 @@ asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> desti
             }
         } catch (...) { disconnectPeer(destination); co_return; }
     }
+    if (reply["type"] == "navigator.state" && reply.dump().size() >= daemon_config::MAX_FRAME_BYTES)
+        reply = {{"type", "request.failed"}, {"requestId", reply["requestId"]},
+            {"error", "Navigator state exceeds the transfer limit"}};
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.
@@ -2196,6 +2239,7 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
         ~Release() { registry.releaseExecution(context); }
     } release{registry, this};
     if (!flowRunId.empty() && !closing) co_await launchFlowTurn();
+    if (!voyageRequest.empty() && !closing) co_await launchVoyageTurn();
     if (recovery && !closing) {
         try { co_await recoverTurn(*recovery); }
         catch (const std::exception&) {
