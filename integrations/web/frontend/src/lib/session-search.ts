@@ -56,7 +56,7 @@ export function compactSessions<T extends SearchableSession>(
 ) {
   let nextExpiry = Infinity;
   const rows = sessions.filter((session, index) => {
-    if (index < 3 || session.unseenCompletion || (currentId && session.id === currentId)) return true;
+    if (index < 5 || session.unseenCompletion || (currentId && session.id === currentId)) return true;
     const status = session.id ? activity[session.id] : undefined;
     if (status?.working || status?.waitingFor || (runningId && session.id === runningId)) return true;
     const recent = Math.max(session.lastActiveEndedAt ?? 0, session.lastOpenedAt ?? 0);

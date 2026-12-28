@@ -463,13 +463,13 @@ class MobileUiTest {
         val wire = FixtureWire(obj("session_watch" to true))
         val controller = wire.controller
         val clock = compose.mainClock
-        val initial = "ABC".map { obj("id" to "$it", "title" to "$it") }
+        val initial = "XYABC".map { obj("id" to "$it", "title" to "$it") }
         wire.respond = { request ->
             if (request.kind == "session.list") wire.replies.trySend(obj("type" to "session.listed",
                 "requestId" to request.str("requestId"), "sessions" to initial))
         }
         fun update(title: String, opened: Long? = null) {
-            val catalog = listOf(obj("id" to "D", "title" to "D")) + initial.take(2) +
+            val catalog = listOf(obj("id" to "D", "title" to "D")) + initial.dropLast(1) +
                 obj("id" to "C", "title" to title, "lastOpenedAt" to opened)
             wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to catalog))
         }
@@ -495,7 +495,7 @@ class MobileUiTest {
             await("D")
             val full = top("More")
             assertTrue(full > settled)
-            assertTrue(listOf("D", "A", "B", "C", "More").map(::top).zipWithNext().all { (a, b) -> a < b })
+            assertTrue(listOf("D", "X", "Y", "A", "B", "C", "More").map(::top).zipWithNext().all { (a, b) -> a < b })
             clock.advanceTimeBy(600)
             update("Renamed")
             await("Renamed")
@@ -636,8 +636,11 @@ class MobileUiTest {
         val sessions = listOf(pinned) + idle.reversed() + hidden
         withConversationDrawer(sessions) { wire ->
             val controller = wire.controller
-            awaitRow(hasText("Task 2"))
-            compose.onNodeWithText("Task 3").assertDoesNotExist()
+            awaitRow(hasText("Task 0"))
+            val scrollable = SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
+            compose.onNode(scrollable and hasAnyDescendant(hasText("Task 0"))).performScrollToKey("s4")
+            compose.onNodeWithText("Task 4").assertIsDisplayed()
+            compose.onNodeWithText("Task 5").assertDoesNotExist()
             compose.onNodeWithText("Offline cache").assertDoesNotExist()
             val search = compose.onNodeWithContentDescription("Search sessions")
             search.assertDoesNotExist()
@@ -648,7 +651,9 @@ class MobileUiTest {
             awaitRow(hasText("Task 0") and dialog)
             search.assertIsDisplayed().assert(hasText(""))
             compose.onNode(hasContentDescription("Unpin session: Pinned notes") and dialog).assertIsDisplayed()
-            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and dialog)
+            val list = compose.onNode(scrollable and dialog)
+            list.performScrollToKey("s5")
+            compose.onNode(hasText("Task 5") and dialog).assertIsDisplayed()
             list.performScrollToIndex(19)
             compose.waitUntil(5_000) {
                 list.performScrollToIndex(sessions.lastIndex)
@@ -698,7 +703,7 @@ class MobileUiTest {
         val info = obj("session_watch" to true)
         val wire = FixtureWire(info)
         val controller = wire.controller
-        val sessions = List(4) { i -> obj("id" to "s$i", "title" to "Task $i", "updatedAt" to 100 - i) }
+        val sessions = List(6) { i -> obj("id" to "s$i", "title" to "Task $i", "updatedAt" to 100 - i) }
         var pending = emptyRecord
         var refresh = emptyRecord
         fun reply(request: Record, kind: String, vararg fields: Pair<String, Any?>) {
@@ -725,8 +730,8 @@ class MobileUiTest {
         }
         fun chooseOld() {
             compose.onNodeWithText("More").performClick()
-            awaitText("Task 3")
-            compose.onNodeWithText("Task 3").performScrollTo().performClick()
+            awaitText("Task 5")
+            compose.onNodeWithText("Task 5").performScrollTo().performClick()
         }
         try {
             compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
@@ -739,7 +744,7 @@ class MobileUiTest {
             val menu = compose.onNodeWithContentDescription("Open conversations")
             menu.performClick()
             awaitText("Task 0")
-            compose.onNodeWithText("Task 3").assertDoesNotExist()
+            compose.onNodeWithText("Task 5").assertDoesNotExist()
             chooseOld()
             compose.onNodeWithText("Cancel").performClick()
             compose.onNodeWithText("Task 0").assertIsSelected()
@@ -752,18 +757,18 @@ class MobileUiTest {
             compose.onNodeWithText("Message in s0").assertDoesNotExist()
             compose.onNodeWithText("Draft in s0").assertDoesNotExist()
             menu.performClick()
-            awaitText("Task 3")
+            awaitText("Task 5")
             compose.onNodeWithText("Task 0").assertIsNotSelected()
-            compose.onNodeWithText("Task 3").assertIsSelected().assertIsNotEnabled()
+            compose.onNodeWithText("Task 5").assertIsSelected().assertIsNotEnabled()
             compose.runOnIdle {
                 complete(pending)
-                val refreshed = sessions.dropLast(1) + obj("id" to "s3", "title" to "Renamed task", "updatedAt" to 97)
+                val refreshed = sessions.dropLast(1) + obj("id" to "s5", "title" to "Renamed task", "updatedAt" to 95)
                 reply(refresh, "session.listed", "sessions" to refreshed)
             }
             awaitText("Renamed task")
             compose.onNodeWithText("Renamed task").assertIsSelected().assertIsEnabled().performClick()
             loading.assertDoesNotExist()
-            compose.onNodeWithText("Message in s3").assertIsDisplayed()
+            compose.onNodeWithText("Message in s5").assertIsDisplayed()
             compose.onNodeWithText("Draft in s0").assertDoesNotExist()
             // A second drawer opening must not depend on another session.list response.
             menu.performClick()
@@ -776,7 +781,7 @@ class MobileUiTest {
             }
             awaitText("Session not found")
             loading.assertDoesNotExist()
-            compose.onNodeWithText("Message in s3").assertIsDisplayed()
+            compose.onNodeWithText("Message in s5").assertIsDisplayed()
             menu.performClick()
             compose.onNodeWithText("Task 1").assertIsNotSelected()
             compose.onNodeWithText("Renamed task").assertIsSelected()
