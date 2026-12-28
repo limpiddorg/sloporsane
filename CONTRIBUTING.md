@@ -567,9 +567,10 @@ and its arguments. No SQLite migration is required.
 The following paragraphs describe the base **Ask before** policy.
 
 Each execution context has a `PermissionManager`. Connections keep their own
-Sane/Slop selection and launch workspace. The displayed mode
-changes immediately, but active-turn permissions remain unchanged; the new mode
-applies to the next user message.
+Sane/Slop selection and launch workspace. An explicit `mode.set` immediately
+saves `mode` in `config.json` for future conversations, independently of model
+and permission settings. The displayed mode changes immediately, but active-turn
+permissions remain unchanged; the new mode applies to the next user message.
 The mode saved in SQLite and reflected in `info.json` corresponds to the last
 user-message launch and is restored on attachment; `mode` is required in current
 metadata. The initial prompt explains both modes and announces the first message's

@@ -195,7 +195,7 @@ internal class WorktreeCleanup(private val controller: MobileController) {
             val token = it["cleanup"] as? JsonPrimitive
             token?.isString == true && token.content.isNotBlank() && it.words("paths").isNotEmpty()
         }
-        // Deleting the active conversation resets the peer to Sane, even partway through a batch.
+        // Deleting the active conversation restores the daemon default, even partway through a batch.
         if (groups.isNotEmpty() && (result.flag("requiresSlop") || controller.state.value.mode != "slop")) requiresSlop = true
     }
 

@@ -98,7 +98,7 @@ struct IntegrationRequest {
     std::string model = daemon_config::DEFAULT_MODEL;
     std::string reasoningProvider;
     std::optional<std::string> reasoning;
-    ExecutionMode mode = ExecutionMode::SANE;
+    std::optional<ExecutionMode> mode;
     std::optional<ExecutionMode> messageMode;
     std::string permissionId;
     PermissionMode permissionMode = PermissionMode::ASK;

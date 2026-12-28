@@ -71,7 +71,7 @@ async def check_worktrees(page, project, sent):
     assert sum(item['type'] == 'worktree.create' for item in sent) == 1
     assert sum(item['type'] == 'session.attach' for item in sent) == attached
     await page.get_by_role('button', name='New chat', exact=True).click()
-    await expect(toggle).not_to_be_checked()
+    await expect(toggle).to_be_checked()
 
 
 async def check_turn_navigation(page, project, provider, sent):
@@ -82,7 +82,6 @@ async def check_turn_navigation(page, project, provider, sent):
     undo = first.get_by_role('button', name='Undo this turn', exact=True)
     redo = page.get_by_role('button', name='Redo last turn', exact=True)
     confirmation = page.get_by_role('dialog', name='Confirm action', exact=True)
-    await toggle.click()
     await expect(toggle).to_be_checked()
     await draft.fill('Create a navigation fixture.')
     await draft.press('Enter')
@@ -181,6 +180,8 @@ async def check_turn_navigation(page, project, provider, sent):
     await page.get_by_role('button', name='New chat', exact=True).click()
     await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue', exact=True).click()
     await expect(draft).to_have_value('')
+    await expect(toggle).to_be_checked()
+    await toggle.click()
     await expect(toggle).not_to_be_checked()
     provider.navigation = False
 

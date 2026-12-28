@@ -148,6 +148,18 @@ ProviderSelection ProviderConnections::selection() const {
     return result;
 }
 
+ExecutionMode ProviderConnections::defaultExecutionMode() const {
+    const auto data = readPrivateJson(config);
+    // Missing or malformed preferences must never enable writes.
+    return data.contains("mode") && data.at("mode") == "slop" ? ExecutionMode::SLOP : ExecutionMode::SANE;
+}
+
+void ProviderConnections::saveExecutionMode(ExecutionMode mode) {
+    auto data = readPrivateJson(config);
+    data["mode"] = executionModeName(mode);
+    writePrivateJson(config, data);
+}
+
 SubsessionSettings ProviderConnections::subsessionSettings() const {
     const auto data = readPrivateJson(config);
     const auto depth = data.value("max_subsession_depth", nlohmann::json(1));

@@ -54,13 +54,14 @@ Integration::Integration(asio::io_context& io, std::unique_ptr<MessageChannel> c
     permissions = std::make_shared<PermissionManager>([executor = io.get_executor(), queue = events](PermissionEvent event) {
         asio::post(executor, [queue, event = std::move(event)]() mutable { queue->push(std::move(event)); });
     });
-    if (peer && peer->isRemote()) {
-        if (remoteWorkspace.empty()) remoteWorkspace = std::filesystem::current_path();
-        permissions->configure(remoteWorkspace, ExecutionMode::SANE, true);
-        peer->launchWorkspace = permissions->root();
-    }
     if (peer) {
         peers.push_back(peer);
+        resetConversationDefaults();
+        if (peer->isRemote()) {
+            if (remoteWorkspace.empty()) remoteWorkspace = std::filesystem::current_path();
+            permissions->configure(remoteWorkspace, peer->mode, true);
+            peer->launchWorkspace = permissions->root();
+        }
         permissionOwner = peer;
     }
     registry.watchWorkspace(this, [this] {
@@ -109,6 +110,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     } else if (!permissions->root().empty()) {
         result["workspace"] = currentWorkspace().string();
     }
+    if (viewer) result["mode"] = executionModeName(viewer->mode);
     result["model"] = selected.model;
     result["provider"] = selected.provider;
     if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
@@ -725,26 +727,32 @@ nlohmann::json Integration::handlePermissions(const IntegrationRequest& request)
     if (request.type == "integration.configure") {
         const auto workspace = peer && peer->isRemote() ? currentWorkspace() : std::filesystem::path(request.workspace);
         registry.requireWorkspaceAvailable(workspace);
-        if (!peer || !peer->isRemote()) permissions->configure(workspace, request.mode);
-        else if (!session || !session->isExecuting()) permissions->setMode(request.mode);
-        selectedMode = request.mode;
+        const auto mode = request.mode.value_or(peer ? peer->mode : permissions->mode());
+        if (!peer || !peer->isRemote()) permissions->configure(workspace, mode);
+        else if (!session || !session->isExecuting()) permissions->setMode(mode);
+        selectedMode = mode;
         if (peer) {
             peer->terminalSessionId = request.terminalSessionId;
             if (!peer->isRemote()) peer->launchWorkspace = permissions->root();
-            peer->mode = request.mode;
+            peer->mode = mode;
             peer->implementationSummaries = request.implementationSummaries;
             peer->kind = request.integrationKind;
         }
         return {{"type", "integration.configured"}, {"requestId", request.requestId},
-            {"mode", executionModeName(permissions->mode())}, {"workspace", permissions->root().string()}};
+            {"mode", executionModeName(mode)}, {"workspace", permissions->root().string()}};
     }
     if (request.type == "mode.set") {
-        if (session && !session->getInfo().discussionId.empty() && request.mode != ExecutionMode::SANE)
-            throw std::logic_error("Implement is fixed to Sane mode");
-        selectedMode = request.mode;
-        peer->mode = request.mode;
-        if (!session || !session->isExecuting()) permissions->setMode(request.mode);
-        return {{"type", "mode.updated"}, {"requestId", request.requestId}, {"mode", executionModeName(request.mode)}};
+        const auto mode = request.mode.value();
+        if (session && !session->getInfo().discussionId.empty()) {
+            if (mode != ExecutionMode::SANE) throw std::logic_error("Implement is fixed to Sane mode");
+        } else if (providers) {
+            // Only a user selection changes the default, never a restored or sent mode.
+            providers->saveExecutionMode(mode);
+        }
+        selectedMode = mode;
+        peer->mode = mode;
+        if (!session || !session->isExecuting()) permissions->setMode(mode);
+        return {{"type", "mode.updated"}, {"requestId", request.requestId}, {"mode", executionModeName(mode)}};
     }
     permissions->reply(request.permissionId, request.decision);
     return {{"type", "permission.reply_accepted"}, {"requestId", request.requestId}, {"permissionId", request.permissionId}};
@@ -814,9 +822,10 @@ void Integration::detachSession() {
     registry.publishSessionActivity();
 }
 void Integration::resetConversationDefaults() {
-    permissions->setMode(ExecutionMode::SANE);
-    selectedMode = ExecutionMode::SANE;
-    if (peer) peer->mode = ExecutionMode::SANE;
+    const auto mode = providers ? providers->defaultExecutionMode() : ExecutionMode::SANE;
+    permissions->setMode(mode);
+    selectedMode = mode;
+    for (const auto& client : peers) client->mode = mode;
 }
 
 void Integration::applyCurrentSelection() {
@@ -1352,10 +1361,10 @@ SessionInfo Integration::makeSessionInfo(const IntegrationRequest& request) {
     info.provider = selected.provider;
     info.reasoning = selected.reasoning;
     info.contextLimit = selected.contextLimit;
-    info.mode = permissions->mode();
+    info.mode = request.messageMode.value_or(permissions->mode());
     if (!info.workspace.is_absolute() || !std::filesystem::is_directory(info.workspace))
         throw std::invalid_argument("Session workspace must be an existing absolute directory");
-    if (!permissions->isConfigured()) permissions->configure(info.workspace, permissions->mode());
+    if (!permissions->isConfigured()) permissions->configure(info.workspace, info.mode);
     if (std::filesystem::weakly_canonical(info.workspace) != permissions->root())
         info.configurationWorkspace = permissions->root();
     if (info.model.empty()) throw std::invalid_argument("Session requires a model");

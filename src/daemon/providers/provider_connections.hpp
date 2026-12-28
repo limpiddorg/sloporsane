@@ -77,6 +77,8 @@ public:
     std::string defaultReasoning(const ProviderSelection& selection) const;
     void select(const ProviderSelection& selection);
     void setReasoning(const std::string& reasoning);
+    ExecutionMode defaultExecutionMode() const;
+    void saveExecutionMode(ExecutionMode mode);
     PermissionMode permissionMode() const;
     SubsessionSettings subsessionSettings() const;
     void saveSubsessionSettings(std::optional<bool> enabled, std::optional<std::uint64_t> maxDepth);

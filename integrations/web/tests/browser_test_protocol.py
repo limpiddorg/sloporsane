@@ -73,7 +73,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.tasks.add(asyncio.current_task())
         self.writers.append(writer)
         try:
-            await self.emit({'type': 'daemon.ready', 'protocolVersion': 7, 'info': {}}, writer)
+            ready_info = getattr(self, 'ready_info', {})
+            await self.emit({'type': 'daemon.ready', 'protocolVersion': 7, 'info': ready_info}, writer)
             while line := await reader.readline():
                 request = json.loads(line)
                 self.requests.append(request)
@@ -82,7 +83,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 if kind == 'integration.close':
                     break
                 if kind == 'integration.configure':
-                    await self.emit({'type': 'integration.configured', 'requestId': request_id, 'info': {}}, writer)
+                    await self.emit({'type': 'integration.configured', 'requestId': request_id, 'info': ready_info}, writer)
                 elif kind == 'session.list':
                     await self.emit({'type': 'session.listed', 'requestId': request_id, 'sessions': [self.session]}, writer)
                 elif kind == 'btw.list':
@@ -2432,6 +2433,60 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.emulate_media(reduced_motion='reduce')
         await self.emit({'type': 'provider.message_arrived', 'messages': [{**reply, 'id': 'no-motion'}]})
         await expect(page.locator('[data-message-id="no-motion"] article')).to_have_css('mask-image', 'none')
+
+    async def test_persisted_mode_on_startup_and_new_without_a_message(self):
+        self.ready_info = {'mode': 'slop'}
+        page = await self.browser.new_page()
+        await page.goto(self.native.public_url)
+        toggle = page.get_by_role('switch', name='Slop mode')
+        await expect(toggle).to_be_checked()
+        configure = [item for item in self.requests if item['type'] == 'integration.configure']
+        self.assertEqual(configure[0]['mode'], 'sane')  # Legacy daemon.
+        self.assertNotIn('mode', configure[1])
+        await toggle.click()
+        await expect(toggle).not_to_be_checked()
+        await toggle.click()
+        await expect(toggle).to_be_checked()
+        await page.get_by_role('button', name='New chat', exact=True).click()
+        reset = await self.next_request('session.new')
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': self.ready_info}, self.writers[1])
+        await expect(toggle).to_be_enabled()
+        await expect(toggle).to_be_checked()
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('First request')
+        await draft.press('Enter')
+        self.assertEqual((await self.next_request('message.send'))['mode'], 'slop')
+        self.assertEqual([r['mode'] for r in self.requests if r['type'] == 'mode.set'], ['sane', 'slop'])
+
+    async def test_old_slop_attachment_does_not_override_new_chat_mode(self):
+        await self.emit({'type': 'session.reset', 'info': {'mode': 'sane'}})
+        await expect(self.page).to_have_title('New session · SOS')
+        self.session['mode'] = 'slop'
+        await self.page.locator('.recent-session').filter(has_text=self.session['title']).click()
+        toggle = self.page.get_by_role('switch', name='Slop mode')
+        await expect(toggle).to_be_checked()
+        await self.page.get_by_role('button', name='New chat', exact=True).click()
+        reset = await self.next_request('session.new')
+        await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {'mode': 'sane'}})
+        await expect(toggle).not_to_be_checked()
+        draft = self.page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Fresh request')
+        await draft.press('Enter')
+        self.assertEqual((await self.next_request('message.send'))['mode'], 'sane')
+        self.assertFalse(any(r['type'] == 'mode.set' for r in self.requests))
+
+    async def test_mode_ack_cannot_override_a_later_empty_chat_reset(self):
+        self.hold_mode = True
+        await self.emit({'type': 'session.reset', 'info': {}})
+        toggle = self.page.get_by_role('switch', name='Slop mode')
+        await toggle.click()
+        change = await self.next_request('mode.set')
+        await self.emit({'type': 'provider.selected', 'info': {'mode': 'slop'}})
+        await expect(toggle).to_be_checked()
+        await self.emit({'type': 'session.reset', 'info': {}})
+        await self.emit({**change, 'type': 'mode.updated'})
+        await expect(toggle).not_to_have_attribute('aria-busy', 'true')
+        await expect(toggle).not_to_be_checked()
 
     async def test_mode_change_keeps_controls_stable_and_waits_for_confirmation(self):
         self.hold_mode = True

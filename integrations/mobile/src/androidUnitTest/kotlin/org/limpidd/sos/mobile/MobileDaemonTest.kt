@@ -233,7 +233,7 @@ class MobileDaemonTest {
                     assertEquals("Two\n", rememberedSecond.toFile().readText())
                     assertTrue(current().draft.blank)
                     controller.freshSession()
-                    controller.setMode("slop").join()
+                    assertEquals("slop", current().mode)
                     controller.editDraft("Exercise queued draft")
                     controller.submit()
                     val waitingToRun = await("permission before queuing") { it.permission.isNotEmpty() }
@@ -289,7 +289,11 @@ class MobileDaemonTest {
                     val stopped = withTimeout(12_000) { controller.state.first { !it.busy } }
                     assertEquals("Execution cancelled", stopped.failure)
                     controller.clearError()
+                    controller.setMode("sane").join()
+                    controller.attach(remembered)
+                    assertEquals("slop", current().mode)
                     controller.freshSession()
+                    assertEquals("sane", current().mode)
 
                     for (pace in listOf("step_by_step", "everything")) {
                         Files.deleteIfExists(first)

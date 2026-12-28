@@ -261,6 +261,7 @@ internal data class MobileState(
     val sendDeadline: TimeMark? = null,
     val session: Record = emptyRecord,
     val mode: String = "sane",
+    val pendingMode: String? = null,
     val work: Work = Work.IDLE,
     val draft: Draft = Draft(),
     val queued: Draft? = null,
@@ -311,7 +312,7 @@ internal data class MobileState(
     val constructing get() = info.flag("implementation_execution") || info.flag("auto_plan_pending")
     val busy get() = work != Work.IDLE || implementation.str("status").let { it == "running" || it == "revising" } || info.flag("auto_plan_running")
     val pending get() = queueEdit?.replacement ?: queued
-    val sendingChange get() = queueEdit != null || !retractable?.undoId.isNullOrEmpty()
+    val sendingChange get() = pendingMode != null || queueEdit != null || !retractable?.undoId.isNullOrEmpty()
     val needsSwitchConfirmation get() = busy && (!draft.blank || queueEdit?.addition != null || unconfirmed != null)
     val resumableFlowRun get() = flowRun?.takeIf {
         !it.humanValidation && !it.switchNode && it.canResume && (it.status == "failure" || it.status == "error") && !archive && !busy &&

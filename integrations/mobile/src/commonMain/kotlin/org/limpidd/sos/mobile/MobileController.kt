@@ -637,6 +637,8 @@ internal class MobileController(
         }
     }
 
+    private fun Record.executionMode() = if (str("mode") == "slop") "slop" else "sane"
+
     private suspend fun runConnection(target: Target, first: WireConnection, firstInfo: Record) {
         fun resumeId() = s.sessionId.ifEmpty { preparingSession }.ifEmpty { s.unavailableSession }.ifEmpty {
             s.endpoints.saved.find { it.id == s.endpoint }?.lastSession.orEmpty()
@@ -651,6 +653,7 @@ internal class MobileController(
             connection = wire
             flowPushEnabled = info.flag("flow_push")
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
+                mode = if (resume.isEmpty()) info.executionMode() else it.mode,
                 agentFlows = info.flag("agent_flows"), flowTriggers = info.flag("agent_flows") && info.flag("flow_triggers"),
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
@@ -1037,11 +1040,13 @@ internal class MobileController(
                 append(event.items("messages")); update { it.copy(automaticCompaction = false, compactionAttempt = "") }
             } else if (id == auxiliaryId) finishWork(event, kind == "compaction.completed")
             "recap.completed", "recap.cancelled" -> if (id == auxiliaryId) finishWork(event, kind == "recap.completed")
-            "mode.updated" -> update { it.copy(mode = event.str("mode")) }
+            "mode.updated" -> if (replies[id]?.kind == "mode.set" && event.str("mode") == s.pendingMode)
+                update { it.copy(mode = event.str("mode")) }
             "session.reset", "provider.selected" -> {
                 // Park the draft against the workspace shown before this event, not the new daemon default.
                 if (s.unavailableSession.isEmpty()) parkInput()
-                val info = JsonObject(s.info + event.obj("info"))
+                // A legacy reset without a mode means Sane, never the previous conversation's mode.
+                val info = JsonObject((s.info - "mode") + event.obj("info"))
                 val input = if (kind == "provider.selected" && s.sessionId.isEmpty() && s.unavailableSession.isEmpty())
                     parkedInput.remove(DraftTarget(s.endpoint, "", info.str("workspace"))) else null
                 resetConversation(info, input = input ?: UnsentInput())
@@ -1279,7 +1284,7 @@ internal class MobileController(
     }
 
     private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false) {
-        require(s.canCompose && !s.busy) { "Wait for the current work to finish." }
+        require(s.canCompose && !s.busy && s.pendingMode == null) { "Wait for the current work to finish." }
         val fields = messageFields(draft)
         sendTurn(draft.takeUnless { plan }, consumeDraft) { request ->
             fields += "mode" to if (plan) "sane" else s.mode
@@ -1318,12 +1323,16 @@ internal class MobileController(
         }
     }
 
-    fun setMode(mode: String) = task { if (!s.implementationView && s.sessionReady) awaitMode(mode) }
+    fun setMode(mode: String) = task { if (!s.implementationView && s.sessionReady && s.pendingMode == null) awaitMode(mode) }
 
     suspend fun awaitMode(mode: String) {
-        check(!s.implementationView && s.sessionReady) { "Mode change unavailable." }
-        val result = ask("mode.set", "mode" to mode)
-        check(result.kind == "mode.updated" && result.str("mode") == mode && s.mode == mode) { "Mode change was not confirmed." }
+        check(!s.implementationView && s.sessionReady && s.pendingMode == null) { "Mode change unavailable." }
+        // Don't send a draft in the previous mode while the daemon is confirming the switch.
+        update { it.copy(pendingMode = mode) }
+        try {
+            val result = ask("mode.set", "mode" to mode)
+            check(result.kind == "mode.updated" && result.str("mode") == mode && s.mode == mode) { "Mode change was not confirmed." }
+        } finally { update { it.copy(pendingMode = null) } }
     }
 
     fun summarize(recap: Boolean) = task {
@@ -1459,7 +1468,7 @@ internal class MobileController(
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
             flowHumanValidation = it.flowHumanValidation, flowSwitch = it.flowSwitch, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError,
-            draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
+            mode = info.executionMode(), draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,
             uncertainSend = input.uncertain, unavailableSession = unavailable) }
     }
 
@@ -1474,7 +1483,7 @@ internal class MobileController(
             replyWatchId = live.str("replyWatchId"), requestingWatch = false,
             explainingTurn = "", changeExplanations = emptyMap(),
             sendDeadline = sendDeadline(info.long("send_wait_ms")),
-            mode = result.session.str("mode").ifEmpty { "sane" }, work = if (live.flag("executing")) Work.RUNNING else Work.IDLE,
+            mode = result.session.executionMode(), pendingMode = null, work = if (live.flag("executing")) Work.RUNNING else Work.IDLE,
             implementation = live.obj("implementation"), implementationObservedAt = TimeSource.Monotonic.markNow(),
             threads = emptyMap(), permission = live.obj("permission"), question = live.obj("question"),
             answering = false, retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", unconfirmed = null,

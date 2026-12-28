@@ -878,7 +878,7 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
                         val slop = state.mode == "slop"
                         Button(
                             onClick = { controller.setMode(if (slop) "sane" else "slop") },
-                            enabled = enabled && !state.implementationView,
+                            enabled = enabled && !state.implementationView && state.pendingMode == null,
                             shape = CompactShape,
                             colors = ButtonDefaults.buttonColors(containerColor = if (slop) SlopModeColor else SaneModeColor,
                                 contentColor = Ink),

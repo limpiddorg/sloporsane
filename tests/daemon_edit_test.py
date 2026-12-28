@@ -172,6 +172,9 @@ def sane(stream, provider, workspace, worktrees):
     receive(stream, 'execution.completed')
     send(stream, 'implementation.open', sessionId=session)
     branch = receive(stream, 'session.attached')['sessionId']
+    send(stream, 'mode.set', mode='slop')
+    refused = json.loads(stream.readline())
+    assert refused['type'] == 'request.failed' and refused['info']['mode'] == 'sane', refused
     send(stream, 'implementation.auto_plan', sessionId=branch, pace='step_by_step')
     approve(stream, provider, worktrees, 'hello\n', [path.name])
     check_diff(implementation(stream, 'completed'), 'Hi there!\n', EXPLANATION)
@@ -214,3 +217,5 @@ if __name__ == '__main__':
         receive(stream, 'integration.configured')
         slop(stream, provider, workspace)
         sane(stream, provider, workspace, root.resolve() / 'data/sos/worktrees')
+        # Neither an explicit turn override, a fixed phase nor a rejected switch is a preference.
+        assert 'mode' not in json.loads((root / 'config/sos/config.json').read_text())
