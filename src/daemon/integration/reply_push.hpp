@@ -2,6 +2,7 @@
 #define SOS_REPLY_PUSH_HPP
 
 #include <chrono>
+#include <deque>
 #include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <string>
@@ -29,16 +30,21 @@ struct FlowPush {
     std::string delivery;
     std::vector<std::string> references;
     static std::optional<FlowPush> parse(const nlohmann::json& value);
+    static std::string parseReference(const nlohmann::json& value);
 };
 
 class FlowPushSubscriptions {
 public:
     using Clock = std::chrono::steady_clock;
     void subscribe(const std::string& workspace, const FlowPush& push, Clock::time_point now = Clock::now());
-    std::vector<ReplyPush> take(const std::string& workspace, Clock::time_point now = Clock::now());
+    std::vector<ReplyPush> take(const std::string& workspace, const std::string& directRunId, Clock::time_point now = Clock::now());
+    std::string resolve(const std::string& workspace, const std::string& reference, Clock::time_point now = Clock::now()) const;
 private:
     struct Subscription { std::string workspace; FlowPush push; Clock::time_point expires; };
     std::vector<Subscription> subscriptions;
+    // Issued references outlive subscription renewal, but never retain delivery credentials.
+    struct Route { std::string workspace, reference, runId; Clock::time_point expires; };
+    std::deque<Route> routes;
 };
 
 #endif

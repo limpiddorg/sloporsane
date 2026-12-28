@@ -4,6 +4,7 @@ COMMAND_DESCRIPTIONS = {
     "/worktree": "Switch this conversation to a Git worktree, or create one from committed HEAD.",
     "/walkthrough": "Generate, update or open an illustrated explanation of Git changes.",
     "/mcps": "Add and manage MCP servers, trust, connections and credentials.",
+    "/memory": "Read, edit and delete shared global and repository memories. Ctrl+R cycles the conversation memory mode.",
     "/btw": "Ask a side question without interrupting the main conversation.",
     "/compact": "Summarize the conversation to free up model context. The visible chat history is kept.",
     "/connect": "Connect an AI provider or replace its credentials. Other connected providers stay available.",

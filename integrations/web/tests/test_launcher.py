@@ -75,13 +75,13 @@ class LauncherTest(unittest.TestCase):
             with patch('sys.stderr'), self.assertRaises(SystemExit):
                 main(args)
 
-    def test_web_updates_remain_disabled_even_in_stable_packaged_releases(self):
+    def test_only_stable_packaged_releases_check_for_new_versions(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'build-ai') as temporary:
             folder = Path(temporary)
             binary, image = folder / 'native', folder / 'WEB_IMAGE'
             binary.touch(mode=0o700)
             image.write_text('ghcr.io/limpiddorg/sos-web@sha256:' + 'a' * 64)
-            for version, frozen, override, enabled in [('1.2.3', True, [], False), ('dev', True, [], False),
+            for version, frozen, override, enabled in [('1.2.3', True, [], True), ('dev', True, [], False),
                                                      ('v1.2.3', False, [], False), ('v1.2.3', True, ['--image', 'sos-web:test'], False)]:
                 with patch('sos_web.server.IMAGE_FILE', image), patch.dict(os.environ, SOS_WEB_NATIVE=str(binary)), \
                      patch('sys.frozen', frozen, create=True), patch('sos_tui.updates.VERSION', version), patch('os.execv') as execute:

@@ -16,7 +16,7 @@
 <dialog class="ds-modal" aria-labelledby="confirmation-title" bind:this={dialog} use:modal oncancel={event => { event.preventDefault(); answer(false); }} onclose={closed}>
   <div class="ds-dialog-resize" use:resize={{ throttle: false }}><div class="ds-dialog-content">
   <h2 id="confirmation-title">Confirm action</h2><p>{confirmation.current?.message ?? ''}</p>
-  <div class="dialog-actions"><Button onclick={() => answer(false)}>Cancel</Button><Button variant="primary" onclick={() => answer(true)}>Continue</Button></div>
+  <div class="dialog-actions"><Button onclick={() => answer(false)}>Cancel</Button><Button class={confirmation.current?.decision ?? 'primary'} onclick={() => answer(true)}>Continue</Button></div>
   </div></div>
 </dialog>
 <style>

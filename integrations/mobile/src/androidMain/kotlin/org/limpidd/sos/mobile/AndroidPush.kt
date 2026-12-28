@@ -176,7 +176,8 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         val route = route(reference, System.currentTimeMillis()) ?: return null
         val endpoint = route.str("endpoint")
         if (keys(endpoint) == null || Endpoints.load(storage).saved.none { it.id == endpoint }) return null
-        return ReplyTarget(endpoint, route.str("session"), route.flag("flows"))
+        return if (route.flag("flows")) ReplyTarget(endpoint, "", flows = true, flowReference = reference)
+            else ReplyTarget(endpoint, route.str("session"))
     }
 
     private fun request(bearer: String, body: Record? = null): Int {
@@ -274,7 +275,7 @@ internal class AndroidPush(private val context: Context, private val storage: Mo
         }
         SosTheme {
             SettingsDialog("Reply notifications", { finish(false) }, text = {
-                Text("Notify you about replies to messages sent from this phone and flow results you’ve requested?")
+                Text("Notify you about replies to messages sent from this phone and flow updates you’ve requested?")
             }, confirmButton = {
                 TextButton(onClick = { finish(true) }) { Text("Yes") }
             }, dismissButton = { TextButton(onClick = { finish(false) }) { Text("No") } })

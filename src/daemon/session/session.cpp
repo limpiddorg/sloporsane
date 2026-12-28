@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "../memory/memory_tools.hpp"
 #include "../walkthrough/walkthrough.hpp"
 #include "subsessions.hpp"
 #include "../prompts.hpp"
@@ -88,6 +89,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json = info.context;
     json.update({{"version", 1}, {"id", info.id}, {"title", info.title}, {"workspace", info.workspace.string()},
         {"model", info.model}, {"reasoning", info.reasoning}, {"mode", executionModeName(info.mode)},
+        {"memoryMode", memoryModeName(info.memoryMode)},
         {"createdAt", info.createdAt}, {"updatedAt", info.updatedAt}, {"lastUserMessageAt", info.lastUserMessageAt},
         {"lastOpenedAt", info.lastOpenedAt}, {"provider", info.provider},
         {"provider_context_start", info.providerContextStart}, {"terminalOpenings", info.terminalOpenings}});
@@ -100,6 +102,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.unseenCompletion) json["unseenCompletion"] = true;
     if (info.ephemeral) json["ephemeral"] = true;
     if (info.flowSwitch) json["flowSwitch"] = true;
+    if (info.flowJob) json["flowJob"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -121,6 +124,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("updatedAt").get_to(info.updatedAt);
     info.lastUserMessageAt = json.value("lastUserMessageAt", info.updatedAt);
     json.at("reasoning").get_to(info.reasoning);
+    info.memoryMode = parseMemoryMode(json.value("memoryMode", "off"));
     info.mode = parseExecutionMode(json.at("mode").get<std::string>());
     info.context = json.get<ContextUsage>();
     json.at("provider").get_to(info.provider);
@@ -130,6 +134,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.unseenCompletion = json.value("unseenCompletion", false);
     info.ephemeral = json.value("ephemeral", false);
     info.flowSwitch = json.value("flowSwitch", false);
+    info.flowJob = json.value("flowJob", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -194,7 +199,7 @@ void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
 }
 
 asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
-    bool replacingSource, std::string creationIdentity) {
+    bool replacingSource, std::string creationIdentity, std::function<void()> saveDefault) {
     if (!state.info.discussionId.empty() || !state.info.activeImplementationId.empty() || !state.info.executionWorkspace.empty())
         throw std::logic_error("Close the active Implement before switching worktrees");
     const auto previous = state.info;
@@ -210,10 +215,18 @@ asio::awaitable<void> Session::switchWorkspace(const std::filesystem::path& work
     permissionRoot = root;
     preparedTurn.reset();
     std::exception_ptr failure;
-    try { save(); } catch (...) { failure = std::current_exception(); }
+    bool saved = false;
+    try {
+        save();
+        saved = true;
+        if (saveDefault) saveDefault();
+    } catch (...) { failure = std::current_exception(); }
     if (failure) {
         state.info = previous;
         permissionRoot = oldRoot;
+        // The preference is published only after the session commit. Undo that
+        // commit on publication failure before the agent adopts the destination.
+        if (saved) save();
         auto rollback = std::async(std::launch::async, [files = turnFiles, previous, oldRoot] {
             if (files) files->switchWorkspace(previous.workspace, oldRoot);
         });
@@ -630,6 +643,15 @@ void Session::setBashPromptHandler(BashPromptHandler handler) {
     if (agentReady()) state.discussionAgent->setBashPromptHandler(bashPromptHandler);
 }
 
+void Session::setMemoryMode(MemoryMode mode) {
+    if (state.info.frozen || state.info.flowSwitch) throw std::logic_error("This conversation is read-only");
+    const auto previous = state.info.memoryMode;
+    state.info.memoryMode = mode;
+    try { save(); } catch (...) { state.info.memoryMode = previous; throw; }
+    // The executing worker must observe revocations even between calls in one batch.
+    memoryAccess->store(mode);
+}
+
 void Session::setReasoningEffort(const std::string& effort) {
     if (executing) {
         auto selection = pendingSelection.value_or(ProviderSelection{state.info.provider, state.info.model, state.info.reasoning, contextLimit});
@@ -742,6 +764,9 @@ std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase 
     saneTurn = mode == ExecutionMode::SANE && state.info.discussionId.empty();
     implementationTurn = !state.info.discussionId.empty() && phase == ImplementationPhase::PLANNING;
     constructionTurn = phase == ImplementationPhase::EXECUTION;
+    const bool implementation = !state.info.discussionId.empty();
+    state.discussionAgent->setMemorySource(memoryTools(memoryAccess, state.info.id, state.info.workspace,
+        implementation, phase != ImplementationPhase::REVIEW && (!implementation || constructionTurn)));
     completedImplementation.reset();
     submittedImplementationPlan.reset();
     finalizedImplementationPlan.reset();
@@ -807,7 +832,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
     std::string flowPrompt, nlohmann::json switchConditions) {
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
-        throw std::logic_error("Switch jobs only accept their initial read-only evaluation");
+        throw std::logic_error("Switch jobs only accept read-only evaluations");
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (!state.info.activeImplementationId.empty()) throw std::logic_error("Freeze the implementation branch before continuing Discussion");
     if (!state.info.discussionId.empty() && (mode != ExecutionMode::SANE || saneRequest))
@@ -900,6 +925,10 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
         runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions));
     } catch (...) {
         cancel();
+        if (state.info.flowSwitch && factory) {
+            pending.clear();
+            state.discussionAgent.reset();
+        }
         throw;
     }
     return {turnId, std::move(message.id)};
@@ -930,9 +959,11 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
             std::lock_guard lock(slot->mutex);
-            return !slot->messages.empty();
+            return slot->enabled && !slot->messages.empty();
         }, [slot = input] {
             std::lock_guard lock(slot->mutex);
+            // Replacement can change eligibility between the readiness check and claim.
+            if (!slot->enabled) return std::vector<Message>{};
             if (!slot->messages.empty()) slot->claimed = true;
             return std::exchange(slot->messages, {});
         }, graceUntil);
@@ -991,7 +1022,8 @@ void Session::appendSkillCalls(const std::string& userId, const std::vector<Load
     for (const auto& message : messages) state.discussionAgent->append(message);
 }
 
-void Session::setPendingInput(const std::string& text, const std::vector<Image>& images, const std::vector<LoadedSkill>& skills) {
+void Session::setPendingInput(const std::string& text, const std::vector<Image>& images,
+        const std::vector<LoadedSkill>& skills, bool enabled) {
     if (!input || !executing) return;
     std::vector<Message> messages;
     if (!text.empty() || !images.empty()) {
@@ -1009,6 +1041,13 @@ void Session::setPendingInput(const std::string& text, const std::vector<Image>&
     std::lock_guard lock(input->mutex);
     if (input->claimed) throw std::logic_error("The pending message has already been integrated");
     input->messages = std::move(messages);
+    input->enabled = enabled;
+}
+
+void Session::enablePendingInput() {
+    if (!input || !executing) return;
+    std::lock_guard lock(input->mutex);
+    input->enabled = true;
 }
 
 void Session::acknowledgeInput() {
@@ -1115,7 +1154,12 @@ void Session::save(bool publish) {
     auto info = state.info;
     if (!pending.empty()) info.updatedAt = now();
     if (userTurn) info.lastUserMessageAt = info.updatedAt;
-    journal->save(pending, info);
+    {
+        // Join the children's write queue rather than racing a burst of child
+        // commits on a separate SQLite connection until its busy timeout.
+        auto lock = subsessions ? subsessions->lockJournal() : std::unique_lock<std::mutex>{};
+        journal->save(pending, info);
+    }
     pending.clear();
     state.info = std::move(info);
     if (publish || initial || userTurn) publishInfo();
@@ -1152,6 +1196,9 @@ asio::awaitable<void> Session::finishExecution() {
     }
     publishInfo();
     if (agentReady()) state.discussionAgent->setContextPreparation({});
+    // Rebuild from the validated journal, just as on reattach. A rejected raw
+    // answer or private provider replay must not become the next Switch input.
+    if (state.info.flowSwitch && factory) state.discussionAgent.reset();
 }
 
 asio::awaitable<void> Session::prepareTurn(ExecutionMode mode, ImplementationPhase phase) {
@@ -1204,12 +1251,12 @@ asio::awaitable<void> Session::retract(std::int64_t turn, SessionInfo previous) 
     publishInfo();
 }
 
-asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor) {
+asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::string& anchor, TurnFiles::NavigateFlows navigateFlows) {
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
     if (executing) throw std::logic_error("Wait for the current execution before using /undo or /redo");
     save();
-    auto job = std::async(std::launch::async, [path = directory, redo, anchor] {
-        if (anchor.empty()) return Navigation{TurnFiles::navigate(path, redo), {}};
+    auto job = std::async(std::launch::async, [path = directory, redo, anchor, navigateFlows = std::move(navigateFlows)] {
+        if (anchor.empty()) return Navigation{TurnFiles::navigate(path, redo, navigateFlows), {}};
         SessionJournal store(path);
         const auto target = store.undoStart(anchor);
         Navigation result;
@@ -1218,7 +1265,7 @@ asio::awaitable<Session::Navigation> Session::navigate(bool redo, const std::str
             while (true) {
                 const auto next = store.navigationTurn(false);
                 if (!next || next->start < target) throw std::runtime_error("Undo target boundary is no longer available");
-                result.draft = TurnFiles::navigate(path, false);
+                result.draft = TurnFiles::navigate(path, false, navigateFlows);
                 ++undone;
                 if (next->start == target) return result;
             }

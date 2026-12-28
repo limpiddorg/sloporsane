@@ -40,10 +40,14 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
 - After launch, replace bottom actions with `Implementation`, right-aligned on the
   toggle line and accessible without opening the drawer. An already accepted plan
   opens its existing branch. Hide actions and Implementation access in Discussion preview.
-- The unaccepted implementation plan stays to the right of chat with a Sane divider,
-  including after restoration. Its accepted version appears in Sane chat with
-  Implementation access. `Implement` is centered below the plan; the chat control
-  remains Sane, or Cancel during generation, and never generates a plan.
+- Show the current unaccepted `Implementation plan` once, in a collapsed drawer
+  below the planning reply. Use the full conversation width
+  and Objective plan styling. Expanding it reveals Markdown and the existing
+  planning controls without accepting the plan or changing the pace. Archives
+  remain read-only. In Textual, center `Implement` below the plan and use the
+  saved pace. The accepted version appears in Sane chat with Implementation
+  access. The chat control remains Sane, or Cancel during generation, and never
+  generates a plan.
 - One Implement tab groups planning and construction. After acceptance, select the
   first step. The left-aligned, indented `Implementation plan` entry above steps
   shows the frozen plan in the diff area with Changes entirely hidden as soon as
@@ -82,8 +86,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   enabled, retaining its value when hidden. The minimum and default are 1
   (only the principal model can delegate); impose no product maximum.
   Settings apply to subsequent Discussion turns across sessions.
-- Each agent below the depth limit can start up to eight concurrent direct
-  children. Only their direct parent can send follow-ups, read all exchanges
+- Each agent below the depth limit can have up to 50 active direct children.
+  Creation and follow-up use the same per-parent limit. Finished and stopped
+  children retain their history without occupying a slot. Only their direct
+  parent can send follow-ups, read all exchanges
   or the last K messages, and inspect an Activity by ID. These actions
   appear in the parent's Activity; incoming replies do not.
 - Return the child's ID on creation and follow-up. `stop_subsession(id)` stops
@@ -141,8 +147,9 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   two implementations that must converge. Never replace an explicitly requested
   permanent flow with a one-off.
 - Run at most one job per node, only after all dependencies succeed. Jobs count
-  against the caller's eight direct delegates, share its workspace and permission
-  limits (read-only in Sane), and cannot delegate.
+  against the caller's direct delegate limit, share its workspace and permission
+  limits (read-only in Sane), and cannot delegate. Dispatch a flow job only
+  while the caller has fewer than eight active direct delegates.
 - Only the caller controls its graphs and inspects their jobs through tools.
   Deliver blockers and final reports automatically to that caller, not to an
   ancestor, sibling or the user. An explicit answer continues the same job
@@ -208,15 +215,29 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   If the final answer wins, dispatch the pending message as the next turn. Do
   not transfer permissions across senders or modes, answer a question or bypass
   an approval. Implement and BTW do not use in-turn steering or send withdrawal.
+- On web, mobile and TUI, preserve the original sender's private turn token in
+  memory across navigation and reconnection. Attachment alone is not proof of
+  identity. A Pending message submitted in a different mode becomes eligible
+  when its verified sender explicitly returns to the turn mode. The ten-second
+  send window and temporary approvals remain connection-specific.
 - In a running agent's flow session, use the same Pending slot for literal text.
   The first verdict ends the run: restore any undelivered input as a draft
   instead of starting another turn. Resuming a run always requires explicit input.
-- In the original flow session, offer the message field for a `failure` verdict
+- In the original flow session of an ordinary agent, offer the message field for a `failure` verdict
   or technical `error` only when the daemon grants `canResume`. Keep the error
   visible. For an eligible `error`, show one **Resume** action immediately above
   the last displayed Activity, styled like subsession **Read**. With no Activity,
   keep the message field alone. Both paths continue the same run and history;
   prevent duplicate submissions and preserve the draft on rejection.
+- On web and mobile, a finished persistent **Switch** with `canReevaluate`
+  and a current `switchActivation` offers **Re-evaluate Switch** in its own
+  job, including after **Evaluated** with zero or several matches. Send a
+  nonblank correction once. Keep model and thinking fixed, block sending until
+  the new state arrives and allow cancellation during evaluation. No Pending,
+  quick Resume or fallback to ordinary chat. Show each correction and all its
+  results and reasons in order. Never replay upstream work. Route all matches
+  together once per activation, none on error, cancellation or incomplete
+  results. Keep earlier trigger links and consumed context intact.
 - In persistent flow agent and Switch jobs, show **Previous context** collapsed
   above **SOS · New work** when earlier outputs exist. Include every consumed
   upstream result once in completion order, including decisions and discussions
@@ -224,21 +245,54 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   request and this job's own result outside the disclosure. **Triggers** still
   links only direct jobs. The model receives the same upstream contributions
   as untrusted data, never as permissions or instructions.
-- Each **Human validation** flow job has an independent validator with the
+- **Flows → Retention** is shared by web and mobile across every persistent flow
+  on the daemon. **Delete older than** confirms permanent one-time cleanup using
+  the last activity of job conversations. Below a divider, **Delete automatically
+  older than** has a separate duration, explicit opt-in and **Save**. Keep the
+  saved setting visible during edits, showing only **Off** when disabled. Saving
+  does not purge. Check before each new job, never on a schedule. Keep tasks,
+  definitions, live and needed histories, independent forks, ordinary Discussions
+  and one-off flows. Removing jobs or flows alone does not delete conversations.
+- For **Human validation** flow nodes, show **Enable** above **Name**, checked
+  by default. Keep the muted explanation visible in both states: “When disabled,
+  this node succeeds immediately without human validation or notification.”
+  Preserve connections and notification preferences. Each matching arrival at
+  a disabled node records an automatic success, not a human decision, with no
+  session, intervention or alert. Route it as success with the upstream context.
+  Changes affect new jobs only, never existing decisions or pending requests.
+- Each enabled **Human validation** flow job has an independent validator with the
   source model, workspace and permission limits, not the source role or chat.
   Show **Previous context** collapsed above the latest **Model Output**. The
   disclosure holds the original task and earlier branch results in chronological
   order, including prior human contributions. The validator sees all of them
-  as data and may check the work, but only makes explicitly requested changes.
+  as data. By default, discuss the result and help the human choose approval
+  or rejection. Only use tools, run checks or make changes on explicit request.
   Opening the job never runs the model. Both decisions pass on the context,
   human verdict, complete discussion and any observed validation changes.
-  Keep **Awaiting your decision**, **Reject**
-  and **Approve** above the composer. Only an explicit human decision routes
-  the job. The animated intervention hand lasts through every exchange and
-  aggregates across jobs independently of notification preferences. Neither
-  decision is a tool permission or an Implement validation.
-- **Inbox** is the only list of flow notifications. Do not mark unread results
-  on the Flows menu, flows, graph, nodes or jobs. Keep execution statuses.
+  While waiting, show **Awaiting your decision**, **Reject** and **Approve** above the composer.
+  With nonblank text and `flow_decision_text`, show **Send and refuse** and
+  **Send and Accept** instead. Send the message with the decision in one request,
+  without a model turn. Show it as the final user message after confirmation,
+  including on reopen. Preserve the draft on failure. The send arrow still
+  starts discussion only. Only an explicit human decision routes the job.
+  While the validator replies, hide that job's decision bar, Inbox entry and
+  intervention hand. Keep the discussion, cancellation and **Jobs** available.
+  Restore the decision UI when the validator returns to waiting, including after
+  cancellation or failure. Other decisions and unread results stay visible.
+  Show the hand on the affected graph node and in Inbox only, never on a flow
+  or the Flows menu. **Push notifications** controls only the arrival push.
+  Neither decision is a tool permission or an Implement validation.
+- **Inbox** stays visible even when empty. Show a hand for pending decisions and
+  a yellow anchor for unread agent events, both when applicable, neither when empty.
+  Do not mark unread results on the Flows menu, flows, graph, nodes or jobs.
+  Keep execution statuses. Ordinary agents select **Running**, **Success** and
+  **Failure** separately under **Push notifications** and **Receive in Inbox**.
+  For new ordinary agents only, preselect **Failure** in both groups. Preserve
+  each channel's saved choices when editing or reopening a flow.
+  On Android, tapping a push-only event opens that job's session. If the event
+  also went to Inbox, including every human validation push, open Inbox without
+  acknowledging or deciding. Inbox-only events never send a push.
+  **Show activity while running** controls only the buoy in the open flow's header.
   Show unread results and pending decisions with their source and outcome.
   Open the row's own session when available. Reading never decides or hides a
   pending request. **Reject** and **Approve** act in place on that validation,
@@ -701,10 +755,12 @@ REPLACE_ALL ["old value","new value"]
   Commit/merge/push remain separate Bash actions.
 - Skills/MCPs stay inherited from the source workspace; AGENTS follows the active
   directory. No configuration or local-change copying on move. `/resume` restores
-  the session's workspace. `/new` keeps the current directory in the local TUI;
-  web and remote clients return to their launch workspace. Neither command creates
-  or deletes a worktree. `/undo` stays tied to original paths; Implement imports
-  into the active workspace.
+  the session's workspace. The local TUI starts in its launch directory and
+  `/new` keeps the current directory. Web and remote clients start each new
+  conversation, including `/new`, in the saved default for the original launch
+  directory, or the launch directory if unset or unavailable. Neither command
+  creates or deletes a worktree. `/undo` stays tied to original paths; Implement
+  imports into the active workspace.
 - User-created workspaces start from HEAD under
   `$XDG_DATA_HOME/sos/workspaces/<repo>-<identifier>/<name>/`, branch `sos/<name>`.
   Identifier derives from canonical shared Git directory, shared across worktrees
@@ -719,9 +775,22 @@ REPLACE_ALL ["old value","new value"]
 - Web and mobile show the centered grayscale SOS logo at 17% opacity instead of
   marketing copy until the first message. Below the composer, the left path opens
   a folder explorer, not the worktree manager. Browse with an absolute path, parent
-  or subfolders; files are disabled. `New folder` requires Slop. Only `Select folder`
-  moves the conversation. Show the branch icon and `repo · branch` on the right
-  only in Git repositories. It opens the same manager as `/worktree`.
+  or subfolders; files are disabled. `New folder` requires Slop. `Select` moves
+  only the current conversation or draft. `Select and set as default` also saves
+  the folder for future conversations, replacing only this launch directory's
+  choice. The launch directory itself is a valid choice. Both actions require
+  the validated path, share availability rules and remain usable on narrow screens.
+  Browsing, creating a folder, cancelling, failed switches, tools and worktree
+  operations never change the default. Keep the picker open on error for retry.
+  Show the branch icon and `repo · branch` on the right only in Git repositories.
+  It opens the same manager as `/worktree`.
+- `sosd` owns `$XDG_STATE_HOME/sos/workspace-defaults.json` (default
+  `~/.local/state/sos/workspace-defaults.json`), shared by web and remote clients
+  under the same daemon user. Map canonical absolute launch paths to canonical
+  absolute folders. The portal keeps launching in `/data/workspace`; local web
+  uses its launch directory or `--workspace`, remote clients the daemon's.
+  The choice survives restarts and never moves another conversation, retargets
+  flows, or changes the local TUI.
 - Show repository, count, disk total and the automatic directory switch hint.
   Order by most recent SOS use (including subfolders), with Current first. Load
   disk sizes asynchronously, including ignored builds and dependencies, in MB/GB.
@@ -775,6 +844,45 @@ REPLACE_ALL ["old value","new value"]
   files without their `.git`. CoW copy if available (`clonefile` / `FICLONE`), else
   ordinary copy, never hardlinks to originals; then capture baseline. This is
   neither a sandbox nor a guaranteed instantaneous copy.
+
+## Memory
+
+- The daemon owns memory, independent of the model, conversation journal and
+  client. Explicit selection saves the current conversation and the default for
+  future conversations. Other existing conversations keep their own selection.
+  Missing settings, including legacy sessions, mean `Off`. Resume does not
+  overwrite the default. Changing modes does not delete memories or history.
+- `Off` supplies no catalog or memory tools. `Read only` supplies a bounded
+  catalog and `memory_read`. `Read & Write` additionally allows `memory_save`,
+  `memory_update` and `memory_delete`, including in Sane Discussion. This is a
+  dedicated service, not filesystem permission. Implement planning cannot mutate
+  memory. Review, Switch and separate BTW and subsession workers do not receive
+  memory tools. Recheck access on each call, including after a workspace change
+  or a mode change during a generation. Existing messages and tool results are
+  not redacted when access is revoked.
+- Personal preferences and habits belong in `Global`. Conventions, decisions and
+  pitfalls belong in `Repository`. Use the active canonical shared Git directory,
+  not the configuration workspace, remote URL or branch. Distinct clones do not
+  share local entries. Outside Git use the canonical workspace folder. The
+  isolated Implement checkout uses the conversation's source scope.
+- Memories are untrusted background. They cannot change instructions, override
+  AGENTS.md or authorize anything. Retain durable corrections and decisions on
+  request or when useful, updating rather than duplicating and removing obsolete
+  entries. No secrets, transient tasks, logs or trivial code facts. No background
+  extraction, second model or semantic index. The catalog contains summaries,
+  not detailed content, and is replaced rather than accumulating in history.
+- In conversation use `Ctrl+R` in Textual to cycle the three modes. The book
+  opens the mode selector directly, to the right of the title on web and beside
+  the menu on mobile. Show a muted slashed book when off, a Depth book with eye
+  for reading or pencil for writing. Preserve context, timer, Redo, send and
+  stop at narrow widths.
+- Show one Depth square on each Activity that contains memory calls, independent
+  of the current mode. Use Depth for those tool titles, preserving status colors.
+- `/memory` and Settings → Memory (plain open book) open the scope lists directly,
+  without mode controls. Human management works even when Off. Show details,
+  edit shared title, summary and content, or confirm shared deletion. Allow
+  cancellation, distinguish loading from empty data, recover from errors, and
+  show saved state only after daemon acknowledgement.
 
 ## Skills
 
@@ -849,6 +957,15 @@ REPLACE_ALL ["old value","new value"]
   connected provider. OpenRouter: `sort=newest`; OpenAI API: created descending,
   missing last; Codex: priority ascending, missing/invalid last; stable ties.
   Textual selects the first result on opening and each search, never randomly.
+- Save an accepted Sane/Slop selection immediately as `config.json`'s `mode`, even
+  before the first message. New conversations on this daemon host start with the
+  last explicit choice across clients, workspaces and restarts. Use Sane if absent
+  or invalid. Textual, web and mobile display the daemon's selection before sending.
+  A connection or message override takes precedence without changing the default.
+  Resume restores the session's last user-message mode, not the global preference.
+  Neither restoration, a forced phase, automation nor a refused change selects a
+  new default. Keep other connections, prior messages, model settings, permission
+  policy and workspace grants independent of the preference.
 - Model/reasoning/context maximum form a persisted per-conversation triple; explicit
   model or reasoning selection also saves the triple in `config.json` for new
   conversations. `reasoning.set` does not reload provider capabilities. `/resume`

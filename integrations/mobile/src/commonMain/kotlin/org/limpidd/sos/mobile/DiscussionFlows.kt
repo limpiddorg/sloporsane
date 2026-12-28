@@ -3,6 +3,7 @@ package org.limpidd.sos.mobile
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.delay
@@ -149,7 +150,9 @@ private fun FlowDrawer(mode: String, drawer: DiscussionFlowDrawer, read: (Pair<S
                 delay(1000)
             }
         }
-        Muted(flow.metrics(elapsed))
+        if (flow.status == "error") Text(verdictSuffix(flow.metrics(elapsed), "Error", SlopModeColor),
+            style = MaterialTheme.typography.bodySmall, color = color)
+        else Muted(flow.metrics(elapsed))
     }
     if (!expanded) return
     val graph = remember(flow) { flow.graph() }

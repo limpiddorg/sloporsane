@@ -1,52 +1,54 @@
-"""Bounded planning and composer layout, using only synthetic screen snapshots."""
+"""Inline planning and composer layout, using only synthetic screen snapshots."""
 from playwright.async_api import expect
 
 
 async def check_layout(page, url, artifacts):
-    await page.set_viewport_size({'width': 1440, 'height': 900})
-    await page.goto(url + '/__screens?screen=sane-planning')
-    plan = page.locator('.live-plan')
-    await expect(plan).to_be_visible()
-    await plan.locator('.rich-content').evaluate('node => node.innerHTML = node.innerHTML.repeat(8)')
-    scroll = plan.locator('.ds-panel-scroll')
-    await scroll.evaluate('node => node.scrollTop = node.scrollHeight')
-    before = await scroll.evaluate('node => node.scrollTop')
-    picker = plan.locator('.pace-picker')
-    for name in ('Everything', 'Step by step', 'Everything'):
-        await picker.get_by_text(name, exact=True).click()
-        assert await page.evaluate('scrollY === 0 && document.documentElement.scrollHeight === innerHeight')
-        assert await scroll.evaluate('node => node.scrollTop') == before
-    await picker.get_by_role('radio', name='Everything', exact=True).press('ArrowLeft')
-    await expect(picker.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()
-    assert await scroll.evaluate('node => node.scrollTop') == before
-    assert await page.evaluate('scrollY === 0 && document.documentElement.scrollHeight === innerHeight')
-    for label in await picker.locator('label').all():
-        await expect(label).to_have_css('padding', '0px 16px')
+    await page.emulate_media(reduced_motion='reduce')
+    for width in (1440, 390):
+        await page.set_viewport_size({'width': width, 'height': 800})
+        await page.goto(url + '/__screens?screen=sane-planning')
+        history = page.get_by_role('region', name='Conversation history', exact=True)
+        plan = history.locator('.live-plan')
+        toggle = plan.get_by_role('button', name='Implementation plan', exact=True)
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await expect(plan.locator('.rich-content, .planning-actions')).to_have_count(0)
+        await expect(page.locator('.workspace-body .ds-resizable, .workspace-body .ds-resize-handle')).to_have_count(0)
+        workspace = await page.locator('.workspace-body').bounding_box()
+        assert await page.locator('.discussion-column').bounding_box() == workspace
+        answer = await history.locator('.conversation-message').last.bounding_box()
+        assert (await toggle.bounding_box())['y'] >= answer['y'] + answer['height']
 
-    handle = page.get_by_role('button', name='Resize implementation plan', exact=True)
-    width = (await plan.bounding_box())['width']
-    box = await handle.bounding_box()
-    await page.mouse.move(box['x'] + box['width'] / 2, box['y'] + 100)
-    await page.mouse.down()
-    await page.mouse.move(box['x'] + box['width'] / 2 - 80, box['y'] + 100, steps=4)
-    await page.mouse.up()
-    assert abs((await plan.bounding_box())['width'] - width - 80) < 1
-    await handle.press('ArrowRight')
-    assert abs((await plan.bounding_box())['width'] - width - 72) < 1
-    await handle.press('End')
-    assert (await page.locator('.discussion-column').bounding_box())['width'] >= 320
-    await page.set_viewport_size({'width': 1000, 'height': 900})
-    await expect(plan).to_have_css('width', '420px')
-    assert (await page.locator('.discussion-column').bounding_box())['width'] >= 320
-    await page.screenshot(path=str(artifacts / 'planning-resized.png'))
-    await page.set_viewport_size({'width': 390, 'height': 800})
-    await expect(handle).not_to_be_visible()
-    await scroll.evaluate('node => node.scrollTop = node.scrollHeight')
-    await picker.get_by_text('Everything', exact=True).click()
-    await expect(plan.locator('.planning-actions > button')).to_be_in_viewport()
-    assert await page.evaluate('scrollY === 0 && document.documentElement.scrollHeight === innerHeight && document.documentElement.scrollWidth === innerWidth')
-    await page.screenshot(path=str(artifacts / 'planning-bounded-mobile.png'))
+        draft = page.get_by_label('Planning draft', exact=True)
+        await draft.fill('Clarify the validation cases.')
+        await toggle.press('Enter')
+        await expect(toggle).to_have_attribute('aria-expanded', 'true')
+        await expect(plan.get_by_role('heading', name='1. Bound search results')).to_be_visible()
+        await plan.locator('.rich-content').evaluate('node => node.innerHTML = node.innerHTML.repeat(8)')
+        await expect(toggle).to_be_in_viewport()
+        await history.evaluate('node => node.scrollTop = node.scrollHeight')
+        before = await history.evaluate('node => node.scrollTop')
+        assert before > 0
+        picker = plan.locator('.pace-picker')
+        await picker.get_by_text('Everything', exact=True).click()
+        await picker.get_by_role('radio', name='Everything', exact=True).press('ArrowLeft')
+        await expect(picker.get_by_role('radio', name='Step by step', exact=True)).to_be_checked()
+        assert await history.evaluate('node => node.scrollTop') == before
+        assert await history.evaluate('node => node.scrollWidth <= node.clientWidth')
+        for label in await picker.locator('label').all():
+            await expect(label).to_have_css('padding', '0px 16px')
+        await expect(plan.get_by_role('button', name='Implement', exact=True)).to_be_in_viewport()
+        await expect(draft).to_be_in_viewport()
+        await draft.click()
+        await expect(draft).to_be_focused()
+        assert await page.locator('.discussion-column').bounding_box() == workspace
+        assert await page.evaluate('scrollY === 0 && document.documentElement.scrollHeight === innerHeight && document.documentElement.scrollWidth === innerWidth')
+        await page.screenshot(path=str(artifacts / f'planning-inline-{width}.png'))
+        await toggle.press('Space')
+        await expect(toggle).to_have_attribute('aria-expanded', 'false')
+        await expect(picker).to_have_count(0)
+        await expect(draft).to_have_value('Clarify the validation cases.')
 
+    await page.emulate_media(reduced_motion='no-preference')
     await page.goto(url + '/__screens?screen=queue')
     for width in (1440, 390):
         await page.set_viewport_size({'width': width, 'height': 900})

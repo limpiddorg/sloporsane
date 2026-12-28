@@ -13,6 +13,7 @@ constexpr auto SEND = "send_message_to_subsession";
 constexpr auto STOP = "stop_subsession";
 constexpr auto READ = "read_subsession";
 constexpr auto READ_ACTIVITY = "read_activity";
+constexpr std::size_t MAX_DIRECT_DELEGATES = 50;
 constexpr std::int64_t ACTIVITY_PAGE_SIZE = 50;
 
 void createSubsessionTables(SessionDatabase& db) {
@@ -580,12 +581,13 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     if (tool == READ_ACTIVITY) return readActivity(*db, id, turn, args);
     if (tool == STOP) {
         const auto it = jobs.find(id);
-        if (it == jobs.end() || !it->second.child->timer.start)
+        if (it == jobs.end() || !it->second.child || !it->second.child->timer.start)
             throw std::logic_error("Subsession " + id + " is not running");
         auto& job = it->second;
         job.agent->cancel();
         lock.unlock(); // The child and its descendants need the tree lock to journal their final events.
         job.completion.get();
+        lock.lock();
         // A normal completion can win the race with cancel(). Leave its report for receive().
         if (!job.child->cancelled) throw std::logic_error("Subsession " + id + " already finished");
         jobs.erase(it);
@@ -594,8 +596,11 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
     const auto message = args.at("message").get<std::string>();
     if (message.find_first_not_of(" \t\r\n") == std::string::npos) throw std::invalid_argument("Expected a message");
     if (tool == SEND && jobs.contains(id)) throw std::logic_error("Wait for this subsession's reply first");
-    if (jobs.size() >= MAX_PARALLEL || directJobs >= MAX_PARALLEL)
-        throw std::logic_error("Wait for one of the eight outstanding delegates");
+    // Completed jobs stay in the map until their reports are delivered. Only
+    // active delegates count, including launches that have released the lock.
+    if (directJobs >= MAX_DIRECT_DELEGATES)
+        throw std::logic_error("This parent has " + std::to_string(MAX_DIRECT_DELEGATES) +
+            " outstanding direct delegates. Wait for one to finish or stop a subsession.");
     if (tool == CREATE) id = reserveId("sub_");
     else {
         Statement find(*db, "SELECT name FROM subsession_messages WHERE child=? LIMIT 1");
@@ -603,7 +608,14 @@ ToolResult TurnSubsessions::execute(const std::string& tool, const Json& args, c
         if (!find.step()) throw std::invalid_argument("Unknown subsession id");
         name = find.text(0);
     }
-    jobs[id] = launch(lock, id, name, message, context, tool == SEND, false);
+    // Reserve the id before launch unlocks so two follow-ups cannot start the same child.
+    auto& job = jobs[id];
+    try {
+        job = launch(lock, id, name, message, context, tool == SEND, false);
+    } catch (...) {
+        jobs.erase(id);
+        throw;
+    }
     return {name, Json{{"id", id}, {"name", name}, {"status", "running"}}.dump()};
 }
 

@@ -23,6 +23,16 @@ effects are not restored. If Bash or another writer breaks edit continuity or
 changes an expected file state, navigation refuses the conflict without publishing
 file or history changes.
 
+Slop Discussion also journals `create_flow`, `edit_flow` and `delete_flow`.
+Private undo blobs hold only the affected flow records, not the global store
+or the jobs' conversation journals. Navigation requires the same launch
+workspace and an unbroken chain of changes. The daemon checks every affected
+record before restoring them together, retaining the ID sequence and all other
+flows. An intervening save, job or notification change can therefore block
+navigation. Submissions and execution are not reversible: navigation never
+cancels a job, replays a submission or issues a validation decision. Restored
+pending timers keep their original arrival times.
+
 In Implement execution, Git snapshots are captured on workers before accepting a
 turn, after each editing tool or Bash execution, and once more after execution has
 drained. `before` stays

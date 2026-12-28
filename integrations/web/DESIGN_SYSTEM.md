@@ -35,11 +35,13 @@ roles rather than mode colors for ordinary actions, success or errors.
 | Background / surface / control | `#181B1B` / `#242A31` / `#303A48` |
 | Primary / secondary text | `#E6EDF3` / `#B2BFCC` |
 | Sane / Slop | `#05B07D` / `#F51D53` |
-| Skills / success | Algae `#8AD4A1` / Sane green `#05B07D` |
+| Skills | Algae `#8AD4A1` |
+| Success / approval | Sane green `#05B07D` |
+| Failure / refusal / error | Slop red `#F51D53` on ink `#101215` |
 | Activity / progress | TUI coral tools, turquoise reasoning/progress, yellow reads, algae skills, red refused-action indicators |
 | Radius | 0, 2, **10**, 12, 14, 18px; full radius for circular indicators and the segmented pace pill |
 | Space | 0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48px |
-| Controls | 28px compact, 32px default, 40px large; 44px coarse-pointer targets |
+| Controls | 28px compact, 32px default, 40px large; 48px coarse-pointer targets |
 | Menu / toolbar | 32px / 40px |
 | Horizontal control padding / icon gap | 10px / 8px |
 | Panel / modal padding | 16px / 24px |
@@ -53,12 +55,14 @@ Borders are neutral and low contrast; keyboard
 focus has its own stronger outline. Disabled controls retain their shape and use
 an explicit disabled state, not a dashed alternate design.
 
-Success shares Sane green through its own role. Use it on dark surfaces, not on
-input, selected or pressed control fills. Diff additions/removals use separate
+Verdict and decision roles use the exact mode colors regardless of the active mode.
+Use ink behind small red labels and for text on filled mode buttons. Keep technical
+errors distinct from negative verdicts through their labels, details and available
+actions. Switch conditions are not verdicts. Diff additions/removals use separate
 semantic roles derived from the palette, retain their `+`/`-` signs, and never rely
 on color alone. Error messages have text and an alert role. Implementation selection
 uses a muted blue surface; selected step numbers are yellow, active numbers turquoise,
-and human-reviewed numbers algae. Ordinary text remains neutral.
+and human-reviewed numbers Sane green. Ordinary text remains neutral.
 
 Live step summaries use turquoise and their numbered step/substep headings use
 yellow. Substep content is ordered title, compact Activity, then explanation;
@@ -130,6 +134,12 @@ grace period a Mist Blue sailboat (`--color-text-secondary`) rides the D8 wave
 and sinks over the last five seconds. Its 20 × 30 atlas has one row per second.
 On confirmed catalog removal the row dissolves into particles and collapses.
 Reduced motion skips transitions and samples the countdown once per second.
+
+When an unseen reply first comes into view, `CompletionWaves.svelte` tints the
+whole reply in Depth for three seconds, fading over the last 1100ms. Two SVG
+waves travel in opposite directions along the bottom of the highlight. Each
+SVG stays 96px tall unless the reply is shorter, in which case it fits the
+highlight. Reduced motion keeps the tint and fade without waves.
 
 Only the main workspace receives a subtle background-to-lighter-bottom gradient
 (`--color-workspace-bottom`). The website's ASCII sea sits behind the composer at
@@ -284,7 +294,7 @@ User glyphs use that message's recorded mode, never the current composer mode;
 legacy messages without mode metadata have no invented marker.
 
 Activity rows use a 24px minimum on fine pointers. On coarse pointers the group
-toggle and code controls keep 44px targets, nested toggles use 36px and static
+toggle and code controls keep 48px targets, nested toggles use 36px and static
 read rows stay at a 24px minimum. Labels and
 chevrons share semantic colors: reads yellow, tools coral, reasoning turquoise and
 skills algae; errors retain their error color. Collapsed groups use summary flags

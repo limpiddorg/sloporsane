@@ -22,10 +22,12 @@ std::filesystem::path PathResolution::reasoningCacheFile() { return cacheDirecto
 std::filesystem::path PathResolution::modelCacheDirectory() { return cacheDirectory() / "models"; }
 std::filesystem::path PathResolution::binDirectory() { return home() / ".local/bin"; }
 std::filesystem::path PathResolution::authFile() { return dataDirectory() / "auth.json"; }
+std::filesystem::path PathResolution::memoryFile() { return dataDirectory() / "memory.sqlite"; }
 std::filesystem::path PathResolution::daemonTokenFile() { return dataDirectory() / "daemon-token-digests"; }
 std::filesystem::path PathResolution::configFile() { return configDirectory() / "config.json"; }
 std::filesystem::path PathResolution::skillsDirectory() { return configDirectory() / "skills"; }
 std::filesystem::path PathResolution::sessionsDirectory() { return stateDirectory() / "sessions"; }
+std::filesystem::path PathResolution::workspaceDefaultsFile() { return stateDirectory() / "workspace-defaults.json"; }
 std::filesystem::path PathResolution::daemonLog() { return stateDirectory() / "sosd.log"; }
 std::filesystem::path PathResolution::installedAppsDirectory() { return dataDirectory() / "app"; }
 std::filesystem::path PathResolution::updatesDirectory() { return stateDirectory() / "updates"; }

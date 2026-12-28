@@ -38,7 +38,7 @@ class SessionFixture:
                 "last_turn_used_context": 4200, "total_context": 128000,
                 "discussion_id": self.id, "objective_plans": [self.objective] if self.objective else [],
                 "objective_plan_turns": [{"message_id": f"{self.id}-answer", "objective_id": self.objective["id"],
-                                          "updated": True}] if self.objective else [],
+                                          "updated": True}] if self.objective and not self.implementation_plan else [],
                 "implementation_branches": [{"id": self.branch_id, "objective_id": self.objective["id"]}]
                     if self.branch_id and self.objective else [],
                 "active_implementation_id": self.branch_id,
@@ -221,8 +221,8 @@ def sane_stages(overview, building):
             "## 2. Check input cases\n\nAdd focused examples without replacing the existing matching strategy.\n\n"
             "### Validation\nRun the focused search tests and inspect the resulting diff."))
     planning.messages = [message("sane-planning-user", "user", "Break the objective into small implementation steps."),
-        message("sane-planning-answer", "assistant", "The proposed plan is on the right. Discuss it here before starting construction. "
-                "The Implement action is disabled in this preview.")]
+        message("sane-planning-answer", "assistant", "Open the implementation plan below to review the steps. "
+                "Discuss changes here before starting construction. This preview never executes work.")]
 
     def stage(id, title, status, state):
         return SessionFixture(id, title, status,

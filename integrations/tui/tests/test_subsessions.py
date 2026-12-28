@@ -18,6 +18,7 @@ class SubsessionTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 screen = app.screen
                 self.assertIsInstance(screen, SubsessionSettings)
+                self.assertIn('50 parallel tasks per agent', screen.query_one('.popup-status').content)
                 screen.depth.value = '0'
                 await pilot.click('SubsessionSettings Button')
                 send.assert_not_awaited()

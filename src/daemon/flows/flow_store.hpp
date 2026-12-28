@@ -7,13 +7,28 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <set>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
+class SessionRegistry;
+
+struct FlowRetention {
+    std::int64_t amount = 30;
+    std::string unit = "days";
+    bool automatic = false;
+    bool operator==(const FlowRetention&) const = default;
+    std::int64_t cutoff(std::int64_t now) const;
+};
+
+struct FlowChange;
 enum class FlowSelectionSource { TASK, AGENT_MODEL, AGENT_MODEL_AND_REASONING };
+struct FlowDelivery { bool push = false, inbox = false; };
 
 struct FlowSubmission {
     std::string taskId, flowName, inputName;
@@ -36,12 +51,23 @@ struct FlowLaunch {
 class FlowStore {
 public:
     using Clock = std::function<std::int64_t()>; // Unix milliseconds, including time spent offline.
+    // Only Discussion tool writes participate in the sender's undo journal.
+    using Journal = std::function<void(FlowChange, const std::function<void()>& commit)>;
     explicit FlowStore(std::filesystem::path sessionsDirectory, Clock clock = {});
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
     nlohmann::json catalog(const std::string& workspace) const;
+    nlohmann::json definition(const std::string& workspace, const std::string& flowId) const;
+    void edit(const std::string& workspace, const std::string& flowId,
+        const std::string& etag, const nlohmann::json& patch, const Journal& journal = {});
+    nlohmann::json jobs(const std::string& workspace, const std::string& flowId,
+        const std::string& taskId = {}, std::size_t offset = 0, std::size_t limit = 20) const;
+    nlohmann::json job(const std::string& workspace, const std::string& flowId,
+        const std::string& runId, const std::string& taskId = {}) const;
     bool ownsSession(const std::string& sessionId) const;
-    std::string save(const std::string& workspace, const nlohmann::json& flow);
+    std::string exportBlueprint(const std::string& workspace, const std::string& flowId) const;
+    std::string importBlueprint(const std::string& workspace, const std::string& blueprint);
+    std::string save(const std::string& workspace, const nlohmann::json& flow, const Journal& journal = {});
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {}) {
         return submitWithReceipt(workspace, flowId, request, selection, inputId).taskId;
@@ -53,27 +79,36 @@ public:
     std::vector<FlowLaunch> readyTriggeredJobs(const std::string& workspace = {}, const std::string& flowId = {}) const;
     void trigger(const std::string& workspace, const std::string& flowId, const std::string& agentId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth = {});
-    void read(const std::string& workspace, const std::string& runId);
+    void read(const std::string& workspace, const std::string& runId, const std::string& status = {});
     void deleteRun(const std::string& workspace, const std::string& runId);
-    void deleteFlow(const std::string& workspace, const std::string& flowId);
+    void saveRetention(const FlowRetention& policy);
+    void initializeRetention(SessionRegistry& registry);
+    void noteActivity(const std::string& id, std::int64_t timestamp);
+    std::size_t purge(SessionRegistry& registry, const FlowRetention& threshold);
+    void beforeLaunch(SessionRegistry& registry);
+    void deleteFlow(const std::string& workspace, const std::string& flowId, const Journal& journal = {});
+    void navigate(const std::string& workspace, const std::vector<FlowChange>& changes, bool redo, bool resume);
 
     // Persist the session binding before starting any tools. Only queued runs are dispatchable.
     std::vector<FlowLaunch> ready(const std::string& workspace) const;
-    // Returns true only for a newly committed validation arrival notification.
-    bool start(const std::string& runId, const std::string& sessionId);
+    // Return both channels selected at commit, before later reads or preference changes.
+    FlowDelivery start(const std::string& runId, const std::string& sessionId);
     struct ResumeSettings { ExecutionMode mode; ProviderSelection selection; FlowSelectionSource selectionSource; };
     enum class FollowUp { RESUME, VALIDATION_CHAT };
     ResumeSettings resumeSettings(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        FollowUp kind = FollowUp::RESUME) const;
-    void resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        FollowUp kind = FollowUp::RESUME, const std::string& switchActivation = {}) const;
+    FlowDelivery resume(const std::string& workspace, const std::string& runId, const std::string& sessionId,
         FollowUp kind = FollowUp::RESUME);
+    struct SwitchTurn { std::string activation; nlohmann::json conditions; };
+    SwitchTurn reevaluateSwitch(const std::string& workspace, const std::string& runId, const std::string& sessionId,
+        const std::string& previousActivation, const std::string& message);
+    void discardSwitchTurn(const std::string& activation);
     void requireWaitingValidation(const std::string& workspace, const std::string& runId, const std::string& sessionId) const;
     void decide(const std::string& workspace, const std::string& runId, const std::string& sessionId,
-        bool approved, const std::string& discussion);
+        bool approved, const std::string& discussion, const std::string& decisionText = {});
     void setAnchor(const std::string& runId, const std::string& userId);
     // nullopt denotes an execution error, not a negative verdict from the agent.
-    // Returns whether the committed result has an unread notification.
-    bool finish(const std::string& runId, std::optional<bool> success, const std::string& output,
+    FlowDelivery finish(const std::string& runId, std::optional<bool> success, const std::string& output,
         const std::string& resultWorkspace = {});
     void finishSwitch(const std::string& runId, const nlohmann::json& results);
     void cancelSwitch(const std::string& runId);
@@ -86,6 +121,14 @@ private:
     std::filesystem::path path;
     Clock now;
     std::unique_ptr<State> state;
+    std::map<std::string, std::int64_t> activity;
+    std::set<std::pair<std::int64_t, std::string>> oldest;
+    std::string retentionError;
+    bool cleanupPending = false;
+    void recoverCleanup();
+    const std::unordered_set<std::string>& ownedSessions() const;
+    std::unordered_set<std::string> neededSessions() const;
+    void forgetSessions(const std::vector<std::string>& ids);
 };
 
 class OneOffFlow {

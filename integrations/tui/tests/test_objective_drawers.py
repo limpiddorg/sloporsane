@@ -12,7 +12,7 @@ from sos_tui.history_viewport import HistoryViewport
 from sos_tui.implementation_settings import ImplementationSettings, implementation_defaults
 from sos_tui.message_input import MessageInput
 from sos_tui.objective_drawer import ObjectivePlanDrawer
-from sos_tui.objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
+from sos_tui.objective_workspace import ObjectiveWorkspace
 from sos_tui.response_markdown import GenerationFooter, ResponseMarkdown
 
 

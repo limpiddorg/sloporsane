@@ -11,9 +11,9 @@ clients through a TLS reverse proxy on the same host; do not expose plaintext
 WebSocket or tunnel it over an untrusted link. Without `--remote-port`, startup
 and idle shutdown are unchanged.
 
-New remote sessions start in the directory where `sosd` was launched, or the
-existing directory passed to `--workspace`. The client does not choose this
-path. Resuming a session uses its saved workspace.
+The launch directory is where `sosd` started or the path passed to `--workspace`.
+New remote sessions use the [default folder](daemon-protocol.md#return-to-an-unattached-state)
+saved for that directory, falling back to launch. Resuming a session uses its saved workspace.
 
 Both transports use the same session inventory and protocol. The Unix socket is
 still available to the daemon user, for example `sos --socket /run/sos/sosd.sock`

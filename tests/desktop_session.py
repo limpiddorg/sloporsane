@@ -86,6 +86,7 @@ def spectate(port, session, desktop_id):
         assert frame['sessionId'] == session and frame['desktopId'] == desktop_id and frame['active']
         assert frame['data'].startswith('iVBOR') and 'control' not in frame
         assert (frame['width'], frame['height']) == (1440, 900)
+        assert 'pointer' in frame and 'clicks' not in frame
         assert 'data' not in request('status')
 
 
@@ -155,6 +156,18 @@ def run(root, stack):
     assert json.loads(stream.readline())['type'] == 'request.failed'
     for _ in range(2):  # Disconnect and reconnect while the agent still owns the screen.
         spectate(port, session, desktop_id)
+    actions = next(name for name in first if name.startswith('mcp_desktop_actions_'))
+    previous = view('frame', desktopId=desktop_id, requestId='initial')
+    point, edge = dict(x=100, y=150), dict(x=1439, y=899)
+    server.replies.put([(actions, {'actions': [{'click': dict(**point, button=1, count=2)}, {'move': edge}]})])
+    permission = receive(stream, 'permission.requested')
+    send(stream, 'permission.reply', permissionId=permission['permissionId'], decision='yes')
+    result = receive(stream, 'harness.message_arrived')['messages'][0]['content'][0]
+    assert not result['isError'] and '"clicks"' not in json.dumps(result)
+    assert actions in server.catalogues.get(timeout=20)
+    frame = view('frame', desktopId=desktop_id, afterFrame=previous['requestId'])
+    assert frame['pointer'] == edge and frame['clicks'] == [point, point]
+    assert 'clicks' not in view('frame', desktopId=desktop_id, afterFrame=frame['requestId'])
     record = next(name for name in first if name.startswith('mcp_desktop_record_'))
     server.replies.put([(record, {'action': 'start', 'format': 'mp4'}),
                         (record, {'action': 'stop', 'savePath': 'finished.mp4'}),

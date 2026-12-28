@@ -18,19 +18,21 @@ struct IntegrationHealthSettings {
 
 class Integration;
 struct WorktreeSizeScan;
+struct DesktopViewer;
 
 // Transport lifetime is independent of the session worker and its mailbox.
 class IntegrationPeer : public std::enable_shared_from_this<IntegrationPeer> {
 public:
     IntegrationPeer(asio::any_io_executor executor, std::unique_ptr<MessageChannel> channel, IntegrationHealthSettings health)
-        : channel(std::move(channel)), health(health), timer(executor) {
+        : viewerTimeout(executor), channel(std::move(channel)), health(health), timer(executor) {
         if (health.interval.count() <= 0 || health.timeout.count() <= 0)
             throw std::invalid_argument("Integration health durations must be positive");
     }
 
     bool isRemote() const { return channel->isRemote(); }
-    bool newSessionsUseLaunchWorkspace() const { return isRemote() || kind == "web"; }
+    bool usesWorkspaceDefaults() const { return isRemote() || kind == "web"; }
     std::filesystem::path launchWorkspace; // Follows this connection across session handoffs.
+    std::filesystem::path workspaceDefaultsKey; // Original launch, even if worktree removal relocates the peer.
     bool implementationSummaries = false; // Wire preference follows this peer across session handoffs.
     std::string kind = "unknown";
     std::string terminalSessionId;
@@ -57,6 +59,8 @@ public:
     bool pingDue() const { return due; }
     std::weak_ptr<Integration> owner;
     bool readingDesktop = false;
+    std::shared_ptr<DesktopViewer> desktopViewer;
+    asio::steady_timer viewerTimeout;
     asio::awaitable<std::optional<nlohmann::json>> receive() { return channel->receive(); }
     asio::awaitable<void> send(nlohmann::json message) {
         // WebSocket writes already have a deadline. An unread Unix socket must
@@ -73,6 +77,7 @@ public:
         if (closed) return;
         closed = true;
         timer.cancel();
+        desktopViewer.reset();
         channel->close();
     }
 
