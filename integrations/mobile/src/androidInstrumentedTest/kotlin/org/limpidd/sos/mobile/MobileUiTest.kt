@@ -694,6 +694,96 @@ class MobileUiTest {
     }
 
     @Test
+    fun moreSelectsTheOldConversationWhileItsHistoryAndTheNextCatalogArePending() {
+        val info = obj("session_watch" to true)
+        val wire = FixtureWire(info)
+        val controller = wire.controller
+        val sessions = List(4) { i -> obj("id" to "s$i", "title" to "Task $i", "updatedAt" to 100 - i) }
+        var pending = emptyRecord
+        var refresh = emptyRecord
+        fun reply(request: Record, kind: String, vararg fields: Pair<String, Any?>) {
+            wire.replies.trySend(obj("type" to kind, "requestId" to request.str("requestId"), *fields))
+        }
+        fun complete(request: Record) {
+            val id = request.str("sessionId")
+            val message = obj("id" to "m1", "role" to "user", "content" to listOf(obj("type" to "text", "text" to "Message in $id")))
+            reply(request, "session.attach_started", "sessionId" to id, "session" to sessions.single { it.str("id") == id },
+                "messageCount" to 1, "purpose" to "page")
+            reply(request, "session.history_chunk", "sessionId" to id, "messageIndex" to 0, "partIndex" to 0,
+                "last" to true, "data" to message.toString())
+            reply(request, "session.attached", "sessionId" to id, "messageCount" to 1, "info" to info, "live" to obj("executing" to (id == "s0")))
+        }
+        wire.respond = { request ->
+            when (request.kind) {
+                "session.list" -> if (pending.isEmpty()) reply(request, "session.listed", "sessions" to sessions) else refresh = request
+                "session.attach" -> if (request.str("sessionId") == "s0") complete(request) else pending = request
+                "btw.list" -> reply(request, "btw.listed")
+            }
+        }
+        fun awaitText(text: String) {
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        }
+        fun chooseOld() {
+            compose.onNodeWithText("More").performClick()
+            awaitText("Task 3")
+            compose.onNodeWithText("Task 3").performScrollTo().performClick()
+        }
+        try {
+            compose.runOnIdle { controller.connect("Fixture", "wss://daemon.test", "0".repeat(64)) }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.runOnIdle {
+                controller.task { controller.attach("s0"); controller.editDraft("Draft in s0") }
+                compose.activity.setContent { CompositionLocalProvider(LocalReducedMotion provides true) { MobileApp(controller) } }
+            }
+            awaitText("Draft in s0")
+            val menu = compose.onNodeWithContentDescription("Open conversations")
+            menu.performClick()
+            awaitText("Task 0")
+            compose.onNodeWithText("Task 3").assertDoesNotExist()
+            chooseOld()
+            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("Task 0").assertIsSelected()
+            compose.runOnIdle { assertTrue(pending.isEmpty()) }
+            chooseOld()
+            compose.onNodeWithText("Switch").performClick()
+            val loading = compose.onNodeWithContentDescription("Loading conversation…")
+            loading.assertIsDisplayed()
+            compose.onNodeWithText("All sessions").assertDoesNotExist()
+            compose.onNodeWithText("Message in s0").assertDoesNotExist()
+            compose.onNodeWithText("Draft in s0").assertDoesNotExist()
+            menu.performClick()
+            awaitText("Task 3")
+            compose.onNodeWithText("Task 0").assertIsNotSelected()
+            compose.onNodeWithText("Task 3").assertIsSelected().assertIsNotEnabled()
+            compose.runOnIdle {
+                complete(pending)
+                val refreshed = sessions.dropLast(1) + obj("id" to "s3", "title" to "Renamed task", "updatedAt" to 97)
+                reply(refresh, "session.listed", "sessions" to refreshed)
+            }
+            awaitText("Renamed task")
+            compose.onNodeWithText("Renamed task").assertIsSelected().assertIsEnabled().performClick()
+            loading.assertDoesNotExist()
+            compose.onNodeWithText("Message in s3").assertIsDisplayed()
+            compose.onNodeWithText("Draft in s0").assertDoesNotExist()
+            // A second drawer opening must not depend on another session.list response.
+            menu.performClick()
+            compose.onNodeWithText("Renamed task").assertIsDisplayed().assertIsSelected()
+            compose.onNodeWithText("Task 1").performClick()
+            loading.assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals("s1", pending.str("sessionId"))
+                reply(pending, "request.failed", "error" to "Session not found")
+            }
+            awaitText("Session not found")
+            loading.assertDoesNotExist()
+            compose.onNodeWithText("Message in s3").assertIsDisplayed()
+            menu.performClick()
+            compose.onNodeWithText("Task 1").assertIsNotSelected()
+            compose.onNodeWithText("Renamed task").assertIsSelected()
+        } finally { compose.runOnIdle { controller.close() } }
+    }
+
+    @Test
     fun drawerShowsInstalledVersionOnceBeforeSelectingADaemon() {
         compose.onNodeWithContentDescription("Open conversations").performClick()
         val settings = compose.onNodeWithContentDescription("Settings").getUnclippedBoundsInRoot()

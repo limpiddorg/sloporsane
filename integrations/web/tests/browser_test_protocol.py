@@ -491,6 +491,132 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(picker).to_be_hidden()
         await expect(page.locator('.session-title')).to_have_text('Archive 499')
 
+    async def prepare_more_sessions(self):
+        self.history_records = [dict(id='original', role='user', content=[dict(type='text', text='Original message')])]
+        await self.emit(dict(type='execution.completed'))
+        await expect(self.page.get_by_text('Original message', exact=True)).to_be_visible()
+        sessions = [dict(self.session, lastUserMessageAt=40),
+                    dict(id='c' * 32, title='Recent chat', lastUserMessageAt=30),
+                    dict(id='d' * 32, title='Third chat', lastUserMessageAt=20),
+                    dict(id='b' * 32, title='Archived chat', lastUserMessageAt=10)]
+        self.held_attaches.add(sessions[-1]['id'])
+        await self.emit(dict(type='session.listed', sessions=sessions))
+        await expect(self.page.locator('.session-sidebar .recent-session-title')).to_have_text(
+            [row['title'] for row in sessions[:3]])
+        return sessions
+
+    async def expect_selected_session(self, session):
+        await expect(self.page.locator('.session-title')).to_have_text(session['title'])
+        current = self.page.locator('.session-sidebar .recent-session[aria-current="page"]')
+        await expect(current).to_have_text([session['title']])
+        await expect(current).to_be_in_viewport()
+
+    async def pending_more_attach(self, picker, session):
+        request = await self.next_request('session.attach')
+        self.assertEqual(request['sessionId'], session['id'])
+        await expect(picker).to_be_hidden()
+        await self.expect_selected_session(session)
+        await expect(self.page.locator('.workspace-body .loading-buoy')).to_be_visible()
+        return request
+
+    async def finish_more_attach(self, request, session, text):
+        message = dict(id='message', role='user', content=[dict(type='text', text=text)])
+        await self.send_history(request['requestId'], session, [message], info=dict(discussion_id=session['id']))
+
+    async def test_more_keeps_an_old_chat_selected_during_attach_and_catalog_refresh(self):
+        page = self.page
+        sessions = await self.prepare_more_sessions()
+        old = sessions[-1]
+        titles = page.locator('.session-sidebar .recent-session-title')
+        # The extra row must be visible even when the sidebar list is scrollable.
+        await page.locator('.session-sidebar .recent-sessions').evaluate("nav => nav.style.maxHeight = '96px'")
+        picker = await self.open_sessions()
+        await picker.get_by_text(old['title'], exact=True).click()
+        pending = await self.pending_more_attach(picker, old)
+        await expect(titles).to_have_text([row['title'] for row in sessions])
+        await expect(page.get_by_text('Original message', exact=True)).to_have_count(0)
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_count(0)
+        chat = page.locator('.workspace-body')
+        await expect(chat).to_have_text('')
+        await expect(page.get_by_role('dialog')).to_have_count(0)
+        await self.check_buoy(chat, dialog=True)
+        for size in (dict(width=390, height=800), page.viewport_size):
+            await page.set_viewport_size(size)
+            panel = await chat.bounding_box()
+            buoy = await chat.locator('.loading-buoy').bounding_box()
+            for axis, length in [('x', 'width'), ('y', 'height')]:
+                self.assertAlmostEqual(buoy[axis] + buoy[length] / 2, panel[axis] + panel[length] / 2, delta=1)
+
+        await self.finish_more_attach(pending, old, 'Archived message')
+        await expect(page.get_by_text('Archived message', exact=True)).to_be_visible()
+        await expect(page.locator('.workspace-body .loading-buoy')).to_have_count(0)
+        await self.expect_selected_session(old)
+        # A changed neighbor makes the assertion wait for the refreshed catalog.
+        sessions[2]['title'] = 'Renamed third chat'
+        old['lastOpenedAt'] = 100
+        await self.emit(dict(type='sessions.changed', sessions=sessions))
+        await expect(titles).to_have_text([row['title'] for row in sessions])
+        await self.expect_selected_session(old)
+        await self.emit(dict(type='sessions.changed', activity={old['id']: {'working': True}}))
+        await expect(page.locator('.session-sidebar [data-activity="working"]')).to_contain_text(old['title'])
+        await expect(titles).to_have_text([row['title'] for row in sessions])
+        await self.emit(dict(type='sessions.changed', activity={}))
+        await page.locator('.session-sidebar').get_by_text(self.session['title'], exact=True).click()
+        await expect(page.get_by_text('Original message', exact=True)).to_be_visible()
+        await expect(titles).to_have_text([row['title'] for row in sessions[:3]])
+
+    async def test_more_cancel_and_failed_attach_preserve_the_original_chat_and_draft(self):
+        page = self.page
+        sessions = await self.prepare_more_sessions()
+        old = sessions[-1]
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this draft')
+        picker = await self.open_sessions()
+        target = picker.get_by_text(old['title'], exact=True)
+        await target.click()
+        confirm = page.get_by_role('dialog', name='Confirm action')
+        await expect(confirm).to_contain_text('unsent draft')
+        await confirm.get_by_role('button', name='Cancel').click()
+        await self.expect_selected_session(self.session)
+        await expect(draft).to_have_value('Keep this draft')
+        self.assertFalse(any(r['type'] == 'session.attach' for r in self.requests))
+
+        await expect(picker).to_be_visible()
+        await target.click()
+        await confirm.get_by_role('button', name='Continue').click()
+        pending = await self.pending_more_attach(picker, old)
+        await self.emit(dict(type='request.failed', requestId=pending['requestId'], error='Cannot reopen chat'))
+        await expect(page.get_by_role('alert')).to_contain_text('Cannot reopen chat')
+        await self.expect_selected_session(self.session)
+        await expect(page.get_by_text('Original message', exact=True)).to_be_visible()
+        await expect(page.locator('.workspace-body .loading-buoy')).to_have_count(0)
+        await expect(page.locator('.session-sidebar .recent-session-title')).to_have_text(
+            [row['title'] for row in sessions[:3]])
+        await expect(draft).to_have_value('Keep this draft')
+
+    async def test_more_late_attach_cannot_replace_a_newer_visible_choice(self):
+        page = self.page
+        sessions = await self.prepare_more_sessions()
+        old, recent = sessions[-1], sessions[1]
+        self.held_attaches.add(recent['id'])
+        picker = await self.open_sessions()
+        await picker.get_by_text(old['title'], exact=True).click()
+        pending = await self.pending_more_attach(picker, old)
+        await self.open_sessions()
+        await picker.get_by_text(recent['title'], exact=True).click()
+        await expect(picker).to_be_hidden()
+        await self.expect_selected_session(recent)
+        titles = page.locator('.session-sidebar .recent-session-title')
+        await expect(titles).to_have_text([row['title'] for row in sessions[:3]])
+
+        await self.finish_more_attach(pending, old, 'Late message')
+        latest = await self.pending_more_attach(picker, recent)
+        await expect(page.get_by_text('Late message', exact=True)).to_have_count(0)
+        await self.finish_more_attach(latest, recent, 'Recent message')
+        await expect(page.get_by_text('Recent message', exact=True)).to_be_visible()
+        await self.expect_selected_session(recent)
+        await expect(titles).to_have_text([row['title'] for row in sessions[:3]])
+
     async def confirm_pin(self, session, pinned):
         request = await self.next_request('session.set_pinned')
         self.assertEqual((request['sessionId'], request['pinned']), (session['id'], pinned))
@@ -4548,7 +4674,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Add to conversation')).to_be_disabled()
         await row.click()
         await page.clock.resume()
-        await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
+        await expect(page.get_by_role('status', name='Loading conversation')).to_be_visible()
         await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         self.assertFalse(any(item['type'] == 'session.attach' for item in self.requests))
         self.history_ready.set()
@@ -4631,7 +4757,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_ready.clear()
         await page.reload()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
-        await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
+        await expect(page.get_by_role('status', name='Loading conversation')).to_be_visible()
         await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=self.attach_info), self.writers[-1])
         await page.set_viewport_size(dict(width=390, height=800))

@@ -407,11 +407,13 @@
   const hasSessionFilters = $derived(tagFilter.length > 0);
   const activityById = $derived(live.sessionActivity);
   const working = $derived(!!live.outgoing || live.running || !!live.summary);
-  const runningId = $derived(working ? live.info.discussion_id || live.session?.id : undefined);
+  const attachedId = $derived(live.info.discussion_id || live.session?.id);
+  const currentSessionId = $derived(choice ? choice.id : inChat ? attachedId : null);
+  const runningId = $derived(working ? attachedId : undefined);
   let expiryTick = $state(0);
   const compact = $derived.by(() => {
     expiryTick;
-    return compactSessions(sessionLists.conversations, activityById, runningId, Date.now());
+    return compactSessions(sessionLists.conversations, activityById, runningId, Date.now(), currentSessionId);
   });
   $effect(() => {
     if (!Number.isFinite(compact.nextExpiry)) return;
@@ -431,7 +433,7 @@
     if (!compactIds.has(id)) displayedRows = displayedRows.filter(row => row.id !== id);
   }
   const showFlowList = $derived(live.info.agent_flows && !selecting && !hasSessionFilters);
-  const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
+  const pendingTitle = $derived(!choice && !live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
   let taggingId = $state('');
@@ -1047,6 +1049,12 @@
     error = '';
     const target = { id, temporary };
     choice = target;
+    if (id && sessionsDialog) {
+      sessionsDialog.close();
+      // The selected row may be below the fold even in the compact list.
+      void tick().then(() => document.querySelector('#session-sidebar .recent-session-row [aria-current="page"]')
+        ?.scrollIntoView({ block: 'nearest' }));
+    }
     // Supersede only unsent choices. Never cancel or replay a request already on the wire.
     resumeSwitch?.(false);
     if (!canSwitch) {
@@ -1063,7 +1071,7 @@
         return true;
       }
     }
-    departingActivity = live.sessionActivity[live.info.discussion_id || live.session?.id];
+    departingActivity = live.sessionActivity[attachedId];
     switchingSession = true; destination = id;
     connection.clearError();
     try {
@@ -1737,8 +1745,8 @@
   {/snippet}
   {#snippet sessionRow(session: Payload, pinned: boolean, popup = false)}
     {@const prefix = popup ? 'all-session' : 'session'}
-    {@const attached = session.id === (live.info.discussion_id || live.session?.id)}
-    {@const current = choice ? session.id === choice.id : inChat && attached}
+    {@const attached = session.id === attachedId}
+    {@const current = session.id === currentSessionId}
     {@const activity = live.sessionActivity[session.id]}
     {@const openElsewhere = !attached && !!activity?.openedBy}
     {@const exclusive = openElsewhere && !live.info.shared_sessions}
@@ -1765,7 +1773,7 @@
           aria-describedby={description ? `${prefix}-status-${session.id}` : undefined}
           aria-current={current ? 'page' : undefined}
           onclick={() => {
-            if (popup) sessionsDialog?.close();
+            if (popup && (attached || current)) sessionsDialog?.close();
             const item = live.flows.runs.find(run => run.sessionId === session.id);
             if (item) void openRun(item);
             else if (attached && !switchingSession && !live.restoring) selectFlow(null);
@@ -1995,7 +2003,9 @@
       {#if !restoring && child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
     </div>
     {#if restoring}
-      <div class="workspace-body"><StatusBox title="Restoring your conversation"><LoadingBuoy /></StatusBox></div>
+      <div class="workspace-body session-loading" role="status" aria-label="Loading conversation">
+        <LoadingBuoy dialog />
+      </div>
     {:else}
     {#if run && runHeader}
       <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} {canChooseSession} disabled={!ready} onOpen={openRun} onBack={backFromRun}
@@ -2368,6 +2378,7 @@
   {#if !settings && !live.recovery && (error || (live.connected && live.error))}<StatusBox error title={error || live.error} />{/if}
 {/snippet}
 <style>
+  .session-loading { align-items: center; justify-content: center; }
   .daemon-form, .daemon-form label { display: grid; gap: var(--space-2); }
   .daemon-selection { text-align: left; gap: var(--space-5); overflow-wrap: anywhere; }
   .daemon-selection label { min-width: 0; font-size: var(--text-control); }

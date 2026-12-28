@@ -2829,6 +2829,75 @@ class MobileControllerTest {
     }
 
     @Test
+    fun drawerSelectionFollowsThePendingAttachWithoutMovingTheDraftOrTheRestoreTarget() = runTest {
+        val storage = MemoryStorage()
+        withController(storage = storage) { controller, (wire) ->
+            val original = connectSession(controller, wire)
+            controller.editDraft("Draft for s1")
+            controller.task { controller.attach("old") }
+            runCurrent()
+            val failed = wire.take("session.attach")
+            with(controller.state.value) {
+                assertEquals("old", selectedDiscussionId)
+                assertEquals("s1", sessionId)
+                assertFalse(sessionReady)
+            }
+            wire.reply(failed, "request.failed", "error" to "Session not found")
+            runCurrent()
+            with(controller.state.value) {
+                assertEquals("Session not found", failure)
+                assertEquals("s1", selectedDiscussionId)
+                assertEquals(listOf(original), records)
+                assertEquals("Draft for s1", draft.text)
+                assertTrue(sessionReady)
+            }
+            controller.task { controller.attach("other") }
+            runCurrent()
+            val next = wire.take("session.attach")
+            val message = textRecord("m1", "user", "Target history")
+            wire.history(failed, session("old"), emptyList())
+            wire.historyStart(next, session("other"), 1)
+            wire.historyRecord(next, "other", 0, message)
+            runCurrent()
+            with(controller.state.value) {
+                assertEquals("other", selectedDiscussionId)
+                assertEquals("s1", sessionId)
+                assertEquals("s1", Endpoints.load(storage).saved.single().lastSession)
+                assertEquals("Draft for s1", draft.text)
+                assertFalse(sessionReady)
+            }
+            wire.historyEnd(next, "other", 1)
+            runCurrent()
+            wire.finishBtwList()
+            with(controller.state.value) {
+                assertNull(pendingSessionId)
+                assertEquals("other", selectedDiscussionId)
+                assertEquals("other", Endpoints.load(storage).saved.single().lastSession)
+                assertEquals(listOf(message), records)
+                assertTrue(draft.blank && sessionReady)
+            }
+            connectSession(controller, wire)
+            assertEquals("Draft for s1", controller.state.value.draft.text)
+        }
+    }
+
+    @Test
+    fun compactSelectionDoesNotChangeOrderPinsOrOtherVisibilityRules() {
+        val sessions = List(25) { i -> obj("id" to "s$i", "updatedAt" to 100 - i, "pinned" to (i == 0)) }
+        val index = ConversationIndex(sessions.reversed() + sessions.last())
+        val selection = index.Selection("", index.pins)
+        fun compact(id: String) = selection.compact(emptyRecord, 0, workingId = "s24", selectedId = id)
+        val ordinary = sessions.slice(1..3) + sessions.last()
+        assertEquals(ordinary, compact("s2").rows)
+        assertEquals(ordinary, compact("s24").rows)
+        assertEquals(ordinary, compact("s0").rows)
+        assertEquals(listOf(sessions.first()), compact("s0").pinned)
+        assertEquals(sessions.slice(1..3) + sessions.slice(23..24), compact("s23").rows)
+        assertEquals(sessions, selection.page(100).rows)
+        assertEquals(ordinary, compact("s1").rows)
+    }
+
+    @Test
     fun compactSessionsIncludeTheFirstThreeAndEveryLiveOrRecentExceptionOnce() {
         val now = 1_755_000_000_000L
         val sessions = listOf(obj("id" to "P", "pinned" to true, "updatedAt" to 10)) +

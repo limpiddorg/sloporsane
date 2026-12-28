@@ -263,7 +263,9 @@ Extra rows remain for ten minutes after the last signal clears or the session
 is opened, whichever comes later. They fade out before the gap closes.
 Tap **More** to see all sessions in one list, newest user
 message first. Pinning, searching by title or workspace and filtering by tag
-preserve that order. Opening a session dismisses the dialog.
+preserve that order. Opening a conversation closes the dialog and drawer and
+shows a buoy while history loads. Reopen the drawer to see the selected row,
+even for older conversations. If opening fails, the previous selection returns.
 
 Use the three dots beside **Sessions** or **Search sessions** to **Filter by tag** or
 **Select**. Every active tag must match. In selection mode, tapping a row toggles

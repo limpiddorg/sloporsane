@@ -864,6 +864,7 @@ internal class MobileController(
 
     private fun failInFlight() {
         dictation?.cancel()
+        if (s.pendingSessionId != null) update { it.copy(pendingSessionId = null, historyBusy = false) }
         flowRevision = -1L
         watchedFlowRevision = -1L
         flowPushEnabled = false
@@ -1648,7 +1649,10 @@ internal class MobileController(
         require(s.connected && id.isNotBlank()) { "Choose a session on a connected daemon." }
         val previous = currentDraftTarget()
         val target = ReplyTarget(previous.endpoint, id)
-        update { it.copy(historyBusy = true) }
+        val source = connection
+        // Selection is immediate, but the draft and restore target still belong to the confirmed session.
+        val pending = id.takeUnless { alreadyLoading || it == s.discussionId || it == s.sessionId }
+        update { it.copy(historyBusy = true, pendingSessionId = pending) }
         try {
             val saved = steering[target]
             val fields = saved?.let { arrayOf("steeringToken" to it.token) } ?: emptyArray()
@@ -1661,7 +1665,9 @@ internal class MobileController(
         } catch (e: HistoryRejected) {
             if (e.message == "Session not found") steering.remove(target)
             throw e
-        } finally { update { it.copy(historyBusy = false) } }
+        } finally {
+            if (connection === source) update { it.copy(historyBusy = false, pendingSessionId = null) }
+        }
         refreshAttached()
     }
 
