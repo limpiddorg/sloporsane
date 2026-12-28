@@ -381,7 +381,7 @@ async def check_flow_navigation(page, project, command):
     # Fork the running session before approving its tool. The fork gets no pending tool or later reply.
     target = project / 'flow-test.txt'
     allow = page.get_by_role('button', name='Allow once', exact=True)
-    task = page.get_by_role('button', name=re.compile(r'^#\d+ Deliver the browser fixture\.'))
+    task = page.get_by_role('button', name=re.compile(r'^Input #1 Deliver the browser fixture\.'))
     await task.click()
     await expect(run('Jobs Review')).to_be_enabled(timeout=15000)
     await expect(run('Jobs Handoff')).to_have_count(0)
