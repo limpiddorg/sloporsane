@@ -897,6 +897,39 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.clock.run_for(550)
         await expect(waves).to_have_count(0)
 
+    async def test_unseen_completion_waves_stay_at_the_bottom_of_long_replies(self):
+        page = self.page
+        await page.clock.install()
+        await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        sessions = [self.session]
+        for width, height in ((1440, 900), (390, 420)):
+            await page.set_viewport_size(dict(width=width, height=height))
+            previous_height = 0
+            for lines in (1, 5, 12):
+                session = dict(self.session, id=f'{len(sessions):032x}', title=f'Reply {width} {lines}', unseenCompletion=True)
+                sessions.append(session)
+                text = '  \n'.join(['Checks passed.'] * lines)
+                reply = dict(id='answer', role='assistant', content=[dict(type='text', text=text)])
+                self.histories[session['id']] = (session, [reply])
+                await self.emit(dict(type='session.listed', sessions=sessions, activity={}))
+                if width == 390:
+                    await page.get_by_role('button', name='Saved sessions').click()
+                await page.locator('.recent-session').filter(has_text=session['title']).click()
+                waves = page.locator('.completion-waves.visible')
+                currents = waves.locator('svg')
+                await expect(currents).to_have_count(2)
+                layer = await waves.bounding_box()
+                self.assertGreater(layer['height'], previous_height)
+                previous_height = layer['height']
+                if lines > 1:
+                    self.assertGreater(layer['height'], 96)
+                for current in await currents.all():
+                    box = await current.bounding_box()
+                    self.assertEqual(box['height'], layer['height'] if lines == 1 else 96)
+                    self.assertEqual(box['y'] + box['height'], layer['y'] + layer['height'])
+                await page.clock.run_for(3100)
+                await expect(waves).to_have_count(0)
+
     async def test_unseen_completion_waits_for_visible_text_without_moving_the_reader(self):
         page = self.page
         pane = page.locator('.reading-pane')
