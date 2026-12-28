@@ -11648,6 +11648,26 @@ TEST_F(SessionTest, SavesIncrementallyListsWithoutAgentsAndReloads) {
     EXPECT_EQ(session->getMessages().size(), 5);
 }
 
+TEST_F(SessionTest, DiscussionPromptAssignsParallelWorkToDelegatesAndCoordinationToTheParent) {
+    SessionRegistry registry(directory / "sessions", factory());
+    auto session = registry.create(info());
+    std::vector<AgentEventType> events;
+    turn(*session, "Inspect the project", events);
+
+    ASSERT_FALSE(provider->inputs.empty());
+    const auto& system = provider->inputs.front().at(0);
+    ASSERT_EQ(system.at("role"), "system");
+    const auto prompt = system.at("content").get<std::string>();
+    for (const auto* required : {"Work alone when the user requests it", "simple, indivisible or too tightly coupled",
+        "two or more independent parts", "maximize parallelism from the start",
+        "Delegate each part to its own subsession", "including the largest or hardest",
+        "coordinate only", "resolve blockers", "When nothing needs coordination, wait",
+        "resumes you automatically", "Do not poll", "verify the overall result", "report the outcome"})
+        EXPECT_TRUE(prompt.contains(required)) << required;
+    EXPECT_FALSE(prompt.contains("Continue while you have useful independent work"));
+    EXPECT_FALSE(prompt.contains("Keep working independently or wait as for subsessions"));
+}
+
 TEST_F(SessionTest, McpSetupGuideReachesTheModelAndSurvivesSessionReload) {
     SessionRegistry registry(directory / "sessions", factory());
     auto session = registry.create(info());
