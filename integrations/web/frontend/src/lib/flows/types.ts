@@ -1,4 +1,4 @@
-import type { Mode } from '../protocol';
+import type { MemoryMode, Mode } from '../protocol';
 
 export interface Rule {
   agentId: string;
@@ -38,11 +38,13 @@ export interface Agent {
   id: string;
   input?: boolean;
   humanValidation?: boolean;
+  humanValidationEnabled?: boolean;
   switchNode?: boolean;
   conditions?: SwitchCondition[];
   notifyArrival?: boolean;
   name: string;
   mode: Mode;
+  memoryMode?: MemoryMode;
   selection?: { provider: string; model: string; contextLimit?: number; reasoning?: string };
   icon: string;
   color: string;
@@ -51,13 +53,22 @@ export interface Agent {
   onSuccess: string;
   onFailure: string;
   notify: boolean;
+  notifyRunning?: boolean;
   notifySuccess: boolean;
   notifyFailure: boolean;
+  inboxRunning?: boolean;
+  inboxSuccess?: boolean;
+  inboxFailure?: boolean;
   scope?: 'task' | 'flow'; // Wire compatibility only. Saves always use 'flow'.
   policy: 'all' | 'any' | 'minimum';
   minimum: number;
   rules: Rule[];
   trigger?: TriggerGroup;
+}
+
+export function nodeMemoryMode(agent: Agent, fallback?: MemoryMode) {
+  if (!fallback || agent.input || agent.humanValidation || agent.switchNode) return undefined;
+  return agent.memoryMode ?? fallback;
 }
 
 export interface Flow {
@@ -67,6 +78,7 @@ export interface Flow {
   canDelete?: boolean;
   graph?: boolean;
   switchSupport?: boolean;
+  memorySupport?: boolean;
   stages: Agent[][];
 }
 
@@ -115,8 +127,13 @@ export interface FlowRun {
   agentId: string;
   agentName: string;
   humanValidation?: boolean;
+  humanValidationEnabled?: boolean;
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
+  canReevaluate?: boolean;
+  switchActivation?: string;
+  switchMessage?: string;
+  switchHistory?: (Pick<FlowRun, 'id' | 'status' | 'output' | 'results'> & { message?: string })[];
   sourceName?: string;
   previousContext?: string[];
   validationContext?: {
@@ -124,6 +141,7 @@ export interface FlowRun {
     outputs: FlowContextOutput[];
   };
   awaitingDecision?: boolean;
+  decisionText?: string;
   sessionId: string;
   anchor: string;
   parents: string[];
@@ -151,21 +169,65 @@ export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: 
   return names?.length ? ` / ${names.join(', ')}` : '';
 }
 
-export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'awaitingDecision'>) {
+export function runStatusTone(run: Pick<FlowRun, 'status' | 'switchNode' | 'awaitingDecision'>) {
+  if (run.awaitingDecision) return 'waiting';
+  return run.switchNode && run.status === 'success' ? 'evaluated' : run.status;
+}
+
+export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'humanValidationEnabled' | 'awaitingDecision'>) {
   if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
     if (run.awaitingDecision) return 'Awaiting decision';
-    if (run.status === 'success') return 'Approved';
+    if (run.status === 'success') return run.humanValidationEnabled === false ? 'Automatic success' : 'Approved';
     if (run.status === 'failure') return 'Rejected';
   }
   return statusLabel(run.status);
 }
 
-export function isUnreadResult(run: FlowRun) {
-  return run.unread && (run.humanValidation === true || run.status === 'success' || run.status === 'failure' || run.status === 'error');
+export function jobTabs(agent: Agent, runs: FlowRun[]) {
+  function tab(id: string, name: string, jobs: FlowRun[], verdict?: 'success' | 'failure') {
+    return { id, label: `${name} ${jobs.length}`, runs: jobs, verdict };
+  }
+  const { humanValidation } = agent;
+  const current = humanValidation
+    ? tab('current', 'Awaiting decision', runs.filter(run => run.awaitingDecision))
+    : tab('current', 'Running', runs.filter(run => run.status === 'running'));
+  const tabs = [current];
+  if (agent.switchNode) {
+    for (const { id, name } of agent.conditions ?? []) {
+      const matches = runs.filter(run => run.status === 'success' && run.results?.some(result => result.id === id && result.satisfied));
+      tabs.push(tab(`condition-${id}`, name, matches));
+    }
+  } else {
+    for (const status of ['success', 'failure'] as const) {
+      const verdicts = runs.filter(run => run.status === status && !run.awaitingDecision);
+      tabs.push(tab(status, runStatusLabel({ status, humanValidation }), verdicts, status));
+    }
+  }
+  tabs.push(tab('all', 'All', runs));
+  return tabs;
 }
 
-export interface FlowTask { id: string; flowId: string; request: string; status: string }
+// A chat keeps the decision open, but only a waiting validator needs human attention.
+export function needsDecision(run: FlowRun) {
+  return run.humanValidation === true && run.awaitingDecision === true && run.status === 'waiting';
+}
+
+export function isUnreadResult(run: FlowRun) {
+  return run.unread && (run.humanValidation === true || run.status === 'running' ||
+    run.status === 'success' || run.status === 'failure' || run.status === 'error');
+}
+
+export interface FlowTask {
+  id: string;
+  flowId: string;
+  inputId?: string;
+  inputName?: string;
+  taskNumber?: number;
+  request: string;
+  status: string;
+}
+
 export interface FlowQueue { flowId: string; agentId: string; sourceId: string; runIds: string[] }
 
 export interface TriggerProgressLeaf extends TriggerLeaf {
@@ -205,8 +267,17 @@ export interface FlowBatch {
   canTrigger: boolean;
 }
 
+export interface FlowRetention {
+  amount: number;
+  unit: 'days' | 'months';
+  automatic: boolean;
+}
+
 export interface FlowState {
   flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[];
+  defaultMemoryMode?: MemoryMode;
   contextOutputs?: Record<string, FlowContextOutput>;
+  retention?: FlowRetention;
+  retentionError?: string;
   receivedAt?: number;
 }

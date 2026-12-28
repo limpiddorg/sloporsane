@@ -29,5 +29,5 @@
   .tool-title { display: flex; min-width: 0; white-space: pre; }
   .tool-label { color: var(--color-text-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .accepted { color: var(--color-success); }
-  .refused { color: var(--color-refused); }
+  .refused { color: var(--color-refused); background: var(--color-on-accent); }
 </style>

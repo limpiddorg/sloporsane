@@ -75,6 +75,7 @@ kotlin {
 
 android {
     namespace = "org.limpidd.sos.mobile"
+    buildFeatures.buildConfig = true
     ndkVersion = "27.2.12479018"
     providers.gradleProperty("sosNdkPath").orNull?.let { ndkPath = it }
     externalNativeBuild.cmake {

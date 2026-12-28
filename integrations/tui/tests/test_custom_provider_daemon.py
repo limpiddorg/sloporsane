@@ -109,9 +109,9 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         return {"id": f"chat-{sequence}", "choices": [{"message": message, "finish_reason": "stop" if text else "tool_calls"}],
                 "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
 
-    async def receive_until(self, predicate):
+    async def receive_until(self, predicate, *, max_events=100):
         events = []
-        for _ in range(100):
+        for _ in range(max_events):
             event = await asyncio.wait_for(self.client.receive(), 10)
             events.append(event)
             self.assertNotEqual(event["type"], "request.failed", event)
@@ -366,11 +366,11 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
                 calls = [('create_subsession', {'name': 'Branch', 'message': 'Branch'})]
             if first and task == 'Branch':
                 calls = [('read_subsession', {'id': 'sub_1', 'last_messages': 1})]
-                calls += [('create_subsession', {'name': f'Leaf {i}', 'message': f'Leaf {i}'}) for i in range(9)]
+                calls += [('create_subsession', {'name': f'Leaf {i}', 'message': f'Leaf {i}'}) for i in range(51)]
             elif task == 'Branch':
                 release_leaves.set()
             elif task.startswith('Leaf '):
-                # Keep all eight slots occupied until the ninth request is handled.
+                # Keep all 50 slots occupied until the 51st request is handled.
                 await asyncio.wait_for(release_leaves.wait(), 10)
             if first and task == 'Root follow-up':
                 calls = [('send_message_to_subsession', {'id': leaf_id, 'message': 'Bypass'}),
@@ -396,15 +396,19 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         async def turn(text):
             await self.client.send({'type': 'message.send', 'requestId': text, 'text': text,
                                     'workspace': str(self.root), 'mode': 'sane'})
-            _, events = await self.receive_until(lambda event: event['type'] == 'execution.completed')
+            # Each leaf produces multiple live subsession updates.
+            _, events = await self.receive_until(lambda event: event['type'] == 'execution.completed', max_events=500)
             return [event['subsessions'] for event in events if event['type'] == 'subsessions.updated']
 
-        final = (await turn('Root'))[-1]
-        self.assertEqual(len(final['items']), 9)
+        updates = await turn('Root')
+        self.assertEqual(max(sum(row.get('parentId') == 'sub_1' and row['running'] for row in update['items'])
+                             for update in updates), 50)
+        final = updates[-1]
+        self.assertEqual(len(final['items']), 51)
         self.assertFalse(final['running'])
-        self.assertEqual(sum(row.get('parentId') == 'sub_1' for row in final['items']), 8)
+        self.assertEqual(sum(row.get('parentId') == 'sub_1' for row in final['items']), 50)
         self.assertIn('Unknown subsession id', str(requests['Branch']['messages']))
-        self.assertIn('eight outstanding', str(requests['Branch']['messages']))
+        self.assertIn('50 outstanding', str(requests['Branch']['messages']))
         self.assertIn('Leaf 0 done', str(requests['Branch']['messages']))
         self.assertNotIn('Leaf 0 done', str(requests['Root']['messages']))
         self.assertIn('Branch done', str(requests['Root']['messages']))

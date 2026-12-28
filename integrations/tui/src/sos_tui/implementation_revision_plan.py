@@ -51,7 +51,6 @@ class ImplementationRevisionPlan(Vertical):
                 yield AgentInfoBar(id="revision-plan-agent-info")
                 with Horizontal(id="revision-plan-composer"):
                     yield RevisionPlanInput(id="revision-plan-input")
-                    yield Button("F8 Mic", classes="dictate", compact=True)
             with Vertical(id="revision-plan-document"):
                 with StableScroll(id="revision-plan-scroll"):
                     yield ResponseMarkdown("")
@@ -78,8 +77,6 @@ class ImplementationRevisionPlan(Vertical):
         self.post_message(self.Discuss(event.text))
 
     def on_button_pressed(self, event):
-        if event.button.has_class("dictate"):
-            return
         event.stop()
         if event.button.id == "revision-plan-accept":
             self.post_message(self.Accept())

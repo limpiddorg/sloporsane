@@ -51,6 +51,11 @@ class UserMessage(Horizontal):
             text.stylize(TITLE_MD, start, end)
         return text
 
+    def set_mode(self, mode: str) -> None:
+        self.mode = mode
+        if self.is_mounted:
+            self.query_one(".mode-band").styles.background = MODE_COLORS[mode]
+
     def set_images(self, images) -> None:
         self.images = images
         self._refresh_text()

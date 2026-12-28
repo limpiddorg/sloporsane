@@ -21,30 +21,36 @@ export function outputLabel(event: Rule['event'], humanValidation = false) {
   return 'Either';
 }
 
-export function newNode(input = false, id: string = crypto.randomUUID()): Agent {
+function baseNode(input = false, id: string = crypto.randomUUID()): Agent {
   return {
     id, input, name: input ? 'Input' : 'New agent', mode: 'slop',
     icon: input ? 'list-checks' : 'bot', color: 'mist', instructions: '',
     criterion: 'The task meets all requirements in my instructions.',
     onSuccess: 'Summarize the result and supporting evidence.',
     onFailure: 'Explain the blocker and what is needed next.',
-    notify: false, notifySuccess: false, notifyFailure: false,
+    notify: false, notifyRunning: false, notifySuccess: false, notifyFailure: false,
+    inboxRunning: false, inboxSuccess: false, inboxFailure: false,
     scope: 'flow', policy: 'any', minimum: 1, rules: [],
   };
+}
+
+export function newNode(input = false, id?: string): Agent {
+  const node = baseNode(input, id);
+  return input ? node : { ...node, notifyFailure: true, inboxFailure: true };
 }
 
 // Discussion jobs wait for all dependencies, with no synthetic Input or failure routes.
 export function discussionAgents(nodes: DiscussionNode[]): Agent[] {
   return nodes.map(({ id, name, dependsOn }) => ({
-    ...newNode(false, id), name, policy: 'all',
+    ...baseNode(false, id), name, policy: 'all',
     rules: dependsOn.map(agentId => ({ agentId, event: 'success', count: 1, match: '', required: true })),
   }));
 }
 
 export function newHumanValidation(): Agent {
   return {
-    ...newNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
-    notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
+    ...baseNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
+    humanValidationEnabled: true, notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
   };
 }
 
@@ -54,7 +60,7 @@ export function newCondition(): SwitchCondition {
 
 export function newSwitch(): Agent {
   return {
-    ...newNode(), switchNode: true, mode: 'sane', name: 'Switch', icon: 'diamond', conditions: [newCondition()],
+    ...baseNode(), switchNode: true, mode: 'sane', name: 'Switch', icon: 'diamond', conditions: [newCondition()],
     criterion: '', onSuccess: '', onFailure: '',
   };
 }
@@ -148,6 +154,19 @@ export function hasTimer(group: TriggerGroup): boolean {
   return group.children.some(child => 'children' in child ? hasTimer(child) : 'timerId' in child);
 }
 
+export function triggerLeaves(group: TriggerGroup): TriggerCondition[] {
+  return group.children.flatMap(child => 'children' in child ? triggerLeaves(child) : child);
+}
+
+// Match the routed port, not the verdict currently selected for an Either link.
+export function missingConditions(rules: Rule[], leaves: TriggerCondition[]): TriggerLeaf[] {
+  return rules.flatMap(({ agentId, event, conditionId }) => {
+    if (event === 'input' || event === 'contains' || leaves.some(leaf =>
+      'agentId' in leaf && leaf.agentId === agentId && leaf.conditionId === conditionId)) return [];
+    return [{ agentId, event, count: 1, ...(event === 'condition' ? { conditionId } : {}) }];
+  });
+}
+
 export type TriggerSlot = { level: TriggerGroup; index: number };
 
 // Compute a preview against the original gaps. Insert before collapsing any
@@ -195,7 +214,8 @@ export function disconnect(agent: Agent, source: string, conditionId?: string) {
   if (removed.event === 'input') return;
   if (agent.trigger) {
     syncPort(agent.trigger, source, undefined, conditionId);
-    if (!agent.trigger.children.length) agent.trigger.op = 'or';
+    // Disconnecting the last counted port may leave other routed results without a trigger.
+    if (!agent.trigger.children.length) agent.trigger = { op: 'or', children: missingConditions(agent.rules, []) };
   }
   const triggers = agent.rules.filter(rule => rule.event !== 'input');
   if (triggers.length < 2) {

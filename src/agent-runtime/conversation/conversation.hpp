@@ -20,6 +20,8 @@ class Conversation {
     void setLastModelCall(ModelCallMetadata metadata);
    // Rebuild only the wire context; keep the original messages for history/replay UI.
    void rebuildProviderContext(std::size_t portableBefore);
+  // A single replaceable provider item, never a journal message or compaction input.
+  void setMemoryCatalog(const std::string& text);
 
   ProviderFormat getProvider() const;
   const std::vector<Message>& getMessages() const;
@@ -31,6 +33,8 @@ class Conversation {
   std::vector<Message> messages;
   std::size_t portableCount = 0;
   nlohmann::json providerFormat = nlohmann::json::array();
+  std::string memoryCatalog;
+  std::size_t memoryIndex = 0;
   std::unique_ptr<MessageProviderTransformer> messageTransformer;
 };
 

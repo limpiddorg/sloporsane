@@ -35,6 +35,34 @@ test('a pushed catalog refreshes the sidebar without switching the active conver
   assert.equal(connection.requests[0].type, 'session.list');
 });
 
+test('Navigator snapshots survive New chat and refresh for confirmed voyages, not partial transfers', () => {
+  const connection = new Connection(() => {});
+  const lists = () => connection.requests.filter(request => request.type === 'navigator.list').length;
+  const info = { navigators: true };
+  connection.receive({ type: 'daemon.ready', protocolVersion: 7, info });
+  assert.equal(lists(), 1);
+  const state = { navigators: [{ id: 'marketing', voyages: [] }], flows: [] };
+  connection.receive({ type: 'navigator.state', state });
+  connection.receive({ type: 'session.reset', info });
+  assert.deepEqual(connection.state.navigators, state);
+  connection.receive({ type: 'session.created', session: { id: 'first' }, info });
+  assert.equal(lists(), 2);
+  connection.receive({ ...header, type: 'session.attach_started', info });
+  connection.receive(chunk);
+  assert.equal(lists(), 2);
+  connection.receive({ ...header, type: 'session.attached' });
+  assert.equal(lists(), 3);
+  connection.receive({ type: 'sessions.changed', activity: {} });
+  assert.equal(lists(), 4);
+  connection.receive({ type: 'navigator.state', state: { navigators: [], flows: [] } });
+  assert.deepEqual(connection.state.navigators.navigators, []);
+  assert.equal(connection.state.session.id, 's');
+  assert.deepEqual(connection.state.messages, [record]);
+  connection.receive({ type: 'daemon.ready', protocolVersion: 7, info: {} });
+  connection.receive({ type: 'sessions.changed', activity: {} });
+  assert.equal(lists(), 4);
+});
+
 test('history requires correlation, contiguous parts and exact completion count', () => {
   for (const change of [{ requestId: 'other' }, { sessionId: 'other' }, { messageIndex: 1 }, { partIndex: 1 }, { data: 'invalid' }]) {
     assert.throws(() => new HistoryTransfer(header).append({ ...chunk, ...change }));
@@ -640,6 +668,156 @@ function reconnectingConnection(t, savedSession = '') {
   connection.connect('same-tab', false, savedSession);
   return { connection, sockets };
 }
+
+function attachTurn(socket, turnRequestId) {
+  const { requestId, sessionId } = socket.sent.at(-1);
+  const page = { ...header, requestId, sessionId, session: { id: sessionId }, messageCount: 0 };
+  socket.emit({ ...page, type: 'session.attach_started' });
+  socket.emit({ ...page, type: 'session.attached', live: turnRequestId && { executing: true, turnRequestId } });
+}
+
+test('private steering follows the original Discussion across navigation and reconnect, not a different turn', async t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  const socket = sockets[0], events = [], token = 'a'.repeat(64);
+  connection.subscribe(event => events.push(event));
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7 });
+  const send = connection.request('message.send', { text: 'Start here' });
+  const requestId = socket.sent.at(-1).requestId;
+  socket.emit({ type: 'session.created', session: header.session, requestId, steeringToken: token });
+  assert.equal('steeringToken' in await send, false);
+  socket.emit({ type: 'sessions.changed', activity: { s: { working: true } } });
+  const away = connection.request('session.attach', { sessionId: 'other' });
+  assert.equal('steeringToken' in socket.sent.at(-1), false);
+  attachTurn(socket);
+  await away;
+  const back = connection.request('session.attach', { sessionId: 's' });
+  assert.equal(socket.sent.at(-1).steeringToken, token);
+  attachTurn(socket, requestId);
+  await back;
+  const pending = connection.request('message.queue', { text: 'Change direction' });
+  const queue = socket.sent.at(-1);
+  assert.equal(queue.afterRequestId, requestId);
+  assert.equal('steeringToken' in queue, false);
+  socket.emit({ type: 'message.queued', requestId: queue.requestId, sessionId: 's' });
+  await pending;
+  socket.end(); connection.foreground();
+  sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal(sockets[1].sent.at(-1).steeringToken, token);
+  attachTurn(sockets[1], 'different');
+  sockets[1].end(); connection.foreground();
+  sockets[2].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  assert.equal('steeringToken' in sockets[2].sent.at(-1), false);
+  assert.equal(JSON.stringify([events, connection.state]).includes(token), false);
+});
+
+for (const type of ['execution.completed', 'message.queued', 'message.queue_changed'])
+test(`${type} continuation replaces the previous turn secret and stays busy without a resend`, async t => {
+  const { connection, sockets: [socket] } = reconnectingConnection(t);
+  restoreSnapshot(socket)();
+  const first = connection.request('message.send', { text: 'First' });
+  const requestId = socket.sent.at(-1).requestId;
+  socket.emit({ type: 'message.accepted', requestId, session: header.session, steeringToken: 'a'.repeat(64) });
+  await first;
+  const token = 'b'.repeat(64);
+  const next = connection.request('message.queue', { text: 'Second' });
+  const continued = socket.sent.at(-1).requestId;
+  if (type !== 'message.queued') socket.emit({ type: 'message.queued', requestId: continued, sessionId: 's' });
+  if (type !== 'execution.completed') socket.emit({ type: 'execution.completed', sessionId: 's' });
+  socket.emit({ type, sessionId: 's', continued, steeringToken: token, requestId: type === 'message.queued' ? continued : undefined });
+  assert.equal('steeringToken' in await next, false);
+  assert.equal(connection.state.running, true);
+  const attach = connection.request('session.attach', { sessionId: 's' });
+  assert.equal(socket.sent.at(-1).steeringToken, token);
+  attachTurn(socket, continued);
+  await attach;
+  const follow = connection.request('message.queue', { text: 'Third' });
+  assert.equal(socket.sent.at(-1).afterRequestId, continued);
+  socket.emit({ type: 'message.queued', requestId: socket.sent.at(-1).requestId, sessionId: 's' });
+  await follow;
+  socket.emit({ type: 'execution.completed', sessionId: 's', continued: 'foreign' });
+  const observer = connection.request('session.attach', { sessionId: 's' });
+  assert.equal('steeringToken' in socket.sent.at(-1), false);
+  attachTurn(socket, 'foreign');
+  await observer;
+  assert.equal(socket.sent.filter(item => item.type === 'message.send').length, 1);
+});
+
+for (const type of ['execution.completed', 'execution.cancelled', 'execution.failed', 'message.retracted', 'sessions.changed', 'daemon switch'])
+test(`steering is forgotten after ${type}`, async t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  restoreSnapshot(sockets[0])();
+  const sent = connection.request('message.send', { text: 'One turn' });
+  const requestId = sockets[0].sent.at(-1).requestId;
+  sockets[0].emit({ type: 'message.accepted', requestId, session: header.session, steeringToken: 'c'.repeat(64) });
+  await sent;
+  if (type === 'daemon switch') {
+    connection.connect('same-tab', true);
+    sockets[1].emit({ type: 'daemon.ready', protocolVersion: 7 });
+  } else sockets[0].emit({ type, sessionId: 's', activity: {} });
+  const open = connection.request('session.attach', { sessionId: 's' });
+  assert.equal('steeringToken' in sockets.at(-1).sent.at(-1), false);
+  attachTurn(sockets.at(-1));
+  await open;
+});
+
+test('only a committed opening arms its own final reply, independently of the catalog', async t => {
+  const a = 'a'.repeat(32), b = 'b'.repeat(32);
+  const { connection, sockets: [socket] } = reconnectingConnection(t, a);
+  const reply = { ...record, id: 'answer', role: 'assistant', textPart: 2 };
+  const records = [record, { ...reply, textPart: 0 }, { ...record, role: 'activity', content: [] }, reply];
+  function transfer(request, messages, unseenCompletion = true, executing = false) {
+    const { requestId, sessionId } = request;
+    const page = { ...header, requestId, sessionId, session: { id: sessionId, unseenCompletion }, messageCount: messages.length };
+    const prior = connection.state.unseenReply;
+    socket.emit({ ...page, type: 'session.attach_started' });
+    messages.forEach((item, messageIndex) => socket.emit({ ...chunk, requestId, sessionId, messageIndex, data: JSON.stringify(item) }));
+    socket.emit({ type: 'sessions.changed', sessions: [{ id: sessionId }] });
+    assert.equal(connection.state.unseenReply, prior);
+    socket.emit({ ...page, type: 'session.attached', live: { executing } });
+  }
+  async function open(sessionId, messages = records, unseen = true, executing = false) {
+    const result = connection.request('session.attach', { sessionId });
+    transfer(socket.sent.at(-1), messages, unseen, executing);
+    await result;
+    return connection.state.unseenReply;
+  }
+
+  socket.emit({ type: 'daemon.ready', protocolVersion: 7, info: {} });
+  transfer(socket.sent.find(item => item.type === 'session.attach'), records);
+  const first = connection.state.unseenReply;
+  assert.deepEqual(first, { sessionId: a, key: 'answer:2' });
+  // The target may still be offscreen when a history page replaces its row.
+  const refresh = connection.history();
+  transfer(socket.sent.at(-1), [record], false);
+  await refresh;
+  assert.equal(connection.state.unseenReply, first);
+  const latest = connection.history();
+  transfer(socket.sent.at(-1), records, false);
+  await latest;
+  assert.equal(connection.state.unseenReply, first);
+  const other = await open(b);
+  connection.dismissReply(first); // The first timer must not dismiss the second session's matching ID.
+  assert.deepEqual(connection.state.unseenReply, { sessionId: b, key: 'answer:2' });
+  connection.dismissReply(other);
+  const page = connection.history();
+  transfer(socket.sent.at(-1), records);
+  await page;
+  assert.equal(connection.state.unseenReply, undefined);
+  assert.equal(await open(a, records, false), undefined);
+  assert.equal(await open(b, records, true, true), undefined);
+  socket.emit({ type: 'execution.completed', sessionId: b, messages: [reply] });
+  assert.equal(connection.state.unseenReply, undefined);
+  for (const tail of [record, { ...reply, recap: true }, { ...reply, compaction: {} }, { ...reply, content: [] }]) {
+    assert.equal(await open(a, [...records, record, tail]), undefined);
+  }
+  const next = [record, { ...reply, id: 'next' }, { ...record, role: 'system', backgroundDone: 'finished' }];
+  const second = await open(a, next);
+  assert.deepEqual(second, { sessionId: a, key: 'next:2' });
+  connection.dismissReply(first);
+  assert.equal(connection.state.unseenReply, second);
+  connection.dismissReply(second);
+  assert.equal(await open(a, next, false), undefined);
+});
 
 test('managed retries identify only the original page and order attempts outside the URL', t => {
   const previous = globalThis.document;

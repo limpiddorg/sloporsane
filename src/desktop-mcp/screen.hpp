@@ -16,7 +16,7 @@ public:
     void refresh();
     int width() const { return screenWidth; }
     int height() const { return screenHeight; }
-    std::string screenshot(int x, int y, int width, int height, int zoom, bool cursor) const;
+    std::string screenshot(int x, int y, int width, int height, int zoom, std::pair<int, int>* cursor) const;
     uint64_t digest() const;
     std::pair<int, int> pointer() const;
     nlohmann::json windows(bool activeOnly = false) const;

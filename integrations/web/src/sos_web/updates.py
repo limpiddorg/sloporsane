@@ -23,10 +23,13 @@ def clean_environment():
 
 
 def check(config):
-    version = latest_update(config['version']) if WEB_UPDATES_VERIFIED else None
+    version = latest_update(config['version'])
     state = Path(config['state'])
     temporary = state / 'offer.tmp'
-    temporary.write_text(json.dumps({'available': 'v' + version.removeprefix('v') if version else '', 'offerId': uuid.uuid4().hex if version else ''}))
+    temporary.write_text(json.dumps({
+        'available': 'v' + version.removeprefix('v') if version else '',
+        'offerId': uuid.uuid4().hex if version and WEB_UPDATES_VERIFIED else '',
+    }))
     temporary.replace(state / 'offer.json')
 
 

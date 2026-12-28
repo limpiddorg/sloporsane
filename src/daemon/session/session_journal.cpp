@@ -464,6 +464,25 @@ std::uint64_t SessionJournal::updatedAt() const {
     Statement statement(db, "SELECT updated_at FROM messages ORDER BY position DESC LIMIT 1");
     return statement.step() ? static_cast<std::uint64_t>(statement.integer(0)) : 0;
 }
+bool SessionJournal::isFlowJob() const {
+    // Both agent and validation jobs start with this private marker. Forks do not.
+    Statement query(db, "SELECT 1 FROM messages WHERE position=0 AND role=? AND id=?");
+    query.bind(1, static_cast<std::int64_t>(MessageRole::SYSTEM));
+    query.bind(2, "flow_system_" + directory.filename().string());
+    return query.step();
+}
+std::optional<std::int64_t> SessionJournal::flowActivity() const {
+    // Probe the endpoints by primary key, without reading message bodies or summaries.
+    Statement query(db, "SELECT updated_at FROM messages WHERE position=(SELECT MAX(position) FROM messages)"
+        " AND typeof(updated_at)='integer' AND updated_at>0");
+    if (!isFlowJob() || !query.step()) return {};
+    const auto time = query.integer(0);
+    const auto stored = info();
+    if (!stored || stored->id != directory.filename() || stored->updatedAt != static_cast<std::uint64_t>(time) ||
+        !stored->discussionId.empty() || !stored->implementationIds.empty() || !stored->activeImplementationId.empty() ||
+        stored->frozen || stored->ephemeral || stored->recovery || navigationPending()) return {};
+    return time;
+}
 std::uintmax_t SessionJournal::sizeBytes() const {
     Statement statement(db, "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages");
     statement.step();

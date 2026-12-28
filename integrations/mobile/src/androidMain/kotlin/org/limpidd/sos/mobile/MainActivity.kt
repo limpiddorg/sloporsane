@@ -21,13 +21,18 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
@@ -54,7 +59,7 @@ class MainActivity : ComponentActivity() {
         push = model.push
         if (savedInstanceState == null) openNotification(intent)
         setContent {
-            MobileApp(controller)
+            CompositionLocalProvider(LocalAndroidRelease provides model.release) { MobileApp(controller) }
             push.FirstLaunch()
         }
     }
@@ -82,6 +87,16 @@ internal class MobileViewModel(application: Application) : AndroidViewModel(appl
         push.onFlowRegistration = { controller.flowPushRegistered(it) }
         controller.start()
     }
+    var release by mutableStateOf(AndroidRelease(BuildConfig.VERSION_NAME))
+        private set
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val available = latestAndroidUpdate(release.installed) ?: return@launch
+            release = release.copy(available = available)
+        }
+    }
+
     override fun onCleared() = controller.close()
 }
 

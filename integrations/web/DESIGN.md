@@ -38,12 +38,13 @@ Enter sends, Shift+Enter inserts a newline, and IME confirmation never submits.
 Text documents and images are selected locally and sent only on explicit submit;
 unsupported binary formats fail clearly without discarding the draft.
 
-Discussion fills the workspace except during implementation planning. Recorded
-Objective Plans appear in collapsed drawers associated with completed turns;
-opening a drawer does not accept a plan. Implement uses the displayed objective
-and saved local settings (Auto plan and Everything by default). Review plan first
-keeps the explicit Implement action in the planning pane. Each step still needs
-human validation before import.
+Discussion and implementation planning use the full conversation width. Recorded
+Objective Plans appear in collapsed drawers associated with completed turns.
+Implement uses the displayed objective and saved local settings (Auto plan and
+Everything by default). Review plan first shows the current Implementation plan
+in a collapsed drawer below the planning reply. Opening it does not accept the
+plan. The pace picker and explicit Implement action follow the Markdown inside
+the drawer. Each step still needs human validation before import.
 
 The Implement view separates its plan/step/conclusion menu from inspection.
 Historical versions are read-only. Diffs keep a one-line explanation visible, with

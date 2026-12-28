@@ -2,9 +2,11 @@
   import { tick, untrack } from 'svelte';
   import Button from '../Button.svelte';
   import FeatureDialog from '../FeatureDialog.svelte';
+  import MemoryPicker, { book, memoryChoice } from '../MemoryPicker.svelte';
   import ModelsDialog from '../ModelsDialog.svelte';
   import ReasoningPicker from '../ReasoningPicker.svelte';
   import type { DaemonConnection } from '../daemon';
+  import type { MemoryMode } from '../protocol';
   import Choice from '../ui/Choice.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
@@ -14,11 +16,12 @@
   import TriggerTree from './TriggerTree.svelte';
   import { canInheritModel, conditionName, disconnect, hasTimer, newCondition, newHumanValidation, newNode, newSwitch,
     outputLabel, removeCondition, replacePolicy, toggleConnection, withInput } from './graph';
-  import type { Agent, Flow, FlowRun } from './types';
+  import { nodeMemoryMode, type Agent, type Flow, type FlowRun } from './types';
 
-  let { flow, menu, ready, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
+  let { flow, menu, ready, runs, agentId, connection, modelSelection, defaultMemoryMode, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
     menu: import('svelte').Snippet; ready: boolean;
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; switchSupport: boolean;
+    defaultMemoryMode?: MemoryMode;
     flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
     onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
@@ -28,11 +31,28 @@
   ] as const;
   const modes = [{ value: 'slop', label: 'Slop' }, { value: 'sane', label: 'Sane' }];
 
+  function draftNodes(flow: Flow | null) {
+    if (!flow) return [newNode(true), newNode()];
+    const nodes = withInput($state.snapshot(flow.stages).flat());
+    // Capture legacy preferences once, before either channel can be edited.
+    for (const node of nodes) {
+      if (node.input || node.humanValidation || node.switchNode) continue;
+      node.notifyRunning ??= false;
+      node.notifySuccess ??= false;
+      node.notifyFailure ??= false;
+      node.notify ??= false;
+      node.inboxRunning ??= false;
+      node.inboxSuccess ??= node.notifySuccess;
+      node.inboxFailure ??= node.notifyFailure;
+    }
+    return nodes;
+  }
+
   // Keep the draft independent of live run and notification updates until the save is acknowledged.
   const draft = $state<Flow>(untrack(() => ({
     id: flow?.id ?? '', name: flow?.name ?? '', graph: true,
     switchSupport: flow?.stages.flat().some(node => node.switchNode) || undefined,
-    stages: [flow ? withInput($state.snapshot(flow.stages).flat()) : [newNode(true), newNode()]],
+    stages: [draftNodes(flow)],
   })));
   const agents = $derived(draft.stages[0]);
   const byId = $derived(new Map(agents.map(node => [node.id, node])));
@@ -46,6 +66,7 @@
   let settings = $state(false), saving = $state(false), error = $state('');
   let choosing = $state(false), icon = $state(''), color = $state('');
   let models = $state(false);
+  let memoryAgent = $state<Agent>();
 
   function chooseModel(provider: string, model: string, contextLimit?: number) {
     const reasoning = provider === selection?.provider && model === selection.model ? selection.reasoning : undefined;
@@ -86,6 +107,11 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (defaultMemoryMode) result.memorySupport = true;
+    else if (result.stages[0].some(node => node.memoryMode)) {
+      error = 'This daemon does not support agent memory. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     if (result.switchSupport && !switchSupport) {
       error = 'This daemon does not support Switch nodes. Reconnect to a compatible daemon before saving.';
       return;
@@ -127,6 +153,7 @@
         continue;
       }
       if (node.humanValidation) {
+        node.humanValidationEnabled ??= true;
         if (!node.rules.length) {
           selected = node.id;
           error = `Connect an agent’s Success or Failure output to ${node.name}.`;
@@ -176,10 +203,17 @@
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div inert={saving}>
-    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
+    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} {defaultMemoryMode} onMemory={node => memoryAgent = node}
+      onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
     {#if settings}
       <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
+        {#if agent.humanValidation}
+          <div>
+            <Choice label="Enable" checked={agent.humanValidationEnabled !== false} onchange={checked => agent.humanValidationEnabled = checked} />
+            <p class="secondary">When disabled, this node succeeds immediately without human validation or notification.</p>
+          </div>
+        {/if}
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
@@ -199,14 +233,19 @@
               {@const source = byId.get(rule.agentId)!}
               <div class="row upstream">
                 <AgentIcon icon={source.icon} color={source.color} />
-                <span>{source.name.trim() || 'Unnamed'} / {outputLabel(rule.event)}</span>
+                <span>{source.name.trim() || 'Unnamed'} / <span data-verdict={rule.event}>{outputLabel(rule.event)}</span></span>
               </div>
             {:else}
               <p class="secondary">Connect an agent’s Success or Failure output to this node.</p>
             {/each}
-            <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
+            {#if agent.humanValidationEnabled !== false}
+              <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
+            {/if}
           </section>
-          <Choice label="Notify me when a job arrives" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
+          <div class="field">
+            <Choice label="Push notifications" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
+            <p class="secondary">When a decision is needed, it appears in Inbox even if push is off.</p>
+          </div>
         {:else if !agent.input}
           {#if !agent.switchNode}
             <div class="row mode">
@@ -215,24 +254,38 @@
               <span class="secondary">{agent.mode === 'slop' ? 'This agent can make changes, subject to your permissions.' : 'This agent has read-only access.'}</span>
             </div>
           {/if}
-          {#if modelSelection}
-            <div class="model-settings" role="group" aria-label="Model and thinking">
-              <div class="field">
-                <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
-                <div class="row">
-                  <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" aria-describedby="flow-model-label" onclick={() => models = true}>
-                    <span title={selection?.model}>{selection?.model ?? (canInherit ? 'Same as input node' : 'Select model')}</span><Icon name="chevronDown" size="xs" />
-                  </Button>
-                  {#if selection && canInherit}<Button variant="ghost" title="Same as input node" onclick={() => delete agent.selection}>Reset</Button>{/if}
+          {@const memory = nodeMemoryMode(agent, defaultMemoryMode)}
+          {#if modelSelection || memory}
+            <div class="model-settings" role="group" aria-label={memory ? 'Agent settings' : 'Model and thinking'}>
+              {#if modelSelection}
+                <div class="field">
+                  <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
+                  <div class="row">
+                    <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" aria-describedby="flow-model-label" onclick={() => models = true}>
+                      <span title={selection?.model}>{selection?.model ?? (canInherit ? 'Same as input node' : 'Select model')}</span><Icon name="chevronDown" size="xs" />
+                    </Button>
+                    {#if selection && canInherit}<Button variant="ghost" title="Same as input node" onclick={() => delete agent.selection}>Reset</Button>{/if}
+                  </div>
+                  {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
                 </div>
-                {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
-              </div>
-              {#if selection}
+              {/if}
+              {#if modelSelection && selection}
                 {#key JSON.stringify([selection.provider, selection.model])}
                   <div class="thinking">
                     <ReasoningPicker {connection} info={selection} ready ondraft={reasoning => selection!.reasoning = reasoning} />
                   </div>
                 {/key}
+              {/if}
+              {#if memory}
+                {@const label = memoryChoice(memory).label}
+                <div class="field">
+                  <span class="caption">Memory</span>
+                  <button type="button" class="control memory-choice" aria-haspopup="dialog" aria-label="Memory: {label}"
+                    onclick={() => memoryAgent = agent}>
+                    {@render book(memory)}{label}<Icon name="chevronDown" size="xs" />
+                  </button>
+                  <span class="secondary">For new jobs only</span>
+                </div>
               {/if}
             </div>
           {/if}
@@ -267,16 +320,25 @@
                 placeholder={field === 'instructions' ? 'What should this agent do for each task?' : undefined}></textarea>
             </label>
           {/each}
-          <div role="group" aria-label="Notify me">
-            <div class="caption">Notify me</div>
+          <div role="group" aria-labelledby="flow-push">
+            <h3 class="type-subsection" id="flow-push">Push notifications</h3>
             <div class="checks">
-              <Choice label="Running" bind:checked={agent.notify} />
-              <Choice label="Success" bind:checked={agent.notifySuccess} />
-              <Choice label="Failure" bind:checked={agent.notifyFailure} />
+              <Choice label="Running" bind:checked={agent.notifyRunning} />
+              <Choice label="Success" verdict="success" bind:checked={agent.notifySuccess} />
+              <Choice label="Failure" verdict="failure" bind:checked={agent.notifyFailure} />
             </div>
-            <p class="secondary">Success and Failure add results to Inbox and notify your phone if enabled. Running only shows activity.</p>
           </div>
-          {#if draft.id}<p class="secondary">Saving updates notifications and rechecks pending results. New jobs use the saved settings.</p>{/if}
+          <div role="group" aria-labelledby="flow-inbox">
+            <h3 class="type-subsection" id="flow-inbox">Receive in Inbox</h3>
+            <div class="checks">
+              <Choice label="Running" bind:checked={agent.inboxRunning} />
+              <Choice label="Success" verdict="success" bind:checked={agent.inboxSuccess} />
+              <Choice label="Failure" verdict="failure" bind:checked={agent.inboxFailure} />
+            </div>
+          </div>
+          <div class="activity-setting">
+            <Choice label="Show activity while running" bind:checked={agent.notify} />
+          </div>
           {#if triggers}
             <section class="conditions" aria-label="When to trigger">
               <span class="caption">When to trigger</span>
@@ -312,6 +374,12 @@
   </div>
 </form>
 
+{#if memoryAgent && defaultMemoryMode}
+  {@const target = memoryAgent}
+  <MemoryPicker mode={target.memoryMode ?? defaultMemoryMode} subtitle="New jobs for {target.name.trim() || 'Unnamed'}"
+    onselect={mode => { target.memoryMode = mode; }} onclose={() => memoryAgent = undefined} />
+{/if}
+
 {#if models && modelSelection}
   <ModelsDialog {connection} info={{ ...selection, context_limit: selection?.contextLimit }} modelOnly={agent.switchNode} ondraft={chooseModel} onclose={() => models = false} />
 {/if}
@@ -341,11 +409,12 @@
 <style>
   .flow-editor { max-width: 970px; margin-inline: auto; padding: 0 var(--space-7) var(--space-8); }
   .row, .checks { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
-  .checks { flex-wrap: wrap; column-gap: var(--space-7); }
+  .checks { flex-wrap: wrap; column-gap: var(--space-7); margin-top: var(--space-3); }
+  .activity-setting { border-top: var(--border-width) solid var(--border-subtle); padding-top: var(--space-5); }
   header { padding-block: var(--space-5); }
-  header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; }
+  header :global(.add-node) { width: auto; padding-inline: var(--control-padding-x); white-space: nowrap; background: var(--color-button); }
   .flow-editor .title, #flow-agent-name { min-width: 0; flex: 1; padding-block: var(--space-3); font-size: var(--text-subsection); font-weight: var(--font-weight-medium); }
-  .flow-editor .title { flex: 0 1 16rem; font-size: var(--text-section); background: transparent; }
+  .flow-editor input.title { flex: 0 1 16rem; font-size: var(--text-body); background: var(--color-surface); }
   .context { margin-right: auto; font-size: var(--text-control); color: var(--color-text-secondary); }
   .editor { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); }
   .row :global(.control) { flex-shrink: 0; }
@@ -354,12 +423,13 @@
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .field, .caption { color: var(--color-text-secondary); font-size: var(--text-control); }
   .mode { flex-wrap: wrap; }
-  .model-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-4); align-items: start; }
+  .model-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-4); align-items: start; }
+  .memory-choice :global(.ds-icon) { margin-left: auto; }
   .model-settings :global(.model-choice) { min-width: 0; flex-shrink: 1; }
   .model-settings :global(.model-choice span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .model-settings .secondary { overflow-wrap: anywhere; }
-  .thinking { font-size: var(--text-control); }
-  .thinking :global(label) { display: flex; }
+  .thinking { font-size: var(--text-description); }
+  .thinking :global(label) { display: flex; font-size: inherit; }
   .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .conditions :global(.control) { justify-self: start; }
   .counter .caption { margin-right: auto; }
@@ -377,7 +447,7 @@
   .swatches button { width: var(--control-height); }
   .swatches span { width: var(--icon-md); height: var(--icon-md); border-radius: var(--radius-full); }
   .icons button[aria-pressed=true], .swatches button[aria-pressed=true] { background: var(--color-selected); }
-  [role=alert] { color: var(--color-error); overflow-wrap: anywhere; }
+  [role=alert] { color: var(--color-error); background: var(--color-on-accent); overflow-wrap: anywhere; }
   @container workspace (max-width: 680px) {
     .flow-editor { padding-inline: var(--space-4); }
     .flow-editor .title { flex: 1; font-size: var(--text-body); }

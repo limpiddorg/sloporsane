@@ -136,6 +136,13 @@ test('approved edit replays use daemon projections, including move destinations,
   assert.equal(projectedEdit('edit', { filePath: 'old', oldString: '', newString: 'was empty' }), false);
 });
 
+test('only native memory calls contribute the memory marker, once per Activity', () => {
+  const calls = ['memory_read', 'memory_save', 'memory_update', 'memory_delete'].map(toolName => ({ kind: 'tool', toolName }));
+  assert.deepEqual(activityKinds(calls), ['memory']);
+  assert.deepEqual(activityKinds([{ toolName: 'memory_other' }, { toolName: 'mcp_memory_read' }]), ['tools']);
+  assert.deepEqual(activityKinds([...calls, { toolName: 'grep' }], ['read', 'memory']), ['read', 'memory', 'tools']);
+});
+
 test('Sane activity bundles retain ordered tools/results, count entries and leave source history untouched', () => {
   const records = [
     activityRecord('first', [{ type: 'reasoning', text: 'Inspect the code' },

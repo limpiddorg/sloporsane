@@ -66,6 +66,28 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun switchReevaluationRequiresAFlagAndTheCurrentActivationInTheOriginalTerminalJob() {
+        val job = obj("id" to "route", "sessionId" to "s3", "anchor" to "work", "status" to "error",
+            "switchNode" to true, "canResume" to true, "switchActivation" to "a1")
+        fun attached(vararg fields: Pair<String, Any?>) = state.copy(flowState = obj("flows" to emptyList<Record>(),
+            "tasks" to emptyList<Record>(), "queues" to emptyList<Record>(), "runs" to listOf(Record(job + obj(*fields)))).flowState())
+        assertNull(attached().resumableFlowRun)
+        assertNull(attached("canReevaluate" to "true").resumableFlowRun)
+        for (invalid in listOf(null, 4, "")) {
+            assertNull(attached("canReevaluate" to true, "switchActivation" to invalid).resumableFlowRun)
+        }
+        for (status in listOf("running", "queued", "failure")) {
+            assertNull(attached("canReevaluate" to true, "status" to status).resumableFlowRun)
+        }
+        for (status in listOf("success", "error", "cancelled")) {
+            val eligible = attached("canReevaluate" to true, "status" to status)
+            assertEquals("a1", eligible.resumableFlowRun?.switchActivation)
+            assertNull(eligible.copy(session = obj("id" to "fork")).resumableFlowRun)
+            assertNull(eligible.copy(work = Work.RUNNING).resumableFlowRun)
+        }
+    }
+
+    @Test
     fun workAndTriggerLinksShowOnlyTheFrozenPortsUsedByEachChild() {
         val route = obj("id" to "r", "agentName" to "Route", "runNumber" to 1, "sessionId" to "s1",
             "switchNode" to true, "status" to "success", "results" to listOf(
@@ -173,6 +195,17 @@ class FlowRunDiscussionTest {
         assertTrue(discussion.workInputs.isEmpty())
         assertTrue(discussion.results.isEmpty())
         assertEquals(history, discussion.visibleRows(history))
+
+        val decided = discussion.copy(source = discussion.source.copy(status = "failure", awaitingDecision = false,
+            decisionText = "Add the year to the date range."))
+        val displayed = decided.visibleRows(history)
+        assertEquals(history, displayed.dropLast(1))
+        val note = assertIs<MessageRow>(displayed.last())
+        assertEquals("user", note.record.str("role"))
+        assertEquals(decided.source.decisionText, note.text)
+        assertEquals(history, decided.visibleRows(history, latest = false))
+        assertEquals(history, decided.copy(attached = false).visibleRows(history))
+        assertEquals(history, decided.copy(source = decided.source.copy(decisionText = "")).visibleRows(history))
     }
 
     @Test
@@ -238,6 +271,39 @@ class FlowRunDiscussionTest {
     }
 
     @Test
+    fun interleavedInputsUseDaemonTaskNumbersAndKeepDistinctJobLinks() {
+        val a = FlowAgent(id = "drafts", name = "A", input = true)
+        val b = FlowAgent(id = "notes", name = "B", input = true)
+        val flow = Flow("f", "Delivery", listOf(listOf(a.copy(name = "Renamed"), b)), graph = true)
+        fun task(id: String, input: FlowAgent, number: Int, request: String) = obj("id" to id, "flowId" to flow.id,
+            "inputId" to input.id, "inputName" to input.name, "taskNumber" to number, "request" to request)
+        val snapshot = obj("flows" to listOf(flow.payload()), "queues" to emptyList<Record>(),
+            "tasks" to listOf(task("7", a, 1, "Restore draft history"), task("12", b, 1, "Check the release notes"),
+                task("18", a, 2, "Save"), task("21", a, 3, "Restore"), task("24", b, 2, "Publish")),
+            "runs" to listOf(
+                obj("id" to "r1", "flowId" to flow.id, "taskId" to "7", "sessionId" to "draft-session"),
+                obj("id" to "r2", "flowId" to flow.id, "taskId" to "12", "sessionId" to "notes-session"))).flowState()
+        val index = FlowActivityIndex(snapshot, snapshot.flows.single())
+        assertEquals(listOf("B #2 Publish", "A #3 Restore", "A #2 Save", "B #1 Check the release notes", "A #1 Restore draft history"),
+            index.tasks.map(index::taskLabel))
+        assertEquals(listOf("notes-session", "draft-session"), index.tasks.filter { it.taskNumber == 1L }.map {
+            index.byTask.getValue(it.id).single().sessionId
+        })
+    }
+
+    @Test
+    fun taskLabelsUseIdsWhenTheNumberIsMissingOrInvalid() {
+        val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(), "runs" to emptyList<Record>(),
+            "tasks" to listOf(obj("id" to "17", "request" to "Legacy"), obj("id" to "22", "taskNumber" to 0, "request" to "Invalid"),
+                obj("id" to "25", "inputId" to "retired", "taskNumber" to 6, "request" to "Previous input"),
+                obj("id" to "31", "inputName" to "Input", "taskNumber" to 2, "request" to "Single input"),
+                obj("id" to "38", "taskNumber" to 1, "request" to "Broadcast"))).flowState()
+        val index = FlowActivityIndex(snapshot, Flow())
+        assertEquals(listOf("#17 Legacy", "#22 Invalid", "retired #6 Previous input", "Input #2 Single input", "#1 Broadcast"),
+            snapshot.tasks.map(index::taskLabel))
+    }
+
+    @Test
     fun runNumbersLabelEachAgentWithoutChangingTaskOrTriggerLinks() {
         val snapshot = obj("flows" to emptyList<Record>(), "queues" to emptyList<Record>(),
             "tasks" to listOf(obj("id" to "9", "request" to "Deliver the fixture.")),
@@ -252,7 +318,7 @@ class FlowRunDiscussionTest {
         assertEquals("Deliver the fixture.", discussion.request)
         val index = FlowActivityIndex(snapshot, Flow())
         assertEquals(listOf("Compile #2", "Build #1"), index.byAgent.getValue("build").map { it.label })
-        assertEquals(listOf("c", "b"), index.byTask.getValue("9").map { it.id })
+        assertEquals(listOf("b", "c"), index.byTask.getValue("9").map { it.id })
     }
 
     @Test

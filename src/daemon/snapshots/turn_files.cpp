@@ -93,6 +93,10 @@ SnapshotFileState TurnFiles::captureFile(const fs::path& path) const {
     if (!fs::is_regular_file(status) && !fs::is_symlink(status)) throw std::runtime_error("Unsupported undo file: " + path.string());
     const bool link = fs::is_symlink(status);
     const auto bytes = link ? fs::read_symlink(path).native() : readBytes(path);
+    return {true, saveBlob(bytes), link ? 0u : static_cast<unsigned>(status.permissions()), link ? "symlink" : "file"};
+}
+
+std::string TurnFiles::saveBlob(const std::string& bytes) const {
     const auto id = hash(bytes);
     fs::create_directories(blobs);
     fs::permissions(blobs, fs::perms::owner_all);
@@ -100,7 +104,22 @@ SnapshotFileState TurnFiles::captureFile(const fs::path& path) const {
         fs_tools::writeText(blobs / (id + ".tmp"), bytes);
         fs::rename(blobs / (id + ".tmp"), blobs / id);
     }
-    return {true, id, link ? 0u : static_cast<unsigned>(status.permissions()), link ? "symlink" : "file"};
+    return id;
+}
+
+void TurnFiles::recordFlow(FlowChange change, const std::function<void()>& commit) {
+    if (change.before == change.after) return commit();
+    if (!change.before.empty()) change.before = saveBlob(change.before);
+    if (!change.after.empty()) change.after = saveBlob(change.after);
+    turn.flows.push_back(std::move(change));
+    try {
+        checkpoint(); // Do not publish a deletion unless recovery data is durable.
+        commit();
+    } catch (...) {
+        turn.flows.pop_back();
+        checkpoint();
+        throw;
+    }
 }
 
 void TurnFiles::mutate(const std::vector<fs::path>& paths, const std::function<void()>& action,
@@ -256,10 +275,14 @@ TurnSnapshot TurnFiles::boundary() const {
 std::string TurnFiles::fileBytes(const SnapshotFileState& state) const {
     if (!state.exists) return {};
     if (state.kind != "file" && state.kind != "symlink") throw std::runtime_error("Invalid undo file kind");
-    if (state.blob.size() != 64 || state.blob.find_first_not_of("0123456789abcdef") != std::string::npos)
+    return readBlob(state.blob);
+}
+
+std::string TurnFiles::readBlob(const std::string& id) const {
+    if (id.size() != 64 || id.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw std::runtime_error("Invalid undo blob ID");
-    const auto bytes = readBytes(blobs / state.blob);
-    if (hash(bytes) != state.blob) throw std::runtime_error("Corrupt undo blob");
+    const auto bytes = readBytes(blobs / id);
+    if (hash(bytes) != id) throw std::runtime_error("Corrupt undo blob");
     return bytes;
 }
 
@@ -337,7 +360,7 @@ TurnSnapshot TurnFiles::prepareContribution(const TurnSnapshot& original, const 
     return intent;
 }
 
-Message TurnFiles::navigate(const fs::path& directory, bool redo) {
+Message TurnFiles::navigate(const fs::path& directory, bool redo, const NavigateFlows& navigateFlows) {
     SessionJournal store(directory);
     auto selected = store.navigationTurn(redo);
     if (!selected) throw std::runtime_error(redo ? "Nothing to redo" : "No undo snapshot is available for this turn");
@@ -361,6 +384,22 @@ Message TurnFiles::navigate(const fs::path& directory, bool redo) {
     auto draft = *user;
     TurnFiles files(directory);
     const auto edits = collapse(turn.edits);
+    std::vector<FlowChange> flows;
+    for (const auto& change : turn.flows) {
+        if (!navigateFlows) throw std::runtime_error("Flow undo is unavailable here");
+        auto prior = std::ranges::find(flows, change.flowId, &FlowChange::flowId);
+        if (prior == flows.end()) flows.push_back(change);
+        else {
+            if (prior->workspace != change.workspace || prior->after != change.before)
+                throw std::runtime_error("Flow changed between tool calls; cannot undo or redo this turn");
+            prior->after = change.after;
+        }
+    }
+    std::erase_if(flows, [](const auto& change) { return change.before == change.after; });
+    for (auto& change : flows) {
+        if (!change.before.empty()) change.before = files.readBlob(change.before);
+        if (!change.after.empty()) change.after = files.readBlob(change.after);
+    }
     std::unique_ptr<GitSnapshot> git;
     GitSnapshotId expected{redo ? turn.before : turn.after}, target{redo ? turn.after : turn.before};
     std::lock_guard lock(fs_tools::mutationMutex());
@@ -385,6 +424,14 @@ Message TurnFiles::navigate(const fs::path& directory, bool redo) {
     for (const auto& [path, edit] : edits) (void)files.fileBytes(redo ? edit.after : edit.before);
     turn.operation = redo ? "redo" : "undo";
     store.saveTurn(turn); // Restart can finish this intent if filesystem publication was interrupted.
+    if (!flows.empty()) {
+        try { navigateFlows(std::move(flows), redo, resume); }
+        catch (...) {
+            // The store checks every target and commits as one, before any file restore.
+            if (!resume) { turn.operation.clear(); store.saveTurn(turn); }
+            throw;
+        }
+    }
     if (git) rejectConflicts(git->restore(expected, target, resume));
     for (const auto& workspace : turn.workspaces)
         rejectConflicts(GitSnapshot(workspace.root).restore(

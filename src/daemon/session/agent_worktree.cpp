@@ -278,7 +278,7 @@ fs::path AgentWorktree::select(const fs::path& path) const {
 
 fs::path AgentWorktree::repositoryStorageDirectory(const fs::path& primary) const {
     // Shared by all worktrees of this checkout, but distinct for separate clones.
-    const auto common = fs::canonical(root / git({"rev-parse", "--git-common-dir"})).string();
+    const auto common = GitSnapshot::commonDirectory(root).string();
     const auto identifier = fingerprint(common, 8);
     auto label = primary.filename().string();
     for (auto& c : label) {

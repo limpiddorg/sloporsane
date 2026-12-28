@@ -12,6 +12,7 @@
 class Integration;
 class IntegrationPeer;
 class FlowStore;
+class NavigatorStore;
 
 struct CheckoutPreparationSettings {
     std::chrono::milliseconds timeout{60000};
@@ -36,10 +37,17 @@ public:
     std::shared_ptr<std::atomic<bool>> claimCheckoutPreparation(const std::string& id);
     std::shared_ptr<Session> create(SessionInfo info, const std::string& flowInstructions = {});
     FlowStore& flows();
+    NavigatorStore& navigators();
+    std::string voyageWorkspace(const std::string& sessionId);
+    void startNavigatorTimers(asio::io_context& io, std::function<void()> dispatch);
+    void scheduleNavigatorTimer();
     FlowPushSubscriptions flowPushes;
     void startFlowTimers(asio::io_context& io, std::function<void()> dispatch);
     void publishFlows();
     std::uint64_t flowRevision() const { return flowsVersion; }
+    std::optional<std::int64_t> flowActivity(const std::string& id) const;
+    // Check on the owner thread immediately before staging a verified job directory.
+    bool canPurgeFlowSession(const std::string& id) const;
     std::shared_ptr<Session> createFork(Session& source, const std::string& anchor);
     std::shared_ptr<Session> createValidation(const std::string& sourceId, const std::string& title,
         const std::string& context);
@@ -57,10 +65,18 @@ public:
     SessionInfo deleteSession(const std::string& id, bool closeImplementation = false);
     void startExpiry(asio::io_context& io, std::chrono::milliseconds grace = daemon_config::TEMPORARY_CHAT_GRACE);
     void scheduleExpiry(const SessionInfo& discussion);
-    bool pendingExpiry() const { return !expiryTimers.empty() || flowTimer; }
+    bool pendingExpiry() const { return !expiryTimers.empty() || flowTimer || navigatorTimer; }
     bool hasExecutions() const { return !executions.empty(); }
     std::vector<SessionInfo> list(bool authoritative = false) const;
     asio::awaitable<std::vector<SessionInfo>> worktreeSessions(bool authoritative) const;
+    // A worker may open any journal while resolving worktree or walkthrough history.
+    struct CatalogRead {
+        explicit CatalogRead(const SessionRegistry& registry) : registry(registry) { ++registry.catalogReaders; }
+        CatalogRead(const CatalogRead&) = delete;
+        ~CatalogRead() { --registry.catalogReaders; }
+    private:
+        const SessionRegistry& registry;
+    };
     std::string catalogVersion() const;
     void retainExecution(std::shared_ptr<Integration> context);
     void releaseExecution(const Integration* context);
@@ -103,11 +119,15 @@ private:
         core::CancellationCheck cancelled = {}, const std::filesystem::path& launch = {}) const;
     std::filesystem::path directory;
     std::shared_ptr<FlowStore> flowStore;
+    std::shared_ptr<NavigatorStore> navigatorStore;
+    std::shared_ptr<asio::system_timer> navigatorTimer;
+    std::function<void()> dispatchNavigatorTimers;
     void scheduleFlowTimer(bool retry = false);
     std::shared_ptr<asio::system_timer> flowTimer;
     std::function<void()> dispatchTriggeredJobs;
     std::uint64_t flowsVersion = 0;
     std::string catalogId;
+    mutable std::size_t catalogReaders = 0;
     std::string epoch;
     SessionAgentFactory factory;
     CheckoutPreparationSettings checkout;

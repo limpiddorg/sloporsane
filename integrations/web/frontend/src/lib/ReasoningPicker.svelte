@@ -12,8 +12,12 @@
   let draftLevels = $state<string[]>([]);
   const levels: string[] = $derived(ondraft ? draftLevels : info.reasoning_levels ?? []);
   const selected = $derived(preview ?? info.reasoning ?? '');
-  const fallback = $derived(ondraft ? 'Inherit from task' : 'Default');
   const id = $props.id();
+
+  function labelOf(level?: string) {
+    if (level === 'none') return 'No reasoning';
+    return level || (ondraft ? 'Inherit from task' : 'Default');
+  }
 
   onMount(async () => {
     if (!info.model || info.reasoning_levels != null) return;
@@ -44,19 +48,23 @@
 {#if loading}<p role="status">Loading reasoning levels…</p>
 {:else if !levels.length && !failure}<p class="secondary">No reasoning levels available.</p>
 {:else if levels.length}
-  <label for={id}><Icon name="brain" size="sm" /> Thinking <strong>{selected || fallback}</strong></label>
+  <label for={id}><Icon name="brain" size="sm" /> Thinking <strong>{labelOf(selected)}</strong></label>
   <input {id} type="range" min="0" max={levels.length - 1} step="1" aria-label="Thinking"
-    value={Math.max(0, levels.indexOf(selected))} aria-valuetext={selected || fallback}
+    value={Math.max(0, levels.indexOf(selected))} aria-valuetext={labelOf(selected)}
     disabled={!ready || levels.length === 1} aria-busy={saving}
     oninput={event => { preview = levels[+event.currentTarget.value]; }}
     onchange={event => { void select(+event.currentTarget.value); }} />
-  <div class="levels" aria-hidden="true"><span>{levels[0] || fallback}</span><span>{levels.length > 1 ? levels.at(-1) : ''}</span></div>
+  <div class="levels" aria-hidden="true">
+    <span>{labelOf(levels[0])}</span>
+    {#if levels.length > 1}<span>{labelOf(levels.at(-1))}</span>{/if}
+  </div>
 {/if}
 {#if failure}<p class="model-menu-error" role="alert">{failure}</p>{/if}
 
 <style>
   label, .levels { display: flex; align-items: center; gap: var(--space-2); }
-  strong { margin-left: auto; text-transform: capitalize; }
+  strong { margin-left: auto; }
+  strong::first-letter, .levels span::first-letter { text-transform: uppercase; }
   input { display: block; width: 100%; margin: var(--space-3) 0 var(--space-1); padding: 0; cursor: pointer; }
-  .levels { justify-content: space-between; font-size: var(--text-metadata); color: var(--color-text-secondary); text-transform: capitalize; }
+  .levels { justify-content: space-between; font-size: var(--text-metadata); color: var(--color-text-secondary); }
 </style>

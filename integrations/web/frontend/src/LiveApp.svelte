@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, tick } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import Button from './lib/Button.svelte';
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import DesktopViewer from './lib/DesktopViewer.svelte';
@@ -32,7 +33,7 @@
   import StatusBox from './lib/StatusBox.svelte';
   import WaitStatus from './lib/WaitStatus.svelte';
   import UpdateStatus from './lib/UpdateStatus.svelte';
-  import { HostUpdates, RESUME_KEY, updating, type UpdateState } from './lib/updates';
+  import { HostUpdates, RESUME_KEY, sidebarVersion, updating, type UpdateState } from './lib/updates';
   import { RecapIdle } from './lib/recap-idle';
   import ModePicker from './lib/ModePicker.svelte';
   import Icon from './lib/ui/Icon.svelte';
@@ -42,22 +43,27 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
+  import NavigatorPanel from './lib/navigators/NavigatorPanel.svelte';
+  import RetentionDialog from './lib/flows/RetentionDialog.svelte';
+  import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
   import Notice from './lib/Notice.svelte';
   import RunHeader from './lib/flows/RunHeader.svelte';
+  import AgentIcon from './lib/flows/AgentIcon.svelte';
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
   import FlowContext from './lib/flows/FlowContext.svelte';
-  import { isUnreadResult, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
+  import { isUnreadResult, needsDecision, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
   import TabBar from './lib/ui/TabBar.svelte';
   import PacePicker from './lib/ui/PacePicker.svelte';
   import ImplementationSettings, { implementationDefaults } from './lib/ImplementationSettings.svelte';
-  import ResizablePanel from './lib/ui/ResizablePanel.svelte';
   import Choice from './lib/ui/Choice.svelte';
   import SubsessionSettings from './lib/SubsessionSettings.svelte';
+  import MemoryMode from './lib/MemoryMode.svelte';
+  import MemorySettings from './lib/MemorySettings.svelte';
   import { confirmAction } from './lib/ui/confirmation.svelte';
   import { modal } from './lib/ui/overlays';
   import { appear, loop, resize } from './lib/ui/motion';
@@ -114,10 +120,10 @@
   // Source-only previews supply a transport without importing fixtures into the app.
   const connection = untrack(() => createConnection(receiveState));
   let update = $state<UpdateState>({ enabled: false, phase: 'idle' });
+  let version = $derived(sidebarVersion(update, __SOS_VERSION__));
   const updates = new HostUpdates((type, offerId) => connection.hostUpdate(type, offerId), state => update = state);
   let identity = '';
   let savedSession = '';
-  let displayedSession = '';
   let reloadConfirmed = false;
   let reconnectOnShow = false;
   const managedView = document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]')?.content;
@@ -157,6 +163,7 @@
   let workspaceWidth = $state(0);
   let destination: string | null = null;
   let queuedReady = $state(false), dispatching = false;
+  let queueRevision = 0;
   let feature = $state(''), btwBranch = $state(''), btwDrafts = $state<Record<string, string>>({});
   let expandedThreads = $state<string[]>([]), pendingThread = '';
   let attachmentDetail = $state<Attachment | null>(null);
@@ -174,7 +181,7 @@
   let previewLoaded = $state(false);
   let previewFailed = $state(false);
   let pace = $state(implementationDefaults().pace);
-  let planWidth = $state<number | undefined>();
+  let conversationReader = $state<ReadingPane>();
   let previewWidth = $state<number | undefined>();
   let filePreview = $state.raw<TurnPreview & { sessionId: string; workspace: string; fileKey: string }>();
   let implementationSettings = $state(false);
@@ -184,12 +191,19 @@
   let worktreesOpen = $state(false);
   let worktreeCleanups = $state<WorktreeCleanup[]>([]);
   let foldersOpen = $state(false);
-  let gitLabel = $state('');
-  let gitPath = '';
+  let git = $state.raw<{ path: string; repository: string; label: string }>();
   let walkthroughOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
   let flowId = $state<string | null>(null);
+  let navigatorId = $state<string | null>(null);
+  let navigatorSection = $state('voyages');
+  // Only an unsent voyage needs a local owner. Saved voyages follow their Discussion ID on every attachment.
+  let newVoyageOwner = $state('');
+  const navigatorSections = ['Voyages', 'Memory', 'Conavigators', 'Listeners', 'Flows', 'History'];
+  const voyageOwner = $derived(live.info.navigators && !live.info.implementation_view ? live.navigators.navigators.find(item =>
+    live.session ? item.voyages.some(voyage => voyage.sessionId === live.session?.id) : item.id === newVoyageOwner) : undefined);
+  const voyage = $derived(voyageOwner?.voyages.find(item => item.sessionId === live.session?.id));
   let initialAgentId = $state('');
   // Keep the parent panel (including its selected node or editor draft) mounted during a visit.
   let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
@@ -200,19 +214,34 @@
     live.flows.runs.find(item => item.sessionId === choice?.id)?.agentName ?? 'Conversation' :
     choice?.temporary ? 'New temporary chat' : 'New chat');
   const inboxOpen = $derived(!!inboxParent && !inboxVisit);
+  let retentionOpen = $state(false);
+  const retention = $derived(live.info.flow_retention === true ? live.flows.retention : undefined);
+  const canShareFlows = $derived(live.info.agent_flows && live.info.flow_sharing === true);
+  let sharingFlowId = $state<string | null>(null); // Empty for import, like creation.
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
-  const inChat = $derived(!choice && (!!inboxVisit || (flowId === null && !inboxParent)));
-  const flowMenu = $derived(live.flows.flows.map(flow => {
-    const runs = live.flows.runs.filter(run => run.flowId === flow.id);
-    const notifying = new Set(flow.stages.flat().filter(agent => !agent.input && agent.notify).map(agent => agent.id));
-    const running = runs.some(run => run.status === 'running' && notifying.has(run.agentId));
-    const alerts = runs.filter(run => run.awaitingDecision || isUnreadResult(run)).reverse();
-    return { flow, running, alerts, pending: alerts.some(run => run.awaitingDecision) };
-  }));
-  const inbox = $derived(flowMenu.filter(item => item.alerts.length));
+  const flowPanelOpen = $derived((inboxParent || flowId !== null) && live.info.agent_flows);
+  const navigatorPanelOpen = $derived(navigatorId !== null && !inboxParent && live.info.navigators);
+  const inChat = $derived(!choice && (!!inboxVisit || (!flowPanelOpen && !navigatorPanelOpen)));
+  const selectedNavigator = $derived(inChat ? voyageOwner?.id : !choice && !inboxParent ? navigatorId : null);
+  const selectedSection = $derived(inChat ? 'voyages' : navigatorSection);
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
+  // The local send and execution events can precede the running flow snapshot.
+  const flowDashboard = $derived.by(() => {
+    const state = live.flows;
+    if (!working || !run || !needsDecision(run)) return state;
+    return { ...state, runs: state.runs.map(item => item === run ? { ...item, status: 'running' as const } : item) };
+  });
+  const flowMenu = $derived(flowDashboard.flows.map(flow => {
+    const runs = flowDashboard.runs.filter(run => run.flowId === flow.id);
+    const running = runs.some(run => run.status === 'running');
+    const alerts = runs.filter(run => run.awaitingDecision ? needsDecision(run) : isUnreadResult(run)).reverse();
+    return { flow, running, alerts };
+  }));
+  const inbox = $derived(flowMenu.filter(item => item.alerts.length));
+  const inboxPending = $derived(inbox.some(group => group.alerts.some(run => run.awaitingDecision)));
+  const inboxUnread = $derived(inbox.some(group => group.alerts.some(run => !run.awaitingDecision)));
   const fromInbox = $derived(!!inboxVisit && inboxVisit.runId === run?.id);
   // Forks keep the original message IDs, but never inherit run navigation or execution.
   const historyRun = $derived.by(() => {
@@ -233,9 +262,43 @@
   const workInputs = $derived(copiedWork ? parentsOf(inputs[0]) : historyRun?.previousContext ? [] : inputs);
   const workSources = $derived((copiedWork ? inputs[0] : historyRun)?.conditionSources);
   const outputs = $derived(run ? live.flows.runs.filter(item => item.parents.includes(run!.id)) : []);
-  const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId));
+  const switchJob = $derived(run?.switchNode ? run : undefined);
+  const runTask = $derived(live.flows.tasks.find(item => item.id === historyRun?.taskId) ??
+    (switchJob ? { request: `Task #${switchJob.taskId}` } : undefined));
+  // Execution can finish before flow.state replaces the accepted activation.
+  const acceptedSwitches = new SvelteMap<string, string>();
+  function selectNavigator(id: string, section = 'voyages') {
+    if (!canBrowse) return;
+    selectFlow(null);
+    navigatorId = id;
+    navigatorSection = section;
+    refreshNavigators();
+  }
+  function refreshNavigators() {
+    void connection.request('navigator.list').catch(failure => {
+      if (navigatorPanelOpen || voyageOwner) error = failure.message;
+    });
+  }
+  async function navigatorCommand(action: string, fields: Record<string, unknown>) {
+    if (!ready) return;
+    const result = await request(`navigator.${action}`, fields);
+    if (action === 'save' && result?.navigatorId) {
+      navigatorId = result.navigatorId;
+      navigatorSection = 'voyages';
+    }
+  }
+  async function openVoyage(id: string, sessionId?: string) {
+    if (!canChooseSession) return;
+    if (sessionId && sessionId === live.session?.id && !switchingSession && !live.restoring) {
+      selectFlow(null);
+      refreshNavigators();
+    } else if (await navigate(sessionId ?? null) && !sessionId) {
+      newVoyageOwner = id;
+    }
+  }
   function selectFlow(id: string | null, agentId = '') {
     choice = undefined;
+    navigatorId = null;
     inboxParent = inboxVisit = undefined;
     error = ''; flowId = id; initialAgentId = agentId; sidebarOpen = false;
   }
@@ -248,12 +311,15 @@
   }
   function leaveInbox() {
     if (!inboxParent) return;
-    if (flowId === null && (switchingSession || inboxParent.sessionId !== (live.session?.id ?? null))) {
+    if (navigatorId !== null) {
+      inboxParent = inboxVisit = undefined;
+    } else if (flowId === null && (switchingSession || inboxParent.sessionId !== (live.session?.id ?? null))) {
       void navigate(inboxParent.sessionId, inboxParent.temporary);
     } else selectFlow(flowId, initialAgentId);
   }
   // Both local removals and changes from another client arrive as full snapshots.
   $effect.pre(() => {
+    if (!canShareFlows) sharingFlowId = null;
     if (removingFlowId && !removingFlow) removingFlowId = '';
     if (flowId && !live.flows.flows.some(flow => flow.id === flowId)) {
       flowId = live.flows.flows[0]?.id ?? null;
@@ -286,20 +352,25 @@
     else if (run) selectFlow(run.flowId, run.humanValidation ? run.agentId : '');
   }
   function canDecide(item: FlowRun) {
-    return live.info.flow_human_validation === true && item.humanValidation === true && item.awaitingDecision === true &&
-      !!item.sessionId && item.status === 'waiting' &&
+    return live.info.flow_human_validation === true && needsDecision(item) && !!item.sessionId &&
       (item.sessionId !== live.session?.id || (!working && !live.question && !live.permission));
   }
+  const decisionDraft = $derived(live.info.flow_decision_text === true && composer.text.trim() ? composer.text : undefined);
   async function decide(approved: boolean, item = run) {
     if (!ready || !item || runsById.get(item.id) !== item || !canDecide(item)) return;
-    const visit = inboxVisit;
-    const decided = await flowRequest('flow.decide', { runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }) });
-    if (decided && visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
+    const visit = inboxVisit, source = composer, text = inboxOpen ? undefined : decisionDraft;
+    const decided = await flowRequest('flow.decide', {
+      runId: item.id, sessionId: item.sessionId, approved, ...(inboxOpen && { inbox: true }), ...(text && { text })
+    });
+    if (!decided) return;
+    if (text && source.text === text) source.text = '';
+    if (visit && inboxVisit === visit && fromInbox && !child && !settings && !sidebarOpen) openInbox();
   }
-  // This includes results arriving while their session is already on screen.
+  // A Running notification and its result share a run ID but need separate acknowledgements.
   const unreadRun = $derived(inChat && !switchingSession && run && isUnreadResult(run) && !live.restoring && live.connected ? run.id : '');
+  const unreadStatus = $derived(run?.status);
   $effect(() => {
-    if (unreadRun) void connection.request('flow.read', { runId: unreadRun }).catch(failure => error = failure.message);
+    if (unreadRun) void connection.request('flow.read', { runId: unreadRun, status: unreadStatus }).catch(failure => error = failure.message);
   });
   let sessionQuery = $state('');
   let renameDialog: HTMLDialogElement;
@@ -328,6 +399,7 @@
     tagFilter.every(tag => session.tags?.includes(tag))));
   const sidebarSessions = $derived(searchSessions(filteredSessions, sessionQuery, pinnedSessions));
   const hasSessionFilters = $derived(sessionQuery.trim() !== '' || tagFilter.length > 0);
+  const showFlowList = $derived(live.info.agent_flows && !selecting && !hasSessionFilters);
   const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
@@ -421,6 +493,18 @@
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
+  const planning = $derived(implementing && tab === 'implement' && !live.implementation);
+  const conversationMessages = $derived.by(() => {
+    // Switch history comes entirely from flow.state, even when the work anchor
+    // is outside the current journal page. Never repeat the raw session turns.
+    if (switchJob && runTask) return [{ id: switchJob.anchor, role: 'user', content: [{ type: 'text', text: runTask.request }] }];
+    if (!planning) return displayMessages;
+    // The daemon also journals the plan as a Markdown message. Keep just its current anchor.
+    const plan = live.info.implementation_plan;
+    const records = displayMessages.filter(record => !record.implementation_plan || record.id === plan?.id);
+    if (plan && !live.page.hasNewer && !records.some(record => record.id === plan.id)) records.push(plan);
+    return records;
+  });
   const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
   let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
   let nested = $state.raw<{ turn: string; job: Payload; trigger: Element | null }>();
@@ -450,26 +534,35 @@
     else reading = undefined;
     if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
   }
-  let page = $derived(frozenDiscussion ? previewPage : live.page);
+  let page = $derived(switchJob ? { first: '', last: '', hasOlder: false, hasNewer: false } : frozenDiscussion ? previewPage : live.page);
   let working = $derived(!!live.outgoing || live.running || !!live.summary);
   const canQueueRun = $derived(!run?.humanValidation && !run?.switchNode && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
   const canValidate = $derived(run && canDecide(run));
-  const canResumeRun = $derived(!run?.humanValidation && !run?.switchNode && run?.canResume === true && (run.status === 'failure' || run.status === 'error') &&
-    !working && !live.question && !live.permission);
+  const idleRun = $derived(!working && !live.question && !live.permission);
+  const canResumeRun = $derived(idleRun && !run?.humanValidation && !run?.switchNode && run?.canResume === true &&
+    (run.status === 'failure' || run.status === 'error'));
+  const canReevaluate = $derived(idleRun && switchJob?.canReevaluate === true && !!switchJob.anchor?.trim() &&
+    ['success', 'error', 'cancelled'].includes(switchJob.status) && typeof switchJob.switchActivation === 'string' &&
+    !!switchJob.switchActivation.trim() && acceptedSwitches.get(switchJob.sessionId) !== switchJob.switchActivation);
+  const canSendRun = $derived(canQueueRun || canResumeRun || canReevaluate || canValidate);
   const canQuickResume = $derived(canResumeRun && run?.status === 'error');
-  let home = $derived(!run?.validationContext && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  const runAction = $derived(canQueueRun ? 'Queue message' : canResumeRun ? 'Resume job' :
+    canReevaluate ? 'Re-evaluate Switch' : run?.awaitingDecision ? 'Send' : '');
+  const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
+    ? run.decisionText : undefined);
+  let home = $derived(!switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
+  const gitLabel = $derived(git?.path === workspace ? git?.label : '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
   $effect(() => {
     const path = gitQuery;
     if (!path) return;
     let active = true;
-    if (path !== gitPath) gitLabel = '';
     void connection.request('workspace.info').then(reply => {
       if (active && reply.workspace === path) {
-        gitPath = path;
-        gitLabel = reply.branch ? `${reply.repository} · ${reply.branch.replace(/^refs\/heads\//, '')}` : '';
+        git = { path, repository: reply.repository ?? '',
+          label: reply.branch ? `${reply.repository} · ${reply.branch.replace(/^refs\/heads\//, '')}` : '' };
       }
     }).catch(() => {});
     return () => { active = false; };
@@ -533,6 +626,8 @@
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
+    run ? [['Tab', 'Focus'], ...(ready && canSendRun ?
+      [['Enter', runAction], ['Shift+Enter', 'New line']] as KeyHint[] : []), ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
     [['PgUp/PgDn', 'Scroll'], ...(!frozenDiscussion && !archived && ready ?
       [...(!live.running ? [['Enter', 'Send'], ['Shift+Enter', 'New line']] as KeyHint[] : [['Esc', 'Cancel']] as KeyHint[]),
         ...(!implementing && !live.running && focused?.id === 'live-draft' ? [['Tab', 'Sane / Slop']] as KeyHint[] : [])] : [])]);
@@ -670,18 +765,29 @@
     if (id) sessionStorage.setItem(`sos.web.session.${identity}`, id);
     else sessionStorage.removeItem(`sos.web.session.${identity}`);
   }
+  function executionMode({ info, session }: { info?: Payload; session?: Payload | null }) {
+    return (info?.mode ?? session?.mode) === 'slop' ? 'slop' : 'sane';
+  }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
     if (!next.recovery) joinedSession = next.connected && !next.restoring ? id : null;
     else if (next.recovery === 'released' || switchingSession || id !== joinedSession) joinedSession = null;
     // The bridge can finish a switch while disconnected, without navigate() completing here.
     if (inboxVisit && id !== inboxVisit.sessionId && !switchingSession) selectFlow(null);
+    if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
-    if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = previewFailed = false; }
+    if (next.session?.id !== live.session?.id) {
+      preview = []; previewPage = {}; previewLoaded = previewFailed = false;
+      if (id && next.info.implementation_view) tab = 'implement';
+    }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // Only a confirmed attachment or New chat replaces the tab's restore target.
-    if (next.connected && !next.restoring) rememberSession(id);
+    if (next.connected && !next.restoring) {
+      rememberSession(id);
+      if (id || !next.info.navigators) newVoyageOwner = '';
+      if (id !== composerSession || live.recovery || !live.connected) mode = executionMode(next);
+    }
     if (live.recovery && live.restoring && next.connected && !next.restoring && !id) {
       composerDrafts.delete(composerSession);
       composerSession = ''; composer = emptyDraft(); queuedReady = false;
@@ -731,6 +837,9 @@
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
+      // New chat can replace another empty draft without changing the session ID.
+      if (event.type === 'session.reset' || event.type === 'provider.selected') mode = executionMode(event);
+      if (event.type === 'session.reset') newVoyageOwner = '';
       if (event.type === 'connection.closed') worktreeCleanups = [];
       if (event.type === 'session.deleted') {
         forgetLegacyPin(event.sessionId);
@@ -748,7 +857,10 @@
         retraction = undefined; composer.queued = null; queuedReady = false;
       }
       const snapshot = event.type === 'message.queue_changed' ? event : event.type === 'session.attached' ? event.live : null;
-      if (snapshot && event.sessionId === composerSession) {
+      if (event.continued) {
+        queueRevision++; composer.queued = null; queuedReady = false;
+      } else if (snapshot && event.sessionId === composerSession) {
+        queueRevision++;
         const pending = snapshot.queued ?? snapshot.draft;
         if (pending) {
           const draft = restoredDraft({ role: 'user', content: [{ type: 'text', text: pending.text }], images: pending.images });
@@ -762,7 +874,6 @@
           composer.queued = null; queuedReady = false;
         }
       }
-      if (event.continued) { composer.queued = null; queuedReady = false; }
       if ('queueError' in event) restoreQueued();
       if (composer.queued?.queueId && ['connection.closed', 'compaction.failed', 'compaction.cancelled'].includes(event.type)) return;
       if (event.type === 'btw.accepted') { expandedThreads = [event.branchId]; pendingThread = event.branchId; }
@@ -850,15 +961,6 @@
   function pageHide() { if (switchingDaemon) connection.close(); else reconnectOnShow = connection.releaseOnUnload(); }
   function pageShow(event: PageTransitionEvent) { if (event.persisted && reconnectOnShow) start(); }
   $effect(() => { document.title = choice ? `${choiceTitle} · SOS` : `${live.running ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
-  $effect(() => {
-    const id = live.session?.id;
-    untrack(() => {
-      if (id && id !== displayedSession) {
-        displayedSession = id; mode = live.session?.mode ?? 'sane';
-        if (live.info.implementation_view) tab = 'implement';
-      }
-    });
-  });
   async function request(type: string, fields: Payload = {}) {
     error = '';
     // The daemon processes a session switch after the send, preserving the running turn.
@@ -873,9 +975,10 @@
     connection.clearError();
     try {
       const reply = await connection.request(type, fields);
-      if (type === 'flow.decide' && fields.inbox) {
+      if (type === 'flow.decide') {
         const job = runsById.get(fields.runId);
-        if (!job || job.sessionId !== fields.sessionId || job.awaitingDecision || job.status !== (fields.approved ? 'success' : 'failure'))
+        if (reply.type !== 'flow.state' || !job || job.sessionId !== fields.sessionId || job.awaitingDecision ||
+            job.status !== (fields.approved ? 'success' : 'failure') || (fields.text && job.decisionText !== fields.text))
           throw new Error('The daemon did not confirm the decision.');
       }
       return reply;
@@ -893,8 +996,9 @@
   }
   function showConversation(state: LiveState, visit?: typeof inboxVisit) {
     if (visit && inboxParent && state.connected && state.session?.id === visit.sessionId) inboxVisit = visit;
-    else { flowId = null; inboxParent = inboxVisit = undefined; }
-    mode = state.session?.mode ?? 'sane'; tab = state.info.implementation_view ? 'implement' : 'discussion';
+    else { navigatorId = flowId = null; inboxParent = inboxVisit = undefined; }
+    if (state.session) mode = executionMode(state);
+    tab = state.info.implementation_view ? 'implement' : 'discussion';
   }
   async function navigate(id: string | null, temporary = false, visit?: typeof inboxVisit) {
     if (!canChooseSession) return false;
@@ -993,15 +1097,18 @@
     if (quickResume && !canQuickResume) return;
     const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
     if (run) {
-      if ((!canQueueRun && !canResumeRun && !canValidate) || !text.trim() || submitted.length || source.queued?.attachments.length || blockSend()) return;
+      if (!canSendRun || !text.trim() || submitted.length || source.queued?.attachments.length || blockSend()) return;
       if (canQueueRun) return queueDraft(source);
       const { id: runId, sessionId, humanValidation } = run;
-      if (live.page.hasNewer && !await request('session.history', { sessionId, direction: 'latest' })) return;
+      const switchActivation = switchJob?.switchActivation;
+      if (page.hasNewer && !await request('session.history', { sessionId, direction: 'latest' })) return;
       if (run?.id !== runId || (humanValidation && !canValidate) || source !== composer) return;
       // The submitted text is not an unsent draft when switching away from a job.
       if (!quickResume && source.text === text) source.text = '';
-      const result = await request(humanValidation ? 'flow.chat' : 'flow.resume', { runId, sessionId, text });
-      if (!quickResume && result?.type !== 'message.accepted') source.text = [text, source.text].filter(Boolean).join('\n');
+      const result = await request(humanValidation ? 'flow.chat' : 'flow.resume', { runId, sessionId, text, switchActivation });
+      if (result?.type === 'message.accepted') {
+        if (switchActivation) acceptedSwitches.set(sessionId, switchActivation);
+      } else if (!quickResume) source.text = [text, source.text].filter(Boolean).join('\n');
       return;
     }
     const command = source.literal ? {} : parseCommand(text, live.info);
@@ -1028,10 +1135,12 @@
       if (run || (live.info.message_queue && (!live.summary || live.summary.automatic))) {
         const parsed = next.literal ? {} : parseCommand(next.text, live.info);
         if (parsed.error || parsed.local) { error = parsed.error || 'A pending message cannot run a local command.'; return; }
+        const revision = queueRevision;
         const result = await request('message.queue', { ...payload, previousQueueId: source.queued?.queueId ?? '',
           interpretCommands: !next.literal, ...(parsed.skills ? { skills: parsed.skills } : {}) });
         if (!result || 'queueError' in result) return;
-        if (!result.continued) source.queued = { ...next, queueId: result.requestId };
+        // A shared update can already have consumed or replaced this revision.
+        if (!result.continued && revision === queueRevision) source.queued = { ...next, queueId: result.requestId };
       } else source.queued = next;
       if (source.text === text) { source.text = ''; source.literal = false; }
       if (source.attachments === attachments) source.attachments = [];
@@ -1050,6 +1159,7 @@
       if (!refreshed || source !== composer) return false;
     }
     const result = await request('message.send', { ...message, mode: implementing ? 'sane' : mode,
+      ...(!live.session && newVoyageOwner ? { navigatorId: newVoyageOwner } : {}),
       ...(retractable ? { retractable: true } : {}), ...(command.skills ? { skills: command.skills } : {}) });
     if (!result || !['session.created', 'message.accepted'].includes(result.type)) return false;
     if (result.type === 'session.created') {
@@ -1068,14 +1178,15 @@
   }
   function changeMode(value: 'sane' | 'slop') {
     if (modeChange) return modeChange;
-    const id = live.session?.id;
+    const state = connection.state, id = live.session?.id;
+    const current = () => connection.state === state && live.session?.id === id;
     error = ''; connection.clearError();
     modeChange = connection.request('mode.set', { mode: value }).then(result => {
-      if (result.type !== 'mode.updated' || live.session?.id !== id) return false;
+      if (!current() || result.type !== 'mode.updated' || result.mode !== value) return false;
       mode = result.mode;
       return true;
     }).catch(failure => {
-      if (live.session?.id === id) error = failure instanceof Error ? failure.message : String(failure);
+      if (current()) error = failure instanceof Error ? failure.message : String(failure);
       return false;
     }).finally(() => { modeChange = null; });
     return modeChange;
@@ -1247,6 +1358,7 @@
     } else if (name === 'new') return await navigate(null);
     else if (['worktree', 'walkthrough', 'undo', 'redo'].includes(name)) {
       if ((working && name !== 'worktree') || !ready) { error = `Wait for the current operation to finish before using /${name}.`; return false; }
+      if (name === 'worktree' && newVoyageOwner) { error = 'Send the first voyage message before switching worktrees.'; return false; }
       if (name === 'worktree') worktreesOpen = true;
       else if (name === 'walkthrough') walkthroughOpen = true;
       else return navigateTurn(name as 'undo' | 'redo', undefined, true);
@@ -1282,7 +1394,7 @@
       source.literal = direction === 'undo';
     }
     if (source.attachments === previousAttachments) source.attachments = direction === 'undo' ? result.draft.attachments : [];
-    mode = live.session?.mode ?? mode;
+    mode = executionMode(live);
     preview = []; previewLoaded = false;
     if (result.navigationWarning) error = result.navigationWarning;
     return true;
@@ -1375,6 +1487,12 @@
 <main class="native-shell live-shell"
   class:sidebar-busy={live.connected && !updateBlocked && (!ready || readingFiles)}>
   <ConfirmDialog />
+  {#if retentionOpen && retention}
+    <RetentionDialog {connection} {ready} saved={retention} automaticError={live.flows.retentionError} onclose={() => retentionOpen = false} />
+  {/if}
+  {#if sharingFlowId !== null}
+    <FlowSharingDialog flowId={sharingFlowId} {connection} {ready} onclose={() => sharingFlowId = null} onImported={selectFlow} />
+  {/if}
   {#if removingFlow}
     <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
       <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
@@ -1504,9 +1622,11 @@
     </header>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="Settings sections">
-        {#each [{ id: 'general', label: 'General' }, { id: 'permissions', label: 'Permissions' }, { id: 'providers', label: 'Providers' }] as section}
+        {#each [{ id: 'general', label: 'General' }, { id: 'permissions', label: 'Permissions' }, { id: 'memory', label: 'Memory' }, { id: 'providers', label: 'Providers' }] as section}
           <button type="button" aria-current={settingsSection === section.id ? 'page' : undefined}
-            aria-controls="settings-content" onclick={() => settingsPage(section.id)}>{section.label}</button>
+            aria-controls="settings-content" onclick={() => settingsPage(section.id)}>
+            {#if section.id === 'memory'}<Icon name="book" />{/if}{section.label}
+          </button>
         {/each}
       </nav>
       <div class="settings-body" id="settings-content">
@@ -1528,9 +1648,14 @@
         {:else if settings && settingsSection === 'permissions'}
           {#if ready}<PermissionsDialog inline {connection} info={live.info} onclose={() => settingsDialog.close()} />
           {:else}<p class="secondary">Permissions are unavailable while SOS is reconnecting or busy.</p>{/if}
+        {:else if settings && settingsSection === 'memory'}
+          {#if live.info.memoryMode === undefined}<p class="secondary">Update the daemon to use memory.</p>
+          {:else}
+            {#key workspace}<MemorySettings {connection} {ready} repository={git?.path === workspace ? git?.repository : ''} />{/key}
+          {/if}
         {:else if settings && settingsSection === 'providers'}
           {#if ready}<ProvidersDialog inline {connection} managed={!!managedView} initialAuth={live.providerAuth} currentProvider={live.info.provider} onclose={() => settingsDialog.close()}
-            onselected={() => { mode = 'sane'; tab = 'discussion'; preview = []; }} />
+            onselected={() => { tab = 'discussion'; preview = []; }} />
           {:else}<p class="secondary">Providers are unavailable while SOS is reconnecting or busy.</p>{/if}
         {/if}
       </div>
@@ -1538,7 +1663,10 @@
   </dialog>
   {#if implementationSettings}<ImplementationSettings onclose={() => implementationSettings = false} />{/if}
   <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
-    <h1 class="sidebar-brand" class:with-portal-status={managedView}><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    <h1 class="sidebar-brand"><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    <span class="web-version sidebar-label" class:with-portal-status={managedView} aria-label="Version">
+      {version.current}{#if version.available}{' '}<span>[{version.available} available]</span>{/if}
+    </span>
     {#if managedView}
       <div class="sidebar-portal-status" class:portal-connected={live.connected} role="status" title={portalStatus}>
         <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
@@ -1557,13 +1685,6 @@
       </div>
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
     {:else}
-      {#if live.info.agent_flows && inbox.length}
-        <Button class="sidebar-action" aria-label="Inbox" title="Inbox" aria-current={!choice && inboxOpen ? 'page' : undefined}
-          disabled={!canBrowse} onclick={openInbox}>
-          <Icon name="inbox" />
-          <span class="sidebar-label">Inbox</span>
-        </Button>
-      {/if}
       <div class="new-chat-actions">
         <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
           <Icon name="newChat" />
@@ -1577,6 +1698,29 @@
           </Tooltip>
         {/if}
       </div>
+      {#if showFlowList}
+        <div class="flow-heading">
+          <h2 class="recents-heading" id="flows-heading">
+            <FlowSignals running={flowMenu.some(item => item.running)} />
+            <span class="recent-session-title">Flows</span>
+          </h2>
+          {#if retention}
+            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => retentionOpen = true}>Retention</Button>
+          {/if}
+          {#if canShareFlows}
+            <Button variant="ghost" disabled={!ready} aria-haspopup="dialog" onclick={() => sharingFlowId = ''}>Import</Button>
+          {/if}
+          <button type="button" class="icon-control" disabled={!canBrowse} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
+        </div>
+      {/if}
+      {#if live.info.agent_flows}
+        <Button class="sidebar-action" aria-label="Flow Inbox" title="Flow Inbox" aria-current={!choice && inboxOpen ? 'page' : undefined}
+          disabled={!canBrowse} onclick={openInbox}>
+          <Icon name="inbox" />
+          <span class="sidebar-label">Flow Inbox</span>
+          <FlowSignals pending={inboxPending} unread={inboxUnread} />
+        </Button>
+      {/if}
     {/if}
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
@@ -1647,27 +1791,50 @@
         </div>
         {/if}
       {/snippet}
-      {#if live.info.agent_flows && !selecting && !hasSessionFilters}
-        <div class="flow-heading">
-          <h2 class="recents-heading" id="flows-heading">
-            Flows <FlowSignals running={flowMenu.some(item => item.running)} pending={flowMenu.some(item => item.pending)} />
-          </h2>
-          <button type="button" class="icon-control" disabled={!canBrowse} title="New flow" aria-label="New flow" onclick={() => selectFlow('')}><Icon name="plus" /></button>
-        </div>
+      {#if showFlowList}
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
-            {#each flowMenu as { flow, running, pending } (flow.id)}
+            {#each flowMenu as { flow, running } (flow.id)}
               {@const blocked = removalBlock(flow)}
               <div class="recent-session-row">
                 <button type="button" class="recent-session" disabled={!canBrowse} aria-current={!choice && !inboxParent && flowId === flow.id ? 'page' : undefined} onclick={() => selectFlow(flow.id)}>
-                  <Icon name="workflow" />
+                  {#if running}
+                    <FlowSignals running />
+                  {:else}
+                    <span class="session-signal"><Icon name="workflow" /></span>
+                  {/if}
                   <span class="recent-session-title" title={flow.name}>{flow.name}</span>
-                  <FlowSignals {running} {pending} />
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
                   onclick={() => { error = ''; removingFlowId = flow.id; }}><Icon name="trash" /></button>
               </div>
+            {/each}
+          </nav>
+        {/if}
+      {/if}
+      {#if live.info.navigators && !selecting && !hasSessionFilters}
+        <div class="flow-heading navigator-heading">
+          <h2 class="recents-heading" id="navigators-heading">Navigators</h2>
+          <button type="button" class="icon-control" disabled={!canBrowse} title="New navigator" aria-label="New navigator"
+            onclick={() => selectNavigator('', 'create')}><Icon name="plus" /></button>
+        </div>
+        {#if live.navigators.navigators.length}
+          <nav class="navigator-list" aria-labelledby="navigators-heading">
+            {#each live.navigators.navigators as item (item.id)}
+              {@const current = selectedNavigator === item.id}
+              <button type="button" class="recent-session" disabled={!canBrowse} aria-expanded={current} aria-current={current ? 'page' : undefined}
+                onclick={() => selectNavigator(item.id)}>
+                <Icon name="compass" /><span class="recent-session-title" title={item.name}>{item.name}</span>
+                {#if current}<Icon name="chevronDown" size="sm" />{/if}
+              </button>
+              {#if current}
+                {#each navigatorSections as label}
+                  {@const section = label.toLowerCase()}
+                  <button type="button" class="recent-session navigator-section" disabled={!canBrowse}
+                    aria-current={section === selectedSection ? 'page' : undefined} onclick={() => selectNavigator(item.id, section)}>{label}</button>
+                {/each}
+              {/if}
             {/each}
           </nav>
         {/if}
@@ -1721,31 +1888,68 @@
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:clientWidth={workspaceWidth}>
-    {#if (inboxParent || flowId !== null) && live.info.agent_flows}
-      <FlowPanel state={live.flows} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!choice || !!inboxVisit} {connection}
+    {#snippet navigatorPanel(id: string, section: string, voyageId?: string)}
+      <NavigatorPanel state={live.navigators} navigatorId={id} {section} {voyageId}
+        onselect={selectNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
+        {canChooseSession} busy={!ready || readingFiles} error={error || live.error} />
+    {/snippet}
+    {#if !choice && navigatorPanelOpen && navigatorId !== null}
+      {@render navigatorPanel(navigatorId, navigatorSection)}
+    {/if}
+    {#if flowPanelOpen}
+      <FlowPanel state={flowDashboard} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!choice || !!inboxVisit} {connection}
         {ready} {canChooseSession} {canDecide} onDecide={(item, approved) => decide(approved, item)}
+        onExport={canShareFlows ? id => sharingFlowId = id : undefined}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
         switchSupport={live.info.flow_switch === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={item => openRun(item, inboxOpen)} onSelect={selectFlow} onBack={leaveInbox} onMenu={() => sidebarOpen = !sidebarOpen} />
     {/if}
-    {#if choice || inChat || !live.info.agent_flows}
-    <span class="web-version" aria-label="Version">{update.enabled ? update.current || __SOS_VERSION__ : __SOS_VERSION__}</span>
-    <div class="mobile-toolbar"><button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button><span>SOS</span></div>
-    {#if choice || (live.connected && live.recovery === 'restoring' && !recoveringHere)}
-      <div class="session-heading"><h1 class="session-title">{choice ? choiceTitle : title}</h1></div>
+    {#if choice || inChat}
+    {@const restoring = choice || (live.connected && live.recovery === 'restoring' && !recoveringHere)}
+    {@const voyageHeader = !restoring && !child && voyageOwner}
+    {@const runHeader = run && !child && !implementing}
+    <div class="session-heading" class:voyage-heading={!!voyageHeader}>
+      <div class="mobile-toolbar">
+        <button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button>
+        <span>SOS</span>
+      </div>
+      {#if restoring}
+        <h1 class="session-title">{choice ? choiceTitle : title}</h1>
+      {:else if voyageHeader}
+        <button type="button" class="recent-session voyage-crumb" aria-label="Back to voyages" onclick={() => selectNavigator(voyageHeader.id)}>
+          <Icon name="compass" /><strong class="recent-session-title">{voyageHeader.name}</strong><Icon name="chevronRight" size="sm" />Voyages
+        </button>
+        <button type="button" class="recent-session voyage-revision" onclick={() => selectNavigator(voyageHeader.id, 'history')}>
+          <Icon name="resume" size="sm" />Revision {voyageHeader.revision}<Icon name="chevronDown" size="sm" />
+        </button>
+      {:else}
+        <div class="session-title-row">
+          {#if title && !runHeader}<h1 class="session-title" {title}>{title}</h1>{/if}
+          {#if !run && !child && !implementing && !archived}
+            {#key live.session?.id}
+              <MemoryMode {connection} {ready} mode={live.info.memoryMode} onmanage={() => openSettings('memory')} />
+            {/key}
+          {/if}
+        </div>
+      {/if}
+      {#if !restoring && child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
+    </div>
+    {#if restoring}
       <div class="workspace-body"><StatusBox title="Restoring your conversation"><LoadingBuoy /></StatusBox></div>
     {:else}
-    {#if run && !child && !implementing}
+    {#if run && runHeader}
       <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} {canChooseSession} disabled={!ready} onOpen={openRun} onBack={backFromRun}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
-    {:else if title}<div class="session-heading"><h1 class="session-title" {title}>{title}</h1>
-      {#if child}<Button variant="ghost" aria-label="Back" onclick={backToParent}>← Back</Button>{/if}
-    </div>{/if}
+    {/if}
     {#if implementing && !child}<header class="workspace-header">
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!canBrowse}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}
         onselect={value => { if (value === 'discussion') void discussion(); else tab = 'implement'; }} />
+      {#if tab === 'implement' && inspection}
+        {@const review = inspection.reviewToggle()}
+        {#if review}<button type="button" class="icon-control step-review-toggle" aria-label="Toggle review" title={review['aria-expanded'] ? 'Close review (Tab)' : 'Open review (Tab)'} {...review}><Icon name="review" size="lg" /></button>{/if}
+      {/if}
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
@@ -1767,9 +1971,21 @@
             fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reader.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
         {/each}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
+          {#if voyageHeader}
+            <header class="voyage-title">
+              <button type="button" class="icon-control" aria-label="Back to navigator" onclick={() => selectNavigator(voyageHeader.id)}><Icon name="chevronLeft" /></button>
+              <h1 class="session-title">{voyage?.title || title || 'New voyage'}</h1>
+              {#key live.session?.id}
+                <MemoryMode {connection} {ready} mode={live.info.memoryMode} onmanage={() => openSettings('memory')} />
+              {/key}
+              {#if working || live.permission || live.question}
+                <span class="voyage-status" class:awaiting={!!live.permission || !!live.question}>{live.permission || live.question ? 'Waiting for you' : 'Running'}</span>
+              {/if}
+            </header>
+          {/if}
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
-          {:else}<ReadingPane viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
-            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0)}
+          {:else}<ReadingPane bind:this={conversationReader} viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
+            followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0 || !!decisionText)}
             outgoingId={frozenDiscussion ? undefined : live.outgoing?.id}
             hasOlder={!!page.hasOlder} hasNewer={!!page.hasNewer} loadPage={paginate}>
              {#if live.info.ephemeral && !page.hasOlder}
@@ -1781,14 +1997,17 @@
              {#if !page.hasOlder && !run?.validationContext && previousContext.length}
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
-             <LiveConversation records={displayMessages} info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
-               validationContext={page.hasOlder ? undefined : run?.validationContext}
+             <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
+               navigatorName={voyageOwner?.name}
+               unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
+               info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+               validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
                fileKey={managedView ? undefined : fileKey} onpreview={fileKey ? viewFile : undefined}
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
-               groupAssistant bundleActivities={!frozenDiscussion} {generating} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
+               groupAssistant bundleActivities={!frozenDiscussion} generating={generating && !switchJob} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
                readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
                 turnActions={!run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
@@ -1804,42 +2023,77 @@
               </div>
             {/if}
           {/snippet}
+          {#snippet composerActions(action: string, disabled: boolean, showStop: boolean)}
+            <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
+              {disabled} aria-disabled={!!sendWait || disabled}><Icon name="arrowUp" size="lg" /></button>
+            {#if showStop}
+              <button type="button" class="icon-control stop-run" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
+                <Icon name="stop" size="sm" />
+              </button>
+            {/if}
+          {/snippet}
           {#if run && live.question?.type !== 'bash_prompt.requested'}
-            <div class="composer-notices">
-              {@render status()}
-              {@render recoveryPill()}
-              {#if run.status === 'error'}<Notice tone="error" title={run.output} />
-              {:else if working && !live.permission && !live.question}
-                <StatusBox inline>
-                  {#if live.retry}<RetryStatus retry={live.retry} />
-                  {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
-                  {:else}<AgentStatus active label="Working" />{/if}
-                  {#snippet actions()}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/snippet}
-                </StatusBox>
-              {/if}
-              {#if canQueueRun}{@render pendingMessage()}{/if}
-              {#if run.humanValidation}
-                <ValidationBar {run} {fromInbox} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
-              {/if}
-              {#if canQueueRun || canResumeRun || run.awaitingDecision}
-                {@const action = run.awaitingDecision ? 'Send' : canQueueRun ? 'Queue message' : 'Resume job'}
-                {@const disabled = !canSend || (run.awaitingDecision && !canValidate)}
-                {@const recipient = run.validationContext ? 'validator' : run.sourceName}
-                <form class="chat-composer run-composer" class:validation={run.awaitingDecision} onsubmit={event => { event.preventDefault(); void send(); }}>
-                  <textarea rows="2" aria-label={run.awaitingDecision ? `Message ${recipient}` : canQueueRun ? 'Job message' : 'Resume message'}
-                    placeholder={run.awaitingDecision ? `Message ${recipient}…` : canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
-                    bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
-                  {@render sendTimer()}
-                  {@render jobModel()}
-                  <button type="submit" class="icon-control send-control" aria-label={action} title="{action} (Enter) · New line (Shift+Enter)"
-                    {disabled} aria-disabled={!!sendWait || disabled}><Icon name="arrowUp" size="lg" /></button>
-                </form>
-              {:else}
-                {#if !working && composer.text.trim()}
+            {@const running = working && !live.permission && !live.question}
+            <div class="composer-host chat-composer-host run-host">
+              <div class="composer-notices" class:evaluating={switchJob && running}>
+                {@render status()}
+                {#if !switchJob && run.status === 'error'}<Notice tone="error" title={run.output} />
+                {:else if running && (!runAction || live.retry || waiting.length)}
+                  <StatusBox inline>
+                    {#if live.retry}<RetryStatus retry={live.retry} />
+                    {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
+                    {:else if switchJob}<LoadingBuoy />Evaluating conditions…
+                    {:else}<AgentStatus active label="Working" />{/if}
+                    {#snippet actions()}
+                      {#if !runAction}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/if}
+                    {/snippet}
+                  </StatusBox>
+                {/if}
+                {#if canQueueRun}{@render pendingMessage()}{/if}
+                {#if run.humanValidation && !working}
+                  <ValidationBar {run} {fromInbox} withText={!!decisionDraft} disabled={!ready || !canValidate} onDecide={decide} onBack={backFromRun} />
+                {/if}
+                {#if !runAction && !working && composer.text.trim()}
                   <StatusBox title="Unsent draft"><p class="plain-message run-draft">{composer.text}</p></StatusBox>
                 {/if}
-                {@render jobModel()}
-              {/if}
+              </div>
+              <div class="composer-input-region">
+                {@render recoveryPill()}
+                {#if runAction}
+                  {@const disabled = !canSend || (!!run.awaitingDecision && !canValidate)}
+                  {@const source = !run.validationContext && run.sourceName}
+                  {@const recipient = source || 'validator'}
+                  {@const number = run.runNumber ?? run.taskId}
+                  <WorkspaceWaves active={running && !live.retry && live.connected} />
+                  <form class="chat-composer run-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
+                    <div class="run-target">
+                      <AgentIcon icon={switchJob ? 'diamond' : run.awaitingDecision ? 'user-round' : 'bot'} color="mist" />
+                      {#if run.awaitingDecision}<strong>{source || 'Validator'}</strong>
+                      {:else}<strong>{number ? `${run.agentName} #${number}` : run.agentName}</strong>{/if}
+                      {@render sendTimer()}
+                      <span>{run.awaitingDecision ? 'Ask a question' : runAction}</span>
+                    </div>
+                    <textarea rows="3" aria-label={switchJob ? 'Switch message' : run.awaitingDecision ? `Message ${recipient}` :
+                      canQueueRun ? 'Job message' : 'Resume message'}
+                      placeholder={switchJob ? 'Message Switch to re-evaluate all conditions' : run.awaitingDecision ? `Message ${recipient}…` :
+                        canQueueRun ? `Message ${run.agentName}` : `Message ${run.agentName} to resume this job`}
+                      bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey}></textarea>
+                    <div class="chat-composer-toolbar">
+                      <div class="composer-toolbar-start" role="status">
+                        {#if running}<LoadingBuoy />Working
+                        {:else if run.awaitingDecision}<AgentIcon icon="message-square" color="mist" />Message only
+                        {:else}<Icon name="arrowRight" />Same job{/if}
+                      </div>
+                      <div class="composer-toolbar-end">
+                        {@render jobModel()}
+                        {@render composerActions(runAction, disabled, running)}
+                      </div>
+                    </div>
+                  </form>
+                {:else if !switchJob || !running}
+                  {@render jobModel()}
+                {/if}
+              </div>
             </div>
           {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
@@ -1857,7 +2111,6 @@
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
-                    {#if run?.humanValidation}<ValidationBar {run} {fromInbox} disabled onDecide={decide} onBack={backFromRun} />{/if}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
                     {#if run}{@render jobModel()}{/if}
                   {/key}
@@ -1900,7 +2153,7 @@
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
-                   bind:value={composer.text} placeholder="What would you like to build?" rows={3} disabled={draftDisabled}
+                   bind:value={composer.text} placeholder={voyageOwner ? `Message ${voyageOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
@@ -1928,22 +2181,18 @@
                         <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
                       {/key}
                     </div>
-                  {#if working}<button type="submit" class="icon-control" aria-label="Queue message" title="Queue message" disabled={!canSend} aria-disabled={!!sendWait || !canSend}><Icon name="arrowUp" /></button><button type="button" class="icon-control send-control" aria-label="Cancel execution" title="Cancel execution" disabled={!ready} onclick={cancel}>
-                     <Icon name="stop" size="sm" />
-                  </button>{:else}<button type="submit" class="icon-control send-control" aria-label="Send" title="Send (Enter) · New line (Shift+Enter)" disabled={!canSend} aria-disabled={!!sendWait || !canSend}>
-                    <Icon name="arrowUp" size="lg" />
-                  </button>{/if}
+                    {@render composerActions(working ? 'Queue message' : 'Send', !canSend, working)}
                   </div>
                 </div>
                 {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
               </form>
               <div class="workspace-controls">
               <button type="button" class="chat-workspace" aria-label={`Choose workspace: ${workspace || 'Workspace unavailable'}`} aria-haspopup="dialog"
-                title={workspace} disabled={!ready || working || implementing || !workspace} onclick={() => foldersOpen = true}>
+                title={workspace} disabled={!ready || working || implementing || !workspace || !!newVoyageOwner} onclick={() => foldersOpen = true}>
                 <Icon name="folder" size="sm" /><span use:workspaceLabel={workspace || 'Workspace unavailable'}></span>
               </button>
               {#if gitLabel}<button type="button" class="chat-workspace git-workspace" aria-label={`Open worktrees: ${gitLabel}`} aria-haspopup="dialog"
-                title={gitLabel} disabled={!live.connected || live.restoring || live.navigating || archived} onclick={() => worktreesOpen = true}>
+                title={gitLabel} disabled={!live.connected || live.restoring || live.navigating || archived || !!newVoyageOwner} onclick={() => worktreesOpen = true}>
                 <Icon name="branch" size="sm" /><span>{gitLabel}</span>
               </button>{/if}
               </div>
@@ -1964,12 +2213,8 @@
               onAnnotate={!run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
-        {:else if implementing && tab === 'implement' && live.info.implementation_plan}
-          <ResizablePanel label="implementation plan" side="right" class="live-plan" bind:width={planWidth}><h2>Implementation plan</h2><SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
-            <div class="planning-actions"><PacePicker bind:value={pace} />
-            <Button implementGlow disabled={!ready || live.running || archived || !live.info.implementation_plan_ready} onclick={() => request('implementation.start', { sessionId: live.session?.id, pace })}>Implement</Button>
-            </div>
-          </ResizablePanel>
+        {:else if voyageHeader && voyage}
+          {@render navigatorPanel(voyageHeader.id, 'voyages', voyage.sessionId)}
         {/if}
       {/if}
     </div>
@@ -2015,6 +2260,16 @@
   {@render attention()}
   {@render implementationStatus()}
 {/snippet}
+{#snippet planDrawer()}
+  <Disclosure class="live-plan" title="Implementation plan" onchange={open => { if (open) conversationReader?.pauseFollowing(); }}>
+    <SafeContent html={renderMarkdown(textContent(live.info.implementation_plan))} />
+    <div class="planning-actions">
+      <PacePicker bind:value={pace} disabled={archived} />
+      <Button implementGlow disabled={!ready || live.running || archived || !live.info.implementation_plan_ready}
+        onclick={() => request('implementation.start', { sessionId: live.session?.id, pace })}>Implement</Button>
+    </div>
+  </Disclosure>
+{/snippet}
 {#snippet attention()}
   {#if live.permission}
     <PermissionCard permission={live.permission} workspace={live.info.workspace} {ready}
@@ -2059,14 +2314,21 @@
   .daemon-selection label { min-width: 0; font-size: var(--text-control); }
   .daemon-selection :is(input, select) { min-width: 0; width: 100%; min-height: var(--touch-target); font-size: var(--text-body); }
   .daemon-selection .dialog-actions { margin-top: var(--space-3); display: grid; grid-template-columns: 1fr 1fr; }
-  .web-version { position: absolute; top: var(--space-3); right: var(--space-4); color: var(--color-text-secondary); font-size: var(--text-control); pointer-events: none; }
    .composer-notices { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-inline: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2)); margin-bottom: var(--space-2); }
   .composer-notices:not(:has(:global(*))) { display: none; }
-  .run-composer { display: flex; align-items: center; gap: var(--space-2); --composer-min-height: var(--control-height); }
-  .run-composer textarea { min-width: 0; }
-  .run-composer .composer-model { flex: none; max-width: 40%; }
-  .run-composer.validation { flex-wrap: wrap; justify-content: flex-end; }
-  .run-composer.validation .composer-model { max-width: 70%; }
+  .run-host .composer-notices { gap: var(--space-3); margin-bottom: var(--space-3); }
+  .evaluating :global(.status-box[role="status"]) { background: none; border: 0; padding: 0; color: var(--color-text-secondary); }
+  .run-host :global(.notice.error) {
+    max-height: 20dvh; overflow: auto; padding: var(--space-5); border: 0; border-radius: var(--radius-sm);
+  }
+  .run-target { display: flex; align-items: center; gap: var(--space-3); padding-inline: var(--space-2); color: var(--color-text-secondary); font-size: var(--text-metadata); }
+  .run-target strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: auto; }
+  .run-target > span { flex: none; }
+  .run-composer .composer-toolbar-start { min-height: var(--control-height); color: var(--color-text-secondary); font-size: var(--text-control); }
+  .stop-run { background: var(--color-button); }
+  @container composer (max-width: 260px) {
+    .run-composer .chat-composer-toolbar { grid-template-columns: minmax(0, 1fr); }
+  }
   .composer-model { width: fit-content; margin-left: auto; }
   .run-draft { max-height: 20dvh; overflow: auto; }
   @media (max-width: 700px) { .composer-notices { padding-inline: var(--space-3); } }

@@ -15,6 +15,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/boost.cmake")
 find_package(Threads REQUIRED)
 include(cmake/sqlite.cmake)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+find_package(ZLIB 1.2.9 REQUIRED)
 
 add_library(sos-asio INTERFACE)
 target_include_directories(sos-asio SYSTEM INTERFACE "${asio_SOURCE_DIR}/asio/include")
@@ -29,7 +30,7 @@ target_link_libraries(daemon-transport PRIVATE Boost::headers OpenSSL::Crypto)
 
 add_library(daemon-sessions STATIC ${DAEMON_SESSION_SOURCES})
 target_link_libraries(daemon-sessions PUBLIC daemon-transport sos::agent-runtime)
-target_link_libraries(daemon-sessions PRIVATE OpenSSL::Crypto sos-sqlite)
+target_link_libraries(daemon-sessions PRIVATE OpenSSL::Crypto sos-sqlite ZLIB::ZLIB)
 
 add_executable(sosd ${DAEMON_SOURCES})
 target_link_libraries(sosd PRIVATE daemon-sessions)

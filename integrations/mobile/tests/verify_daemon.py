@@ -49,6 +49,7 @@ class ModelFixture:
             response['content'] = 'Mobile audit fixture'
         elif 'Restore unsent drafts' in content and 'You are Ship in the agent flow' in str(messages):
             assert 'Draft retained.' in content
+            assert 'Verify the retry on reconnect.' in content
             response['content'] = json.dumps({'success': True, 'output': 'Verified.'})
         elif 'Why did sending fail?' in content:
             assert 'Restore unsent drafts' in str(messages) and 'Restored drafts.' in str(messages)
@@ -83,6 +84,17 @@ class ModelFixture:
                 result = False, 'Fix the failing test before merging.'
             if reason == 'stop':
                 response['content'] = json.dumps({'success': result[0], 'output': result[1]})
+        elif 'Exercise blocked parent' in content:
+            if not last_call:
+                tool('create_subsession', {'name': 'Writer', 'message': 'Write the blocked fixture'})
+            else:
+                response['content'] = 'Waiting for Writer.'
+        elif 'Write the blocked fixture' in content:
+            tool('write', {'filePath': 'blocked.txt', 'content': 'Do not approve.'})
+        elif 'Stop the blocked writer' in content and not last_call:
+            assert sum('Stop the blocked writer' in str(m.get('content')) for m in messages if m['role'] == 'user') == 1
+            child = next(m for m in messages[:last_user] if m['role'] == 'tool')
+            tool('stop_subsession', {'id': json.loads(child['content'])['id']})
         elif 'Exercise subsessions' in content and not last_call:
             tool('create_subsession', {'name': 'Inspector', 'message': 'Inspect the mobile fixture'})
         elif 'Inspect the mobile fixture' in content:
@@ -97,6 +109,13 @@ class ModelFixture:
                     'inputs': {'NEEDLE': {'hidden': False}}})
             elif last_call == 'bash_prompt':
                 tool('write', {'filePath': 'remembered-second.txt', 'content': 'Two\n'})
+        elif 'Exercise wait steering' in content and not last_call:
+            tool('wait', {'command': 'echo started >> wait-started; while ! test -f wait-release; do sleep .05; done; echo finished',
+                          'mainCommand': 'test', 'status': 'Waiting for fixture release', 'timeout': 45000})
+        elif 'Intervene during wait' in content:
+            assert sum('Intervene during wait' in str(m.get('content')) for m in messages if m['role'] == 'user') == 1
+            assert any(m['role'] == 'tool' and 'Job ID:' in str(m.get('content')) for m in messages[:last_user])
+            response['content'] = 'Received while waiting.'
         elif 'Exercise queued draft' in content and 'write' in tools and not last_call:
             tool('write', {'filePath': 'queued-fixture.txt', 'content': 'Not approved\n'})
         elif 'propose_step_rework' in tools or 'propose_implementation_revision' in tools:
@@ -137,7 +156,7 @@ class ModelFixture:
             tool('submit_implementation_plan', plan())
         elif 'submit_objective_plan' in tools and 'Add the two audit fixtures' in content and not last_call:
             tool('submit_objective_plan', {'plan': 'Add two independent text fixtures and import each after human validation.'})
-        if self.calls > 100:
+        if self.calls > 110:
             raise RuntimeError('Fixture generated too many responses.')
         return {'id': f'fixture-{self.calls}', 'choices': [{'message': response, 'finish_reason': reason}],
                 'usage': {'prompt_tokens': 100, 'completion_tokens': 10}}
@@ -222,12 +241,13 @@ async def main():
 
         async def drop_on_request():
             marker = root / 'drop-connection'
-            while not marker.exists():
-                await asyncio.sleep(.025)
-            for pair in list(sockets):
-                for stream in pair:
-                    stream.transport.abort()
-            marker.unlink()
+            while True:
+                while not marker.exists():
+                    await asyncio.sleep(.025)
+                for pair in list(sockets):
+                    for stream in pair:
+                        stream.transport.abort()
+                marker.unlink()
 
         async def redirect(reader, writer):
             try:
