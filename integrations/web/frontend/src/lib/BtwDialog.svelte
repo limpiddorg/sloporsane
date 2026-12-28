@@ -3,6 +3,7 @@
   import type { DaemonConnection, LiveState } from './daemon';
   import FeatureDialog from './FeatureDialog.svelte';
   import Button from './Button.svelte';
+  import CommandDraft from './CommandDraft.svelte';
   import LiveConversation from './LiveConversation.svelte';
   import RetryStatus from './RetryStatus.svelte';
   import StatusBox from './StatusBox.svelte';
@@ -34,7 +35,7 @@
   {#if thread}<div class="thread"><LiveConversation records={thread.records} {connection} sessionId={live.session?.id ?? ''} readonly /></div>{/if}
   {#if error || thread?.branch.error}<StatusBox error title="Side conversation failed">{error || thread?.branch.error}</StatusBox>
   {:else if thread?.branch.status === 'running'}<StatusBox>{#if thread.retry}<RetryStatus retry={thread.retry} />{:else}Working on your side conversation…{/if}</StatusBox>{/if}
-  <label>BTW draft<textarea rows="3" value={text} oninput={event => drafts = { ...drafts, [draftKey]: event.currentTarget.value }}></textarea></label>
+  <label for="btw-draft">BTW draft<CommandDraft id="btw-draft" rows={3} bind:value={() => text, value => drafts = { ...drafts, [draftKey]: value }} /></label>
   {#snippet actions()}{@render sendTimer?.()}<Button onclick={send} disabled={pending || !live.connected || thread?.branch.status === 'running' || !text.trim()}>Send side message</Button>{/snippet}
 </FeatureDialog>
 <style>.thread { max-height: 32vh; overflow: auto; } .thread :global(.conversation-record.turn-start) { margin-top: var(--space-3); } .thread :global(.conversation-message) { padding-block: var(--space-3); }</style>

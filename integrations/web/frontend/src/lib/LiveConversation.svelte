@@ -4,6 +4,8 @@
   import Button from './Button.svelte';
   import SafeContent from './SafeContent.svelte';
   import CompletionWaves from './CompletionWaves.svelte';
+  import UserText from './UserText.svelte';
+  import { userMarkup } from './userText';
   import ChangeExplanation from './ChangeExplanation.svelte';
   import DesktopImage from './DesktopImage.svelte';
   import { turnPreview, type TurnPreview } from './turnFiles';
@@ -239,13 +241,18 @@
 {#snippet evaluation(name: string, result: Pick<FlowRun, 'status' | 'results' | 'output'>, message?: string)}
   {@const job = { ...result, switchNode: true }}
   {#if message}
-    <article class="conversation-message user-message"><p class="plain-message">{message}</p></article>
+    <article class="conversation-message user-message">{@render userMessage(message)}</article>
   {/if}
   <article class="conversation-message">
     <strong>{name} · <span data-verdict={runStatusTone(job)}>{runStatusLabel(job)}</span></strong>
     {#if job.status === 'success'}<JobOutput run={job} />
     {:else if job.output}<p class="plain-message">{job.output}</p>{/if}
   </article>
+{/snippet}
+
+{#snippet userMessage(text: string, skills?: string[])}
+  {@const end = invokedPrefix(text, skills)}
+  <p class="plain-message"><UserText blocks={userMarkup(text, false, end ? [{ start: 0, end, skill: true }] : [])} /></p>
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (Delegate clicks from native links and buttons in rendered Markdown.) -->
@@ -312,7 +319,7 @@
             {#if textContent(record)}
               {@const backdrop = record.role === 'assistant' && unseenReply?.sessionId === sessionId && unseenReply.key === recordKey(record) ? highlight : undefined}
               {#if flowWork && work}
-                <p class="plain-message">{flowWork.run.humanValidation ? textContent(record) : flowWork.request}</p>
+                {@render userMessage(flowWork.run.humanValidation ? textContent(record) : flowWork.request)}
                 {#each flowWork.inputs as input (input.id)}
                   <div class="flow-input">
                     <strong>{input.agentName} {runNumberLabel(input)}{conditionSuffix(flowWork.sources, input.id)}</strong> · <span data-verdict={runStatusTone(input)}>{runStatusLabel(input)}</span>
@@ -322,9 +329,7 @@
               {:else if verdict}
                 <SafeContent {posters} {backdrop} html={renderMarkdown(verdict.output, workspace, row.shared)} />
               {:else if record.role === 'user'}
-                {@const text = textContent(record)}
-                {@const end = invokedPrefix(text, record.metadata?.invoked_skills)}
-                <p class="plain-message">{#if end}<span class="skill-name">{text.slice(0, end)}</span>{/if}{text.slice(end)}</p>
+                {@render userMessage(textContent(record), record.metadata?.invoked_skills)}
               {:else}<SafeContent {posters} {backdrop} html={renderMarkdown(textContent(record), record.role === 'assistant' ? workspace : undefined, row.shared)} />{/if}
             {/if}
             {#if record.role !== 'tool' && record.images?.length}
@@ -410,7 +415,7 @@
           <Disclosure title={`${thread.branch.id} · ${thread.branch.status}`} open={expandedThreads.includes(thread.branch.id)}
             onchange={open => expandedThreads = open ? [...expandedThreads, thread.branch.id] : expandedThreads.filter(id => id !== thread.branch.id)}>
             {#each thread.records as message (recordKey(message))}<article><strong>{message.role === 'user' ? 'You' : thread.branch.id}</strong>
-              {#if message.role === 'user'}<p class="plain-message">{textContent(message)}</p>{:else}<SafeContent {posters} html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
+              {#if message.role === 'user'}{@render userMessage(textContent(message))}{:else}<SafeContent {posters} html={renderMarkdown(textContent(message), message.role === 'assistant' ? workspace : undefined)} />{/if}
             </article>{/each}
             {#if thread.branch.error}<p role="alert">{thread.branch.error}</p>{/if}
             <RetryStatus retry={thread.retry} />

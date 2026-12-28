@@ -3637,6 +3637,34 @@ class MobileControllerTest {
     }
 
     @Test
+    fun quotesStayPlainOnTheWireAndRenderIdenticallyAfterReopening() = runTest {
+        withController { controller, (wire) ->
+            val text = "Avant \"bonjour\" après 'c'est prêt' et \"ouvert"
+            controller.editDraft(text)
+            controller.submit()
+            runCurrent()
+            val sent = wire.take("message.send")
+            assertEquals(text, sent.str("text"))
+            val user = textRecord("u", "user", sent.str("text"))
+            wire.reply(sent, "session.created", "session" to session("first"))
+            wire.emit("harness.message_arrived", "messages" to listOf(user))
+            wire.emit("execution.completed")
+            runCurrent()
+            fun displayed() = (project(controller.state.value.records).first() as MessageRow).userText()
+            val live = displayed()
+            assertEquals(text, live.text)
+            assertEquals(listOf("\"bonjour\"", "'c'est prêt'"), live.spanStyles.filter { it.item.color == Sand }.map { text.substring(it.start, it.end) })
+
+            connectSession(controller, wire)
+            controller.task { controller.attach("first") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), session("first"), listOf(user))
+            runCurrent()
+            assertEquals(live, displayed())
+        }
+    }
+
+    @Test
     fun attachmentsStayEditableUntilSentAsTextAndImages() = runTest {
         withController { controller, (wire) ->
             val image = ImageAsset("fixture.png", "image/png", "AAAA", 3)

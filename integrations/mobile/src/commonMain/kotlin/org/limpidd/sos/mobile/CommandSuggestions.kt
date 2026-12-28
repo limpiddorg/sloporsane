@@ -61,7 +61,7 @@ internal class CommandCatalog(private val skills: List<Record>, private val nati
     // Only the rendered text has the hint. Taps in it place the caret at the real end.
     fun transformation(showHint: Boolean, hintColor: Color) = VisualTransformation { original ->
         val text = original.text
-        if ('/' !in text) return@VisualTransformation TransformedText(original, OffsetMapping.Identity)
+        if ('/' !in text) return@VisualTransformation draftQuotes.filter(original)
         val hint = if (showHint && text.trimStart().startsWith('/')) {
             val chain = leadingSkills(text, skills)
             if (chain.isNotEmpty() && text.dropSkillPrefix(chain).isEmpty()) hints[chain.last()].orEmpty() else ""
@@ -76,6 +76,7 @@ internal class CommandCatalog(private val skills: List<Record>, private val nati
                 }
                 addStyle(SpanStyle(color = color), match.range.first, match.range.last + 1)
             }
+            addQuotes(text, unfinished = true)
             if (hint.isNotEmpty()) withStyle(SpanStyle(color = hintColor)) {
                 append(" $hint") // Leave a gap after the caret, even after an inserted space.
             }
@@ -91,7 +92,7 @@ internal class CommandCatalog(private val skills: List<Record>, private val nati
 internal fun CommandCatalog?.draftColors(input: TextFieldValue, focused: Boolean): VisualTransformation {
     val showHint = focused && input.selection.start == input.text.length && input.selection.collapsed
     val hintColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .8f)
-    return remember(this, showHint, hintColor) { this?.transformation(showHint, hintColor) ?: VisualTransformation.None }
+    return remember(this, showHint, hintColor) { this?.transformation(showHint, hintColor) ?: draftQuotes }
 }
 
 internal fun TextFieldValue.insertCommand(name: String): TextFieldValue {
