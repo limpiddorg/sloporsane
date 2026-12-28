@@ -41,7 +41,8 @@ public:
     std::string validationDiscussion() const { return journal->validationDiscussion(getInfo().id); }
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
         bool replacingSource = false, std::string creationIdentity = {}, std::function<void()> saveDefault = {});
-    void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
+    void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0, bool working = false);
+    void recordWorkEnded();
     void recordUnseenCompletion();
     std::vector<Message> getMessages() const;
     std::vector<Message> getHistory() const;

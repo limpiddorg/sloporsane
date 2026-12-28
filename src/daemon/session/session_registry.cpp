@@ -80,6 +80,7 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
     info.createdWorktrees.clear();
     info.activeImplementationId.clear();
     info.terminalOpenings.clear();
+    info.lastActiveEndedAt = 0;
     info.tags.clear();
     info.pinned.reset();
     info.mode = ExecutionMode::SANE;
@@ -838,6 +839,18 @@ nlohmann::json SessionRegistry::sessionActivity() const {
 void SessionRegistry::publishSessionActivity(bool catalogChanged) {
     auto activity = collectSessionActivity();
     if (!catalogChanged && activity == publishedActivity) return;
+    // Track the whole Discussion family, not individual turns: queued work, BTW and
+    // Implement can keep it working after the main execution has finished.
+    for (const auto& [id, previous] : publishedActivity) {
+        if (!previous.working || (activity.contains(id) && activity.at(id).working)) continue;
+        const auto discussion = active.contains(id) ? active.at(id).lock() : nullptr;
+        if (!discussion) continue;
+        try { discussion->recordWorkEnded(); }
+        catch (const std::exception& error) {
+            std::cerr << "[sosd] Cannot save end of session activity: " << error.what() << '\n';
+        }
+        catalogChanged = true;
+    }
     publishedActivity = std::move(activity);
     for (const auto& [key, context] : executions) context->notifySessionsChanged(catalogChanged);
 }

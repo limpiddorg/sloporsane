@@ -19,7 +19,8 @@
   import ModelsDialog from './lib/ModelsDialog.svelte';
   import ResumeDialog from './lib/ResumeDialog.svelte';
   import ConnectionDialog from './lib/ConnectionDialog.svelte';
-  import { searchSessions } from './lib/session-search';
+  import SessionsDialog from './lib/SessionsDialog.svelte';
+  import { compactSessions, searchSessions } from './lib/session-search';
   import { legacyTags, forgetLegacyTags, splitTags } from './lib/session-tags';
   import BtwDialog from './lib/BtwDialog.svelte';
   import BashPrompt from './lib/BashPrompt.svelte';
@@ -372,7 +373,8 @@
   $effect(() => {
     if (unreadRun) void connection.request('flow.read', { runId: unreadRun, status: unreadStatus }).catch(failure => error = failure.message);
   });
-  let sessionQuery = $state('');
+  let allSessions = $state(false);
+  let sessionsDialog = $state<SessionsDialog>();
   let renameDialog: HTMLDialogElement;
   let renameInput: HTMLInputElement;
   let renameId = '';
@@ -382,7 +384,9 @@
   const attemptedImports = new Set<string>();
   let importingPin = $state(false);
   const catalog = $derived(live.sessions);
-  const pinnedSessions = $derived(live.info.session_pins
+  // Streaming the current reply must not re-sort the full session catalog.
+  const supportsPins = $derived(live.info.session_pins);
+  const pinnedSessions = $derived(supportsPins
     ? new Set<string>(catalog.filter(session => session.pinned).map(session => session.id)) : legacyPins);
   let tagFilter = $state<string[]>([]);
   let filterInput = $state<HTMLInputElement>();
@@ -397,8 +401,21 @@
   const availableTags = $derived([...new Set<string>(catalog.flatMap(session => session.tags ?? []))].sort());
   const filteredSessions = $derived(!tagFilter.length ? catalog : catalog.filter(session =>
     tagFilter.every(tag => session.tags?.includes(tag))));
-  const sidebarSessions = $derived(searchSessions(filteredSessions, sessionQuery, pinnedSessions));
-  const hasSessionFilters = $derived(sessionQuery.trim() !== '' || tagFilter.length > 0);
+  const sidebarSessions = $derived(searchSessions(filteredSessions, '', pinnedSessions));
+  const hasSessionFilters = $derived(tagFilter.length > 0);
+  const activityById = $derived(live.sessionActivity);
+  const working = $derived(!!live.outgoing || live.running || !!live.summary);
+  const runningId = $derived(working ? live.info.discussion_id || live.session?.id : undefined);
+  let expiryTick = $state(0);
+  const compact = $derived.by(() => {
+    expiryTick;
+    return compactSessions(sidebarSessions.conversations, activityById, runningId, Date.now());
+  });
+  $effect(() => {
+    if (!Number.isFinite(compact.nextExpiry)) return;
+    const timer = setTimeout(() => expiryTick++, Math.max(0, compact.nextExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  });
   const showFlowList = $derived(live.info.agent_flows && !selecting && !hasSessionFilters);
   const pendingTitle = $derived(!live.session && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
@@ -420,7 +437,7 @@
       cancel();
       const target = event.target as Element;
       if (refreshing || !live.connected || event.touches.length !== 1 || target.closest('input, [role="menu"]')) return;
-      // Pinned and Conversations scroll independently. Never take over a scroll back to the top.
+      // Pinned and Sessions scroll independently. Never take over a scroll back to the top.
       if (node.scrollTop > 0 || (target.closest('nav')?.scrollTop ?? 0) > 0) return;
       start = event.touches[0];
     }
@@ -535,7 +552,6 @@
     if (trigger instanceof HTMLElement) void tick().then(() => trigger.focus({ preventScroll: true }));
   }
   let page = $derived(switchJob ? { first: '', last: '', hasOlder: false, hasNewer: false } : frozenDiscussion ? previewPage : live.page);
-  let working = $derived(!!live.outgoing || live.running || !!live.summary);
   const canQueueRun = $derived(!run?.humanValidation && !run?.switchNode && run?.status === 'running' && live.running && live.info.flow_message_queue === true &&
     (!live.summary || live.summary.automatic) && !live.question && !live.permission);
   const canValidate = $derived(run && canDecide(run));
@@ -666,7 +682,8 @@
     if (!await request('session.set_pinned', { sessionId: id, pinned: !pinned })) return;
     // Moving between lists replaces the focused button.
     await tick();
-    document.getElementById(`session-pin-${id}`)?.focus();
+    if (sessionsDialog) return sessionsDialog.focusPin(id);
+    (document.getElementById(`session-pin-${id}`) ?? document.querySelector<HTMLElement>('.sessions-more'))?.focus();
   }
   async function showFilter() {
     filtering = true;
@@ -1505,9 +1522,12 @@
       {/snippet}
     </FeatureDialog>
   {/if}
-  {#if batchNotice}
-    <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
-  {/if}
+  {#snippet selectionNotice()}
+    {#if batchNotice}
+      <div class="selection-notice"><Toast message={batchNotice} onclose={() => batchNotice = ''} /></div>
+    {/if}
+  {/snippet}
+  {#if !allSessions}{@render selectionNotice()}{/if}
   <dialog bind:this={deletingSelection} use:modal class="ds-modal selection-delete" aria-labelledby="delete-selection-title">
     <h2 id="delete-selection-title">Delete {selectionLabel}?</h2>
     <p>Any running work will stop. The selected conversations and their implementation history will be permanently deleted. Project files will be kept.</p>
@@ -1662,16 +1682,7 @@
     </div>
   </dialog>
   {#if implementationSettings}<ImplementationSettings onclose={() => implementationSettings = false} />{/if}
-  <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
-    <h1 class="sidebar-brand"><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
-    <span class="web-version sidebar-label" class:with-portal-status={managedView} aria-label="Version">
-      {version.current}{#if version.available}{' '}<span>[{version.available} available]</span>{/if}
-    </span>
-    {#if managedView}
-      <div class="sidebar-portal-status" class:portal-connected={live.connected} role="status" title={portalStatus}>
-        <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
-      </div>
-    {/if}
+  {#snippet selection()}
     {#if selecting}
       <div class="selection-actions">
         <span aria-live="polite">{selected.length} selected</span>
@@ -1684,6 +1695,117 @@
         <button class="icon-control selection-cancel" aria-label="Cancel selection" title="Cancel selection" disabled={busy} onclick={() => selectMode(false)}><Icon name="close" /><span>Cancel</span></button>
       </div>
       {#if batchError}<p class="selection-error" role="alert">{batchError}</p>{/if}
+    {/if}
+    {#if allSessions}{@render selectionNotice()}{/if}
+  {/snippet}
+  {#snippet sessionActions()}
+    {#if !selecting}
+      <IconMenu class="conversation-actions" label="Conversation actions" title="Conversation actions" align="end" disabled={!ready}
+        items={[
+          { label: 'Filter by tag', icon: 'tag', onselect: showFilter },
+          { label: 'Select', icon: 'select', onselect: () => selectMode(true) },
+        ]}><Icon name="more" /></IconMenu>
+    {/if}
+  {/snippet}
+  {#snippet sessionFilters()}
+    {#if filtering}
+      <form class="session-filters tag-editor" onsubmit={event => { event.preventDefault(); applyFilter(splitTags(filterText)); }}>
+        <input class="session-search" bind:this={filterInput} aria-label="Filter by tag" placeholder="Filter by tag" autocapitalize="none" autocomplete="off" spellcheck="false"
+          value={filterText} oninput={event => {
+            filterText = event.currentTarget.value;
+            if (/\s$/.test(filterText)) applyFilter(splitTags(filterText));
+          }} />
+        <button type="button" class="icon-control" aria-label="Clear tag filter" onclick={() => { filtering = false; filterText = ''; tagFilter = []; }}><Icon name="close" /></button>
+      </form>
+      {@render tagSuggestions(tagFilter, filterText, tag => applyFilter([tag]), true)}
+    {/if}
+    {@render tagChips(tagFilter, 'Remove filter', tag => tagFilter = tagFilter.filter(t => t !== tag))}
+  {/snippet}
+  {#snippet sessionRow(session: Payload, pinned: boolean, popup = false)}
+    {@const prefix = popup ? 'all-session' : 'session'}
+    {@const attached = session.id === (live.info.discussion_id || live.session?.id)}
+    {@const current = choice ? session.id === choice.id : inChat && attached}
+    {@const activity = live.sessionActivity[session.id]}
+    {@const openElsewhere = !attached && !!activity?.openedBy}
+    {@const exclusive = openElsewhere && !live.info.shared_sessions}
+    {@const active = !!activity?.working || (attached && working)}
+    {@const unseen = !current && !openElsewhere && session.unseenCompletion}
+    {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
+    {@const expiry = session.ephemeral && !openElsewhere && !current ? activity?.expiry : undefined}
+    {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : expiry != null ? 'sail' : undefined}
+    {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
+    {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : signal === 'sail' ? 'Deletion countdown' : '')].filter(Boolean).join(' · ')}
+    {@const title = session.title || 'Untitled session'}
+    {#if selecting}
+      <label class="recent-session-row recent-session selectable-session" class:open-elsewhere={openElsewhere} title={status || title}>
+        <input type="checkbox" disabled={!ready || readingFiles || (openElsewhere && !selected.includes(session.id))} checked={selected.includes(session.id)}
+          onchange={event => selected = event.currentTarget.checked ? [...selected, session.id] : selected.filter(id => id !== session.id)} />
+        <span class="selection-check"><Icon name="check" size="sm" /></span>
+        <span class="recent-session-title">{title}</span>
+      </label>
+    {:else}
+      <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
+        data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
+        <button class="recent-session" class:open-elsewhere={openElsewhere} class:exclusive
+          disabled={!canChooseSession || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
+          aria-describedby={description ? `${prefix}-status-${session.id}` : undefined}
+          aria-current={current ? 'page' : undefined}
+          onclick={() => {
+            if (popup) sessionsDialog?.close();
+            const item = live.flows.runs.find(run => run.sessionId === session.id);
+            if (item) void openRun(item);
+            else if (attached && !switchingSession && !live.restoring) selectFlow(null);
+            else void navigate(session.id);
+          }}>
+          {#if signal}
+            <span class="session-signal" aria-hidden="true" in:signalMotion out:signalMotion>
+              {#key signal}
+                <span class="signal-icon" in:swapSignal={-8} out:swapSignal={10}>
+                  {#if signal === 'working'}
+                    <LoadingBuoy active={live.connected} />
+                  {:else if signal === 'sail'}
+                    <span class="session-sail" use:sail={{ expiry: expiry!, active: live.connected }}></span>
+                  {:else}
+                    <span class="session-sprite" class:anchor={signal === 'unseen'} use:loop={{ kind: 'buoy', active: live.connected }}></span>
+                  {/if}
+                </span>
+              {/key}
+            </span>
+          {/if}
+          {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
+          <span class="recent-session-title">{title}</span>
+        </button>
+        {#if description}<span hidden id={`${prefix}-status-${session.id}`}>{description}</span>{/if}
+        <button id={`${prefix}-pin-${session.id}`} class="icon-control pin-session" class:unsupported={!live.info.session_pins} type="button"
+          title={!live.info.session_pins ? 'Update the daemon to pin conversations' : pinned ? 'Unpin session' : 'Pin session'}
+          disabled={!ready || !live.info.session_pins || openElsewhere}
+          aria-label={`Pin session: ${title}`} aria-pressed={pinned}
+          onclick={() => togglePin(session.id, pinned)}><Icon name="pin" size="sm" /></button>
+        <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end" side={pinned ? 'top' : 'bottom'}
+          disabled={!ready || readingFiles || openElsewhere} items={[
+            { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
+            { label: 'Tags', icon: 'tag', onselect: () => editTags(session) },
+            { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
+        ]}><Icon name="more" /></IconMenu>
+      </div>
+    {/if}
+  {/snippet}
+  {#if allSessions}
+    <SessionsDialog bind:this={sessionsDialog} sessions={filteredSessions} pins={pinnedSessions} tags={tagFilter}
+      {sessionRow} actions={sessionActions} filters={sessionFilters} {selection} onclose={() => allSessions = false} />
+  {/if}
+  <Sidebar collapsed={sidebarCollapsed} open={sidebarOpen} id="session-sidebar">
+    <h1 class="sidebar-brand"><img src={wordmark} alt="SOS" /><button class="icon-control desktop-sidebar-toggle" type="button" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onclick={() => sidebarCollapsed = !sidebarCollapsed}><Icon name="menu" /></button><button class="icon-control mobile-sidebar-close" type="button" aria-label="Close sessions" onclick={() => sidebarOpen = false}><Icon name="close" /></button></h1>
+    <span class="web-version sidebar-label" class:with-portal-status={managedView} aria-label="Version">
+      {version.current}{#if version.available}{' '}<span>[{version.available} available]</span>{/if}
+    </span>
+    {#if managedView}
+      <div class="sidebar-portal-status" class:portal-connected={live.connected} role="status" title={portalStatus}>
+        <Icon name="link" size="sm" /><span class="portal-status-label">{portalStatus}</span>
+      </div>
+    {/if}
+    {#if selecting}
+      {#if !allSessions}{@render selection()}{/if}
     {:else}
       <div class="new-chat-actions">
         <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
@@ -1724,73 +1846,6 @@
     {/if}
     <div class="sidebar-sessions" use:pullSessions>
       {#if pullHint}<span class="session-refresh" role="status">{pullHint}</span>{/if}
-      {#snippet sessionRow(session: Payload, pinned: boolean)}
-        {@const attached = session.id === (live.info.discussion_id || live.session?.id)}
-        {@const current = choice ? session.id === choice.id : inChat && attached}
-        {@const activity = live.sessionActivity[session.id]}
-        {@const openElsewhere = !attached && !!activity?.openedBy}
-        {@const exclusive = openElsewhere && !live.info.shared_sessions}
-        {@const active = !!activity?.working || (attached && working)}
-        {@const unseen = !current && !openElsewhere && session.unseenCompletion}
-        {@const waiting = activity?.waitingFor === 'permission' ? 'Approval needed' : activity?.waitingFor === 'question' ? 'Reply needed' : activity?.waitingFor === 'bash_prompt' ? 'Input needed' : ''}
-        {@const expiry = session.ephemeral && !openElsewhere && !current ? activity?.expiry : undefined}
-        {@const signal = waiting ? 'waiting' : active ? 'working' : unseen ? 'unseen' : expiry != null ? 'sail' : undefined}
-        {@const status = [openElsewhere ? `Open in another integration (${activity.openedBy})` : '', waiting || (active ? 'Working' : '')].filter(Boolean).join(' · ')}
-        {@const description = [session.ephemeral ? 'Temporary chat' : '', status || (unseen ? 'Finished while away' : signal === 'sail' ? 'Deletion countdown' : '')].filter(Boolean).join(' · ')}
-        {@const title = session.title || 'Untitled session'}
-        {#if selecting}
-          <label class="recent-session-row recent-session selectable-session" class:open-elsewhere={openElsewhere} title={status || title}>
-            <input type="checkbox" disabled={!ready || readingFiles || (openElsewhere && !selected.includes(session.id))} checked={selected.includes(session.id)}
-              onchange={event => selected = event.currentTarget.checked ? [...selected, session.id] : selected.filter(id => id !== session.id)} />
-            <span class="selection-check"><Icon name="check" size="sm" /></span>
-            <span class="recent-session-title">{title}</span>
-          </label>
-        {:else}
-        <div class="recent-session-row" class:pinned class:departing={openElsewhere && activity === departingActivity}
-          data-activity={signal} out:expireRow|global={() => !catalog.some(item => item.id === session.id)}>
-          <button class="recent-session" class:open-elsewhere={openElsewhere} class:exclusive
-            disabled={!canChooseSession || exclusive} title={[session.title, description].filter(Boolean).join(' · ')}
-            aria-describedby={description ? `session-status-${session.id}` : undefined}
-            aria-current={current ? 'page' : undefined}
-            onclick={() => {
-              const item = live.flows.runs.find(run => run.sessionId === session.id);
-              if (item) void openRun(item);
-              else if (attached && !switchingSession && !live.restoring) selectFlow(null);
-              else void navigate(session.id);
-            }}>
-            {#if signal}
-              <span class="session-signal" aria-hidden="true" in:signalMotion out:signalMotion>
-                {#key signal}
-                  <span class="signal-icon" in:swapSignal={-8} out:swapSignal={10}>
-                    {#if signal === 'working'}
-                      <LoadingBuoy active={live.connected} />
-                    {:else if signal === 'sail'}
-                      <span class="session-sail" use:sail={{ expiry: expiry!, active: live.connected }}></span>
-                    {:else}
-                      <span class="session-sprite" class:anchor={signal === 'unseen'} use:loop={{ kind: 'buoy', active: live.connected }}></span>
-                    {/if}
-                  </span>
-                {/key}
-              </span>
-            {/if}
-            {#if session.ephemeral}<Icon name="temporaryChat" size="sm" />{/if}
-            <span class="recent-session-title">{session.title}</span>
-          </button>
-          {#if description}<span hidden id={`session-status-${session.id}`}>{description}</span>{/if}
-          <button id={`session-pin-${session.id}`} class="icon-control pin-session" class:unsupported={!live.info.session_pins} type="button"
-            title={!live.info.session_pins ? 'Update the daemon to pin conversations' : pinned ? 'Unpin session' : 'Pin session'}
-            disabled={!ready || !live.info.session_pins || openElsewhere}
-            aria-label={`Pin session: ${title}`} aria-pressed={pinned}
-            onclick={() => togglePin(session.id, pinned)}><Icon name="pin" size="sm" /></button>
-          <IconMenu class="more-session" label={`More actions: ${title}`} title={status || 'More actions'} align="end" side={pinned ? 'top' : 'bottom'}
-            disabled={!ready || readingFiles || openElsewhere} items={[
-              { label: 'Rename', icon: 'pencil', onselect: () => editTitle(session.id, session.title ?? '') },
-              { label: 'Tags', icon: 'tag', onselect: () => editTags(session) },
-              { label: 'Delete', icon: 'trash', danger: true, onselect: () => deleteSession(session.id, session.title) },
-          ]}><Icon name="more" /></IconMenu>
-        </div>
-        {/if}
-      {/snippet}
       {#if showFlowList}
         {#if live.flows.flows.length}
           <nav class="pinned-sessions" aria-labelledby="flows-heading">
@@ -1847,43 +1902,26 @@
           {/each}
         </nav>
       {/if}
-      <h2 class="recents-heading" id="recents-heading">Conversations</h2>
-      <div class="session-filters">
-        <input class="session-search" type="search" aria-label="Search conversations" placeholder="Search conversations" bind:value={sessionQuery} />
-        {#if !selecting}
-          <IconMenu class="conversation-actions" label="Conversation actions" title="Conversation actions" align="end" disabled={!ready}
-            items={[
-              { label: 'Filter by tag', icon: 'tag', onselect: showFilter },
-              { label: 'Select', icon: 'select', onselect: () => selectMode(true) },
-            ]}><Icon name="more" /></IconMenu>
-        {/if}
+      <div class="flow-heading">
+        <h2 class="recents-heading" id="recents-heading">Sessions</h2>
+        {@render sessionActions()}
       </div>
-      {#if filtering}
-        <form class="session-filters tag-editor" onsubmit={event => { event.preventDefault(); applyFilter(splitTags(filterText)); }}>
-          <input class="session-search" bind:this={filterInput} aria-label="Filter by tag" placeholder="Filter by tag" autocapitalize="none" autocomplete="off" spellcheck="false"
-            value={filterText} oninput={event => {
-              filterText = event.currentTarget.value;
-              if (/\s$/.test(filterText)) applyFilter(splitTags(filterText));
-            }} />
-          <button type="button" class="icon-control" aria-label="Clear tag filter" onclick={() => { filtering = false; filterText = ''; tagFilter = []; }}><Icon name="close" /></button>
-        </form>
-        {@render tagSuggestions(tagFilter, filterText, tag => applyFilter([tag]), true)}
-      {/if}
-      {@render tagChips(tagFilter, 'Remove filter', tag => tagFilter = tagFilter.filter(t => t !== tag))}
+      {#if !allSessions}{@render sessionFilters()}{/if}
       <nav class="recent-sessions" aria-labelledby="recents-heading">
         {#if pendingTitle}
           <div class="pending-session-title" role="status" aria-label="Generating title">
             <LoadingBuoy active={live.connected} />
           </div>
         {/if}
-        {#each sidebarSessions.conversations as session (session.id)}
+        {#each compact.rows as session (session.id)}
           {@render sessionRow(session, false)}
         {:else}
           {#if !pendingTitle && !sidebarSessions.pinned.length}
-            <p class="session-search-empty secondary">{hasSessionFilters ? 'No matching conversations' : 'No saved conversations'}</p>
+            <p class="session-search-empty secondary">{hasSessionFilters ? 'No matching sessions' : 'No saved sessions'}</p>
           {/if}
         {/each}
       </nav>
+      <Button class="sessions-more" aria-haspopup="dialog" onclick={() => allSessions = true}>More</Button>
     </div>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>

@@ -100,6 +100,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     json["execution_workspace"] = info.executionWorkspace.string();
     json["configuration_workspace"] = info.configurationWorkspace.string();
     if (info.unseenCompletion) json["unseenCompletion"] = true;
+    if (info.lastActiveEndedAt) json["lastActiveEndedAt"] = info.lastActiveEndedAt;
     if (info.ephemeral) json["ephemeral"] = true;
     if (info.flowSwitch) json["flowSwitch"] = true;
     if (info.flowJob) json["flowJob"] = true;
@@ -132,6 +133,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     json.at("terminalOpenings").get_to(info.terminalOpenings);
     info.lastOpenedAt = json.value("lastOpenedAt", std::uint64_t{0});
     info.unseenCompletion = json.value("unseenCompletion", false);
+    info.lastActiveEndedAt = json.value("lastActiveEndedAt", std::uint64_t{0});
     info.ephemeral = json.value("ephemeral", false);
     info.flowSwitch = json.value("flowSwitch", false);
     info.flowJob = json.value("flowJob", false);
@@ -267,7 +269,12 @@ void Session::recordUnseenCompletion() {
     state.info.unseenCompletion = true;
     try { save(); } catch (...) { state.info.unseenCompletion = false; throw; }
 }
-void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt) {
+void Session::recordWorkEnded() {
+    if (state.info.unseenCompletion) return;
+    const auto previous = std::exchange(state.info.lastActiveEndedAt, now());
+    try { save(); } catch (...) { state.info.lastActiveEndedAt = previous; throw; }
+}
+void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt, bool working) {
     if (!openedAt) openedAt = now();
     const auto previousOpenedAt = std::exchange(state.info.lastOpenedAt, std::max(state.info.lastOpenedAt, openedAt));
     constexpr std::size_t MAX_TERMINALS = 100;
@@ -282,9 +289,12 @@ void Session::recordOpen(const std::string& terminalSessionId, std::uint64_t ope
         if (openings.size() > MAX_TERMINALS) openings.resize(MAX_TERMINALS);
     }
     const bool unseen = std::exchange(state.info.unseenCompletion, false);
+    const auto previousEnd = state.info.lastActiveEndedAt;
+    if (unseen && !working) state.info.lastActiveEndedAt = openedAt;
     try { save(); }
     catch (...) {
         state.info.unseenCompletion = unseen;
+        state.info.lastActiveEndedAt = previousEnd;
         state.info.lastOpenedAt = previousOpenedAt;
         state.info.terminalOpenings = previous;
         throw;

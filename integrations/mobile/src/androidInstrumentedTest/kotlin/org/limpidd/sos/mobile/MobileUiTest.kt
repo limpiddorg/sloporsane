@@ -359,7 +359,7 @@ class MobileUiTest {
     @Test
     fun swipeOpensAndClosesConversationsWithoutTheMenuButton() {
         compose.onRoot().performTouchInput { swipeRight() }
-        compose.onNodeWithText("Conversations").assertIsDisplayed()
+        compose.onNodeWithText("Sessions").assertIsDisplayed()
         compose.onRoot().performTouchInput { swipeLeft() }
         compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
     }
@@ -384,9 +384,93 @@ class MobileUiTest {
         assertTrue(menu.getUnclippedBoundsInRoot().left <= tools.getUnclippedBoundsInRoot().left)
         menu.performClick()
         compose.onNodeWithText("Daemon", substring = false).assertIsDisplayed()
-        compose.onNodeWithText("Conversations").assertIsDisplayed()
+        compose.onNodeWithText("Sessions").assertIsDisplayed()
         compose.onNodeWithText("New chat").performClick()
         chatLogo.assertIsDisplayed()
+    }
+
+    @Test
+    fun moreSearchesAllSessionsAndOnlySelectingARowChangesTheConversation() {
+        val wire = FixtureWire(obj("session_watch" to true, "session_pins" to true))
+        val controller = wire.controller
+        val pinned = obj("id" to "pin", "title" to "Pinned notes", "pinned" to true)
+        val idle = List(36) { i -> obj("id" to "s$i", "title" to "Task $i", "updatedAt" to 100 - i) }
+        val hidden = obj("id" to "cache", "title" to "Offline cache", "tags" to listOf("mobile"))
+        val sessions = listOf(pinned) + idle.reversed() + hidden
+        wire.respond = { request ->
+            fun reply(kind: String, vararg fields: Pair<String, Any?>) {
+                wire.replies.trySend(obj("type" to kind, "requestId" to request.str("requestId"), *fields))
+            }
+            when (request.kind) {
+                "session.list" -> reply("session.listed", "sessions" to sessions)
+                "session.attach" -> {
+                    val id = request.str("sessionId")
+                    reply("session.attach_started", "sessionId" to id, "session" to obj("id" to id), "messageCount" to 0, "purpose" to "page")
+                    reply("session.attached", "sessionId" to id, "messageCount" to 0)
+                }
+                "btw.list" -> reply("btw.listed")
+            }
+        }
+        fun awaitRow(matcher: SemanticsMatcher) {
+            compose.waitUntil(5_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+        }
+        try {
+            compose.runOnIdle {
+                controller.connect("Fixture", "wss://daemon.test", "0".repeat(64))
+                compose.activity.setContent { CompositionLocalProvider(LocalReducedMotion provides true) { MobileApp(controller) } }
+            }
+            compose.waitUntil(5_000) { controller.state.value.connected }
+            compose.onNodeWithContentDescription("Open conversations").performClick()
+            awaitRow(hasText("Task 2"))
+            compose.onNodeWithText("Task 3").assertDoesNotExist()
+            compose.onNodeWithText("Offline cache").assertDoesNotExist()
+            val search = compose.onNodeWithContentDescription("Search sessions")
+            search.assertDoesNotExist()
+            val more = compose.onNodeWithText("More")
+            more.performClick()
+            val dialog = hasAnyAncestor(isDialog())
+            awaitRow(hasText("Task 0") and dialog)
+            search.assertIsDisplayed().assert(hasText(""))
+            compose.onNode(hasContentDescription("Unpin session: Pinned notes") and dialog).assertIsDisplayed()
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and dialog)
+            list.performScrollToIndex(19)
+            compose.waitUntil(5_000) {
+                list.performScrollToIndex(39)
+                compose.onAllNodes(hasText("Offline cache") and dialog).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasText("Offline cache") and dialog).assertIsDisplayed()
+            compose.onNode(hasText("Task 0") and dialog).assertDoesNotExist()
+            list.performScrollToIndex(0)
+            awaitRow(hasText("Task 0") and dialog)
+            search.performClick().assertIsFocused().performTextInput("cachex")
+            awaitRow(hasText("No matching sessions"))
+            compose.onNodeWithContentDescription("Clear search").performClick()
+            awaitRow(hasText("Task 0") and dialog)
+            compose.onNode(hasContentDescription("Conversation actions") and dialog).performClick()
+            compose.onNodeWithText("Filter by tag").performClick()
+            compose.onNodeWithContentDescription("Add tag: mobile").performClick()
+            awaitRow(hasText("Offline cache") and dialog)
+            compose.onNodeWithContentDescription("Close all sessions").performClick()
+            compose.onNodeWithText("All sessions").assertDoesNotExist()
+            assertEquals("", controller.state.value.sessionId)
+            awaitRow(hasText("Offline cache"))
+            compose.onNodeWithText("Task 0").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Remove filter: mobile").performClick()
+            awaitRow(hasText("Task 0"))
+            more.performClick()
+            search.assertIsDisplayed().assert(hasText("")).performClick().performTextInput("cache")
+            awaitRow(hasText("Offline cache") and dialog)
+            wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to idle))
+            awaitRow(hasText("No matching sessions"))
+            wire.replies.trySend(obj("type" to "sessions.changed", "catalogChanged" to true, "sessions" to sessions))
+            awaitRow(hasText("Offline cache") and dialog)
+            compose.onNode(hasText("Offline cache") and dialog).performClick()
+            compose.waitUntil(5_000) { controller.state.value.sessionId == "cache" }
+            compose.onNodeWithText("All sessions").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Open conversations").assertIsDisplayed()
+        } finally {
+            compose.runOnIdle { controller.close() }
+        }
     }
 
     @Test

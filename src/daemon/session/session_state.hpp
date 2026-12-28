@@ -35,6 +35,7 @@ struct SessionInfo {
     std::uint64_t updatedAt = 0;
     std::uint64_t lastUserMessageAt = 0;
     std::uint64_t lastOpenedAt = 0;
+    std::uint64_t lastActiveEndedAt = 0;
     bool unseenCompletion = false;
     std::string reasoning = daemon_config::DEFAULT_REASONING_EFFORT;
     ContextUsage context;
