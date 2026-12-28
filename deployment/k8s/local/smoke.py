@@ -401,6 +401,7 @@ def check_managed_web(alice, bob, session_id):
 
     assert Browser().get(PORTAL + '/webapp/')[0].endswith('/?open=webapp')
     rejected(lambda: Browser().get(PORTAL + '/assets/not-authorized.js'), 401)
+    rejected(lambda: Browser().get(PORTAL + '/sos-video.js'), 401)
     root = PORTAL.replace('https:', 'wss:') + '/webapp/ws'
 
     def prepare(browser):
@@ -422,6 +423,10 @@ def check_managed_web(alice, bob, session_id):
         binding = re.search(r'name="sos-managed" content="([0-9a-f]{64})"', html)[1]
         asset = re.search(r'src="(/assets/[^"\s]+\.js)"', html)[1]
         assert len(browser.get(PORTAL + asset)[1]) > 100
+        with browser.http.open(PORTAL + '/sos-video.js', timeout=15) as response:
+            assert response.status == 200 and response.geturl() == PORTAL + '/sos-video.js'
+            assert response.headers.get_content_type() in ('text/javascript', 'application/javascript')
+            assert response.read() == (ROOT / 'integrations/web/frontend/sos-video.js').read_bytes()
         cookies = '; '.join(f'{item.name}={item.value}' for item in browser.cookies)
         return binding, cookies
 

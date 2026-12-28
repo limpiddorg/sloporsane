@@ -70,6 +70,43 @@ class WebReleaseTest(unittest.TestCase):
                 self.assertEqual(response.json(), {})
 
 
+class WebAssetsTest(unittest.TestCase):
+    def test_video_worker_uses_the_same_session_and_host_as_web_assets(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        accounts = root / 'accounts.json'
+        accounts.write_text(json.dumps({'alice': PASSWORDS.hash('test')}))
+        url = 'https://portal.example.test:8443'
+        settings = {'PORTAL_URL': url, 'SESSION_KEY': 's' * 32, 'LOCAL_ACCOUNTS_FILE': str(accounts), 'WEB_IMAGE': 'web'}
+        manager = Mock()
+        manager.worker.return_value.web_status.return_value = 'Ready'
+        with patch('webapp.ssl.create_default_context'):
+            app = create_app(settings, manager)
+        client = self.enterContext(TestClient(app, base_url=url, follow_redirects=False))
+        self.enterContext(patch('app.ASSETS', root))
+        (root / 'index.html').write_text('<head></head>')
+        (root / 'assets').mkdir()
+        (root / 'assets/app.js').write_text('start();')
+        script = root / 'sos-video.js'
+        script.write_text('self.skipWaiting();')
+
+        for path in ('/assets/app.js', '/sos-video.js'):
+            self.assertEqual(client.get(path).status_code, 401)
+        login = client.post('/api/auth/login', headers={'Origin': url}, data={'username': 'alice', 'password': 'test'})
+        self.assertEqual(login.status_code, 204)
+        self.assertIn('sos-managed', client.get('/webapp/').text)
+        self.assertEqual(client.get('/assets/app.js').text, 'start();')
+        response = client.get('/sos-video.js')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, script.read_bytes())
+        self.assertIn(response.headers['content-type'].split(';')[0], ('text/javascript', 'application/javascript'))
+        self.assertEqual(client.get('/sos-video.js', headers={'Host': 'portal.example.test'}).status_code, 404)
+        self.assertEqual(client.get('/index.html').status_code, 404)
+        script.unlink()
+        self.assertEqual(client.get('/sos-video.js').status_code, 404)
+        script.symlink_to(root / 'assets/app.js')
+        self.assertEqual(client.get('/sos-video.js').status_code, 404)
+
+
 class ManagedWebTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         with patch('webapp.ssl.create_default_context'):
