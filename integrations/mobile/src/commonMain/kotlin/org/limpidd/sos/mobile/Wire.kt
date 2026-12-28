@@ -121,7 +121,7 @@ internal class WebSocketWire(private val session: DefaultClientWebSocketSession)
     // Keep cancellation and navigation requests behind the message they refer to while it encodes.
     override suspend fun send(payload: Record) = writes.withLock {
         fun encode() = payload.toString().encodeToByteArray()
-        val bytes = if ("images" in payload || payload.str("text").length >= LargePayload) {
+        val bytes = if ("images" in payload || payload.str("text").length >= LargePayload || payload.str("blueprint").length >= LargePayload) {
             withContext(Dispatchers.Default) { encode() }
         } else encode()
         require(bytes.size <= MaxFrameBytes) { "The request exceeds the daemon’s 16 MiB limit." }

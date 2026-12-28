@@ -304,6 +304,7 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
                          files: ConversationFiles? = null, openImage: ((Int) -> Unit)? = null,
+                         highlight: UnseenReply? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -320,7 +321,6 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         record.str("role") == "system" && row.key.startsWith("background_") -> Muted(row.text)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
-            val metadata = record.obj("metadata")
             val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }
             if (work != null && work.previousContext.isNotEmpty()) key(work.source.id, work.attached) {
                 PreviousContext(work.previousContext, markdown)
@@ -333,27 +333,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 }
                 if (work != null) FlowWorkMessage(work, if (work.source.humanValidation) row.text else work.request ?: row.text)
                 else if (row.text.isNotEmpty()) SelectionContainer {
-                    val skills = metadata.words("invoked_skills")
-                    Text(buildAnnotatedString {
-                        row.text.lines().forEachIndexed { i, line ->
-                            if (i > 0) append('\n')
-                            when {
-                                line.startsWith('>') -> withStyle(SpanStyle(color = Sand, background = Ink)) { append("▌ ${line.removePrefix(">").trimStart()}") }
-                                i == 0 && skills.isNotEmpty() -> {
-                                    var rest = line
-                                    for (skill in skills) {
-                                        val prefix = rest.takeWhile(Char::isWhitespace)
-                                        val token = "/$skill"
-                                        if (!rest.drop(prefix.length).startsWith(token)) break
-                                        append(prefix); withStyle(SpanStyle(color = Mint)) { append(token) }
-                                        rest = rest.drop(prefix.length + token.length)
-                                    }
-                                    append(rest)
-                                }
-                                else -> append(line)
-                            }
-                        }
-                    }, style = MaterialTheme.typography.bodyLarge)
+                    Text(remember(row) { row.userText() }, style = MaterialTheme.typography.bodyLarge)
                 }
                 val attachments = remember(row) { row.userImages() }
                 if (files != null && openImage != null && attachments.isNotEmpty()) {
@@ -376,7 +356,9 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 else -> "Validator"
             }, row.mode)
             CompositionLocalProvider(LocalConversationFiles provides files) {
-                Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+                Box(Modifier.fillMaxWidth().replyHighlight(highlight)) {
+                    Markdown(result?.output ?: row.text, markdown, openFile.takeIf { row.rendersWorkspaceLinks })
+                }
             }
             if (row.lastPart && flow?.attached != true && result == null) {
                 MessageFooter(record.obj("metadata"), explanation)
@@ -469,7 +451,7 @@ internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: Mobi
                 items.filter { it.obj("result").obj("metadata").items("permissions").any { p -> p.str("decision") == "ai_refused" } }
             }
             if (refused.isNotEmpty()) {
-                Text("Refused tools", color = Rose, style = MaterialTheme.typography.labelLarge)
+                Text("Refused tools", Modifier.verdictContrast(SlopModeColor), color = SlopModeColor, style = MaterialTheme.typography.labelLarge)
                 refused.forEachIndexed { index, item -> key(item.str("callId"), index) { RefusalCard(importedGroup, item, state, controller, loader, mutable) } }
                 HorizontalDivider()
                 Muted("History")
@@ -536,7 +518,7 @@ private fun RefusalCard(importedGroup: String?, item: Record, state: MobileState
     val id = meta.str("refused_message_id")
     val approved = state.manualApprovals[id] ?: meta.flag("manually_approved")
     val score = meta.items("permissions").lastOrNull { it.str("decision") == "ai_refused" }?.let(::confidence)
-    Folding("${toolName(item)} · ${score?.let { "Confidence $it" } ?: "Confidence unavailable"}${if (approved) " · Manually approved" else ""}", color = if (approved) SaneModeColor else Rose, compact = true) {
+    Folding("${toolName(item)} · ${score?.let { "Confidence $it" } ?: "Confidence unavailable"}${if (approved) " · Manually approved" else ""}", color = decisionColor(approved), compact = true) {
         val detail = toolDetail(importedGroup, item, state, loader)
         val action = detail?.obj("result")?.obj("metadata")?.obj("refused_action") ?: emptyRecord
         if (detail != null) {
@@ -552,13 +534,17 @@ private fun RefusalCard(importedGroup: String?, item: Record, state: MobileState
             val scope = rememberCoroutineScope()
             val update = remember(id) { LoadState<Record>() }
             var confirm by remember(id) { mutableStateOf(false) }
-            if (confirm) Confirm("Approve this exact action?", "This does not run it. The permission can be used on a later turn in this session and never bypasses Sane.", "Approve", { confirm = false }) {
+            if (confirm) Confirm("Approve this exact action?", "This does not run it. The permission can be used on a later turn in this session and never bypasses Sane.",
+                "Approve", { confirm = false }, approval = true) {
                 scope.launch { update.run { controller.ask("permission.manual", "sessionId" to state.sessionId, "refusedMessageId" to id, "approved" to true) } }
             }
             TextButton(onClick = {
                 if (approved) scope.launch { update.run { controller.ask("permission.manual", "sessionId" to state.sessionId, "refusedMessageId" to id, "approved" to false) } }
                 else confirm = true
-            }, enabled = state.connected && id.isNotEmpty() && detail != null && !update.busy) { Text(if (approved) "Revoke approval" else "Approve") }
+            }, enabled = state.connected && id.isNotEmpty() && detail != null && !update.busy,
+                colors = ButtonDefaults.textButtonColors(contentColor = decisionColor(!approved))) {
+                Text(if (approved) "Revoke approval" else "Approve")
+            }
             Failure(update.error)
         }
     }
@@ -588,6 +574,7 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
     val color = when {
         tool == "read" -> Sand
         metadata.str("refused_message_id").isNotEmpty() -> SlopModeColor
+        tool in memoryTools -> Depth
         item.isSkillActivity(tool) -> Mint
         else -> Coral
     }
@@ -678,7 +665,7 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
             "yes", "no", "always", "manually_approved" -> (if (decision == "no") "Human Refused" else "Human") + score?.let { " (AI $it)" }.orEmpty()
             else -> return@mapNotNull null
         }
-        text to if (decision == "no" || decision == "ai_refused") SlopModeColor else SaneModeColor
+        text to decisionColor(decision != "no" && decision != "ai_refused")
     }.distinct()
     val prefix = buildAnnotatedString {
         val server = meta.str("mcp_server").ifEmpty { item.str("mcp_server") }
@@ -692,12 +679,12 @@ internal fun toolTitle(tool: String, item: Record, args: Record, votes: List<Rec
         if (tool == "read" && args.flag("outline")) append(" · Outline")
         for ((text, color) in permissions) {
             append(" • ")
-            withStyle(SpanStyle(color = color)) { append(text) }
+            withStyle(SpanStyle(color = color, background = Ink)) { append(text) }
         }
         if (status.isNotEmpty()) {
             append(if (permissions.isEmpty()) " · " else " • ")
             val color = when (status) { "Completed" -> SaneModeColor; "Failed" -> SlopModeColor; else -> Color.Unspecified }
-            withStyle(SpanStyle(color = color)) { append(status) }
+            withStyle(SpanStyle(color = color, background = if (color == Color.Unspecified) Color.Unspecified else Ink)) { append(status) }
         }
     }
     val separator = if (tool in listOf("read", "write", "edit", "apply_patch")) " · " else " • "
@@ -715,7 +702,8 @@ private fun ToolHeading(title: ToolTitle, color: Color, modifier: Modifier) {
             }
             title.exit?.let { exit ->
                 Text(" · ", color = color)
-                Text("Exit code $exit", color = if (exit == 0) SaneModeColor else SlopModeColor, maxLines = 1)
+                val tint = decisionColor(exit == 0)
+                Text("Exit code $exit", Modifier.verdictContrast(tint), color = tint, maxLines = 1)
             }
         }
     }

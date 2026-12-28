@@ -5,7 +5,9 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 import logging
+import re
 import ssl
 import time
 import uuid
@@ -27,6 +29,28 @@ LOGGER = logging.getLogger('uvicorn.error')
 PRIVATE_ORIGIN = 'http://127.0.0.1:8000'
 ASSETS = Path('/var/run/sos-web-assets')
 TLS = Path('/etc/sos-web-tls')
+LATEST_URL = 'https://limpidd.com/api/releases/latest'
+STABLE_VERSION = re.compile(r'v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
+
+
+async def fetch_release_version():
+    try:
+        async with asyncio.timeout(3), httpx.AsyncClient(trust_env=False) as client:
+            async with client.stream('GET', LATEST_URL) as response:
+                if response.status_code != 200:
+                    return None
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(body) + len(chunk) > 16_384:
+                        return None
+                    body.extend(chunk)
+        data = json.loads(body)
+        version = data.get('version') if isinstance(data, dict) else None
+        if isinstance(version, str) and STABLE_VERSION.fullmatch(version):
+            return version
+    except (httpx.HTTPError, OSError, ValueError, RecursionError):
+        pass
+    return None
 
 
 def issue_worker_certificate(host):
@@ -65,6 +89,16 @@ class ManagedWeb:
         self.sessions = sessions
         self.tabs = defaultdict(dict)
         self.active = 0
+        self.release_lock = asyncio.Lock()
+        self.release_expires = 0
+        self.release_version = None
+
+    async def latest_version(self):
+        async with self.release_lock:
+            if time.monotonic() >= self.release_expires:
+                self.release_version = await fetch_release_version()
+                self.release_expires = time.monotonic() + (300 if self.release_version else 30)
+            return self.release_version
 
     @staticmethod
     def binding(key):

@@ -51,7 +51,7 @@ private suspend fun recordPcm(pcm: ShortArray, stop: Deferred<Unit>, progress: (
         val start = SystemClock.elapsedRealtime()
         progress(0, 0f)
         // Bounded, non-blocking reads let backgrounding or cancellation release even a stalled device.
-        while (!stop.isCompleted && size < pcm.size && SystemClock.elapsedRealtime() - start < 60_000) {
+        while (!stop.isCompleted && size < pcm.size && SystemClock.elapsedRealtime() - start < MaxRecordingMillis) {
             currentCoroutineContext().ensureActive()
             val count = recorder.read(pcm, size, minOf(VoiceSampleRate / 20, pcm.size - size), AudioRecord.READ_NON_BLOCKING)
             check(count >= 0) { "Microphone recording interrupted." }

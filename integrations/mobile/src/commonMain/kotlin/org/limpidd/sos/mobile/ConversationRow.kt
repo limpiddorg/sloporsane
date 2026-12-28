@@ -43,13 +43,16 @@ private fun String.matchesTerm(term: String): Boolean {
 }
 
 internal const val ConversationBatchSize = 20
-internal data class ConversationPage(val pinned: List<Record>, val others: List<Record>, val hasMore: Boolean)
+private const val SessionGraceMs = 10 * 60_000L
+internal data class ConversationPage(val pinned: List<Record>, val others: List<Record>, val hasMore: Boolean,
+                                     val refreshAt: Long? = null)
 
 private val searchSpaces = Regex("\\s+")
 
 internal fun splitTags(value: String) = value.lowercase().split(searchSpaces).filter(String::isNotBlank).toSet()
 
-internal class ConversationIndex(val sessions: List<Record>) {
+internal class ConversationIndex(catalog: List<Record>) {
+    val sessions = catalog.distinctBy { it.str("id") }
     val pins = buildSet {
         for (session in sessions) if (session.flag("pinned")) add(session.str("id"))
     }
@@ -91,6 +94,24 @@ internal class ConversationIndex(val sessions: List<Record>) {
                 if (session.str("id") in pins) pinned += session else others += session
             }
             pinned to others
+        }
+
+        // Exceptions can be anywhere in the catalog, including beyond the first search page.
+        fun compact(activity: Record, now: Long, workingId: String? = null): ConversationPage {
+            val (pinned, others) = matches
+            var refreshAt: Long? = null
+            val visible = others.filterIndexed { position, session ->
+                if (position < 3 || session.flag("unseenCompletion")) return@filterIndexed true
+                val id = session.str("id")
+                val status = activity.obj(id)
+                if (id == workingId || status.flag("working") || status.str("waitingFor").isNotEmpty()) return@filterIndexed true
+                val ended = session.long("lastActiveEndedAt") ?: return@filterIndexed false
+                val deadline = ended + SessionGraceMs
+                if (deadline <= now) return@filterIndexed false
+                refreshAt = minOf(refreshAt ?: deadline, deadline)
+                true
+            }
+            return ConversationPage(pinned, visible, others.size > visible.size, refreshAt)
         }
 
         fun page(limit: Int = ConversationBatchSize): ConversationPage {

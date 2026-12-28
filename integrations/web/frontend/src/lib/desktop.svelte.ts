@@ -1,7 +1,20 @@
-import type { DaemonConnection } from './daemon';
+import type { DaemonConnection, Payload } from './daemon';
 
 type Target = { sessionId: string; anchor?: string; groupId?: string };
-export type DesktopFrame = { width: number; height: number; data: string };
+export const FRAME_INTERVAL_MS = 250;
+export type DesktopPoint = { x: number; y: number };
+export type DesktopFrame = { width: number; height: number; data: string; pointer?: DesktopPoint; clicks: DesktopPoint[] };
+
+function desktopFrame({ width, height, data, pointer, clicks }: Payload): DesktopFrame {
+  // Map pixel centres to percentages of the fitted image, not its surrounding panel.
+  function point(value: Payload): DesktopPoint | undefined {
+    if (!Number.isInteger(value?.x) || value.x < 0 || value.x >= width ||
+        !Number.isInteger(value?.y) || value.y < 0 || value.y >= height) return;
+    return { x: 100 * (value.x + .5) / width, y: 100 * (value.y + .5) / height };
+  }
+  return { width, height, data, pointer: point(pointer),
+    clicks: Array.isArray(clicks) ? clicks.map(point).filter(click => click !== undefined) : [] };
+}
 
 // Keep private pixels out of the conversation, including its history and event subscribers.
 export function watchDesktop(connection: DaemonConnection, target: () => Target | undefined) {
@@ -19,16 +32,17 @@ export function watchDesktop(connection: DaemonConnection, target: () => Target 
     $effect(() => {
       const desktopId = expanded;
       const query = desktopId ? { ...scope, action: 'frame', desktopId } : { ...scope, action: 'status' };
+      let afterFrame: string | undefined;
       let cancelled = false;
       let timer: ReturnType<typeof setTimeout>;
       async function poll() {
         // A quick reopen or reader switch must wait for the previous capture on this peer.
         if (desktopId && pendingFrame) await pendingFrame;
         if (cancelled) return;
-        const request = connection.request('desktop.view', query).catch(() => null);
+        const request = connection.request('desktop.view', afterFrame ? { ...query, afterFrame } : query).catch(() => null);
         if (desktopId) pendingFrame = request;
         let stale = false;
-        if (desktopId) timer = setTimeout(() => { stale = true; frame = undefined; }, 5000);
+        if (desktopId) timer = setTimeout(() => { stale = true; frame = undefined; afterFrame = undefined; }, 5000);
         const reply = await request;
         if (desktopId) pendingFrame = undefined;
         if (cancelled) return;
@@ -39,9 +53,10 @@ export function watchDesktop(connection: DaemonConnection, target: () => Target 
               !Number.isSafeInteger(reply.height) || reply.height < 1 || typeof reply.data !== 'string' || !reply.data))) {
           available = expanded = '';
         } else if (desktopId && !stale) {
-          frame = { width: reply.width, height: reply.height, data: reply.data };
+          frame = desktopFrame(reply);
+          afterFrame = reply.requestId;
         } else available = reply.desktopId;
-        timer = setTimeout(poll, desktopId ? 250 : 1500);
+        timer = setTimeout(poll, desktopId ? FRAME_INTERVAL_MS : 1500);
       }
       void poll();
       return () => { cancelled = true; clearTimeout(timer); frame = undefined; };

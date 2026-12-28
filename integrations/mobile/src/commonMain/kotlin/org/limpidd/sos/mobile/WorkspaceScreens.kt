@@ -5,10 +5,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +26,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,8 +35,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.painterResource
@@ -123,6 +130,28 @@ internal fun ConnectionEditor(endpoint: Endpoint, state: MobileState, controller
         })
 }
 
+internal data class AndroidRelease(val installed: String, val available: String? = null)
+internal val LocalAndroidRelease = compositionLocalOf<AndroidRelease?> { null }
+
+@Composable
+private fun DrawerVersion(release: AndroidRelease) {
+    val style = MaterialTheme.typography.bodySmall
+    Row(Modifier.padding(start = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(release.installed, style = style, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        release.available?.let { version ->
+            var confirming by remember(version) { mutableStateOf(false) }
+            val uri = LocalUriHandler.current
+            Text("[$version available]", Modifier.clickable(role = Role.Button) { confirming = true },
+                style = style, color = Sand, maxLines = 1)
+            if (confirming) Confirm("Download SOS $version?",
+                "Open the official APK download from GitHub? SOS won’t install it for you.",
+                "Download APK", { confirming = false }) {
+                runCatching { uri.openUri("https://github.com/limpiddorg/sloporsane/releases/latest/download/sos-android.apk") }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ConnectionLabel(name: String, subtitle: String?, modifier: Modifier) {
     Column(modifier) {
@@ -192,32 +221,28 @@ private fun DaemonSelector(state: MobileState, controller: MobileController, exp
     }
 }
 
+@OptIn(kotlin.time.ExperimentalTime::class)
+private fun sessionTime() = kotlin.time.Clock.System.now().toEpochMilliseconds()
+
 @Composable
 internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileState, controller: MobileController,
                                  showDaemons: Boolean, expandDaemons: (Boolean) -> Unit, connected: () -> Unit,
                                  fresh: (Boolean) -> Unit, select: (Record) -> Unit, settings: (Screen) -> Unit) {
-    val listing = remember(state.endpoint, state.connected) { LoadState<ConversationIndex>() }
+    val listing = remember(state.endpoint, state.connected, visible) { LoadState<ConversationIndex>() }
     val endpoint = state.endpoints.saved.find { it.id == state.endpoint }
     val watch = state.info.flag("session_watch")
-    var query by remember(state.endpoint) { mutableStateOf("") }
+    var showAll by remember(listing, open) { mutableStateOf(false) }
     val supportsPins = state.info.flag("session_pins")
     val legacyPins = endpoint?.pins.orEmpty()
     val availableTags = listing.value?.availableTags.orEmpty()
-    var tagFilter by remember(listing) { mutableStateOf(emptySet<String>()) }
-    var filtering by remember(listing, open) { mutableStateOf(false) }
+    var tagFilter by remember(state.endpoint, state.connected) { mutableStateOf(emptySet<String>()) }
+    if (listing.value != null) LaunchedEffect(availableTags) { tagFilter = tagFilter.intersect(availableTags) }
     var selecting by remember(listing, open) { mutableStateOf(false) }
     var checked by remember(listing, open) { mutableStateOf(emptySet<String>()) }
     var confirmDelete by remember(listing, open) { mutableStateOf(false) }
     var notice by remember(listing, open) { mutableStateOf("") }
     val count = "${checked.size} conversation${if (checked.size == 1) "" else "s"}"
     LaunchedEffect(notice) { if (notice.isNotEmpty()) { delay(3000); notice = "" } }
-    LaunchedEffect(availableTags) { tagFilter = tagFilter.intersect(availableTags) }
-    var limit by remember(listing, query, tagFilter) { mutableIntStateOf(ConversationBatchSize) }
-    var page by remember(listing) { mutableStateOf<ConversationPage?>(null) }
-    var dissolving by remember(listing, open) { mutableStateOf(emptySet<String>()) }
-    val observedSails = remember(listing, open) { mutableSetOf<String>() }
-    if (open) SideEffect { observedSails.addAll(state.sessionExpiries.keys) }
-    val reduced = LocalReducedMotion.current
     var revision by remember { mutableIntStateOf(0) }
     var editing by remember(listing, open) { mutableStateOf<Record?>(null) }
     var tagging by remember(listing, open) { mutableStateOf<String?>(null) }
@@ -235,6 +260,8 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         val revisionAtOpen = remember(listing, watch, revision) { state.catalogRevision }
         DisposableEffect(listing, watch) { onDispose { if (watch) controller.stopWatchingSessions() } }
         LaunchedEffect(listing, watch, revision, state.catalogRevision) {
+            // A superseded index build may still be unwinding on the worker.
+            if (listing.busy) snapshotFlow { listing.busy }.first { !it }
             listing.run {
                 // Subscribe on open, then reuse pushed catalogs instead of downloading them twice.
                 val pushed = state.catalogUpdate.takeIf { state.catalogRevision != revisionAtOpen }
@@ -247,9 +274,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
             }
         }
     }
-    // Keep the prepared page across close/open until the catalog or selection changes.
     listing.value?.let { index ->
-        val pins = if (supportsPins) index.pins else legacyPins
         if (open && supportsPins && legacyPins.isNotEmpty()) {
             val attempted = remember(listing) { mutableSetOf<String>() }
             LaunchedEffect(index, state.sessionActivity, legacyPins) {
@@ -261,27 +286,6 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     controller.task { controller.setPinned(state.endpoint, id, true, ifUnset = true) }.join()
                 }
             }
-        }
-        val selection = remember(index, query, pins, tagFilter) { index.Selection(query, pins, tagFilter) }
-        if (open) LaunchedEffect(selection, limit, reduced) {
-            val count = limit
-            val previous = page
-            val candidates = if (previous != null && !reduced && !selecting && !saving && observedSails.isNotEmpty()) {
-                (previous.pinned + previous.others).map { it.str("id") }.intersect(observedSails)
-            } else emptySet()
-            // Only a missing catalog entry is a deletion, never a filter, pin or page change.
-            val (next, expired) = withContext(Dispatchers.Default) {
-                val missing = candidates.toMutableSet()
-                if (missing.isNotEmpty()) for (session in index.sessions) missing.remove(session.str("id"))
-                selection.page(count) to missing
-            }
-            if (expired.isNotEmpty()) {
-                dissolving = expired
-                delay(880)
-            }
-            observedSails.removeAll(expired)
-            dissolving = emptySet()
-            page = next
         }
     }
     fun change(action: suspend () -> Unit) {
@@ -307,69 +311,89 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
     val offlineHome = !state.connected && !state.busy && !state.historyBusy &&
         state.sessionId.isEmpty() && state.unavailableSession.isEmpty()
     val changing = saving || state.historyBusy || cleanup.current != null
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
-                modifier = Modifier.padding(start = 12.dp).size(52.dp, 24.dp))
-            var showing by remember(open) { mutableStateOf(false) }
-            IconButton(onClick = { showing = true }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
-                ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
-            }
-            if (showing) SettingsSheet(state, { showing = false }, settings) { field, value ->
-                controller.ask("subsessions.configure", field to value)
+    @Composable fun SelectionHeader() {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${checked.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { selecting = false; checked = emptySet() }, enabled = !saving) { Text("Cancel") }
+        }
+    }
+    @Composable fun ColumnScope.Sessions(all: Boolean) {
+        var query by remember { mutableStateOf("") }
+        var filtering by remember(listing, open, showAll) { mutableStateOf(false) }
+        var limit by remember(listing, query, tagFilter) { mutableIntStateOf(ConversationBatchSize) }
+        var page by remember(listing, query, tagFilter) { mutableStateOf<ConversationPage?>(null) }
+        var dissolving by remember(listing, open) { mutableStateOf(emptySet<String>()) }
+        val observedSails = remember(listing, open) { mutableSetOf<String>() }
+        if (open) SideEffect { observedSails.addAll(state.sessionExpiries.keys) }
+        val reduced = LocalReducedMotion.current
+        val activity = state.sessionActivity
+        val currentId = state.discussionId
+        val workingId = currentId.takeIf { state.busy }
+        if (open) listing.value?.let { index ->
+            val pins = if (supportsPins) index.pins else legacyPins
+            val selection = remember(index, query, pins, tagFilter) { index.Selection(query, pins, tagFilter) }
+            val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+            LaunchedEffect(selection, limit, reduced, lifecycle, if (all) null else activity, if (all) null else workingId) {
+                val count = limit
+                val previous = page
+                if (previous != null && !reduced && !selecting && !saving && observedSails.isNotEmpty()) {
+                    // Only a missing catalog entry is a deletion, never a filter, pin or page change.
+                    val missing = (previous.pinned + previous.others).map { it.str("id") }.intersect(observedSails).toMutableSet()
+                    if (missing.isNotEmpty()) withContext(Dispatchers.Default) {
+                        for (session in index.sessions) missing.remove(session.str("id"))
+                    }
+                    if (missing.isNotEmpty()) {
+                        dissolving = missing
+                        delay(880)
+                        observedSails.removeAll(missing)
+                    }
+                }
+                dissolving = emptySet()
+                while (true) {
+                    val next = withContext(Dispatchers.Default) {
+                        if (all) selection.page(count) else selection.compact(activity, sessionTime(), workingId)
+                    }
+                    page = next
+                    val deadline = next.refreshAt ?: break
+                    delay(deadline - sessionTime())
+                }
             }
         }
-        DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
-        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-        val showFlows = !selecting && state.connected && state.agentFlows
-        if (showFlows && visible && state.flowState.inbox.isNotEmpty()) {
-            TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
-                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(20.dp))
-                Text("Inbox", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+        val listState = rememberLazyListState()
+        @Composable fun Actions() {
+            if (!selecting) ConversationActions(!changing, {
+                filtering = true
+                if (all) listState.requestScrollToItem(0)
+            }) {
+                notice = ""; filtering = false; selecting = true
             }
         }
-        if (selecting) {
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${checked.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = { selecting = false; checked = emptySet() }, enabled = !saving) { Text("Cancel") }
+        if (all) {
+            if (selecting) SelectionHeader()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SessionSearch(query, { query = it; listState.requestScrollToItem(0) }, Modifier.weight(1f))
+                Actions()
             }
-        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !changing,
-                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                NewChatIcon()
-                Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-            }
-            if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !changing,
-                modifier = Modifier.semantics { contentDescription = "New temporary chat" }) {
-                ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
-            }
-        }
-        if (showFlows) {
-            TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
-                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
-                ChatIcon.Flows.Draw(LocalContentColor.current, Modifier.size(20.dp))
-                Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                if (visible) FlowSignals(state.flowState.runs, state.flowState.flows)
-            }
-        }
-        if (open) Failure(state.failure, controller::clearError)
-        if (open && !saving && !cleanup.requiresSlop && cleanup.current != null && cleanup.plan == null) Progress("Updating worktrees…")
-        if (open && listing.busy && listing.value == null) Progress("Loading conversations…")
-        if (state.connected && listing.error.isNotEmpty()) {
-            Failure(listing.error)
-            TextButton(onClick = { revision++ }, enabled = !listing.busy) { Text("Retry") }
+            Failure(state.failure, controller::clearError)
         }
         val pinned = page?.pinned.orEmpty()
         val others = page?.others.orEmpty()
-        val currentId = state.discussionId
         val shared = state.info.flag("shared_sessions")
         val endpointUrl = state.endpoint
-        val activity = state.sessionActivity
         val expiries = state.sessionExpiries
-        val busy = state.busy
-        val animate = open && state.connected
-        LazyColumn(Modifier.weight(1f)) {
+        val animate = open && state.connected && showAll == all
+        val hasFilters = query.isNotBlank() || tagFilter.isNotEmpty()
+        val pendingTitle = state.pendingTitle && !hasFilters && !selecting
+        val empty = !pendingTitle && page != null && pinned.isEmpty() && others.isEmpty()
+        if (all && page?.hasMore == true && limit == others.size) LaunchedEffect(others.size) {
+            // Extend the window before a fling reaches the last row.
+            snapshotFlow { listState.layoutInfo }.first { layout ->
+                val last = layout.visibleItemsInfo.lastOrNull() ?: return@first false
+                last.index >= layout.totalItemsCount - 5
+            }
+            limit += ConversationBatchSize
+        }
+        LazyColumn(Modifier.weight(1f), state = listState) {
             fun androidx.compose.foundation.lazy.LazyListScope.rows(records: List<Record>, pinned: Boolean) {
                 items(records, key = { it.str("id") }, contentType = { "conversation" }) { item ->
                     val id = item.str("id")
@@ -377,40 +401,38 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                         ExpiredConversation(item.str("title"))
                         return@items
                     }
-                    val current = id == currentId
-                    ConversationRow(item, activity.obj(id), current, current && busy, shared, pinned,
+                    ConversationRow(item, activity.obj(id), id == currentId, id == workingId, shared, pinned,
                         changing, animate, {
-                            if (!selecting) select(item)
-                            else checked = if (id in checked) checked - id else checked + id
+                            if (selecting) checked = if (id in checked) checked - id else checked + id
+                            else { showAll = false; select(item) }
                         },
                         if (supportsPins) ({ change { controller.setPinned(endpointUrl, id, !pinned) } }) else null,
                         { editing = item }, { controller.clearError(); tagging = id }, { deleting = item },
                         checked = if (selecting) id in checked else null, expiry = expiries[id])
                 }
             }
+            fun androidx.compose.foundation.lazy.LazyListScope.filters() {
+                if (filtering || tagFilter.isNotEmpty()) item(key = "filters") {
+                    Column {
+                        if (filtering) TagFilter(availableTags, tagFilter) { updated -> tagFilter = updated; filtering = false }
+                        TagChips(tagFilter, "Remove filter") { tagFilter -= it }
+                    }
+                }
+            }
+            if (all) filters()
             if (pinned.isNotEmpty()) {
                 item { Muted("Pinned", Modifier.padding(12.dp)) }
                 rows(pinned, true)
             }
-            item { Muted("Conversations", Modifier.padding(12.dp)) }
+            if (!all || !empty) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Muted("Sessions", Modifier.weight(1f).padding(12.dp))
+                    if (!all && state.connected) Actions()
+                }
+            }
             if (!state.connected) item { Muted("Connect a daemon to see conversations.") }
             else {
-                item(key = "search") {
-                    Column(Modifier.padding(bottom = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Field("Search conversations", query, { query = it }, modifier = Modifier.weight(1f), search = true)
-                            if (!selecting) ConversationActions(!changing, { filtering = true }) {
-                                notice = ""; filtering = false; selecting = true
-                            }
-                        }
-                        if (filtering) {
-                            TagFilter(availableTags, tagFilter) { updated -> tagFilter = updated; filtering = false }
-                        }
-                        TagChips(tagFilter, "Remove filter") { tagFilter -= it }
-                    }
-                }
-                val hasFilters = query.isNotBlank() || tagFilter.isNotEmpty()
-                val pendingTitle = state.pendingTitle && !hasFilters && !selecting
+                if (!all) filters()
                 if (pendingTitle) item(key = "pending-title") {
                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .08f), CompactShape)
@@ -419,17 +441,12 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     }
                 }
                 rows(others, false)
-                if (page?.hasMore == true) item(key = "more-conversations") {
-                    // LazyColumn only composes this footer as the user approaches the end.
-                    if (open && limit == others.size) LaunchedEffect(others.size) { limit += ConversationBatchSize }
-                    Spacer(Modifier.height(1.dp))
-                }
-                if (!pendingTitle && page != null && pinned.isEmpty() && others.isEmpty()) item {
-                    Muted(if (hasFilters) "No matching conversations" else "No saved conversations")
+                if (empty) item {
+                    Muted(if (hasFilters) "No matching sessions" else "No saved sessions", Modifier.padding(12.dp))
                 }
             }
         }
-        if (selecting) {
+        if (selecting && showAll == all) {
             val enabled = checked.isNotEmpty() && !changing
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f))
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterHorizontally)) {
@@ -445,10 +462,84 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 }
             }
         }
-        if (notice.isNotEmpty()) Snackbar(containerColor = Slate, contentColor = MaterialTheme.colorScheme.onSurface) {
+        if (showAll == all && notice.isNotEmpty()) Snackbar(containerColor = Slate, contentColor = MaterialTheme.colorScheme.onSurface) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChatIcon.Check.Draw(Depth)
                 Text(notice, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Image(painterResource(Res.drawable.logomark_white), contentDescription = "SOS",
+                modifier = Modifier.padding(start = 12.dp).size(52.dp, 24.dp))
+            var showing by remember(open) { mutableStateOf(false) }
+            var memory by remember(showing) { mutableStateOf(false) }
+            IconButton(onClick = { showing = true }, modifier = Modifier.semantics { contentDescription = "Settings" }) {
+                ChatIcon.Settings.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(21.dp))
+            }
+            if (memory) MemoryManager(state, controller) { memory = false }
+            else if (showing) SettingsSheet(state, { showing = false }, settings, { memory = true }) { field, value ->
+                controller.ask("subsessions.configure", field to value)
+            }
+        }
+        LocalAndroidRelease.current?.let { DrawerVersion(it) }
+        DaemonSelector(state, controller, open && showDaemons, expandDaemons, connected)
+        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+        if (selecting) {
+            SelectionHeader()
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { fresh(false) }, modifier = Modifier.weight(1f), enabled = (state.canStartNew || offlineHome) && !changing,
+                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                NewChatIcon()
+                Text("New chat", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+            if (state.info.flag("temporary_chats")) IconButton(onClick = { fresh(true) }, enabled = state.canStartNew && !changing,
+                modifier = Modifier.semantics { contentDescription = "New temporary chat" }) {
+                ChatIcon.TemporaryChat.Draw(LocalContentColor.current, Modifier.size(19.dp))
+            }
+        }
+        if (!selecting && state.connected && state.agentFlows) {
+            Muted("Flows", Modifier.padding(12.dp))
+            val dashboard = state.flowDashboard
+            if (visible) {
+                TextButton(onClick = { settings(Screen.INBOX) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
+                    shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                    ChatIcon.Inbox.Draw(LocalContentColor.current, Modifier.size(28.dp).padding(4.dp))
+                    Text(Screen.INBOX.title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                    InboxSignals(dashboard)
+                }
+            }
+            TextButton(onClick = { settings(Screen.FLOWS) }, modifier = Modifier.fillMaxWidth(), enabled = !saving,
+                shape = CompactShape, contentPadding = PaddingValues(12.dp)) {
+                val indicators = remember(visible, dashboard) { if (visible) dashboard.menuIndicators() else null }
+                FlowMenuIcon(indicators != null && indicators.running > 0)
+                Text("Flows", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (open) Failure(state.failure, controller::clearError)
+        if (open && !saving && !cleanup.requiresSlop && cleanup.current != null && cleanup.plan == null) Progress("Updating worktrees…")
+        if (open && listing.busy && listing.value == null) Progress("Loading conversations…")
+        if (state.connected && listing.error.isNotEmpty()) {
+            Failure(listing.error)
+            TextButton(onClick = { revision++ }, enabled = !listing.busy) { Text("Retry") }
+        }
+        Sessions(all = false)
+        if (state.connected) TextButton(onClick = { showAll = true }, modifier = Modifier.fillMaxWidth(), enabled = listing.value != null,
+            shape = CompactShape, colors = ButtonDefaults.textButtonColors(containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f))) {
+            Text("More")
+        }
+    }
+    if (showAll) Dialog({ showAll = false }, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.widthIn(max = 540.dp).fillMaxWidth(.92f).fillMaxHeight(.8f), shape = MaterialTheme.shapes.extraLarge) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("All sessions", Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleLarge)
+                    IconButton({ showAll = false }, Modifier.semantics { contentDescription = "Close all sessions" }) {
+                        ChatIcon.Close.Draw(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(22.dp))
+                    }
+                }
+                Sessions(all = true)
             }
         }
     }
@@ -492,6 +583,21 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         }
     }
     if (!saving) WorktreeCleanupSheet(cleanup, controller)
+}
+
+@Composable
+private fun SessionSearch(query: String, change: (String) -> Unit, modifier: Modifier) {
+    val label = "Search sessions"
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    var focused by remember { mutableStateOf(false) }
+    TextField(query, change, modifier.semantics { contentDescription = label }.onFocusChanged { focused = it.isFocused }
+        .then(if (focused) Modifier.border(1.dp, secondary, CompactShape) else Modifier),
+        singleLine = true, placeholder = { Muted(label) }, shape = CompactShape,
+        colors = fieldColors().copy(focusedContainerColor = Slate, unfocusedContainerColor = Slate),
+        leadingIcon = { ChatIcon.Search.Draw(secondary) },
+        trailingIcon = if (query.isEmpty()) null else ({
+            IconButton({ change("") }, Modifier.semantics { contentDescription = "Clear search" }) { ChatIcon.Close.Draw(secondary) }
+        }))
 }
 
 @Composable

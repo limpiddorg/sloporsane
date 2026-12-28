@@ -265,6 +265,27 @@ TEST(AgentTest, RetriesGenerationWithoutDuplicatingTheUserMessage) {
     EXPECT_EQ(events.back().type, AgentEventType::EXECUTION_COMPLETED);
 }
 
+TEST(AgentTest, PendingDuringRetryReachesTheNextAttemptOnce) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    fake->transientFailures = 2;
+    Agent agent(std::move(provider), "model");
+    bool pending = false;
+    agent.setEventHandler([&](const auto& event) {
+        if (event.retry && event.retry->attempt == 1) pending = true;
+        if (event.retry && event.retry->attempt == 2) EXPECT_FALSE(pending);
+    });
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        return std::vector<Message>{{"steer_retry", MessageRole::USER, {TextContent{"Correction"}}}};
+    }, {});
+    agent.append({"initial", MessageRole::USER, {TextContent{"Hi"}}});
+    agent.run().get();
+    ASSERT_EQ(fake->calls, 3);
+    ASSERT_EQ(fake->received.size(), 2u);
+    EXPECT_EQ(fake->received.back().at("content"), "Correction");
+}
+
 TEST(AgentTest, RetriesModelCatalogBeforeGenerating) {
     auto provider = std::make_unique<FakeProvider>();
     auto* fake = provider.get();
@@ -653,6 +674,113 @@ json toolBatch(const std::string& id, const std::vector<std::pair<std::string, j
     return {{"id", id}, {"status", "completed"}, {"output", output}};
 }
 
+TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    bool writable = true;
+    std::vector<json> requests;
+    Agent::Navigator navigator{"private-role-revision", [&](const json& args, const auto& check) {
+        check();
+        requests.push_back(args);
+        if (args.at("action") == "read") writable = false;
+        return json::object();
+    }, [&] { return writable; }};
+    navigator.notes = [&] { return writable ? "private-voyage-note" : ""; };
+    provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
+        const bool voyage = fake->calls <= 2;
+        EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), voyage);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), fake->calls == 1);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_share", &ToolDefinition::id), 0);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_listen", &ToolDefinition::id), 0);
+        EXPECT_EQ(std::ranges::count_if(fake->received, [](const json& item) {
+            return item.value("role", "") == "system" && item.dump().contains("private-role-revision");
+        }), voyage);
+        EXPECT_TRUE(fake->received.dump().contains("other-memory"));
+        EXPECT_EQ(fake->received.dump().contains("private-voyage-note"), fake->calls == 1);
+        if (fake->calls != 1) return answer();
+        return toolBatch("voyage", {
+            {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_note", {{"scope", "voyage"}, {"text", "Review migrations"}}},
+            {"navigator_read", {{"sessionId", "prior"}}},
+            {"navigator_note", {{"scope", "navigator"}, {"id", "old"}, {"text", ""}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setMemorySource([](const auto&) { return Agent::MemoryContext{"other-memory"}; });
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "voyage"}, {"text", "Review migrations"}},
+        {{"action", "read"}, {"sessionId", "prior"}}}));
+    EXPECT_FALSE(json(agent.getMessages()).dump().contains("private-role-revision"));
+    agent.append({"user2", MessageRole::USER, {TextContent{"Next"}}});
+    agent.run().get();
+    EXPECT_FALSE(fake->received.dump().contains("private-role-revision"));
+    // A non-principal worker must not gain access even if a Navigator is supplied.
+    agent.setDiscussionInput({}, {}, {});
+    agent.append({"user3", MessageRole::USER, {TextContent{"Separate request"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_FALSE(fake->received.dump().contains("private-role-revision"));
+}
+
+TEST(AgentTest, AutomatedNavigatorCannotUseDiscussionToolsOrSharedMemory) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
+        for (const auto& tool : tools)
+            EXPECT_TRUE(tool.id == "navigator_read" || tool.id == "read" || tool.id == "glob" || tool.id == "grep");
+        EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), 1);
+        EXPECT_FALSE(fake->received.dump().contains("other-memory"));
+        if (fake->calls != 1) return answer();
+        return toolBatch("event", {{"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_note", {{"scope", "voyage"}, {"text", "Remember this"}}},
+            {"navigator_read", {{"sessionId", "prior"}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setMemorySource([](const auto&) { return Agent::MemoryContext{"other-memory"}; });
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<json> requests;
+    Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }, [] { return true; }, true, true};
+    agent.append({"user", MessageRole::USER, {TextContent{"Event"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "read"}, {"sessionId", "prior"}}}));
+}
+
+TEST(AgentTest, NavigatorMutationsRequireValidArgumentsAndIndividualSlopPermission) {
+    auto provider = std::make_unique<FakeProvider>();
+    const json interval{{"kind", "interval"}, {"name", "Follow up"}, {"minutes", 15}, {"text", "Check progress"}};
+    provider->generateTools = [&, first = true](const auto& tools) mutable {
+        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), 0);
+        if (!std::exchange(first, false)) return answer();
+        return toolBatch("voyage", {
+            {"navigator_read", {{"sessionId", "other"}, {"action", "share"}}},
+            {"navigator_listen", {{"listener", {{"kind", "webhook"}, {"name", "Test"}, {"text", "Hello"}}}}},
+            {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_listen", {{"listener", interval}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<std::string> prompts;
+    agent.setPermissionHandler([&](const ToolPermissionRequest& request, const auto&) {
+        if (request.permission == "tool") return PermissionAnswer{};
+        EXPECT_EQ(request.permission, "flow");
+        EXPECT_TRUE(request.always.empty());
+        prompts.push_back(request.toolName);
+        return PermissionAnswer{request.toolName == "navigator_share" ? PermissionDecision::AI_REFUSED : PermissionDecision::YES};
+    }, ".");
+    std::vector<json> requests;
+    Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }, [] { return false; }, true};
+    agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(prompts, (std::vector<std::string>{"navigator_share", "navigator_listen"}));
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "listen"}, {"listener", interval}}}));
+}
+
 TEST(AgentTest, SwitchRequiresExactlyOneCompleteDecisionPerFrozenCondition) {
     const json conditions = json::array({{{"id", "a"}, {"name", "Build"}}, {{"id", "b"}, {"name", "Tests"}}});
     const json build{{"id", "a"}, {"satisfied", true}, {"reason", "Compiled"}};
@@ -757,6 +885,63 @@ TEST(AgentTest, DiscussionInputIsDeliveredAfterTheWholeBatchAndNeverBeforeFirstO
     EXPECT_EQ(takes, 1);
     EXPECT_EQ(events, (std::vector<std::string>{"tool_batch_batch0", "tool_batch_batch1", "note", "followup"}));
     agent.setDiscussionInput({}, {}, {});
+}
+
+TEST(AgentTest, PendingDuringPreparationOfAChildReplyReachesTheSameGeneration) {
+    struct Child : Agent::Subsessions {
+        bool running = true;
+        bool ready = false;
+        std::vector<std::unique_ptr<Tool>> tools() override { return {}; }
+        bool pending() const override { return running; }
+        std::vector<Message> receive(bool wait, const std::function<void()>&) override {
+            EXPECT_FALSE(wait);
+            if (!running || !ready) return {};
+            running = false;
+            return {{"subsession_reply_child", MessageRole::SYSTEM, {TextContent{"Child finished"}}}};
+        }
+        void stop() override { running = false; }
+    };
+    auto child = std::make_shared<Child>();
+    auto provider = std::make_unique<FakeProvider>();
+    const auto* fake = provider.get();
+    bool pending = false;
+    provider->generateTools = [&](const auto&) {
+        auto response = answer();
+        if (fake->calls == 1) {
+            pending = true;
+            response["id"] = "waiting";
+        }
+        return response;
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setSubsessions(child);
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        if (child->running) {
+            // Recall wins the first claim. Wait for the child rather than inferring on empty input.
+            child->ready = true;
+            return std::vector<Message>{};
+        }
+        return std::vector<Message>{{"steer_test", MessageRole::USER, {TextContent{"Use the result"}}}};
+    }, {});
+    std::vector<std::string> prepared;
+    agent.setContextPreparation([&](const CompactionContext& context, Provider&, core::CancellationCheck) -> std::optional<Conversation> {
+        prepared.push_back(context.conversation.getMessages().back().id);
+        if (prepared.back() == "subsession_reply_child") pending = true;
+        return std::nullopt;
+    });
+    agent.append({"initial", MessageRole::USER, {TextContent{"Check"}}});
+    auto run = agent.run();
+    if (run.wait_for(2s) != std::future_status::ready) {
+        agent.cancel();
+        run.get();
+        FAIL() << "Parent remained blocked waiting for the child";
+    }
+    run.get();
+    EXPECT_EQ(fake->calls, 2);
+    EXPECT_EQ(prepared, (std::vector<std::string>{"initial", "subsession_reply_child", "steer_test"}));
+    EXPECT_TRUE(fake->received.dump().contains("Child finished"));
+    EXPECT_EQ(fake->received.back().at("content"), "Use the result");
 }
 
 TEST(AgentTest, GraceAllowsLocalReadsButDefersPendingInput) {
@@ -907,6 +1092,120 @@ TEST(AgentTest, DiscussionWaitYieldsOnlyToInputAndDeliversOneUntrustedResultBefo
     EXPECT_TRUE(messages[9].metadata);
 }
 
+TEST(AgentTest, FlowVerdictsRequireOneWholeAssistantItemAndAToolFreeGeneration) {
+    const std::string envelope = R"({"success":true,"output":"Done"})";
+    const auto item = [](const std::string& id, const std::string& text) {
+        auto value = answer()["output"][0];
+        value["id"] = id;
+        value["content"][0]["text"] = text;
+        return value;
+    };
+    const auto first = item("first", R"({"success":true,)");
+    const auto second = item("second", R"("output":"Done"})");
+    auto otherPhase = second;
+    otherPhase.update({{"id", "first"}, {"phase", "final_answer"}});
+    const json call{{"type", "function_call"}, {"id", "fc"}, {"name", "inspect"}, {"call_id", "check"}, {"arguments", "{}"}};
+    for (const auto& items : {json::array({first, second}), json::array({first, otherPhase}),
+            json::array({item("example", "Example: " + envelope)}), json::array({item("fenced", "```json\n" + envelope + "\n```")}),
+            json::array({item("blank", R"({"success":false,"output":" \t\n"})")}),
+            json::array({item("with_tool", envelope), call})}) {
+        auto response = answer();
+        response["output"] = items;
+        Conversation conversation(ProviderFormat::OPENAI_RESPONSES);
+        EXPECT_FALSE(conversation.appendFlowResponse(response)) << items;
+    }
+    EXPECT_FALSE(FlowResult::parse({"user", MessageRole::USER, {TextContent{envelope}}}));
+    EXPECT_FALSE(FlowResult::parse({"tool", MessageRole::TOOL, {ToolResultContent{"check", envelope}}}));
+    EXPECT_TRUE(FlowResult::parse({"parts", MessageRole::ASSISTANT,
+        {TextContent{envelope.substr(0, 10)}, TextContent{envelope.substr(10)}}}));
+
+    auto response = answer();
+    response["output"] = json::array({item("update", "Checking"), item("done", envelope)});
+    Conversation chat(ProviderFormat::OPENAI_RESPONSES), flow(ProviderFormat::OPENAI_RESPONSES);
+    chat.append(response);
+    ASSERT_TRUE(flow.appendFlowResponse(response));
+    EXPECT_EQ(chat.getMessages().size(), 1u);
+    EXPECT_EQ(flow.getMessages().size(), 2u);
+    flow.rebuildProviderContext(0);
+    EXPECT_EQ(flow.getProviderFormat(), chat.getProviderFormat());
+}
+
+TEST(AgentTest, FlowAnswersInTurnQuestionThenWakesOnFailedWaitAndRetriesBeforeVerdict) {
+    auto provider = std::make_unique<FakeProvider>();
+    const auto* fake = provider.get();
+    provider->generateTools = [&](const auto&) {
+        if (fake->calls == 1) return toolBatch("first", {{"wait", {{"mainCommand", "test"},
+            {"status", "Running tests"}, {"command", "printf failed; exit 1"}}}});
+        auto response = answer();
+        if (fake->calls == 2) {
+            EXPECT_EQ(fake->received.back().at("role"), "user");
+            EXPECT_EQ(fake->received.back().at("content"), "Are the tests done?");
+            response["id"] = "progress";
+            response["output"][0]["content"][0]["text"] = "The tests are still running.";
+            return response;
+        }
+        if (fake->calls == 3) {
+            const auto report = fake->received.back().at("content").get<std::string>();
+            EXPECT_TRUE(report.starts_with("<background_result>"));
+            EXPECT_TRUE(report.contains("Exit code: 1"));
+            return toolBatch("retry", {{"wait", {{"mainCommand", "test"},
+                {"status", "Retrying failed tests"}, {"command", "printf passed"}}}});
+        }
+        EXPECT_EQ(fake->received.back().at("call_id"), "retry0");
+        EXPECT_TRUE(fake->received.back().at("output").get<std::string>().contains("Exit code: 0"));
+        response["id"] = "verdict";
+        response["output"][0]["content"][0]["text"] = R"({"success":true,"output":"Passed on retry."})";
+        return response;
+    };
+    ToolRegistry tools;
+    tools.add(std::make_unique<WaitTool>());
+    const auto cwd = std::filesystem::current_path();
+    Agent agent(std::move(provider), "model", std::move(tools), {cwd, cwd, [](const auto&) {}});
+    bool pending = true;
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        return std::vector<Message>{{"steer_question", MessageRole::USER, {TextContent{"Are the tests done?"}}}};
+    }, {});
+    // Keep the first job pending until the progress reply, independent of shell timing.
+    std::promise<void> progress;
+    agent.setFileMutationHandler([ready = progress.get_future().share()](const auto&, const auto& run, const auto&) {
+        run();
+        EXPECT_EQ(ready.wait_for(2s), std::future_status::ready);
+    });
+    int reports = 0, verdicts = 0;
+    agent.setEventHandler([&](const AgentEvent& event) {
+        if (event.isTerminal()) EXPECT_EQ(event.type, AgentEventType::EXECUTION_COMPLETED);
+        for (const auto& message : event.messages) {
+            if (message.id == "progress") {
+                EXPECT_EQ(std::get<TextContent>(message.content.at(0)).text, "The tests are still running.");
+                EXPECT_FALSE(message.metadata);
+                EXPECT_FALSE(event.flowResult);
+                progress.set_value();
+            }
+            if (message.backgroundResult) {
+                ++reports;
+                EXPECT_EQ(message.backgroundResult->callId, "first0");
+                EXPECT_EQ(message.backgroundResult->metadata.at("exit"), 1);
+            }
+            if (event.flowResult) {
+                ++verdicts;
+                EXPECT_EQ(message.id, "verdict");
+                EXPECT_TRUE(event.flowResult->success);
+                EXPECT_EQ(event.flowResult->output, "Passed on retry.");
+                ASSERT_TRUE(message.metadata);
+                EXPECT_EQ(message.metadata->flowSuccess, true);
+            }
+        }
+    });
+    agent.append({"initial", MessageRole::USER, {TextContent{"Run tests and retry once if needed."}}});
+    auto run = agent.run(std::chrono::steady_clock::now(), true);
+    if (run.wait_for(4s) != std::future_status::ready) agent.cancel();
+    run.get();
+    EXPECT_EQ(fake->calls, 4);
+    EXPECT_EQ(reports, 1);
+    EXPECT_EQ(verdicts, 1);
+}
+
 TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
     ToolRegistry tools;
     tools.add(std::make_unique<WaitTool>());
@@ -932,7 +1231,8 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
         }
         if (fake->calls == 4) {
             EXPECT_TRUE(interrupted.load());
-            const auto report = fake->received.back().at("content").get<std::string>();
+            EXPECT_EQ(fake->received.back().at("content"), "Run the next check");
+            const auto report = fake->received.at(fake->received.size() - 2).at("content").get<std::string>();
             EXPECT_TRUE(report.starts_with("<background_result>"));
             EXPECT_NE(report.find(id), std::string::npos);
             EXPECT_NE(report.find("Local command stopped"), std::string::npos);
@@ -949,6 +1249,7 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
     });
     agent.setDiscussionInput([&] { return pending; }, [&] {
         pending = false;
+        if (interrupted.load()) return std::vector<Message>{{"next", MessageRole::USER, {TextContent{"Run the next check"}}}};
         return std::vector<Message>{{"followup", MessageRole::USER, {TextContent{"Stop that command"}}}};
     }, {});
     int reports = 0;
@@ -958,6 +1259,7 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
         for (const auto& message : event.messages) {
             if (message.id.starts_with("background_")) {
                 ++reports;
+                pending = true; // Queue while the final command result is being delivered.
                 ASSERT_TRUE(message.backgroundResult);
                 const auto& result = *message.backgroundResult;
                 EXPECT_EQ(result.callId, "watch0");

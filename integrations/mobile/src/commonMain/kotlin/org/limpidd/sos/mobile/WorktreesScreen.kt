@@ -195,7 +195,7 @@ internal class WorktreeCleanup(private val controller: MobileController) {
             val token = it["cleanup"] as? JsonPrimitive
             token?.isString == true && token.content.isNotBlank() && it.words("paths").isNotEmpty()
         }
-        // Deleting the active conversation resets the peer to Sane, even partway through a batch.
+        // Deleting the active conversation restores the daemon default, even partway through a batch.
         if (groups.isNotEmpty() && (result.flag("requiresSlop") || controller.state.value.mode != "slop")) requiresSlop = true
     }
 
@@ -348,10 +348,11 @@ internal fun FoldersScreen(state: MobileState, controller: MobileController, hom
     var name by remember { mutableStateOf("") }
     val folder = result.value?.str("path").orEmpty()
     val enabled = state.sessionReady && !result.busy
-    fun browse(target: String, action: String = "browse") {
+    val canSelect = enabled && folder.isNotEmpty() && path == folder
+    fun browse(target: String, action: String = "browse", vararg fields: Pair<String, Any?>) {
         scope.launch {
             result.run {
-                val reply = controller.ask("workspace.$action", "path" to target, "name" to name)
+                val reply = controller.ask("workspace.$action", "path" to target, "name" to name, *fields)
                 if (reply.kind == "worktree.switched") home() else { path = reply.str("path"); creating = false; name = "" }
                 reply
             }
@@ -389,7 +390,10 @@ internal fun FoldersScreen(state: MobileState, controller: MobileController, hom
                 if (dirs.isEmpty() && files.isEmpty() && folder.isNotEmpty()) item { Muted("This folder is empty.") }
             }
         }
-        Button(onClick = { browse(folder, "switch") }, enabled = enabled && folder.isNotEmpty() && path == folder, modifier = Modifier.fillMaxWidth()) { Text("Select folder") }
+        SelectionButton(selecting = false, enabled = canSelect, modifier = Modifier.fillMaxWidth()) { browse(folder, "switch") }
+        Button(onClick = { browse(folder, "switch", "set_as_default" to true) }, enabled = canSelect, modifier = Modifier.fillMaxWidth()) {
+            Text("Select and set as default")
+        }
     }
     if (creating) NameSheet("New folder", "Folder name", name, { name = it }, result, { creating = false; name = "" }, folder) { browse(folder, "mkdir") }
 }

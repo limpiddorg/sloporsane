@@ -46,4 +46,4 @@
 {#if metadata.truncated && !(tool === 'read' && display?.outline === true)}<p>Output truncated{metadata.outputPath ? ` · Full output: ${metadata.outputPath}` : ''}</p>{/if}
 {#each result?.attachments ?? [] as attachment}<p class="secondary">Attachment · {attachment.mime}</p>{/each}
 {/if}
-<style>.accepted { color: var(--color-success); } .refused { color: var(--color-error); } pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style>
+<style>.accepted { color: var(--color-success); } .refused { color: var(--color-error); background: var(--color-on-accent); } pre { white-space: pre-wrap; overflow-wrap: anywhere; }</style>

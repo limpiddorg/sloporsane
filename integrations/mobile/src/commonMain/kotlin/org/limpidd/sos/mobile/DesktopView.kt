@@ -2,7 +2,6 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -13,15 +12,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -35,7 +36,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.JsonPrimitive
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.io.encoding.Base64
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 internal data class DesktopTarget(val endpoint: String, val session: String, val workspace: String,
                                   val reader: Pair<String, String>?)
@@ -54,14 +59,17 @@ internal fun MobileState.desktopTarget(reader: Pair<String, String>?, history: L
     return DesktopTarget(endpoint, sessionId, info.str("workspace"), reader)
 }
 
-internal suspend fun MobileController.desktopView(target: DesktopTarget, desktopId: String?): Record? {
-    fun current() = viewing(ReplyTarget(target.endpoint, target.session)) && state.value.desktopTarget(target.reader) == target
-    if (!current()) return null
+private fun MobileController.currentDesktop(target: DesktopTarget) =
+    viewing(ReplyTarget(target.endpoint, target.session)) && state.value.desktopTarget(target.reader) == target
+
+internal suspend fun MobileController.desktopView(target: DesktopTarget, desktopId: String?, afterFrame: String? = null): Record? {
+    if (!currentDesktop(target)) return null
     val fields = mutableListOf("sessionId" to target.session)
     target.reader?.let { (turn, child) -> fields += "anchor" to turn; fields += "groupId" to child }
     if (desktopId != null) fields += "desktopId" to desktopId
-    val reply = ask("desktop.view", "action" to if (desktopId == null) "status" else "frame", *fields.toTypedArray())
-    if (!current() || reply.kind != "desktop.view" || reply["active"] != JsonPrimitive(true) ||
+    val query = if (desktopId != null && afterFrame != null) fields + ("afterFrame" to afterFrame) else fields
+    val reply = ask("desktop.view", "action" to if (desktopId == null) "status" else "frame", *query.toTypedArray())
+    if (!currentDesktop(target) || reply.kind != "desktop.view" || reply["active"] != JsonPrimitive(true) ||
         fields.any { (key, value) -> reply[key] != JsonPrimitive(value) } ||
         (target.reader == null && ("anchor" in reply || "groupId" in reply)) ||
         (reply["desktopId"] as? JsonPrimitive)?.isString != true || reply.str("desktopId").isBlank()) return null
@@ -80,15 +88,60 @@ private suspend fun decodeFrame(reply: Record): ImageBitmap = withContext(Dispat
     bytes.decodeToImageBitmap()
 }
 
+private const val FrameIntervalMs = 250L
+private val PulseDuration = 400.milliseconds
+private val StaticDuration = 150.milliseconds
+
+internal data class DesktopRing(val center: Offset, val radius: Float, val alpha: Float)
+
+internal data class DesktopPulse(val center: Offset, val start: TimeMark, val staticStart: TimeMark) {
+    private fun age(reduced: Boolean) = (if (reduced) staticStart else start).elapsedNow()
+
+    fun expired(reduced: Boolean) = age(reduced) >= if (reduced) StaticDuration else PulseDuration
+
+    fun ring(reduced: Boolean): DesktopRing? {
+        val age = age(reduced)
+        if (age.isNegative()) return null
+        if (reduced) return if (age < StaticDuration) DesktopRing(center, 18f, 1f) else null
+        if (age >= PulseDuration) return null
+        val progress = (age / PulseDuration).toFloat()
+        return DesktopRing(center, 24f - 16f * (1f - progress).pow(1.5f), 1f - progress.pow(1.65f))
+    }
+}
+
+internal class DesktopFrame(val requestId: String, val image: ImageBitmap, val pointer: Offset?, val pulses: List<DesktopPulse>)
+
+private fun Record.desktopFrame(image: ImageBitmap, previous: DesktopFrame?, received: TimeMark): DesktopFrame {
+    fun center(point: Record): Offset? {
+        val x = point.int("x") ?: return null
+        val y = point.int("y") ?: return null
+        if (point["x"] != JsonPrimitive(x) || point["y"] != JsonPrimitive(y) ||
+            x !in 0 until image.width || y !in 0 until image.height) return null
+        return Offset((x + .5f) / image.width, (y + .5f) / image.height)
+    }
+    val pulses = previous?.pulses.orEmpty().filterTo(mutableListOf()) { !it.expired(false) || !it.expired(true) }
+    val groups = items("clicks").mapNotNull(::center).groupingBy { it }.eachCount()
+    for ((position, count) in groups) {
+        // Separate double clicks, but start even the last click of a burst within one poll.
+        val limit = FrameIntervalMs.toDouble() / maxOf(1, count - 1)
+        repeat(count) { index ->
+            pulses += DesktopPulse(position, received + (index * minOf(140.0, limit)).milliseconds,
+                received + (index * minOf(230.0, limit)).milliseconds)
+        }
+    }
+    return DesktopFrame(str("requestId"), image, center(obj("pointer")), pulses)
+}
+
 // Owned by one screen, never a message, history page, draft or saved application state.
-internal class DesktopViewer {
+internal class DesktopViewer(private val clock: TimeSource = TimeSource.Monotonic,
+                             private val decode: suspend (Record) -> ImageBitmap = ::decodeFrame) {
     private var id by mutableStateOf<String?>(null)
     private val changes = Channel<Unit>(Channel.CONFLATED)
     val active get() = id != null
     var expanded by mutableStateOf(false)
         private set
     var fullScreen by mutableStateOf(false)
-    var frame by mutableStateOf<ImageBitmap?>(null)
+    var frame by mutableStateOf<DesktopFrame?>(null)
         private set
     val hasFrame by derivedStateOf { frame != null }
     val rowCount get() = if (hasFrame) 2 else 1
@@ -112,18 +165,18 @@ internal class DesktopViewer {
             while (currentCoroutineContext().isActive) {
                 val requested = id.takeIf { expanded }
                 try {
-                    val reply = withTimeoutOrNull(5_000) { controller.desktopView(target, requested) }
+                    val reply = withTimeoutOrNull(5_000) { controller.desktopView(target, requested, frame?.requestId) }
                     if (changes.tryReceive().isSuccess) continue
-                    val image = if (reply != null && requested != null) decodeFrame(reply) else null
+                    val image = if (reply != null && requested != null) decode(reply) else null
                     // Never overlap reads, including a fast collapse/reopen while decoding.
                     if (changes.tryReceive().isSuccess) continue
-                    if (reply == null) clear() else {
+                    if (reply == null || !controller.currentDesktop(target)) clear() else {
                         id = reply.str("desktopId")
-                        frame = image
+                        frame = image?.let { reply.desktopFrame(it, frame, clock.markNow()) }
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { clear() }
-                withTimeoutOrNull(if (expanded) 250L else 1_500L) { changes.receive() }
+                withTimeoutOrNull(if (expanded) FrameIntervalMs else 1_500L) { changes.receive() }
             }
         } finally { clear() }
     }
@@ -158,9 +211,50 @@ internal fun LazyListScope.desktopRows(viewer: DesktopViewer, mode: String, modi
         }
     }
     if (viewer.hasFrame) item(key = "desktop:frame") {
-        viewer.frame?.let { image ->
-            Image(image, "Live desktop", Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height),
-                contentScale = ContentScale.Fit)
+        viewer.frame?.let { frame ->
+            DesktopCanvas(frame, Modifier.fillMaxWidth().aspectRatio(frame.image.width.toFloat() / frame.image.height))
+        }
+    }
+}
+
+internal fun Size.desktopBounds(width: Int, height: Int, zoom: Float, pan: Offset): Rect {
+    val scale = minOf(this.width / width, this.height / height) * zoom
+    val extent = Size(width * scale, height * scale)
+    return Rect(Offset((this.width - extent.width) / 2, (this.height - extent.height) / 2) + pan, extent)
+}
+
+internal fun Rect.desktopPoint(center: Offset) = topLeft + Offset(center.x * width, center.y * height)
+
+@Composable
+private fun DesktopCanvas(frame: DesktopFrame, modifier: Modifier, zoom: Float = 1f, pan: Offset = Offset.Zero) {
+    val reduced = LocalReducedMotion.current
+    val pulses = frame.pulses
+    // Both views use the original clock, even when the preview leaves the lazy list.
+    val rings by produceState(emptyList<DesktopRing>(), pulses, reduced) {
+        while (pulses.any { !it.expired(reduced) }) {
+            value = pulses.mapNotNull { it.ring(reduced) }
+            withFrameNanos { }
+        }
+        value = emptyList()
+    }
+    Canvas(modifier.clipToBounds().semantics { contentDescription = "Live desktop" }) {
+        val image = frame.image
+        val bounds = size.desktopBounds(image.width, image.height, zoom, pan)
+        translate(bounds.left, bounds.top) {
+            scale(bounds.width / image.width, pivot = Offset.Zero) { drawImage(image) }
+        }
+        clipRect(bounds.left, bounds.top, bounds.right, bounds.bottom) {
+            frame.pointer?.let {
+                val center = bounds.desktopPoint(it)
+                drawCircle(Ink, 13.dp.toPx(), center, .25f, Stroke(1.25.dp.toPx()))
+                drawCircle(Sand, 8.5.dp.toPx(), center, .27f, Stroke(9.dp.toPx()))
+                drawCircle(Sand, 7.dp.toPx(), center, .12f, Stroke(6.dp.toPx()))
+            }
+            rings.forEach { ring ->
+                val center = bounds.desktopPoint(ring.center)
+                drawCircle(Ink, ring.radius.dp.toPx(), center, .65f * ring.alpha, Stroke(4.dp.toPx()))
+                drawCircle(Sand, ring.radius.dp.toPx(), center, ring.alpha, Stroke(2.2.dp.toPx()))
+            }
         }
     }
 }
@@ -198,14 +292,15 @@ private fun FullScreenDesktop(viewer: DesktopViewer) {
                 Muted("View only")
                 IconButton(close, Modifier.semantics { contentDescription = "Exit full screen" }) { ChatIcon.Close.Draw(Sand) }
             }
-            val image = viewer.frame ?: return@Column
+            val frame = viewer.frame ?: return@Column
+            val image = frame.image
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 val width = constraints.maxWidth.toFloat()
                 val height = constraints.maxHeight.toFloat()
                 val fit = minOf(width / image.width, height / image.height)
                 var zoom by remember(constraints) { mutableFloatStateOf(1f) }
                 var pan by remember(constraints) { mutableStateOf(Offset.Zero) }
-                Image(image, "Live desktop", Modifier.fillMaxSize().pointerInput(constraints, image.width, image.height) {
+                DesktopCanvas(frame, Modifier.fillMaxSize().pointerInput(constraints, image.width, image.height) {
                     detectTransformGestures { center, delta, scale, _ ->
                         val next = (zoom * scale).coerceIn(1f, 10f)
                         val focus = center - Offset(width / 2, height / 2)
@@ -215,9 +310,7 @@ private fun FullScreenDesktop(viewer: DesktopViewer) {
                         pan = Offset(moved.x.coerceIn(-x, x), moved.y.coerceIn(-y, y))
                         zoom = next
                     }
-                }.graphicsLayer {
-                    scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
-                }, contentScale = ContentScale.Fit)
+                }, zoom, pan)
             }
         }
     }

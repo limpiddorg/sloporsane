@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.test.runTest
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.parser.MarkdownParser
@@ -390,12 +391,20 @@ class HistoryEvidenceTest {
         fun result(meta: Record) = obj("result" to obj("isError" to true, "metadata" to meta))
         val title = toolTitle("bash", result(obj("exit" to 1)), obj("mainCommand" to "git"), listOf(vote, vote))
         assertEquals("bash • AI 97.5% • Completed", title.prefix.text)
-        assertEquals(listOf(SaneModeColor, SaneModeColor), title.prefix.spanStyles.map { it.item.color })
+        val success = Color(0xFF05B07D)
+        val failure = Color(0xFFF51D53)
+        assertEquals(listOf(success, success), title.prefix.spanStyles.map { it.item.color })
         assertEquals(" • git", title.label)
         assertEquals(1, title.exit)
         val timeout = toolTitle("wait", result(obj("exit" to 1, "timedOut" to true)), emptyRecord, emptyList())
         assertEquals("wait · Failed", timeout.prefix.text)
         assertNull(timeout.exit)
+        assertEquals(failure, timeout.prefix.spanStyles.single().item.color)
+        for (decision in listOf("yes", "always", "manually_approved", "ai_accepted", "no", "ai_refused")) {
+            val voteTitle = toolTitle("read", result(emptyRecord), emptyRecord, listOf(obj("decision" to decision)))
+            val expected = if (decision == "no" || decision == "ai_refused") failure else success
+            assertEquals(listOf(expected, failure), voteTitle.prefix.spanStyles.map { it.item.color }, decision)
+        }
         assertEquals("bash · Not run", toolTitle("bash", result(obj("cancelled" to true)), emptyRecord, emptyList()).prefix.text)
         assertEquals("read", toolTitle("read", obj("result" to obj("isError" to false)), emptyRecord, emptyList()).prefix.text)
     }
@@ -488,6 +497,26 @@ class HistoryEvidenceTest {
         assertEquals(setOf("tools", "read", "reasoning", "skill", "refused"), activityKinds(summary, items))
         val script = obj("toolName" to "bash", "skill_script" to "check-api")
         assertEquals(setOf("skill"), activityKinds(emptyRecord, listOf(script)))
+    }
+
+    @Test
+    fun memoryActivityHasOneMarkerForLiveCallsAndCollapsedHistory() {
+        val names = listOf("memory_read", "memory_save", "memory_update", "memory_delete")
+        val live = obj("role" to "assistant", "content" to names.map {
+            obj("type" to "tool_call", "toolName" to it, "callId" to it)
+        })
+        val row = project(listOf(live)).single() as ActivityRow
+        val saved = obj("role" to "activity", "count" to names.size, "kinds" to listOf("memory"))
+        val collapsed = project(listOf(saved)).single() as ActivityRow
+        assertEquals(setOf("memory"), activityKinds(collapsed.summary, collapsed.items))
+        assertEquals(setOf("memory"), activityKinds(row.summary, row.items))
+        assertEquals(setOf("memory"), activityKinds(saved, row.items))
+        val legacy = obj("count" to names.size, "kinds" to listOf("tools"))
+        assertEquals(setOf("memory"), activityKinds(legacy, row.items))
+        assertEquals(setOf("tools", "memory"), activityKinds(legacy, row.items.take(1)))
+        val ordinary = listOf(obj("toolName" to "memory_list"), obj("toolName" to "read"))
+        assertEquals(setOf("tools", "read"), activityKinds(emptyRecord, ordinary))
+        assertEquals(setOf("tools", "read", "memory"), activityKinds(emptyRecord, ordinary + row.items))
     }
 
     @Test

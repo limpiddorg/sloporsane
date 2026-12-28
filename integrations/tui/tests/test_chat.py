@@ -75,6 +75,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         self.version = 7
         self.saved_sessions = []
         self.control_messages = []
+        self.mode_controls = []
         self.auth_polls = 0
         self.connected_methods = {}
         self.oauth_method = ""
@@ -91,10 +92,10 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
         self.compaction_release.set()
         self.history_release.set()
         self.server.close()
-        await self.server.wait_closed()
         for writer in list(self.writers):
             writer.close()
             await writer.wait_closed()
+        await self.server.wait_closed()
         self.directory.cleanup()
 
     async def serve(self, reader, writer):
@@ -138,13 +139,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                     await send({"type": "btw.listed", "requestId": request["requestId"], "sessionId": request["sessionId"]})
                     continue
                 if request["type"] in ("integration.configure", "mode.set"):
+                    self.mode_controls.append(request)
                     if request["type"] == "integration.configure":
                         await self.configure_release.wait()
                         if self.fail_configure:
                             await send({"type": "request.failed", "error": "Configuration failed"})
                             continue
+                    elif "mode" in self.runtime_info:
+                        self.runtime_info["mode"] = request["mode"]
                     await send({"type": "integration.configured" if request["type"] == "integration.configure" else "mode.updated",
-                                "requestId": request["requestId"], "mode": request["mode"]})
+                                "requestId": request["requestId"], "mode": request.get("mode", self.runtime_info.get("mode"))})
                     continue
                 if request["type"] in ("integration.close", "integration.pong"):
                     self.control_messages.append(request)
@@ -359,6 +363,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.history_requests), 1)
 
     async def test_startup_send_waits_for_handshake_and_configuration_in_same_activity(self):
+        self.runtime_info["mode"] = "slop"
         self.handshake_release.clear()
         self.configure_release.clear()
         self.release.clear()
@@ -380,6 +385,11 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.requests, [])
             self.configure_release.set()
             await self.until(pilot, lambda: len(self.requests) == 1)
+            self.assertNotIn("mode", self.mode_controls[0])
+            self.assertEqual(self.requests[0]["mode"], "slop")
+            self.assertEqual(app.mode, "slop")
+            self.assertEqual(app.query_one(UserMessage).mode, "slop")
+            self.assertEqual(app.query_one(".mode-band").styles.background.hex, SLOP_COLOR.upper())
             self.assertIs(app.running_activity, activity)
             self.assertEqual(entry.text, "Next draft")
             # MCP restoration notifications must not end or replace the turn.
@@ -589,7 +599,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsNotNone(app.pending_turn)
             app.query_one(MessageInput).text = "Next draft"
-            app.handle_event({"type": "execution.cancelled", "requestId": app.pending_request, "messages": []})
+            app.handle_event({"type": "execution.cancelled", "requestId": app.pending_request,
+                              "sessionId": "preparing", "messages": []})
             await pilot.pause()
             self.assertEqual(app.query_one(MessageInput).text, "First request\n\nNext draft")
             self.assertEqual(len(app.query(UserMessage)), 0)
@@ -835,6 +846,108 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(entry.size.height, 1)
 
+    async def test_configure_override_takes_precedence_without_selecting_a_default(self):
+        self.runtime_info["mode"] = "slop"
+        app = SosApp(self.path)
+        self.addAsyncCleanup(app.client.close)
+        configured = await app.prepare_daemon(app.client, False, "sane")
+        self.assertEqual(configured["mode"], "sane")
+        self.assertEqual([r["type"] for r in self.mode_controls], ["integration.configure"])
+        self.assertEqual(self.mode_controls[0]["mode"], "sane")
+
+    async def test_mode_choice_before_first_turn_survives_new_and_fresh_connection(self):
+        self.runtime_info["mode"] = "sane"
+        self.configure_release.clear()
+        app = SosApp(self.path)
+        async with app.run_test() as pilot:
+            await pilot.press("tab")
+            self.configure_release.set()
+            await self.until(pilot, lambda: app.connected and len(self.mode_controls) == 2)
+            self.assertEqual(self.mode_controls[1]["type"], "mode.set")
+            self.assertEqual(self.mode_controls[1]["mode"], "slop")
+            entry = app.query_one(MessageInput)
+            entry.text = "/new"
+            await pilot.press("enter")
+            await self.until(pilot, lambda: self.requests and app.new_request is None)
+            self.assertEqual([r["type"] for r in self.requests], ["session.new"])
+            self.assertEqual(str(app.query_one(ModeButton).label), "Slop")
+            entry.text = "First turn"
+            await pilot.press("enter")
+            await self.until(pilot, lambda: not app.busy)
+            self.assertEqual(self.requests[-1]["mode"], "slop")
+        app = SosApp(self.path)
+        async with app.run_test() as pilot:
+            await self.until(pilot, lambda: app.connected)
+            self.assertEqual(app.mode, "slop")
+            self.assertEqual([r["type"] for r in self.mode_controls],
+                             ["integration.configure", "mode.set", "integration.configure"])
+            self.assertNotIn("mode", self.mode_controls[-1])
+
+    async def test_resume_slop_then_new_inherits_sane_without_setting_a_default(self):
+        self.runtime_info["mode"] = "sane"
+        self.saved_sessions = [{"id": "old", "title": "Old", "mode": "slop", "updatedAt": 1700000000000,
+                                "workspace": "/project", "messages": []}]
+        app = SosApp(self.path)
+        async with app.run_test() as pilot:
+            await self.until(pilot, lambda: app.connected)
+            entry = app.query_one(MessageInput)
+            entry.text = "/resume"
+            await pilot.press("enter")
+            await self.until(pilot, lambda: app.resume_screen and app.resume_screen.selected_id == "old")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: app.resume_screen is None and app.session_id == "old")
+            self.assertEqual(app.mode, "slop")
+            entry.text = "/new"
+            await pilot.press("enter")
+            await self.until(pilot, lambda: app.session_id is None and app.new_request is None)
+            self.assertEqual(str(app.query_one(ModeButton).label), "Sane")
+            entry.text = "First turn"
+            await pilot.press("enter")
+            await self.until(pilot, lambda: not app.busy)
+            self.assertEqual(self.requests[-1]["mode"], "sane")
+            self.assertEqual([r["type"] for r in self.mode_controls], ["integration.configure"])
+
+    async def test_rejected_mode_change_preserves_draft_and_last_accepted_mode(self):
+        app = SosApp(self.path)
+        async with app.run_test() as pilot:
+            await self.until(pilot, lambda: app.connected)
+            with patch.object(app.client, "send", new=AsyncMock()) as send:
+                entry = app.query_one(MessageInput)
+                entry.text = "Wait for mode"
+                await pilot.press("tab", "enter")
+                send.assert_awaited_once()
+                change = send.call_args.args[0]
+                self.assertEqual(change["type"], "mode.set")
+                app.handle_event({"type": "request.failed", "requestId": change["requestId"], "error": "Cannot save"})
+                await pilot.pause()
+                self.assertEqual(entry.text, "Wait for mode")
+                self.assertFalse(app.busy)
+                self.assertEqual(str(app.query_one(ModeButton).label), "Sane")
+                self.assertIn("Cannot save", self.log_text(app))
+                await pilot.press("tab", "enter")
+                change = send.call_args.args[0]
+                self.assertEqual(change["type"], "mode.set")
+                app.handle_event({**change, "type": "mode.updated"})
+                await pilot.pause()
+                message = send.call_args.args[0]
+                self.assertEqual((message["type"], message["mode"]), ("message.send", "slop"))
+
+    async def test_late_mode_reply_and_write_failure_do_not_override_the_last_choice(self):
+        app = SosApp(self.path)
+        async with app.run_test() as pilot:
+            await self.until(pilot, lambda: app.connected)
+            with patch.object(app.client, "send", new=AsyncMock()) as send:
+                await pilot.press("tab", "tab")
+                first, second = [call.args[0] for call in send.await_args_list]
+                self.assertEqual((first["mode"], second["mode"]), ("slop", "sane"))
+                app.handle_event({**second, "type": "mode.updated"})
+                app.handle_event({**first, "type": "mode.updated"})
+                self.assertEqual(app.mode, "sane")
+                send.side_effect = OSError("Not connected")
+                await pilot.press("tab")
+                await self.until(pilot, lambda: "Not connected" in self.log_text(app))
+                self.assertEqual(app.mode, "sane")
+
     async def test_mode_toggle_and_user_message_colors_are_frozen_at_send(self):
         app = SosApp(self.path)
         self.release.clear()
@@ -1002,15 +1115,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             percent = app.query_one("#context-percent", Static)
             self.assertEqual(str(percent.render()), "[13%]")
-            fields = ("model-info", "reasoning-info", "context-info", "context-percent")
+            fields = ("model-info", "reasoning-info", "context-info", "context-percent", "memory-info", "memory-shortcut")
             cases = [
-                (100, set(fields)),
-                (AgentInfoBar.BUTTON_WIDTH + 37, {"model-info", "reasoning-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 22, {"model-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 15, {"model-info"}),
+                (100, set(fields) - {"memory-shortcut"}),
+                (AgentInfoBar.BUTTON_WIDTH + 50, {"model-info", "reasoning-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 35, {"model-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 28, {"model-info", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 15, {"memory-info"}),
                 (AgentInfoBar.BUTTON_WIDTH + 7, set()),
                 (AgentInfoBar.BUTTON_WIDTH - 3, set()),
-                (100, set(fields)),
+                (100, set(fields) - {"memory-shortcut"}),
             ]
             for width, expected in cases:
                 await pilot.resize_terminal(width, 30)
@@ -1020,8 +1134,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(button.region.right, width)
                 self.assertEqual(button.region.width, min(AgentInfoBar.BUTTON_WIDTH, width - 1))
                 self.assertGreater(app.query_one("#message").content_size.width, 0)
-                if width in (12, 100):
-                    self.assertEqual(app.query_one("#composer .dictate").display, width == 100)
+                self.assertFalse(app.query(".dictate"))
             app.update_agent_info({"last_turn_used_context": 1249, "total_context": 10000})
             self.assertEqual(str(percent.render()), "[12%]")
             app.update_agent_info({"last_turn_used_context": 0, "total_context": 10000})
@@ -1327,6 +1440,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(100, 45)) as pilot:
                 await self.until(pilot, lambda: app.connected)
                 app.session_id = "old-session"
+                self.runtime_info["mode"] = "slop"
                 app.display_message({"role": "user", "content": [{"type": "text", "text": "Old conversation"}]})
                 screen = await self.open_connect(app, pilot, provider, "api")
                 key = screen.query_one("#connect-key", Input)
@@ -1336,6 +1450,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 await self.until(pilot, lambda: app.connect_screen is None and app.session_id is None)
                 self.assertEqual(key.value, "")
                 self.assertEqual(app.runtime_info["provider"], provider)
+                self.assertEqual(str(app.query_one(ModeButton).label), "Slop")
                 self.assertEqual(len(app.query_one("#chat").children), 0)
                 self.assertNotIn("fake-secret-key", self.log_text(app))
                 self.assertTrue(any(r["type"] == "auth.api" and r["provider"] == provider and r["key"] == "fake-secret-key"
@@ -1655,6 +1770,11 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             ("grep", {"pattern": "value"}, "a.cpp:\n  Line 2: value", {}, False, "Line 2: value"),
             ("webfetch", {"url": "https://example.com", "format": "markdown"}, "# Fetched page",
              {"url": "https://example.com"}, False, "Fetched page"),
+            ("submit_flow_task", {"inputId": "in-a"}, "Submitted to Feature shipping: A #1.",
+             {"taskId": "41", "taskNumber": 1}, False, "Submitted to Feature shipping: A #1."),
+            ("submit_flow_task", {"inputId": "in-b"}, "Submitted to Feature shipping: B #1.",
+             {"taskId": "44", "taskNumber": 1}, False, "Submitted to Feature shipping: B #1."),
+            ("submit_flow_task", {}, '{"taskId":"47"}', {"taskId": "47"}, False, '{"taskId":"47"}'),
             ("edit", {"filePath": "missing"}, "File not found [literal]", {}, True, "File not found [literal]"),
             ("unknown", {}, {"custom": "value"}, {}, False, '"custom": "value"'),
         ]
@@ -2652,6 +2772,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(app.query_one("#chat").children), 0)
             self.assertEqual(app.workspace, "/resumed/workspace")
             self.assertEqual(app.mode, "sane")
+            self.assertEqual(self.mode_controls[0]["mode"], "sane")  # Legacy daemon without info.mode.
             self.assertEqual(app.runtime_info["model"], "global-model")
             self.assertEqual(app.runtime_info["reasoning"], "high")
             self.assertIsNone(app.current_activity)
@@ -2771,6 +2892,34 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 restored = ToolView(decision, "write", {})
                 restored.set_result(result)
                 self.assertIn(" • " + label + " • ", restored.title)
+
+    async def test_delete_flow_requires_a_one_time_choice_and_defaults_to_no(self):
+        app = SosApp(self.path)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self.until(pilot, lambda: app.connected)
+            app.busy = True
+            scope = 'Delete flow "Delivery" (ID "flow-7", etag "v1"): remove the definition, tasks, jobs, notifications and pending triggers; keep conversations.'
+            details = {"arguments": {"flowId": "flow-7", "etag": "v1"}, "working_directory": "/other"}
+            for decision, keys in (("no", ()), ("yes", ("left",))):
+                app.handle_event({"type": "permission.requested", "permissionId": decision, "callId": decision,
+                                  "permission": "flow", "tool": "delete_flow", "patterns": [scope], "always": [scope],
+                                  "details": details})
+                card = app.permission_card
+                await self.until(pilot, card.owns_button_focus)
+                self.assertEqual([str(button.label) for button in card.query(Button)], ["Yes", "No"])
+                self.assertTrue(card.query_one("#permission-no", Button).has_focus)
+                self.assertEqual(str(card.query_one(".permission-heading", Static).content), details.get("title", "Delete flow?"))
+                preview = [str(widget.content) for widget in card.query(".permission-preview Static")]
+                self.assertIn(details.get("consequences", scope), preview)
+                self.assertEqual(preview[0], "flow-7  ·  /project" if "workspace" in details else "flow-7")
+                with patch.object(app.client, "send", new_callable=AsyncMock) as send:
+                    await pilot.press(*keys, "enter", "enter")
+                    send.assert_awaited_once()
+                    self.assertEqual(send.call_args.args[0]["decision"], decision)
+                app.handle_event({"type": "permission.dismissed", "permissionId": decision})
+                await pilot.pause()
+                details = {**details, "title": "Delete flow “Delivery”?", "workspace": "/project",
+                           "consequences": "This permanently deletes the flow definition, tasks, jobs, notifications and pending triggers. Conversation history is kept."}
 
     async def test_permission_keyboard_choices_enter_and_retry(self):
         app = SosApp(self.path)

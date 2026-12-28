@@ -35,15 +35,22 @@ import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.d8
 import kotlin.time.TimeMark
 
+internal val memoryTools = setOf("memory_read", "memory_save", "memory_update", "memory_delete")
+
 internal fun Record.isSkillActivity(tool: String = str("toolName")) =
     tool == "skill" || str("user_skill").isNotEmpty() || str("skill_script").isNotEmpty()
 
 internal fun activityKinds(group: Record, items: List<Record>) = buildSet {
     addAll(group.words("kinds"))
+    // Older summaries counted memory as generic tools. Reclassify only once all rows are available.
+    if ("tools" in this && items.size >= (group.int("count") ?: 0) && items.any { it.str("toolName") in memoryTools }) {
+        remove("tools")
+    }
     for (item in items) {
         add(when {
             item.str("kind") == "reasoning" -> "reasoning"
             item.str("toolName") == "read" -> "read"
+            item.str("toolName") in memoryTools -> "memory"
             item.isSkillActivity() -> "skill"
             else -> "tools"
         })
@@ -84,10 +91,11 @@ internal fun ActivityHeader(active: Boolean, expanded: Boolean, count: Int, kind
             "reasoning" -> Lagoon
             "read" -> Sand
             "skill" -> Mint
+            "memory" -> Depth
             "refused" -> SlopModeColor
             else -> Coral
         }
-        for (kind in listOf("tools", "reasoning", "read", "skill", "refused")) {
+        for (kind in listOf("tools", "reasoning", "read", "skill", "memory", "refused")) {
             if (kind in kinds) Box(Modifier.size(6.dp).background(markerColor(kind), RoundedCornerShape(2.dp)))
         }
         ActivityMetrics(count, group, if (active) turnStart else null, color)

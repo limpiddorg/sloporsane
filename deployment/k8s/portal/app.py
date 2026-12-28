@@ -398,15 +398,28 @@ def create_app(settings=None, workloads=None):
                          '<script defer src="/session.js"></script>')
         return HTMLResponse(document.replace('</head>', metadata + '</head>', 1))
 
+    @app.get('/webapp/releases/latest', include_in_schema=False)
+    async def web_release(request: Request):
+        web_worker(request)
+        version = await managed_web.latest_version()
+        return {'version': version} if version else {}
+
+    def web_file(asset: Path, media_type: str | None = None):
+        if not asset.is_file() or asset.is_symlink():
+            raise HTTPException(404, 'Asset not found.')
+        return FileResponse(asset, media_type=media_type)
+
+    @app.get('/sos-video.js', include_in_schema=False)
+    def video_worker(request: Request):
+        web_worker(request)
+        return web_file(ASSETS / 'sos-video.js', media_type='text/javascript')
+
     @app.get('/assets/{name}', include_in_schema=False)
     def web_asset(name: str, request: Request):
         web_worker(request)
         if not name or not all(c.isascii() and (c.isalnum() or c in '-_.') for c in name) or name in ('.', '..'):
             raise HTTPException(404, 'Asset not found.')
-        asset = ASSETS / 'assets' / name
-        if not asset.is_file() or asset.is_symlink():
-            raise HTTPException(404, 'Asset not found.')
-        return FileResponse(asset)
+        return web_file(ASSETS / 'assets' / name)
 
     @app.websocket('/webapp/ws')
     async def web_socket(socket: WebSocket):

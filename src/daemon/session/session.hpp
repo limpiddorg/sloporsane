@@ -26,15 +26,23 @@ public:
         std::shared_ptr<SessionJournal> journal);
 
     const SessionInfo& getInfo() const;
+    void setMemoryMode(MemoryMode mode);
     void updateLabels(const std::string& title, const std::vector<std::string>& tags, std::optional<bool> pinned);
     void setExecutionWorkspace(const std::filesystem::path& workspace);
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
+    // Consumed by the next Discussion turn only, never stored in SessionInfo or the journal.
+    void setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated = false, std::string notes = {});
+    void recordFlow(FlowChange change, const std::function<void()>& commit) {
+        if (!turnFiles) throw std::logic_error("No active Discussion turn");
+        turnFiles->recordFlow(std::move(change), commit);
+    }
     bool isValidation() const { return journal->validationBoundary(getInfo().id).has_value(); }
     std::string validationDiscussion() const { return journal->validationDiscussion(getInfo().id); }
     asio::awaitable<void> switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root,
-        bool replacingSource = false, std::string creationIdentity = {});
-    void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0);
+        bool replacingSource = false, std::string creationIdentity = {}, std::function<void()> saveDefault = {});
+    void recordOpen(const std::string& terminalSessionId, std::uint64_t openedAt = 0, bool working = false);
+    void recordWorkEnded();
     void recordUnseenCompletion();
     std::vector<Message> getMessages() const;
     std::vector<Message> getHistory() const;
@@ -90,7 +98,8 @@ public:
         std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {},
         nlohmann::json switchConditions = nullptr);
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
-        const std::vector<LoadedSkill>& skills = {});
+        const std::vector<LoadedSkill>& skills = {}, bool enabled = true);
+    void enablePendingInput();
     void acknowledgeInput();
     bool cancelDuringGrace();
     asio::awaitable<void> retract(std::int64_t turn, SessionInfo previous);
@@ -117,18 +126,20 @@ public:
     asio::awaitable<void> prepareTurn(ExecutionMode mode, ImplementationPhase phase = ImplementationPhase::PLANNING);
     asio::awaitable<Message> navigate(bool redo);
     struct Navigation { Message draft; std::string warning; };
-    asio::awaitable<Navigation> navigate(bool redo, const std::string& anchor);
+    asio::awaitable<Navigation> navigate(bool redo, const std::string& anchor, TurnFiles::NavigateFlows navigateFlows = {});
     bool canRedo() const;
 
 private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
     void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
-        std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false, nlohmann::json switchConditions = nullptr);
+        std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false, nlohmann::json switchConditions = nullptr,
+        std::optional<Agent::Navigator> navigator = {});
     // The worker claims a revision exactly once. Until its event reaches the
     // session mailbox, neither recall nor replacement may succeed.
     struct DiscussionInput {
         std::mutex mutex;
         std::vector<Message> messages;
+        bool enabled = false;
         bool claimed = false;
     };
     std::shared_ptr<DiscussionInput> input;
@@ -147,6 +158,8 @@ private:
     void saveCompaction(Message summary);
     void publishInfo() const;
     SessionState state;
+    std::shared_ptr<std::atomic<MemoryMode>> memoryAccess = std::make_shared<std::atomic<MemoryMode>>(state.info.memoryMode);
+    std::optional<Agent::Navigator> pendingNavigator;
     std::shared_ptr<TurnSubsessions> subsessions;
     std::uint64_t subsessionDepth = 1;
     std::filesystem::path directory;

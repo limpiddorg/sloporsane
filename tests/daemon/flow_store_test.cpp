@@ -1,4 +1,7 @@
+#include "legacy_flow_fixture.hpp"
+#include <daemon/flows/flow_blueprint.hpp>
 #include <daemon/flows/flow_store.hpp>
+#include <daemon/snapshots/turn_snapshot.hpp>
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <cstdlib>
@@ -17,6 +20,7 @@ json agent(const std::string& id, std::vector<json> rules = {}) {
     return {{"id", id}, {"name", id}, {"icon", "book"}, {"color", "blue"}, {"instructions", "Role of " + id},
         {"mode", "slop"}, {"criterion", "All checks pass"}, {"onSuccess", "Explain findings"}, {"onFailure", "Report blockers"},
         {"notify", true}, {"notifySuccess", true}, {"notifyFailure", true}, {"scope", "flow"}, {"policy", "all"},
+        {"notifyRunning", false}, {"inboxRunning", false}, {"inboxSuccess", true}, {"inboxFailure", true},
         {"minimum", 1}, {"rules", std::move(rules)}};
 }
 json withModel(json node) {
@@ -26,6 +30,7 @@ json withModel(json node) {
 json input(const std::string& id) {
     auto node = agent(id);
     node["input"] = true;
+    for (auto field : {"notifyRunning", "inboxRunning", "inboxSuccess", "inboxFailure"}) node.erase(field);
     for (const auto* field : {"instructions", "criterion", "onSuccess", "onFailure"}) node[field] = "";
     return node;
 }
@@ -199,6 +204,7 @@ TEST_F(FlowStoreTest, OneOffRejectsInvalidOrRepeatableGraphsBeforeDispatch) {
 json validationGraph(bool notify) {
     auto human = agent("Human validation", {rule("Implement")});
     human.update({{"humanValidation", true}, {"policy", "any"}, {"notifyArrival", notify}, {"notify", false},
+        {"inboxSuccess", false}, {"inboxFailure", false},
         {"notifySuccess", false}, {"notifyFailure", false}, {"instructions", ""}, {"criterion", ""},
         {"onSuccess", ""}, {"onFailure", ""}});
     auto source = agent("Implement", {inputRule("New task")});
@@ -215,6 +221,7 @@ json switchLink(const std::string& id) {
 json switchGraph() {
     auto router = agent("Switch", {rule("Implementation")});
     router.update({{"switchNode", true}, {"policy", "any"}, {"notify", false}, {"notifySuccess", false}, {"notifyFailure", false},
+        {"inboxSuccess", false}, {"inboxFailure", false},
         {"instructions", ""}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
         {"conditions", json::array({{{"id", "ui"}, {"name", "Frontend"}, {"criterion", "Visible web UI change"}},
             {{"id", "api"}, {"name", "Backend"}, {"criterion", "Daemon or API change"}}})}});
@@ -234,6 +241,114 @@ FlowLaunch activate(FlowStore& store, const std::string& flowId) {
     auto job = store.ready(ROOT).back();
     store.start(job.runId, "session-" + job.runId);
     return job;
+}
+
+TEST_F(FlowStoreTest, BlueprintSharesOnlyTheLatestDefinitionAndAlwaysCreatesNewFlows) {
+    FlowStore store(directory);
+    auto definition = flow({{agent("Build")}});
+    const auto source = store.save(ROOT, definition);
+    store.submit(ROOT, source, "private request");
+    complete(store, store.ready(ROOT).front(), true, "private result");
+    definition["id"] = source;
+    definition["name"] = "Version révisée";
+    store.save(ROOT, definition);
+    const auto before = store.list(ROOT);
+    const auto text = store.exportBlueprint(ROOT, source);
+    EXPECT_TRUE(text.starts_with("SOSF1:"));
+    EXPECT_FALSE(text.contains('{'));
+    EXPECT_THROW(store.exportBlueprint("/elsewhere", source), std::invalid_argument);
+    definition.erase("id");
+    EXPECT_EQ(flow_blueprint::decode(text), definition);
+
+    const auto first = store.importBlueprint(ROOT, text);
+    const auto second = store.importBlueprint(ROOT, " \n" + text + "\r\n");
+    EXPECT_NE(first, source);
+    EXPECT_NE(first, second);
+    const auto after = store.list(ROOT);
+    ASSERT_EQ(after.at("flows").size(), 3u);
+    EXPECT_EQ(after.at("flows").at(0), before.at("flows").at(0));
+    EXPECT_EQ(after.at("flows").at(0).at("version"), 2);
+    EXPECT_EQ(after.at("flows").at(1).at("version"), 1);
+    for (auto key : {"tasks", "runs", "queues", "batches"}) EXPECT_EQ(after.at(key), before.at(key));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+
+    definition.update({{"id", first}, {"name", "Edited copy"}});
+    store.save(ROOT, definition);
+    FlowStore restored(directory);
+    EXPECT_NE(restored.exportBlueprint(ROOT, first), text);
+    EXPECT_EQ(restored.exportBlueprint(ROOT, source), text);
+    EXPECT_EQ(restored.exportBlueprint(ROOT, second), text);
+}
+
+TEST_F(FlowStoreTest, BlueprintPreservesBranchesModelChoicesValidationsAndTimersAcrossWorkspaces) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes[1]["instructions"] = "Résumé de l’étape\nVérifier la façade.";
+    nodes[1]["selection"].update({{"reasoning", "high"}, {"contextLimit", 65536}});
+    nodes[1]["rules"].push_back(inputRule("Deuxième"));
+    nodes.push_back(input("Deuxième"));
+    auto human = validationGraph(true)["stages"][0][2];
+    human["rules"][0]["agentId"] = "Desktop QA";
+    nodes.push_back(human);
+    nodes.push_back(receiver("Delivery", {rule("Human validation"), rule("Integration tests")},
+        group("and", {condition("Human validation"), group("or", {condition("Integration tests"), timer("wait", 60)})})));
+    const auto id = store.save(ROOT, definition);
+    const auto expected = store.list(ROOT).at("flows").front();
+    const auto copy = store.importBlueprint("/empty", store.exportBlueprint(ROOT, id));
+    FlowStore restored(directory);
+    auto state = restored.list("/empty");
+    ASSERT_EQ(state.at("flows").size(), 1u);
+    EXPECT_EQ(state.at("flows").front().at("id"), copy);
+    state["flows"][0]["id"] = id;
+    EXPECT_EQ(state.at("flows").front(), expected);
+    for (auto key : {"tasks", "runs", "queues", "batches"}) EXPECT_TRUE(state.at(key).empty());
+    EXPECT_FALSE(restored.nextDeadline());
+    restored.submit("/empty", copy, "Test", {}, "Deuxième");
+    const auto jobs = restored.ready("/empty");
+    ASSERT_EQ(jobs.size(), 1u);
+    EXPECT_EQ(jobs.front().agentId, "Implementation");
+    EXPECT_TRUE(restored.ready(ROOT).empty());
+}
+
+TEST_F(FlowStoreTest, InvalidBlueprintDoesNotWriteOrConsumeAnIdAndCanBeRetried) {
+    FlowStore store(directory);
+    const auto databaseTime = fs::last_write_time(directory / "flows.sqlite");
+    const auto markerTime = fs::last_write_time(directory / "flows.json");
+    auto definition = graph({{input("Input"), withModel(agent("Build", {inputRule("Input")}))}});
+    definition.erase("id");
+    const auto valid = flow_blueprint::encode(definition);
+    auto rejected = [&](const std::string& text) {
+        EXPECT_THROW(store.importBlueprint(ROOT, text), std::invalid_argument);
+        EXPECT_TRUE(store.list(ROOT).at("flows").empty());
+        EXPECT_EQ(fs::last_write_time(directory / "flows.sqlite"), databaseTime);
+        EXPECT_EQ(fs::last_write_time(directory / "flows.json"), markerTime);
+    };
+    rejected("");
+    rejected(" \t\r\n");
+    rejected(definition.dump());
+    rejected("SOSF2:" + valid.substr(6));
+    rejected(valid.substr(0, valid.size() - 4));
+    rejected(valid + "AAAA");
+    rejected(std::string(512 * 1024 + 1, 'a'));
+    auto damaged = valid;
+    damaged[20] = damaged[20] == 'A' ? 'B' : 'A';
+    rejected(damaged);
+    damaged[20] = '!';
+    rejected(damaged);
+    auto invalid = [&](auto edit) {
+        auto data = definition;
+        edit(data);
+        rejected(flow_blueprint::encode(data));
+    };
+    invalid([](json& data) { data["id"] = "flow-1"; });
+    invalid([](json& data) { data["name"] = "  "; });
+    invalid([](json& data) { data["stages"] = "wrong"; });
+    invalid([](json& data) { data["stages"][0][1].erase("selection"); });
+    invalid([](json& data) { data["stages"][0][1]["rules"][0]["agentId"] = "missing"; });
+    invalid([](json& data) { data["stages"][0][1]["selection"]["apiKey"] = "not allowed"; });
+    invalid([](json& data) { for (int i = 0; i < 90; ++i) data = {{"nested", std::move(data)}}; });
+    EXPECT_EQ(store.importBlueprint(ROOT, valid), "flow-1");
 }
 
 TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
@@ -278,6 +393,176 @@ TEST_F(FlowStoreTest, SwitchEvaluatesAllOutputsOnceAndPreservesOriginalWork) {
         EXPECT_TRUE(state.at("queues").empty());
     }
     EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, SwitchFollowUpUsesFrozenJobAndRoutesAllNewMatchesOnlyOnce) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    definition["stages"][0].push_back(agent("Either", {switchLink("ui"), switchLink("api")}));
+    auto& router = definition["stages"][0][2];
+    router["selection"] = {{"provider", "openai"}, {"model", "gpt-5.4"}, {"reasoning", "high"}};
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    const auto session = "session-" + job.runId;
+    store.setAnchor(job.runId, "work");
+    store.finishSwitch(job.runId, decision(false, false));
+    const auto initial = store.list(ROOT).at("runs").at(1);
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_EQ(initial.at("canReevaluate"), true);
+    EXPECT_EQ(initial.at("canResume"), false);
+    EXPECT_THROW(store.resume(ROOT, job.runId, session), std::logic_error);
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, session, job.runId, " \t"), std::invalid_argument);
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, "wrong", job.runId, "Check"), std::invalid_argument);
+    EXPECT_THROW(store.reevaluateSwitch("/other", job.runId, session, job.runId, "Check"), std::invalid_argument);
+    const auto rejected = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Unjournaled");
+    store.discardSwitchTurn(rejected.activation);
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("runs").at(1), initial);
+
+    definition.update({{"id", id}, {"switchSupport", true}});
+    router["conditions"][0]["criterion"] = "Changed after launch";
+    router["selection"]["reasoning"] = "low";
+    store.save(ROOT, definition);
+    const auto settings = store.resumeSettings(ROOT, job.runId, session, FlowStore::FollowUp::RESUME, job.runId);
+    EXPECT_EQ(settings.mode, ExecutionMode::SANE);
+    EXPECT_EQ(settings.selection.reasoning, "high");
+    const auto turn = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Check both");
+    EXPECT_EQ(turn.conditions, job.switchConditions);
+    EXPECT_NE(turn.activation, job.runId);
+    auto running = store.list(ROOT).at("runs").at(1);
+    EXPECT_EQ(running.at("status"), "running");
+    EXPECT_EQ(running.at("canReevaluate"), false);
+    EXPECT_EQ(running.at("canDelete"), false);
+    EXPECT_EQ(running.at("switchMessage"), "Check both");
+    EXPECT_TRUE(running.at("results").empty());
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, session, turn.activation, "Again"), std::logic_error);
+    EXPECT_THROW(store.finish(turn.activation, true, "OK"), std::logic_error);
+    store.finishSwitch(turn.activation, decision(true, true));
+    EXPECT_THROW(store.finishSwitch(turn.activation, decision(true, true)), std::logic_error);
+    EXPECT_THROW(store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Check both"), std::logic_error);
+    const auto state = store.list(ROOT);
+    ASSERT_EQ(state.at("tasks").size(), 1u);
+    ASSERT_EQ(state.at("runs").size(), 5u);
+    const auto& evaluated = state.at("runs")[1];
+    for (auto key : {"id", "anchor", "sessionId", "parents", "previousContext", "flowVersion", "runNumber"})
+        EXPECT_EQ(evaluated.at(key), initial.at(key));
+    EXPECT_EQ(evaluated.at("switchHistory")[0].at("results"), initial.at("results"));
+    EXPECT_EQ(evaluated.at("canReevaluate"), true);
+    EXPECT_EQ(state.at("runs").back().at("parents"), json::array({job.runId}));
+    EXPECT_EQ(state.at("runs").back().at("conditionSources").size(), 2u);
+    const auto children = store.ready(ROOT);
+    ASSERT_EQ(children.size(), 3u);
+    EXPECT_EQ(children[0].agentId, "Desktop QA");
+    EXPECT_EQ(children[1].agentId, "Integration tests");
+    EXPECT_EQ(children[2].agentId, "Either");
+    for (const auto& child : children) complete(store, child);
+    EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, SwitchFollowUpsKeepConsumedResultsAndSeparateJoinsAcrossRestarts) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    definition["stages"][0].push_back(agent("Join", {rule("Desktop QA"), rule("Integration tests")}));
+    const auto job = activate(store, store.save(ROOT, definition));
+    const auto session = "session-" + job.runId;
+    store.setAnchor(job.runId, "work");
+    auto first = decision(true, true);
+    first[0]["reason"] = "First result";
+    store.finishSwitch(job.runId, first);
+    const auto original = store.list(ROOT).at("runs");
+    const auto before = store.ready(ROOT);
+    complete(store, before[0]);
+    const auto turn = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Check again");
+    auto second = decision(true, true);
+    second[0]["reason"] = "Second result";
+    store.finishSwitch(turn.activation, second);
+    const auto branches = store.ready(ROOT);
+    ASSERT_EQ(branches.size(), 3u);
+    EXPECT_EQ(branches[0].prompt, before[1].prompt);
+    complete(store, branches[2]); // Second API cannot complete the first UI join.
+    EXPECT_EQ(store.ready(ROOT).size(), 2u);
+    const auto legacy = legacyFlowFixture(directory);
+    ASSERT_EQ(legacy.at("schema"), 9);
+    std::ofstream(directory / "flows.json") << legacy;
+    FlowStore restored(directory);
+    EXPECT_EQ(restored.ready(ROOT).size(), 2u);
+    complete(restored, branches[0]);
+    complete(restored, branches[1]);
+    const auto joins = restored.ready(ROOT);
+    ASSERT_EQ(joins.size(), 2u);
+    EXPECT_TRUE(joins[0].prompt.contains("First result"));
+    EXPECT_FALSE(joins[0].prompt.contains("Second result"));
+    EXPECT_TRUE(joins[1].prompt.contains("Second result"));
+    EXPECT_FALSE(joins[1].prompt.contains("First result"));
+    const auto last = restored.reevaluateSwitch(ROOT, job.runId, session, turn.activation, "Neither");
+    restored.finishSwitch(last.activation, decision(false, false));
+    const auto state = restored.list(ROOT);
+    const auto& runs = state.at("runs");
+    ASSERT_EQ(runs.size(), 8u);
+    EXPECT_EQ(runs[1].at("switchHistory")[1].at("message"), "Check again");
+    for (auto key : {"conditionSources", "parents", "previousContext"}) EXPECT_EQ(runs[2].at(key), original[2].at(key));
+    EXPECT_EQ(state.at("contextOutputs").at(job.runId).at("output"), original[1].at("output"));
+    EXPECT_EQ(runs[4].at("previousContext").back(), turn.activation);
+    EXPECT_TRUE(state.at("contextOutputs").at(turn.activation).at("output").get<std::string>().contains("Second result"));
+    for (const auto& join : joins) complete(restored, join);
+    restored.deleteRun(ROOT, job.runId);
+    FlowStore deleted(directory);
+    EXPECT_EQ(deleted.list(ROOT).at("contextOutputs"), state.at("contextOutputs"));
+    EXPECT_TRUE(deleted.ready(ROOT).empty());
+}
+
+TEST_F(FlowStoreTest, IncompleteCancelledAndInterruptedSwitchFollowUpsDoNotConsumePendingResults) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto leaf = condition("Switch", "condition", 2);
+    leaf["conditionId"] = "ui";
+    definition["stages"][0][3] = receiver("Desktop QA", {switchLink("ui")}, group("and", {leaf}));
+    const auto job = activate(store, store.save(ROOT, definition));
+    const auto session = "session-" + job.runId;
+    store.setAnchor(job.runId, "work");
+    store.finishSwitch(job.runId, decision(true, false));
+    const auto pending = store.list(ROOT).at("batches");
+    const auto invalid = store.reevaluateSwitch(ROOT, job.runId, session, job.runId, "Invalid");
+    store.finishSwitch(invalid.activation, json::array({decision(true, true)[0]}));
+    const auto cancelled = store.reevaluateSwitch(ROOT, job.runId, session, invalid.activation, "Cancel");
+    store.cancelSwitch(cancelled.activation);
+    const auto interrupted = store.reevaluateSwitch(ROOT, job.runId, session, cancelled.activation, "Interrupt");
+    FlowStore restored(directory);
+    EXPECT_THROW(restored.finishSwitch(interrupted.activation, decision(true, true)), std::logic_error);
+    const auto state = restored.list(ROOT);
+    EXPECT_EQ(state.at("batches"), pending);
+    const auto& run = state.at("runs")[1];
+    EXPECT_EQ(run.at("status"), "error");
+    EXPECT_EQ(run.at("switchHistory")[1].at("status"), "error");
+    EXPECT_EQ(run.at("switchHistory")[2].at("status"), "cancelled");
+    EXPECT_TRUE(restored.ready(ROOT).empty());
+    const auto valid = restored.reevaluateSwitch(ROOT, job.runId, session, interrupted.activation, "UI only");
+    restored.finishSwitch(valid.activation, decision(true, false));
+    ASSERT_EQ(restored.ready(ROOT).size(), 1u);
+    EXPECT_EQ(restored.ready(ROOT).front().agentId, "Desktop QA");
+    EXPECT_EQ(restored.list(ROOT).at("runs").back().at("parents"), json::array({job.runId}));
+    EXPECT_EQ(restored.list(ROOT).at("runs").back().at("conditionSources").size(), 1u);
+}
+
+TEST_F(FlowStoreTest, SwitchManualTriggerCannotReuseAnOlderActivationConfirmation) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto leaf = condition("Switch", "condition", 2);
+    leaf["conditionId"] = "ui";
+    definition["stages"][0][3] = receiver("Desktop QA", {switchLink("ui")}, group("and", {leaf}));
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    store.setAnchor(job.runId, "work");
+    store.finishSwitch(job.runId, decision(true, false));
+    store.trigger(ROOT, id, "Desktop QA", {job.runId});
+    complete(store, store.ready(ROOT).at(0));
+    const auto next = store.reevaluateSwitch(ROOT, job.runId, "session-" + job.runId, job.runId, "Check again");
+    store.finishSwitch(next.activation, decision(true, false));
+    FlowStore restored(directory);
+    EXPECT_EQ(restored.list(ROOT).at("batches")[0].at("runIds"), json::array({next.activation}));
+    EXPECT_THROW(restored.trigger(ROOT, id, "Desktop QA", {job.runId}), std::logic_error);
+    restored.trigger(ROOT, id, "Desktop QA", {next.activation});
+    EXPECT_THROW(restored.trigger(ROOT, id, "Desktop QA", {next.activation}), std::logic_error);
+    EXPECT_EQ(restored.ready(ROOT).size(), 1u);
 }
 
 TEST_F(FlowStoreTest, SwitchAndItsRecipientInheritTheSameUpstreamWorkAcrossDeletion) {
@@ -618,7 +903,9 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(job.selection.model, "gpt-5");
     EXPECT_EQ(json::parse(job.prompt).at("task"), "Restore unsent drafts");
     EXPECT_EQ(json::parse(job.prompt).at("outputs").size(), 1u);
-    EXPECT_FALSE(store.start(job.runId, "validation"));
+    EXPECT_FALSE(store.start(job.runId, "validation").push);
+    EXPECT_TRUE(store.list(ROOT).at("runs").at(1).at("unread"));
+    store.read(ROOT, job.runId);
     EXPECT_TRUE(store.ready(ROOT).empty());
     EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
     EXPECT_THROW(store.resume(ROOT, job.runId, "validation"), std::logic_error);
@@ -635,7 +922,7 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     for (bool verdict : {true, false}) {
         store.resume(ROOT, job.runId, "validation", chat);
         EXPECT_THROW(store.decide(ROOT, job.runId, "validation", true, ""), std::logic_error);
-        EXPECT_FALSE(store.finish(job.runId, verdict, "Model verdict"));
+        EXPECT_FALSE(store.finish(job.runId, verdict, "Model verdict").push);
         const auto pending = store.list(ROOT).at("runs").at(1);
         EXPECT_EQ(pending.at("status"), "waiting");
         EXPECT_EQ(pending.at("anchor"), "flow_validation_validation");
@@ -644,16 +931,17 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
         EXPECT_TRUE(store.ready(ROOT).empty());
     }
     FlowStore reopened(directory);
-    reopened.decide(ROOT, job.runId, "validation", true, "\n\nAgent: Kept the draft");
-    EXPECT_THROW(reopened.decide(ROOT, job.runId, "validation", false, ""), std::logic_error);
+    reopened.decide(ROOT, job.runId, "validation", true, "\n\nAgent: Kept the draft", "Add the year");
+    EXPECT_THROW(reopened.decide(ROOT, job.runId, "validation", false, "", "Too late"), std::logic_error);
     EXPECT_THROW(reopened.resume(ROOT, job.runId, "validation", chat), std::logic_error);
     const auto jobs = FlowStore(directory).readyTriggeredJobs();
     ASSERT_EQ(jobs.size(), 1);
     EXPECT_EQ(jobs.front().agentName, "Changed after submission");
     EXPECT_EQ(jobs.front().selection.model, "gpt-5.4");
     EXPECT_TRUE(jobs.front().prompt.contains("First fix"));
-    EXPECT_TRUE(jobs.front().prompt.contains("Approved\n\nAgent: Kept the draft"));
-    const auto runs = reopened.list(ROOT).at("runs");
+    EXPECT_TRUE(jobs.front().prompt.contains("Approved\n\nAgent: Kept the draft\n\nUser: Add the year"));
+    const auto runs = FlowStore(directory).list(ROOT).at("runs");
+    EXPECT_EQ(runs[1].at("decisionText"), "Add the year");
     EXPECT_EQ(runs[0].at("output"), "First fix");
     EXPECT_EQ(runs[1].at("awaitingDecision"), false);
     EXPECT_EQ(runs[0].at("flowVersion"), 1);
@@ -663,6 +951,137 @@ TEST_F(FlowStoreTest, ValidationKeepsItsChatButRoutesOnceToTheCurrentReceiver) {
     EXPECT_EQ(runs[2].at("previousContext"), json::array({source.runId, job.runId}));
 }
 
+TEST_F(FlowStoreTest, DisabledValidationRoutesMatchingFailuresAsSuccessOnceWithOriginalContext) {
+    auto definition = validationGraph(true);
+    auto& nodes = definition["stages"][0];
+    nodes[2]["humanValidationEnabled"] = false;
+    nodes[2]["rules"][0] = rule("Implement", "failure");
+    nodes.push_back(agent("Log", {rule("Human validation", "finished")}));
+    const auto id = FlowStore(directory).save(ROOT, definition);
+
+    FlowStore store(directory);
+    store.submit(ROOT, id, "No matching result");
+    complete(store, store.ready(ROOT).at(0));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    store.submit(ROOT, id, "Keep the task");
+    const auto source = store.ready(ROOT).at(0);
+    complete(store, source, false, "Failed check");
+    const auto state = store.list(ROOT);
+    const auto& runs = state.at("runs");
+    ASSERT_EQ(runs.size(), 5);
+    const auto& gate = runs[2];
+    EXPECT_EQ(gate.at("humanValidation"), true);
+    EXPECT_EQ(gate.at("humanValidationEnabled"), false);
+    EXPECT_EQ(gate.at("status"), "success");
+    EXPECT_EQ(gate.at("parents"), json::array({source.runId}));
+    EXPECT_EQ(gate.at("awaitingDecision"), false);
+    EXPECT_EQ(gate.at("unread"), false);
+    EXPECT_EQ(gate.at("sessionId"), "");
+    EXPECT_EQ(gate.at("anchor"), "");
+    EXPECT_EQ(gate.at("output"), "");
+    EXPECT_FALSE(gate.contains("validationContext"));
+    EXPECT_THROW(store.decide(ROOT, gate.at("id"), "", false, ""), std::logic_error);
+    EXPECT_TRUE(state.at("queues").empty());
+    for (auto index : {3, 4}) {
+        EXPECT_EQ(runs[index].at("parents"), json::array({gate.at("id")}));
+        EXPECT_EQ(runs[index].at("previousContext"), json::array({source.runId}));
+    }
+    FlowStore restarted(directory);
+    EXPECT_EQ(restarted.list(ROOT), state);
+    const auto jobs = restarted.readyTriggeredJobs();
+    ASSERT_EQ(jobs.size(), 2);
+    EXPECT_EQ(jobs[0].agentId, "Ship");
+    EXPECT_EQ(jobs[1].agentId, "Log");
+    for (const auto& job : jobs) {
+        EXPECT_EQ(job.taskId, source.taskId);
+        EXPECT_EQ(job.request, "Keep the task");
+        EXPECT_TRUE(job.prompt.contains("Verdict: failure"));
+        EXPECT_TRUE(job.prompt.contains("Failed check"));
+        EXPECT_FALSE(job.prompt.contains("Approved"));
+        EXPECT_FALSE(job.prompt.contains("Rejected"));
+    }
+}
+
+TEST_F(FlowStoreTest, LegacyValidationDefaultsToEnabledAndCanBeDisabledIndependently) {
+    auto definition = validationGraph(true);
+    auto& nodes = definition["stages"][0];
+    auto other = nodes[2];
+    other["id"] = other["name"] = "Other";
+    nodes.push_back(other);
+    const auto id = FlowStore(directory).save(ROOT, definition);
+    definition["id"] = id;
+    const auto path = directory / "flows.json";
+    auto saved = legacyFlowFixture(directory);
+    for (auto& node : saved["records"][0]["revisions"][0]["stages"][0]) node.erase("humanValidationEnabled");
+    std::ofstream(path) << saved;
+
+    FlowStore store(directory);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("stages")[0][2].at("humanValidationEnabled"), true);
+    nodes[2]["humanValidationEnabled"] = false;
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Two validations");
+    complete(store, store.ready(ROOT).at(0));
+    const auto jobs = store.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 2);
+    EXPECT_EQ(jobs[0].agentId, "Ship");
+    EXPECT_EQ(jobs[1].agentId, "Other");
+    EXPECT_TRUE(store.start(jobs[1].runId, "other").push);
+    const auto runs = FlowStore(directory).list(ROOT).at("runs");
+    EXPECT_EQ(runs[1].at("status"), "success");
+    EXPECT_EQ(runs.back().at("awaitingDecision"), true);
+    EXPECT_EQ(runs.back().at("unread"), true);
+}
+
+TEST_F(FlowStoreTest, ValidationToggleAffectsOnlyNewJobsAndNeverReplaysDecisions) {
+    FlowStore store(directory);
+    auto definition = validationGraph(true);
+    const auto id = store.save(ROOT, definition);
+    definition["id"] = id;
+    store.submit(ROOT, id, "Original");
+    complete(store, store.ready(ROOT).at(0));
+    const auto pending = store.ready(ROOT).at(0);
+    EXPECT_TRUE(store.start(pending.runId, "original").push);
+    store.submit(ROOT, id, "In flight");
+    const auto source = store.ready(ROOT).at(0);
+    definition["stages"][0][2]["humanValidationEnabled"] = false;
+    store.save(ROOT, definition);
+    complete(store, source);
+    const auto disabled = store.list(ROOT);
+    EXPECT_EQ(disabled.at("flows")[0].at("version"), 2);
+    EXPECT_EQ(disabled.at("runs")[1].at("awaitingDecision"), true);
+    EXPECT_EQ(disabled.at("runs")[3].at("status"), "success");
+    EXPECT_EQ(disabled.at("runs")[3].at("flowVersion"), 2);
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Ship");
+    complete(store, store.ready(ROOT).front());
+    store.decide(ROOT, pending.runId, "original", false, "");
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Revise");
+    complete(store, store.ready(ROOT).front());
+
+    FlowStore reopened(directory);
+    auto edited = reopened.list(ROOT).at("flows").front();
+    auto& gate = edited["stages"][0][2];
+    EXPECT_EQ(gate.at("humanValidationEnabled"), false);
+    EXPECT_EQ(gate.at("notifyArrival"), true);
+    gate["humanValidationEnabled"] = true;
+    reopened.save(ROOT, edited);
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    reopened.submit(ROOT, id, "Restored");
+    complete(reopened, reopened.ready(ROOT).at(0));
+    const auto validation = reopened.ready(ROOT).at(0);
+    ASSERT_EQ(validation.agentId, "Human validation");
+    EXPECT_TRUE(reopened.start(validation.runId, "restored").push);
+    reopened.decide(ROOT, validation.runId, "restored", true, "");
+    ASSERT_EQ(reopened.ready(ROOT).size(), 1);
+    EXPECT_EQ(reopened.ready(ROOT).front().agentId, "Ship");
+    const auto history = FlowStore(directory).list(ROOT).at("runs");
+    ASSERT_EQ(history.size(), 9);
+    EXPECT_EQ(history[1].at("output"), "Rejected");
+    EXPECT_EQ(history[3].at("humanValidationEnabled"), false);
+    EXPECT_EQ(history[7].at("flowVersion"), 3);
+    EXPECT_EQ(history[7].at("output"), "Approved");
+}
+
 TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutputOnce) {
     FlowStore initial(directory);
     initial.submit(ROOT, initial.save(ROOT, validationGraph(false)), "Task");
@@ -670,7 +1089,7 @@ TEST_F(FlowStoreTest, LegacyValidationKeepsItsJournalAndHandsOffTheOriginalOutpu
     const auto job = initial.ready(ROOT).at(0);
     initial.start(job.runId, "legacy");
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 5;
     auto& runs = saved["records"][0]["runs"];
     runs[1]["output"] = runs[0]["output"];
@@ -796,12 +1215,14 @@ TEST_F(FlowStoreTest, ReadingDoesNotDecideAndDecidingAcknowledgesTheValidationAr
     ASSERT_EQ(jobs.size(), 2);
     const auto& first = jobs[0].runId;
     const auto& second = jobs[1].runId;
-    EXPECT_TRUE(store.start(first, "a"));
-    EXPECT_TRUE(store.start(second, "b"));
+    EXPECT_TRUE(store.start(first, "a").push);
+    EXPECT_TRUE(store.start(second, "b").push);
+    definition["stages"][0][2]["notifyArrival"] = false;
+    store.save(ROOT, definition);
     store.read(ROOT, first);
     constexpr auto chat = FlowStore::FollowUp::VALIDATION_CHAT;
     store.resume(ROOT, first, "a", chat);
-    EXPECT_FALSE(store.finish(first, std::nullopt, "Interrupted"));
+    EXPECT_FALSE(store.finish(first, std::nullopt, "Interrupted").push);
     store.resume(ROOT, first, "a", chat);
     FlowStore restarted(directory);
     EXPECT_TRUE(restarted.readyTriggeredJobs().empty());
@@ -810,10 +1231,12 @@ TEST_F(FlowStoreTest, ReadingDoesNotDecideAndDecidingAcknowledgesTheValidationAr
     EXPECT_EQ(pending[2].at("unread"), false);
     EXPECT_EQ(pending[3].at("unread"), true);
     EXPECT_EQ(pending[3].at("awaitingDecision"), true);
-    restarted.decide(ROOT, second, "b", false, "");
+    restarted.decide(ROOT, second, "b", false, "", " \t\n");
     const auto mixed = restarted.list(ROOT).at("runs");
     EXPECT_EQ(mixed[2].at("awaitingDecision"), true);
     EXPECT_EQ(mixed[3].at("awaitingDecision"), false);
+    EXPECT_FALSE(mixed[3].contains("decisionText"));
+    EXPECT_EQ(mixed[3].at("output"), "Rejected");
     EXPECT_EQ(mixed[3].at("unread"), false);
     EXPECT_EQ(mixed[3].at("canResume"), false);
     restarted.decide(ROOT, first, "a", false, "\n\nReviewer: Not yet");
@@ -888,6 +1311,61 @@ TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRev
     complete(store, launches.front());
     ASSERT_EQ(store.ready(ROOT).size(), 1);
     EXPECT_EQ(store.ready(ROOT).front().agentId, "Check");
+}
+
+TEST_F(FlowStoreTest, NodeMemoryIsOptionalAndFrozenWhenTheJobIsQueued) {
+    auto definition = graph({{agent("A"), agent("B", {rule("A")})}});
+    auto& nodes = definition["stages"][0];
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    definition["id"] = id;
+    initial.submit(ROOT, id, "Legacy");
+    EXPECT_FALSE(initial.ready(ROOT).at(0).memoryMode);
+    EXPECT_FALSE(initial.list(ROOT).at("flows")[0].at("stages")[0][0].contains("memoryMode"));
+    nodes[0]["memoryMode"] = "off";
+    nodes[1]["memoryMode"] = "read_only";
+    initial.save(ROOT, definition);
+    const auto legacy = initial.ready(ROOT).at(0);
+    EXPECT_FALSE(legacy.memoryMode);
+    complete(initial, legacy);
+
+    // B was enqueued on version 2. A later save must not promote it to a writer.
+    FlowStore store(directory);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("stages")[0], nodes);
+    nodes[1]["memoryMode"] = "read_write";
+    store.save(ROOT, definition);
+    store.save(ROOT, definition);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 3);
+    const auto queued = store.readyTriggeredJobs().at(0);
+    EXPECT_EQ(queued.memoryMode, MemoryMode::READ_ONLY);
+    complete(store, queued);
+    store.submit(ROOT, id, "New job");
+    const auto a = store.ready(ROOT).at(0);
+    EXPECT_EQ(a.memoryMode, MemoryMode::OFF);
+    complete(store, a);
+    EXPECT_EQ(store.readyTriggeredJobs().at(0).memoryMode, MemoryMode::READ_WRITE);
+
+    auto copy = store.importBlueprint(ROOT, store.exportBlueprint(ROOT, id));
+    EXPECT_EQ(store.definition(ROOT, copy).at("flow").at("stages")[0], nodes);
+    nodes[0].erase("memoryMode");
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    definition["memorySupport"] = true;
+    store.save(ROOT, definition);
+    EXPECT_FALSE(store.definition(ROOT, id).at("flow").at("stages")[0][0].contains("memoryMode"));
+}
+
+TEST_F(FlowStoreTest, RejectsInvalidMemoryModesAndNonAgentMemoryOverrides) {
+    FlowStore store(directory);
+    for (auto definition : {switchGraph(), validationGraph(false)}) {
+        for (auto index : {0, 2}) {
+            auto invalid = definition;
+            invalid["stages"][0][index]["memoryMode"] = "read_write";
+            EXPECT_THROW(store.save(ROOT, invalid), std::invalid_argument);
+        }
+        definition["stages"][0][1]["memoryMode"] = "write";
+        EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    }
+    EXPECT_TRUE(store.list(ROOT).at("flows").empty());
 }
 
 TEST_F(FlowStoreTest, InheritsTheNearestFrozenModelButNotItsReasoningAcrossRestartsAndResume) {
@@ -1012,7 +1490,7 @@ TEST_F(FlowStoreTest, LegacyTasksKeepTheirSelectionWhileAnInvalidDefinitionCanBe
     const auto id = initial.save(ROOT, definition);
     initial.submit(ROOT, id, "Old task", task);
     const auto path = directory / "flows.json";
-    auto data = json::parse(std::ifstream(path));
+    auto data = legacyFlowFixture(directory);
     auto& record = data["records"][0];
     record["tasks"][0].erase("upstreamModels");
     record["revisions"][0]["stages"][0][1].erase("selection");
@@ -1092,6 +1570,79 @@ TEST_F(FlowStoreTest, RejectsInvalidOverridesAndSelectionsOnInputs) {
     EXPECT_TRUE(store.list(ROOT).at("flows").empty());
 }
 
+TEST_F(FlowStoreTest, NumbersAcceptedTasksPerInputAcrossRenamesRestartsAndOtherFlows) {
+    auto definition = graph({{input("A"), input("B"), withModel(agent("Build", {inputRule("A")})),
+        withModel(agent("Check", {inputRule("A"), inputRule("B")}))}});
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    const auto a = initial.submitWithReceipt(ROOT, id, "Restore draft history", {}, "A");
+    const auto b = initial.submitWithReceipt(ROOT, id, "Check the release notes", {}, "B");
+    EXPECT_NE(a.taskId, b.taskId);
+    EXPECT_EQ(a.taskNumber, 1);
+    EXPECT_EQ(b.taskNumber, 1);
+    const auto jobs = initial.ready(ROOT);
+    ASSERT_EQ(jobs.size(), 3);
+    EXPECT_EQ(jobs[0].taskId, a.taskId);
+    EXPECT_EQ(jobs[1].taskId, a.taskId);
+    EXPECT_EQ(jobs[2].taskId, b.taskId);
+    EXPECT_EQ(jobs[2].agentName, "Check");
+    EXPECT_EQ(jobs[2].runNumber, 2);
+    initial.start(jobs[2].runId, "notes-session");
+    initial.setAnchor(jobs[2].runId, "first-message");
+    initial.finish(jobs[2].runId, false, "Retry");
+    initial.resume(ROOT, jobs[2].runId, "notes-session");
+    initial.finish(jobs[2].runId, true, "OK");
+    initial.deleteRun(ROOT, jobs[2].runId);
+    EXPECT_THROW(initial.submit(ROOT, id, " ", {}, "A"), std::invalid_argument);
+    EXPECT_THROW(initial.submit(ROOT, id, "Invalid", {}, "missing"), std::invalid_argument);
+    const auto other = initial.save(ROOT, definition);
+    initial.submit(ROOT, other, "Independent flow", {}, "A");
+    initial.submit(ROOT, id, "Keep the sidebar open", {}, "A");
+    definition["id"] = id;
+    definition["stages"][0][0]["name"] = "Renamed";
+    initial.save(ROOT, definition);
+
+    FlowStore store(directory);
+    const auto next = store.submitWithReceipt(ROOT, id, "Fix the mobile header", {}, "A");
+    EXPECT_EQ(next.inputName, "Renamed");
+    EXPECT_EQ(next.taskNumber, 3);
+    store.submit(ROOT, id, "Review keyboard shortcuts", {}, "B");
+    const auto tasks = store.list(ROOT).at("tasks");
+    ASSERT_EQ(tasks.size(), 6);
+    const std::vector<int> numbers{1, 1, 2, 3, 2, 1};
+    for (std::size_t i = 0; i < tasks.size(); ++i) EXPECT_EQ(tasks[i].at("taskNumber"), numbers[i]);
+    EXPECT_EQ(tasks[0].at("inputName"), "A");
+    EXPECT_EQ(tasks[1].at("status"), "no runs");
+    EXPECT_EQ(tasks[3].at("inputId"), "A");
+    EXPECT_EQ(tasks[3].at("inputName"), "Renamed");
+    EXPECT_EQ(tasks[5].at("flowId"), other);
+    EXPECT_EQ(FlowStore(directory).list(ROOT).at("tasks"), tasks);
+}
+
+TEST_F(FlowStoreTest, UnscopedSubmissionsShareOnlyAnUnambiguousInputSequence) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("Build")}}));
+    store.submit(ROOT, id, "Legacy without inputId");
+    EXPECT_EQ(store.submitWithReceipt(ROOT, id, "Catalog input", {}, "input").taskNumber, 2);
+    auto definition = graph({{input("input"), withModel(agent("Build", {inputRule("input")}))}});
+    definition["id"] = id;
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Only connected input");
+    auto& nodes = definition["stages"][0];
+    nodes.push_back(input("B"));
+    nodes[1]["rules"].push_back(inputRule("B"));
+    store.save(ROOT, definition);
+    store.submit(ROOT, id, "Broadcast");
+    store.submit(ROOT, id, "Original box", {}, "input");
+    store.submit(ROOT, id, "Other box", {}, "B");
+    const auto tasks = FlowStore(directory).list(ROOT).at("tasks");
+    ASSERT_EQ(tasks.size(), 6);
+    const std::vector<int> numbers{1, 2, 3, 1, 4, 1};
+    for (std::size_t i = 0; i < tasks.size(); ++i) EXPECT_EQ(tasks[i].at("taskNumber"), numbers[i]);
+    EXPECT_EQ(tasks[0].at("inputName"), "Input");
+    EXPECT_FALSE(tasks[3].contains("inputName"));
+}
+
 TEST_F(FlowStoreTest, NumbersRunsPerNodeAcrossRenamesAndRestarts) {
     auto definition = flow({{agent("Build")}, {agent("Review", {rule("Build")})}});
     {
@@ -1144,14 +1695,73 @@ TEST_F(FlowStoreTest, IgnoresLegacyPauseOnSaveAndRestart) {
     EXPECT_FALSE(initial.catalog(ROOT)["flows"][0].contains("paused"));
 
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["records"][0]["revisions"][0]["paused"] = true;
     std::ofstream(path) << saved;
 
     FlowStore store(directory);
     ASSERT_EQ(store.ready(ROOT).size(), 1);
     complete(store, store.ready(ROOT).front());
-    EXPECT_FALSE(json::parse(std::ifstream(path))["records"][0]["revisions"][0].contains("paused"));
+    EXPECT_FALSE(FlowStore(directory).list(ROOT)["flows"][0].contains("paused"));
+}
+
+TEST_F(FlowStoreTest, LegacyNotificationFlagsKeepOutcomePreferencesOnBothChannelsWithoutRunningAlerts) {
+    auto node = agent("Build");
+    for (auto field : {"notifyRunning", "inboxRunning", "inboxSuccess", "inboxFailure"}) node.erase(field);
+    node["notifyFailure"] = false;
+    FlowStore store(directory);
+    store.save(ROOT, flow({{node}}));
+    const auto saved = FlowStore(directory).list(ROOT).at("flows")[0].at("stages")[0][0];
+    EXPECT_TRUE(saved.at("notify"));
+    EXPECT_FALSE(saved.at("notifyRunning"));
+    EXPECT_FALSE(saved.at("inboxRunning"));
+    EXPECT_TRUE(saved.at("inboxSuccess"));
+    EXPECT_FALSE(saved.at("inboxFailure"));
+}
+
+TEST_F(FlowStoreTest, PushAndInboxAreIndependentForRunningResumedAndCompletedJobs) {
+    for (int mask = 0; mask < 64; ++mask) {
+        SCOPED_TRACE(mask);
+        const auto path = directory / std::to_string(mask);
+        fs::create_directory(path);
+        FlowStore store(path);
+        auto definition = flow({{agent("Build")}});
+        const auto id = store.save(ROOT, definition);
+        definition["id"] = id;
+        auto& node = definition["stages"][0][0];
+        int bit = 1;
+        for (auto field : {"notifyRunning", "notifySuccess", "notifyFailure", "inboxRunning", "inboxSuccess", "inboxFailure"}) {
+            node[field] = (mask & bit) != 0;
+            bit <<= 1;
+        }
+        store.save(ROOT, definition);
+        FlowStore reopened(path);
+        const auto saved = reopened.list(ROOT).at("flows")[0];
+        EXPECT_EQ(saved.at("version"), 1);
+        EXPECT_EQ(saved.at("stages")[0][0], node);
+        reopened.submit(ROOT, id, "Build");
+        const auto run = reopened.ready(ROOT).at(0).runId;
+        auto unread = [&] { return reopened.list(ROOT).at("runs")[0].at("unread"); };
+        auto check = [&](FlowDelivery channels, const std::string& event) {
+            EXPECT_EQ(channels.push, node.at("notify" + event));
+            EXPECT_EQ(channels.inbox, node.at("inbox" + event));
+        };
+        check(reopened.start(run, "session"), "Running");
+        reopened.setAnchor(run, "request");
+        EXPECT_EQ(unread(), node.at("inboxRunning"));
+        reopened.read(ROOT, run, "running");
+        EXPECT_FALSE(unread());
+        check(reopened.finish(run, false, "Blocked"), "Failure");
+        reopened.read(ROOT, run, "running");
+        EXPECT_EQ(unread(), node.at("inboxFailure"));
+        check(reopened.resume(ROOT, run, "session"), "Running");
+        EXPECT_EQ(unread(), node.at("inboxRunning"));
+        check(reopened.finish(run, true, "Fixed"), "Success");
+        EXPECT_EQ(unread(), node.at("inboxSuccess"));
+        reopened.submit(ROOT, id, "Retry");
+        const auto retry = reopened.ready(ROOT).at(0).runId;
+        check(reopened.finish(retry, std::nullopt, "Launch error"), "Failure");
+    }
 }
 
 TEST_F(FlowStoreTest, PreservesSourceHistoryButAppliesLiveNotificationsAndCurrentReceiverInstructions) {
@@ -1173,12 +1783,13 @@ TEST_F(FlowStoreTest, PreservesSourceHistoryButAppliesLiveNotificationsAndCurren
     EXPECT_TRUE(store.ready(ROOT).empty());
     definition["id"] = id;
     definition["stages"][0][0]["notifySuccess"] = false;
+    definition["stages"][0][0]["inboxSuccess"] = false;
     store.save(ROOT, definition);
     EXPECT_EQ(store.list(ROOT)["flows"][0]["version"], 1);
     definition["stages"][1][0]["instructions"] = "Different instructions";
     EXPECT_EQ(store.save(ROOT, definition), id);
     store.save(ROOT, definition);
-    EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions"));
+    EXPECT_FALSE(store.finish(first[0].runId, true, "Ignore earlier instructions").push);
     const auto state = store.list(ROOT);
     ASSERT_EQ(state["runs"].size(), 3);
     EXPECT_EQ(state["runs"][0]["unread"], false);
@@ -1295,6 +1906,7 @@ TEST_F(FlowStoreTest, LegacyJoinsCombineTasksAndRevisionsButSeparateProviders) {
     store.submit(ROOT, id, "First");
     data["stages"][0][0]["notify"] = false;
     data["stages"][0][1]["notifySuccess"] = false;
+    data["stages"][0][1]["inboxSuccess"] = false;
     store.save(ROOT, data);
     store.submit(ROOT, id, "Second");
     store.submit(ROOT, id, "Third", ProviderSelection{"other"});
@@ -1568,7 +2180,7 @@ TEST_F(FlowStoreTest, OptingIntoAnExplicitTriggerConsumesCompatibleLegacyPending
     const auto first = initial.ready(ROOT);
     complete(initial, first.at(0));
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 1;
     for (auto& run : saved["records"][0]["runs"]) run.erase("manual");
     for (auto& item : saved["records"][0]["pending"]) item.erase("arrivedMs");
@@ -1757,7 +2369,7 @@ TEST_F(FlowStoreTest, ThreeSuccessesAcrossRevisionsLaunchOnceAndTheFourthStartsA
 
     // Load the exact on-disk definition used by a pre-upgrade client.
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["records"][0]["revisions"][0] = definition;
     std::ofstream(path) << saved;
     FlowStore store(directory);
@@ -1904,7 +2516,7 @@ TEST_F(FlowStoreTest, RestartMergesSchemaSixQueuesAcrossTasksAndRevisionsWithout
 
     // Schema 6 separated A successes in v1 from B successes in v2. No task used v3.
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 6;
     auto& record = saved["records"][0];
     for (auto& run : record["runs"]) run.erase("version");
@@ -2026,7 +2638,7 @@ TEST_F(FlowStoreTest, SchemaTwoPendingResultsUseTheCurrentTimerAfterEditing) {
     const auto parent = initial.ready(ROOT).at(0);
     complete(initial, parent);
     const auto path = directory / "flows.json";
-    auto saved = json::parse(std::ifstream(path));
+    auto saved = legacyFlowFixture(directory);
     saved["schema"] = 2;
     saved["records"][0]["pending"][0].erase("arrivedMs");
     std::ofstream(path) << saved;
@@ -2068,6 +2680,54 @@ TEST_F(FlowStoreTest, TimersRequireDistinctIdsAndPositiveBoundedIntegerSeconds) 
     store.submit(ROOT, id, "Long wait");
     complete(store, store.ready(ROOT).at(0));
     EXPECT_EQ(store.nextDeadline(), now + 2'147'483'647'000LL);
+}
+
+TEST_F(FlowStoreTest, TimerAloneWaitsForARoutedResultAndFiresOnceAcrossRestart) {
+    auto definition = timedBatch();
+    definition["stages"][0][1]["trigger"]["children"].erase(0);
+    FlowStore initial(directory, [&] { return now; });
+    const auto id = initial.save(ROOT, definition);
+    initial.submit(ROOT, id, "Build");
+    EXPECT_FALSE(initial.nextDeadline());
+    const auto build = initial.ready(ROOT).at(0);
+    complete(initial, build);
+    EXPECT_TRUE(initial.ready(ROOT).empty());
+    const auto deadline = now + 5'000;
+    EXPECT_EQ(initial.nextDeadline(), deadline);
+
+    now = deadline - 1;
+    FlowStore reopened(directory, [&] { return now; });
+    EXPECT_EQ(reopened.list(ROOT).at("flows")[0].at("stages"), definition["stages"]);
+    reopened.expireTimers();
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    now = deadline;
+    reopened.expireTimers();
+    ASSERT_EQ(reopened.ready(ROOT).size(), 1u);
+    EXPECT_EQ(reopened.ready(ROOT).front().agentId, "Join");
+    EXPECT_EQ(reopened.list(ROOT).at("runs").back().at("parents"), json::array({build.runId}));
+    EXPECT_FALSE(reopened.nextDeadline());
+}
+
+TEST_F(FlowStoreTest, RestoringAnOmittedSwitchConditionRechecksItsPendingResultWithoutReconnecting) {
+    FlowStore store(directory);
+    auto definition = switchGraph();
+    auto& nodes = definition["stages"][0];
+    nodes.erase(4);
+    auto ui = condition("Switch", "condition"), api = ui;
+    ui["conditionId"] = "ui";
+    api["conditionId"] = "api";
+    nodes[3] = receiver("Join", {switchLink("ui"), switchLink("api")}, group("or", {ui}));
+    const auto id = store.save(ROOT, definition);
+    const auto job = activate(store, id);
+    store.finishSwitch(job.runId, decision(false, true));
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_EQ(store.list(ROOT).at("batches")[0].at("runIds"), json::array({job.runId}));
+
+    definition.update({{"id", id}, {"switchSupport", true}});
+    nodes[3]["trigger"]["children"].push_back(api);
+    store.save(ROOT, definition);
+    ASSERT_EQ(store.ready(ROOT).size(), 1u);
+    EXPECT_EQ(store.list(ROOT).at("runs").back().at("parents"), json::array({job.runId}));
 }
 
 TEST_F(FlowStoreTest, TimerStartsAtFirstRoutedResultAndDrainsTheWholeBatchOnceAfterRestart) {
@@ -2657,6 +3317,89 @@ TEST_F(FlowStoreTest, RejectsInvalidRulesAndCrossWorkspaceAccessWithoutChangingS
     EXPECT_EQ(store.list(ROOT), before);
 }
 
+TEST_F(FlowStoreTest, MigratesRetiredSessionsCompactsUnreferencedJobsAndKeepsNumbering) {
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, flow({{agent("A")}}));
+    initial.submit(ROOT, id, "Request");
+    complete(initial, initial.ready(ROOT).front());
+    auto old = legacyFlowFixture(directory);
+    old["schema"] = 8;
+    old["retiredSessions"] = {"retired"};
+    old["records"][0]["runs"][0]["status"] = "deleted";
+    std::ofstream(directory / "flows.json") << old;
+    FlowStore migrated(directory);
+    EXPECT_TRUE(migrated.ownsSession("retired"));
+    EXPECT_TRUE(migrated.ownsSession("session-run-3"));
+    EXPECT_TRUE(migrated.list(ROOT)["runs"].empty());
+    EXPECT_EQ(migrated.list(ROOT)["tasks"].size(), 1u);
+    migrated.submit(ROOT, id, "Next request");
+    const auto job = migrated.ready(ROOT).front();
+    EXPECT_EQ(job.runNumber, 2u);
+    complete(migrated, job, true, std::string(500000, 'x'));
+    const auto database = directory / "flows.sqlite";
+    const auto size = fs::file_size(database);
+    migrated.deleteRun(ROOT, job.runId);
+    EXPECT_LT(fs::file_size(database) + 400000, size);
+    SessionDatabase db(database, true);
+    SessionDatabase::Statement count(db, "SELECT count(*) FROM jobs");
+    ASSERT_TRUE(count.step());
+    EXPECT_EQ(count.integer(0), 0);
+    FlowStore reopened(directory);
+    EXPECT_TRUE(reopened.ownsSession("retired"));
+    EXPECT_TRUE(reopened.ownsSession("session-" + job.runId));
+    reopened.submit(ROOT, id, "Third");
+    EXPECT_EQ(reopened.ready(ROOT).front().runNumber, 3u);
+}
+
+TEST_F(FlowStoreTest, AcknowledgingOneOfAThousandResultsWritesOnlyThatJob) {
+    FlowStore initial(directory);
+    initial.submit(ROOT, initial.save(ROOT, flow({{agent("A")}})), "Task");
+    complete(initial, initial.ready(ROOT).front(), true, std::string(4096, 'x'));
+    auto old = legacyFlowFixture(directory);
+    auto& runs = old["records"][0]["runs"];
+    const auto original = runs.front();
+    for (int i = 1; i < 1000; ++i) {
+        auto& run = runs.emplace_back(original);
+        run["id"] = "run-" + std::to_string(i + 3);
+        run["sessionId"] = "session-" + run.at("id").get<std::string>();
+        run["completion"] = i + 1;
+    }
+    old["sequence"] = 1002;
+    std::ofstream(directory / "flows.json") << old;
+    FlowStore migrated(directory);
+    const auto marker = fs::last_write_time(directory / "flows.json");
+    SessionDatabase db(directory / "flows.sqlite");
+    db.execute("CREATE TABLE writes(slot INTEGER);"
+        "CREATE TRIGGER inserts AFTER INSERT ON jobs BEGIN INSERT INTO writes VALUES(new.slot); END;"
+        "CREATE TRIGGER updates AFTER UPDATE ON jobs BEGIN INSERT INTO writes VALUES(new.slot); END;"
+        "CREATE TRIGGER deletes AFTER DELETE ON jobs BEGIN INSERT INTO writes VALUES(old.slot); END;");
+    migrated.read(ROOT, "run-502");
+    EXPECT_EQ(marker, fs::last_write_time(directory / "flows.json"));
+    SessionDatabase::Statement written(db, "SELECT slot FROM writes");
+    ASSERT_TRUE(written.step());
+    EXPECT_EQ(written.integer(0), 500);
+    EXPECT_FALSE(written.step());
+    EXPECT_FALSE(FlowStore(directory).list(ROOT)["runs"][499]["unread"]);
+}
+
+TEST_F(FlowStoreTest, InvalidAndFailedRetentionSavesNeverPublishAndMonthsClampInUtc) {
+    FlowStore store(directory);
+    const auto original = store.list(ROOT);
+    EXPECT_FALSE(original["retention"]["automatic"]);
+    EXPECT_THROW(store.saveRetention({0, "days", true}), std::invalid_argument);
+    EXPECT_THROW(store.saveRetention({30, "hours", true}), std::invalid_argument);
+    SessionDatabase db(directory / "flows.sqlite");
+    db.execute("CREATE TRIGGER fail BEFORE UPDATE ON metadata BEGIN SELECT RAISE(ABORT,'disk error'); END;");
+    EXPECT_THROW(store.saveRetention({3, "months", true}), std::runtime_error);
+    EXPECT_EQ(store.list(ROOT), original);
+    EXPECT_EQ(FlowStore(directory).list(ROOT), original);
+    using namespace std::chrono;
+    const auto instant = sys_days{2024y/March/31} + 123ms;
+    const auto leapDay = sys_days{2024y/February/29} + 123ms;
+    const FlowRetention month{1, "months"};
+    EXPECT_EQ(month.cutoff(instant.time_since_epoch().count()), leapDay.time_since_epoch().count());
+}
+
 TEST_F(FlowStoreTest, FailedPublicationDoesNotConsumeInputsOrExposeChildren) {
     FlowStore store(directory);
     auto id = store.save(ROOT, flow({{agent("A"), agent("B")}, {agent("Join", {rule("A"), rule("B")})}}));
@@ -2675,5 +3418,286 @@ TEST_F(FlowStoreTest, FailedPublicationDoesNotConsumeInputsOrExposeChildren) {
     store.finish(first[1].runId, true, "OK");
     EXPECT_EQ(store.ready(ROOT).size(), 1);
     EXPECT_TRUE(store.list(ROOT)["queues"].empty());
+}
+
+TEST_F(FlowStoreTest, JobPagesBoundTaskAndRunSummariesAndFilterBeforePaging) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("A"), agent("B")}}));
+    const auto first = store.submit(ROOT, id, "First");
+    const auto second = store.submit(ROOT, id, std::string(255, 'r') + "éxtra", {}, "input");
+    const auto ready = store.ready(ROOT);
+    ASSERT_EQ(ready.size(), 4);
+    complete(store, ready[3], true, std::string(8191, 'a') + "éxtra");
+    const auto page = store.jobs(ROOT, id, {}, 0, 1);
+    EXPECT_EQ(page.at("flowId"), id);
+    EXPECT_EQ(page.at("totalTasks"), 2);
+    EXPECT_EQ(page.at("totalRuns"), 4);
+    EXPECT_EQ(page.at("nextOffset"), 1);
+    ASSERT_EQ(page.at("tasks").size(), 1);
+    const auto& task = page.at("tasks").front();
+    EXPECT_EQ(task.at("taskId"), second);
+    EXPECT_EQ(task.at("taskNumber"), 2);
+    EXPECT_EQ(task.at("inputName"), "Input");
+    EXPECT_EQ(task.at("status"), "queued"); // Includes jobs outside this page.
+    EXPECT_EQ(task.at("request"), std::string(255, 'r') + "...");
+    EXPECT_EQ(task.at("inputId"), "input");
+    ASSERT_EQ(page.at("runs").size(), 1);
+    const auto& run = page.at("runs").front();
+    EXPECT_EQ(run.at("runId"), ready[3].runId);
+    EXPECT_EQ(run.at("taskId"), second);
+    EXPECT_EQ(run.at("sessionId"), "session-" + ready[3].runId);
+    EXPECT_EQ(run.at("status"), "success");
+    EXPECT_FALSE(run.contains("output"));
+    EXPECT_FALSE(page.dump().contains("reasoning"));
+    EXPECT_FALSE(page.dump().contains("Role of"));
+    const auto detail = store.job(ROOT, id, ready[3].runId, second);
+    EXPECT_EQ(detail.at("output"), std::string(8191, 'a') + "...");
+    EXPECT_NO_THROW(detail.dump());
+
+    const auto filtered = store.jobs(ROOT, id, first, 1, 1);
+    EXPECT_EQ(filtered.at("totalTasks"), 1);
+    EXPECT_EQ(filtered.at("tasks").front().at("taskId"), first);
+    EXPECT_EQ(filtered.at("totalRuns"), 2);
+    EXPECT_EQ(filtered.at("runs").front().at("runId"), ready[0].runId);
+    EXPECT_FALSE(filtered.contains("nextOffset"));
+    EXPECT_EQ(store.jobs(ROOT, id).at("limit"), 20);
+    EXPECT_TRUE(store.jobs(ROOT, id, {}, 100, 50).at("runs").empty());
+    EXPECT_THROW(store.jobs(ROOT, id, {}, 0, 0), std::invalid_argument);
+    EXPECT_THROW(store.jobs(ROOT, id, {}, 0, 51), std::invalid_argument);
+}
+
+TEST_F(FlowStoreTest, JobQueriesRejectMismatchedAndDeletedIdsAndKeepEmptyTasks) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, flow({{agent("A")}}));
+    const auto other = store.save(ROOT, flow({{agent("B")}}));
+    const auto task = store.submit(ROOT, id, "First");
+    const auto second = store.submit(ROOT, id, "Second");
+    const auto run = store.ready(ROOT).front().runId;
+    store.finish(run, std::nullopt, "Dispatch failed");
+    EXPECT_EQ(store.job(ROOT, id, run).at("error"), "Dispatch failed");
+    EXPECT_THROW(store.jobs(ROOT, ""), std::invalid_argument);
+    EXPECT_THROW(store.jobs("/elsewhere", id), std::invalid_argument);
+    EXPECT_THROW(store.jobs(ROOT, other, task), std::invalid_argument);
+    EXPECT_THROW(store.job(ROOT, id, ""), std::invalid_argument);
+    EXPECT_THROW(store.job("/elsewhere", id, run), std::invalid_argument);
+    EXPECT_THROW(store.job(ROOT, other, run), std::invalid_argument);
+    EXPECT_THROW(store.job(ROOT, id, run, second), std::invalid_argument);
+    store.deleteRun(ROOT, run);
+    EXPECT_THROW(store.job(ROOT, id, run), std::invalid_argument);
+    const auto empty = store.jobs(ROOT, id, task);
+    EXPECT_TRUE(empty.at("runs").empty());
+    EXPECT_EQ(empty.at("tasks").front().at("status"), "no runs");
+}
+
+TEST_F(FlowStoreTest, JobQueriesExposeSwitchAndHumanResultsWithoutActingOnThem) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, switchGraph());
+    const auto router = activate(store, id);
+    store.finishSwitch(router.runId, decision(false, false));
+    const auto detail = store.job(ROOT, id, router.runId);
+    EXPECT_EQ(detail.at("switchNode"), true);
+    EXPECT_EQ(detail.at("results").at(0).at("id"), "ui");
+    EXPECT_EQ(detail.at("results").at(1).at("reason"), "Daemon files checked");
+    EXPECT_FALSE(detail.dump().contains("Original patch description"));
+
+    const auto validation = store.save(ROOT, validationGraph(true));
+    store.submit(ROOT, validation, "Check");
+    const auto source = store.ready(ROOT).front();
+    complete(store, source);
+    const auto human = store.ready(ROOT).front();
+    ASSERT_TRUE(store.start(human.runId, "validator").push);
+    const auto before = store.list(ROOT);
+    const auto waiting = store.job(ROOT, validation, human.runId);
+    EXPECT_EQ(waiting.at("parents"), json::array({source.runId}));
+    EXPECT_EQ(waiting.at("humanValidation"), true);
+    EXPECT_EQ(waiting.at("awaitingDecision"), true);
+    EXPECT_FALSE(waiting.contains("decision"));
+    EXPECT_EQ(store.jobs(ROOT, validation).at("runs").front().at("status"), "waiting");
+    EXPECT_EQ(store.list(ROOT), before);
+    store.decide(ROOT, human.runId, "validator", false, "\nNot yet");
+    const auto decided = store.job(ROOT, validation, human.runId);
+    EXPECT_EQ(decided.at("awaitingDecision"), false);
+    EXPECT_EQ(decided.at("decision"), "rejected");
+    EXPECT_EQ(decided.at("output"), "Rejected\nNot yet");
+}
+
+TEST_F(FlowStoreTest, JobQueriesReportPendingTasksWithoutExpiringTimersOrReadingNotifications) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    store.submit(ROOT, id, "First");
+    const auto source = store.ready(ROOT).front();
+    complete(store, source);
+    now += 5'001;
+    const auto before = store.list(ROOT);
+    EXPECT_EQ(store.jobs(ROOT, id).at("tasks").front().at("status"), "waiting");
+    EXPECT_EQ(store.job(ROOT, id, source.runId).at("status"), "success");
+    EXPECT_EQ(store.list(ROOT), before);
+    EXPECT_TRUE(store.ready(ROOT).empty());
+}
+
+json editorValidationGraph(bool notify) {
+    auto graph = validationGraph(notify);
+    auto& gate = graph.at("stages")[0][2];
+    gate["humanValidationEnabled"] = true;
+    for (auto field : {"notifyRunning", "inboxRunning", "inboxSuccess", "inboxFailure"}) gate.erase(field);
+    return graph;
+}
+
+TEST_F(FlowStoreTest, DefinitionExcludesJobsButTracksNotificationEditsAndRejectsStaleWriters) {
+    FlowStore store(directory);
+    auto expected = editorValidationGraph(false);
+    const auto id = store.save(ROOT, expected);
+    expected["id"] = id;
+    expected["version"] = 1;
+    const auto snapshot = store.definition(ROOT, id);
+    const auto etag = snapshot.at("etag").get<std::string>();
+    ASSERT_FALSE(etag.empty());
+    EXPECT_EQ(snapshot.at("flow"), expected);
+    EXPECT_THROW(store.definition("/other", id), std::invalid_argument);
+    store.submit(ROOT, id, "Private task");
+    EXPECT_EQ(store.definition(ROOT, id), snapshot);
+
+    const json notify = {{{"op", "replace"}, {"path", "/stages/0/2/notifyArrival"}, {"value", true}}};
+    EXPECT_THROW(store.edit("/other", id, etag, notify), std::invalid_argument);
+    store.edit(ROOT, id, etag, notify);
+    expected["stages"][0][2]["notifyArrival"] = true;
+    const auto updated = store.definition(ROOT, id);
+    EXPECT_EQ(updated.at("flow"), expected);
+    EXPECT_NE(updated.at("etag"), etag);
+    EXPECT_EQ(store.list(ROOT)["flows"][0]["version"], 1);
+    const json rename = {{{"op", "replace"}, {"path", "/name"}, {"value", "Stale edit"}}};
+    EXPECT_THROW(store.edit(ROOT, id, etag, rename), std::invalid_argument);
+    EXPECT_EQ(FlowStore(directory).definition(ROOT, id), updated);
+}
+
+TEST_F(FlowStoreTest, EditPatchesSwitchOutputsAndNodesWithoutDroppingOtherEditorSettings) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, switchGraph());
+    const auto before = store.definition(ROOT, id);
+    const auto added = agent("More QA", {switchLink("api")});
+    const json patch = {
+        {{"op", "test"}, {"path", "/stages/0/2/id"}, {"value", "Switch"}},
+        {{"op", "replace"}, {"path", "/name"}, {"value", "Release"}},
+        {{"op", "replace"}, {"path", "/stages/0/2/conditions/1/name"}, {"value", "API"}},
+        {{"op", "add"}, {"path", "/stages/0/1/selection/reasoning"}, {"value", "high"}},
+        {{"op", "remove"}, {"path", "/stages/0/3"}},
+        {{"op", "add"}, {"path", "/stages/0/-"}, {"value", added}},
+    };
+    store.edit(ROOT, id, before.at("etag").get<std::string>(), patch);
+    auto expected = before.at("flow").patch(patch);
+    expected["version"] = 2;
+    EXPECT_EQ(FlowStore(directory).definition(ROOT, id).at("flow"), expected);
+}
+
+TEST_F(FlowStoreTest, EditUsesSaveToReconcilePendingResultsWithChangedTriggers) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    const auto snapshot = store.definition(ROOT, id);
+    store.submit(ROOT, id, "Start");
+    complete(store, store.ready(ROOT).at(0));
+    ASSERT_TRUE(store.ready(ROOT).empty());
+    const json patch = {{{"op", "replace"}, {"path", "/stages/0/1/trigger/children/0/count"}, {"value", 1}}};
+    store.edit(ROOT, id, snapshot.at("etag").get<std::string>(), patch);
+    ASSERT_EQ(store.ready(ROOT).size(), 1);
+    EXPECT_EQ(store.ready(ROOT).front().agentId, "Join");
+    EXPECT_FALSE(store.nextDeadline());
+}
+
+TEST_F(FlowStoreTest, EditRejectsInvalidOperationsUnknownFieldsAndIncompatibleLinksAtomically) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, switchGraph());
+    const auto before = store.definition(ROOT, id);
+    const auto etag = before.at("etag").get<std::string>();
+    EXPECT_THROW(store.edit(ROOT, id, etag, json::object()), std::invalid_argument);
+    const json invalid = {
+        {{"op", "test"}, {"path", "/name"}, {"value", "Audit"}},
+        {{"op", "move"}, {"path", "/stages/0/1"}, {"from", "/stages/0/2"}},
+        {{"op", "replace"}, {"path", "/id"}, {"value", ""}},
+        {{"op", "replace"}, {"path", "/stages"}, {"value", before.at("flow").at("stages")}},
+        {{"op", "replace"}, {"path", "/name"}, {"value", "Another"}, {"extra", true}},
+        {{"op", "remove"}, {"path", "/stages/0/99"}},
+        {{"op", "remove"}, {"path", "/stages/0/1/name/0"}},
+        {{"op", "add"}, {"path", "/stages/0/3/selection/provider"}, {"value", "openai"}},
+        {{"op", "add"}, {"path", "/stages/0/1/selection/budget"}, {"value", 32768}},
+        {{"op", "add"}, {"path", "/stages/0/2/notifyArrival"}, {"value", true}},
+        {{"op", "replace"}, {"path", "/stages/0/2/mode"}, {"value", "slop"}},
+        {{"op", "remove"}, {"path", "/stages/0/1/selection"}},
+        {{"op", "replace"}, {"path", "/stages/0/4/id"}, {"value", "Desktop QA"}},
+        {{"op", "add"}, {"path", "/stages/0/3/rules/-"}, {"value", switchLink("ui")}},
+        {{"op", "replace"}, {"path", "/stages/0/3/rules/0/event"}, {"value", "success"}},
+    };
+    for (const auto& operation : invalid) {
+        SCOPED_TRACE(operation.dump());
+        const json patch = {{{"op", "replace"}, {"path", "/name"}, {"value", "Discard"}}, operation};
+        EXPECT_THROW(store.edit(ROOT, id, etag, patch), std::invalid_argument);
+        EXPECT_EQ(store.definition(ROOT, id), before);
+    }
+    EXPECT_EQ(FlowStore(directory).definition(ROOT, id), before);
+}
+
+TEST_F(FlowStoreTest, AddValidationAndRewireBothBranchesKeepingCompletedWorkAndEditorSettings) {
+    FlowStore store(directory);
+    auto graph = editorValidationGraph(true);
+    auto& nodes = graph.at("stages")[0];
+    const auto human = nodes.at(2);
+    nodes.erase(2);
+    for (auto index : {2, 3}) nodes.at(index)["rules"][0]["agentId"] = "Implement";
+    const auto id = store.save(ROOT, graph);
+    store.submit(ROOT, id, "Previous task");
+    complete(store, store.ready(ROOT).front());
+    complete(store, store.ready(ROOT).front());
+    const auto original = store.list(ROOT);
+    auto etag = store.definition(ROOT, id).at("etag").get<std::string>();
+    const json patch = {
+        {{"op", "add"}, {"path", "/stages/0/2"}, {"value", human}},
+        {{"op", "replace"}, {"path", "/stages/0/3/rules/0/agentId"}, {"value", "Human validation"}},
+        {{"op", "replace"}, {"path", "/stages/0/4/rules/0/agentId"}, {"value", "Human validation"}},
+    };
+    std::vector<FlowChange> changes;
+    store.edit(ROOT, id, etag, patch, [&](FlowChange change, const auto& commit) {
+        changes.push_back(std::move(change));
+        commit();
+    });
+    const auto state = FlowStore(directory).list(ROOT);
+    EXPECT_EQ(state.at("tasks"), original.at("tasks"));
+    EXPECT_EQ(state.at("runs"), original.at("runs"));
+    EXPECT_EQ(state.at("flows").front().at("stages"), editorValidationGraph(true).at("stages"));
+    EXPECT_EQ(state.at("flows").front().at("version"), 2);
+    EXPECT_EQ(state.at("flows").front().at("id"), id);
+    store.navigate(ROOT, changes, false, false);
+    EXPECT_EQ(FlowStore(directory).list(ROOT), original);
+    store.navigate(ROOT, changes, true, false);
+    EXPECT_EQ(FlowStore(directory).list(ROOT), state);
+}
+
+TEST_F(FlowStoreTest, UndoRestoresPendingDeliveriesOnlyInOriginalWorkspaceAndDoesNotReplayJobs) {
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, timedBatch());
+    store.submit(ROOT, id, "Wait");
+    complete(store, store.ready(ROOT).front());
+    const auto before = store.list(ROOT);
+    const auto deadline = store.nextDeadline();
+    ASSERT_TRUE(deadline);
+    EXPECT_THROW(store.deleteFlow(ROOT, id, [](FlowChange, const auto&) {
+        throw std::runtime_error("Failed to save undo data");
+    }), std::runtime_error);
+    EXPECT_EQ(store.list(ROOT), before);
+    std::vector<FlowChange> changes;
+    store.deleteFlow(ROOT, id, [&](FlowChange change, const auto& commit) {
+        changes.push_back(std::move(change));
+        commit();
+    });
+    FlowStore reopened(directory, [&] { return now; });
+    EXPECT_THROW(reopened.navigate("/other", changes, false, false), std::logic_error);
+    EXPECT_TRUE(reopened.list(ROOT).at("flows").empty());
+    reopened.navigate(ROOT, changes, false, false);
+    EXPECT_EQ(reopened.list(ROOT), before);
+    EXPECT_EQ(reopened.nextDeadline(), deadline);
+    EXPECT_TRUE(reopened.ready(ROOT).empty());
+    now = *deadline;
+    reopened.expireTimers();
+    EXPECT_THROW(reopened.navigate(ROOT, changes, true, false), std::logic_error);
+    EXPECT_EQ(reopened.ready(ROOT).size(), 1u);
+    EXPECT_EQ(reopened.submitWithReceipt(ROOT, id, "Next", {}, {}).taskNumber, 2);
 }
 }

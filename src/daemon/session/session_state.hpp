@@ -3,6 +3,7 @@
 
 #include <agent-runtime/agent.hpp>
 #include "../config.hpp"
+#include "../memory/memory_mode.hpp"
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
 #include "agent_worktree.hpp"
@@ -34,6 +35,7 @@ struct SessionInfo {
     std::uint64_t updatedAt = 0;
     std::uint64_t lastUserMessageAt = 0;
     std::uint64_t lastOpenedAt = 0;
+    std::uint64_t lastActiveEndedAt = 0;
     bool unseenCompletion = false;
     std::string reasoning = daemon_config::DEFAULT_REASONING_EFFORT;
     ContextUsage context;
@@ -63,6 +65,8 @@ struct SessionInfo {
     bool ephemeral = false;
     AgentWorktree::Location linkedWorktree;
     bool flowSwitch = false;
+    bool flowJob = false; // Hide even if binding the new journal fails or the flow store is offline.
+    MemoryMode memoryMode = MemoryMode::OFF;
     std::filesystem::path worktreeFallback(const std::filesystem::path& launch) const;
     void moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location = {});
     std::filesystem::path configurationDirectory() const { return configurationWorkspace.empty() ? workspace : configurationWorkspace; }

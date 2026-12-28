@@ -327,6 +327,8 @@ async def check_parity(page, project, provider, provider_port, sent):
     await draft.fill('/literal pasted draft')
     await page.get_by_role('button', name='New chat', exact=True).click()
     await dialog('Confirm action').get_by_role('button', name='Continue', exact=True).click()
+    await expect(toggle).to_be_checked()
+    await toggle.click()
     await expect(toggle).not_to_be_checked()
     await expect(draft).to_have_value('')
     await command(page, 'permissions')

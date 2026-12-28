@@ -3,18 +3,34 @@
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type == "flow.list") {
+    if (request.type.starts_with("navigator.")) {
+        request.navigatorCommand = json;
+    } else if (request.type == "flow.list") {
         if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
+        if (json.contains("flowPushReference")) request.flowPushReference = FlowPush::parseReference(json.at("flowPushReference"));
+    } else if (request.type == "flow.retention" || request.type == "flow.purge") {
+        // Reject malformed settings and missing confirmation in the request
+        // handler, not by disconnecting a peer in the transport read loop.
+        const bool saving = request.type == "flow.retention";
+        const auto choice = json.find(saving ? "automatic" : "confirmed");
+        if (json.contains("amount") && json.at("amount").is_number_integer() && json.contains("unit") &&
+                json.at("unit").is_string() && choice != json.end() && choice->is_boolean() && (saving || *choice == true))
+            request.flowRetention = FlowRetention{json.at("amount").get<std::int64_t>(), json.at("unit").get<std::string>(),
+                saving && choice->get<bool>()};
     } else if (request.type == "flow.save") {
         request.flowDefinition = json.at("flow");
     } else if (request.type == "flow.read" || request.type == "flow.delete") {
         json.at("runId").get_to(request.flowRunId);
-    } else if (request.type == "flow.remove") {
+        if (request.type == "flow.read") request.flowReadStatus = json.value("status", "");
+    } else if (request.type == "flow.import") {
+        if (json.contains("blueprint") && json.at("blueprint").is_string()) json.at("blueprint").get_to(request.text);
+    } else if (request.type == "flow.remove" || request.type == "flow.export") {
         if (json.contains("flowId") && json.at("flowId").is_string()) json.at("flowId").get_to(request.flowId);
     } else if (request.type == "flow.decide") {
         json.at("runId").get_to(request.flowRunId);
         json.at("sessionId").get_to(request.sessionId);
         json.at("approved").get_to(request.flowApproved);
+        request.text = json.value("text", "");
         request.inboxDecision = json.value("inbox", false);
     } else if (request.type == "flow.resume" || request.type == "flow.chat") {
         // Use the ordinary send path (including cancellation and cooldown), but
@@ -24,6 +40,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         json.at("text").get_to(request.text);
         if (request.flowRunId.empty()) throw std::invalid_argument("Missing flow job ID");
         request.validationChat = request.type == "flow.chat";
+        if (!request.validationChat) request.switchActivation = json.value("switchActivation", "");
         request.type = "message.send";
         request.model.clear();
         request.interpretCommands = false;
@@ -47,6 +64,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         else {
             json.at("action").get_to(request.desktopAction);
             request.desktopId = json.value("desktopId", "");
+            request.afterFrame = json.value("afterFrame", "");
             request.anchor = json.value("anchor", "");
             request.groupId = json.value("groupId", "");
             if (json.contains("tool") || json.contains("arguments") ||
@@ -67,6 +85,7 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     } else if (request.type == "workspace.browse" || request.type == "workspace.mkdir" || request.type == "workspace.switch") {
         request.worktreePath = json.value("path", "");
         request.worktreeName = json.value("name", "");
+        if (request.type == "workspace.switch") request.setWorkspaceDefault = json.value("set_as_default", false);
     } else if (request.type == "worktree.preview" || request.type == "worktree.remove") {
         request.worktreeCleanup = json.value("cleanup", "");
         json.at("paths").get_to(request.worktreePaths);
@@ -102,6 +121,11 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.afterRequestId = json.value("afterRequestId", "");
         if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
     } else if (request.type == "message.send" || request.type == "message.queue") {
+        if (json.contains("navigatorId")) {
+            if (request.type != "message.send" || !json["navigatorId"].is_string() || json["navigatorId"].empty())
+                throw std::invalid_argument("Invalid Navigator selection");
+            request.navigatorId = json.at("navigatorId").get<std::string>();
+        }
         request.retractable = request.type == "message.send" && json.value("retractable", false);
         if (request.type == "message.queue") {
             request.sessionId = json.value("sessionId", "");
@@ -137,6 +161,17 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
             if (request.messageMode && *request.messageMode != ExecutionMode::SANE)
                 throw std::invalid_argument("Planning requests require Sane mode");
             request.messageMode = ExecutionMode::SANE;
+        }
+    } else if (request.type == "memory.set") {
+        json.at("memoryMode").get_to(request.memoryMode);
+    } else if (request.type == "memory.list") {
+        json.at("scope").get_to(request.memory.scope);
+    } else if (request.type == "memory.read" || request.type == "memory.delete" || request.type == "memory.update") {
+        json.at("id").get_to(request.memory.id);
+        if (request.type == "memory.update") {
+            json.at("title").get_to(request.memory.title);
+            json.at("description").get_to(request.memory.description);
+            json.at("content").get_to(request.memory.content);
         }
     } else if (request.type == "reasoning.list") {
         if (json.contains("provider") || json.contains("model")) {
@@ -266,6 +301,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.pinIfUnset = json.value("ifUnset", false);
     } else if (request.type == "session.attach" || request.type == "session.preview" || request.type == "session.delete") {
         json.at("sessionId").get_to(request.sessionId);
+        if (request.type == "session.attach" && json.contains("steeringToken") && json.at("steeringToken").is_string())
+            json.at("steeringToken").get_to(request.steeringToken);
         if (request.type == "session.delete") request.stopRunning = json.value("stopRunning", false);
     } else if (request.type == "session.fork" || request.type == "session.undo") {
         request.anchor = json.value("anchor", "");
@@ -296,7 +333,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.workspace = json.value("workspace", "");
         request.ephemeral = json.value("ephemeral", false);
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
-        request.mode = parseExecutionMode(json.at("mode").get<std::string>());
+        if (request.type == "mode.set" || json.contains("mode"))
+            request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
             request.implementationSummaries = json.value("implementationSummaries", false);
             request.integrationKind = json.value("kind", "unknown");

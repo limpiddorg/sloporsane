@@ -1,14 +1,17 @@
 """Local dictation. Only the editable draft is shared with the rest of the TUI."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import json
 from pathlib import Path
+import struct
 import tempfile
 from threading import Event
 from time import monotonic
 from urllib.request import urlopen
 
+from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -16,13 +19,18 @@ from textual.containers import Vertical, VerticalScroll
 from textual.widgets import OptionList, Rule, Static
 from textual.widgets.option_list import Option
 
+from .config import MUTED_COLOR
 from .daemon_targets import atomic_text, xdg
 from .dialog_screen import DialogScreen, dialog_row
 from .message_input import MessageInput
 from .worktree_delete_screen import DeleteScreen
 
 SAMPLE_RATE = 16000
-LIMIT = 60
+LIMIT = 300
+PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2
+MAX_BYTES = LIMIT * PCM_BYTES_PER_SECOND
+PREVIEW_INTERVAL = 2 * PCM_BYTES_PER_SECOND
+PREVIEW_WINDOW = 12 * PCM_BYTES_PER_SECOND
 LANGUAGES = {'auto': 'Automatic', 'fr': 'French', 'en': 'English', 'de': 'German',
              'it': 'Italian', 'es': 'Spanish', 'pt': 'Portuguese'}
 PACKAGE = Path(__file__).resolve().parent
@@ -77,7 +85,8 @@ def download(model, cancelled, progress):
             temporary.unlink(missing_ok=True)
 
 
-async def transcribe(model, language, data):
+@asynccontextmanager
+async def whisper(model, language):
     path = model_file(model)
 
     def verify():
@@ -89,17 +98,31 @@ async def transcribe(model, language, data):
     binary = PACKAGE / 'bin/sos-voice'
     if not binary.is_file():
         raise ValueError('Local dictation engine missing. Rebuild the SOS terminal bundle.')
-    process = await asyncio.create_subprocess_exec(binary, path, language, stdin=asyncio.subprocess.PIPE,
-                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    process = await asyncio.create_subprocess_exec(
+        binary, path, language, '--live', stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     try:
-        text, _ = await process.communicate(data)
+        yield process
+    except (BrokenPipeError, ConnectionResetError, asyncio.IncompleteReadError) as error:
+        raise ValueError('Could not run Whisper. Try a smaller model.') from error
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
-    if process.returncode:
-        raise ValueError('Could not run Whisper. Try a smaller model.')
-    return text.decode('utf-8').strip()
+
+
+async def transcribe(process, data, *, preview=False):
+    if not preview:
+        process.stdin.write(struct.pack('=I', 0))
+        text, _ = await process.communicate(data)
+        if process.returncode:
+            raise ValueError('Could not run Whisper. Try a smaller model.')
+        return text.decode('utf-8').strip()
+    process.stdin.write(struct.pack('=I', len(data)))
+    process.stdin.write(data)
+    await process.stdin.drain()
+    size, = struct.unpack('=I', await process.stdout.readexactly(4))
+    return (await process.stdout.readexactly(size)).decode('utf-8').strip()
 
 
 class Microphone:
@@ -123,7 +146,7 @@ class Microphone:
         while True:
             samples = yield
             self.level = min(12, max(map(abs, samples), default=0) // 768)
-            remaining = LIMIT * SAMPLE_RATE * 2 - len(self.data)
+            remaining = MAX_BYTES - len(self.data)
             self.data.extend(samples.tobytes()[:remaining])
 
     def close(self):
@@ -137,6 +160,7 @@ class VoiceScreen(DialogScreen):
     VoiceScreen .popup-list { height: auto; max-height: 12; }
     VoiceScreen .popup-list > .option-list--separator { color: $muted; }
     VoiceScreen .popup-section, VoiceScreen #voice-help { margin-top: 1; }
+    VoiceScreen #voice-preview { height: auto; max-height: 4; margin-top: 1; scrollbar-size: 1 1; }
     VoiceScreen.compact .popup-dialog { padding: 0 1; }
     VoiceScreen.compact .popup-picker, VoiceScreen.compact #voice-help { margin: 0; }
     """
@@ -156,6 +180,8 @@ class VoiceScreen(DialogScreen):
         self.entry = entry if self.model else None
         self.microphone = self.worker = self.downloading = None
         self.cancelled = Event()
+        self.updated = asyncio.Event()
+        self.previewed = 0
         self.percent = 0
 
     def compose(self) -> ComposeResult:
@@ -169,6 +195,9 @@ class VoiceScreen(DialogScreen):
                     yield Rule(line_style='solid', classes='popup-separator')
                     yield OptionList(classes='popup-list')
             yield Static('Opening microphone…' if self.entry else '', id='voice-notice', markup=False)
+            if self.entry:
+                with VerticalScroll(id='voice-preview'):
+                    yield Static('', markup=False)
             yield Static('', id='voice-help', classes='popup-status', markup=False)
 
     def on_resize(self, event: events.Resize):
@@ -185,8 +214,9 @@ class VoiceScreen(DialogScreen):
         except Exception:
             self.notice('Could not open the microphone. Check the audio device and terminal permissions.', 'Esc Close')
             return
-        self.query_one('#voice-help', Static).update('F8 Stop and transcribe · Esc Discard')
+        self.query_one('#voice-help', Static).update('F8 Stop · Esc Discard')
         self.started = monotonic()
+        self.worker = self.run_worker(self.recognize(self.microphone.data))
         self.set_interval(0.1, self.tick)
         self.tick()
 
@@ -202,17 +232,24 @@ class VoiceScreen(DialogScreen):
             self.cancel()
             self.notice('Dictation interrupted.', 'Esc Close')
             return
-        seconds = int(monotonic() - self.started)
-        if seconds >= LIMIT:
+        size = len(self.microphone.data)
+        if size >= MAX_BYTES or monotonic() - self.started >= LIMIT:
             self.action_finish()
             return
         bars = self.microphone.level
-        self.notice(f'Recording · {seconds:2}s / {LIMIT}s   ' + '▮' * bars + '·' * (12 - bars))
+        self.notice('Listening…   ' + '▮' * bars + '·' * (12 - bars))
+        if size - self.previewed >= PREVIEW_INTERVAL:
+            self.updated.set()
 
-    def cancel(self):
+    def close_microphone(self):
         if self.microphone:
             self.microphone.close()
             self.microphone = None
+
+    def cancel(self):
+        self.close_microphone()
+        for preview in self.query('#voice-preview'):
+            preview.display = False
         self.cancelled.set()
         if self.worker:
             self.worker.cancel()
@@ -222,15 +259,32 @@ class VoiceScreen(DialogScreen):
 
     def action_finish(self):
         if self.microphone:
-            data = self.microphone.data
-            self.microphone.close()
-            self.microphone = None
+            self.close_microphone()
             self.notice('Transcribing locally…', 'Esc Cancel')
-            self.worker = self.run_worker(self.recognize(data))
+            self.updated.set()
+
+    async def preview(self, process, data):
+        # Coalesce updates while Whisper is busy. Only the final pass uses
+        # the entire recording, never a concatenation of partial results.
+        preview = self.query_one('#voice-preview', VerticalScroll)
+        while self.microphone:
+            await self.updated.wait()
+            self.updated.clear()
+            if not self.microphone:
+                break
+            self.previewed = len(data)
+            partial = await transcribe(process, data[-PREVIEW_WINDOW:], preview=True)
+            if self.microphone and partial:
+                words = Text(partial)
+                words.stylize(MUTED_COLOR, partial.rfind(' ') + 1)
+                preview.query_one(Static).update(words)
+                preview.scroll_end(animate=False)
 
     async def recognize(self, data):
         try:
-            text = await transcribe(self.model, self.language, data) if data else ''
+            async with whisper(self.model, self.language) as process:
+                await self.preview(process, data)
+                text = await transcribe(process, data) if data else ''
             if not text:
                 raise ValueError('No speech detected.')
             entry = self.entry
@@ -243,6 +297,8 @@ class VoiceScreen(DialogScreen):
             entry.insert_dictation(text)
             self.dismiss()
         except (OSError, ValueError) as error:
+            self.close_microphone()
+            self.query_one('#voice-preview').display = False
             self.notice(str(error), 'Esc Close')
 
     def action_back(self):

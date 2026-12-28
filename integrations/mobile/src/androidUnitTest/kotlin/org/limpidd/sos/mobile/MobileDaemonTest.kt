@@ -1,7 +1,9 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -16,6 +18,204 @@ import java.util.concurrent.Executors
 import kotlin.test.*
 
 class MobileDaemonTest {
+    @Test
+    fun waitSteeringRequiresTheOriginalSenderAndMode() = runBlocking {
+        val directory = System.getenv("SOS_MOBILE_LIVE_ROOT")
+        assumeTrue("Run tests/verify_daemon.py for the isolated daemon fixture", directory != null)
+        val root = Path.of(requireNotNull(directory))
+        val url = requireNotNull(System.getenv("SOS_MOBILE_LIVE_URL"))
+        val providerUrl = requireNotNull(System.getenv("SOS_MOBILE_LIVE_PROVIDER"))
+        val token = root.resolve("token").toFile().readText().trim()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            withContext(dispatcher) {
+                val storage = MemoryStorage()
+                val http = daemonHttpClient()
+                var dials = 0
+                var trace: MutableList<Record>? = null
+                val controller = MobileController(storage, http, dispatcher) { endpoint, credential ->
+                    val wire = openWire(http, endpoint, credential)
+                    dials++
+                    object : WireConnection by wire {
+                        override suspend fun receive() = wire.receive().also { trace?.add(it) }
+                    }
+                }
+                fun current() = controller.state.value
+                suspend fun await(phase: String, matches: (MobileState) -> Boolean): MobileState = try {
+                    withTimeout(12_000) {
+                        controller.state.first { check(it.failure.isEmpty()) { "$phase: ${it.failure}" }; matches(it) }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    fail("$phase timed out: events=${trace?.map { it.kind }}, queue=${current().queueId}")
+                }
+                val started = root.resolve("workspace/wait-started")
+                val release = root.resolve("workspace/wait-release")
+                suspend fun startWait(): MobileState {
+                    controller.freshSession()
+                    controller.awaitMode("slop")
+                    Files.deleteIfExists(started)
+                    Files.deleteIfExists(release)
+                    controller.editDraft("Exercise wait steering")
+                    controller.submit()
+                    val initial = await("wait permission") { it.permission.isNotEmpty() }
+                    assertEquals("wait", initial.permission.str("tool"))
+                    controller.replyPermission(initial.permission.str("permissionId"), "always").join()
+                    withTimeout(5_000) { while (!Files.exists(started)) delay(25) }
+                    return initial
+                }
+                suspend fun requireSeparateApproval(initial: MobileState) {
+                    val next = await("separate approval") { it.permission.isNotEmpty() }
+                    assertNotEquals(initial.permission.str("permissionId"), next.permission.str("permissionId"))
+                    assertEquals("wait", next.permission.str("tool"))
+                    controller.cancel().join()
+                    withTimeout(5_000) { controller.state.first { !it.busy } }
+                    controller.clearError()
+                }
+                suspend fun reconnectAndReopen(initial: MobileState) {
+                    // Expire the per-connection send reservation before changing transports.
+                    delay(10_100)
+                    val before = dials
+                    Files.createFile(root.resolve("drop-connection"))
+                    val restored = await("restore during wait") { dials > before && it.sessionReady && it.busy }
+                    assertEquals(initial.sessionId, restored.sessionId)
+                    assertEquals(initial.turnRequestId, restored.turnRequestId)
+                    assertEquals(initial.mode, restored.mode)
+                    controller.freshSession()
+                    controller.attach(initial.sessionId)
+                    assertEquals(initial.turnRequestId, current().turnRequestId)
+                }
+                suspend fun blockedParent() {
+                    controller.freshSession()
+                    controller.awaitMode("slop")
+                    controller.editDraft("Exercise blocked parent")
+                    controller.submit()
+                    val initial = await("blocked parent") { state ->
+                        state.permission.str("tool") == "write" && state.records.any { it.text() == "Waiting for Writer." }
+                    }
+                    reconnectAndReopen(initial)
+                    assertEquals(initial.permission.str("permissionId"), current().permission.str("permissionId"))
+                    val events = mutableListOf<Record>()
+                    trace = events
+                    controller.editDraft("Stop the blocked writer")
+                    controller.submit()
+                    val finished = await("stop blocked child") { !it.busy }
+                    trace = null
+                    assertNull(finished.pending)
+                    assertFalse(Files.exists(root.resolve("workspace/blocked.txt")))
+                    assertTrue(events.any { it.kind == "permission.dismissed" })
+                    assertFalse("continued" in events.single { it.kind == "execution.completed" })
+                    val steer = finished.records.single { it.text() == "Stop the blocked writer" }
+                    assertTrue(steer.str("id").startsWith("steer_"))
+                    val rows = project(finished.records)
+                    assertEquals(1, rows.count { it.startsTurn })
+                    val next = rows[rows.indexOfFirst { it.key == steer.str("id") } + 1] as ActivityRow
+                    assertEquals("stop_subsession", next.items.single().str("toolName"))
+                }
+                suspend fun waitSteering(drop: Boolean) {
+                    val initial = startWait()
+                    if (drop) reconnectAndReopen(initial)
+                    val events = mutableListOf<Record>()
+                    trace = events
+                    controller.editDraft("Intervene during wait")
+                    controller.submit()
+                    try {
+                        await("steering (drop=$drop)") { state -> state.records.any { it.text() == "Received while waiting." } }
+                        assertNull(current().pending)
+                        val rows = project(current().records)
+                        assertEquals(1, rows.count { it.startsTurn })
+                        val steer = rows.indexOfFirst { it.key.startsWith("steer_") }
+                        assertTrue(steer > 0 && rows[steer + 1] is ActivityRow)
+                        assertEquals(initial.turnRequestId, current().turnRequestId)
+                        assertTrue(current().busy)
+                    } finally {
+                        Files.createFile(release)
+                    }
+                    await("wait completion") { !it.busy }
+                    trace = null
+                    val messages = events.flatMap { it.items("messages") }
+                    val provisional = messages.flatMap { it.items("content") }.single { it.obj("metadata").str("background_job").isNotEmpty() }
+                    val job = provisional.obj("metadata").str("background_job")
+                    val steer = messages.single { it.str("role") == "user" }
+                    assertTrue(steer.str("id").startsWith("steer_"))
+                    assertEquals("Intervene during wait", steer.text())
+                    val result = messages.single { it.obj("background_result").isNotEmpty() }
+                    assertEquals("background_$job", result.str("id"))
+                    assertTrue(result.obj("background_result").obj("metadata").flag("background_result"))
+                    assertEquals(0, result.obj("background_result").obj("metadata").int("exit"))
+                    assertContains(result.text(), "finished")
+                    val order = events.mapNotNull { event -> when {
+                        event.kind == "message.queued" -> "accepted"
+                        event.items("messages").any { provisional in it.items("content") } -> "background"
+                        event.kind == "message.queue_changed" && "queued" !in event -> "clear"
+                        steer in event.items("messages") -> "steer"
+                        result in event.items("messages") -> "result"
+                        event.kind == "execution.completed" -> "complete"
+                        else -> null
+                    } }
+                    assertEquals(listOf("accepted", "background", "clear", "steer", "result", "complete"), order)
+                    assertEquals(listOf("started"), Files.readAllLines(started))
+                    if (drop) {
+                        // Resuming steering did not transfer Always yes to the new socket.
+                        controller.editDraft("Exercise wait steering again")
+                        controller.submit()
+                        requireSeparateApproval(initial)
+                        assertEquals(listOf("started"), Files.readAllLines(started))
+                    }
+                }
+                suspend fun isolatedWait(otherClient: Boolean) {
+                    val initial = startWait()
+                    val sender = if (otherClient) {
+                        delay(10_100)
+                        MobileController(storage, dispatcher = dispatcher).also { client ->
+                            client.start()
+                            withTimeout(12_000) { client.state.first { it.sessionReady && it.sessionId == initial.sessionId } }
+                        }
+                    } else controller.also { it.awaitMode("sane") }
+                    try {
+                        // Repeat the exact command: the other client must get its own approval,
+                        // and the same client in Sane cannot use the original Slop authorization.
+                        val events = mutableListOf<Record>()
+                        trace = events
+                        sender.editDraft("Exercise wait steering again")
+                        sender.submit()
+                        val revision = await("ineligible queue") { it.queueId.isNotBlank() }.queueId
+                        delay(500)
+                        assertEquals(revision, current().queueId)
+                        Files.createFile(release)
+                        if (otherClient) requireSeparateApproval(initial)
+                        else await("Sane follow-up") { !it.busy }
+                        val completed = events.first { it.kind == "execution.completed" }
+                        assertEquals(revision, completed.str("continued"))
+                        assertEquals(!otherClient, "steeringToken" in completed)
+                        val messages = events.flatMap { it.items("messages") }
+                        assertFalse(messages.any { it.str("id").startsWith("steer_") })
+                        assertFalse(messages.flatMap { it.items("content") }.any { "background_job" in it.obj("metadata") })
+                        assertEquals(listOf("started"), Files.readAllLines(started))
+                    } finally {
+                        trace = null
+                        if (otherClient) {
+                            sender.disconnect().join()
+                            sender.close()
+                        }
+                    }
+                }
+                try {
+                    controller.connect("Fixture", url, token)
+                    await("connect") { it.connected }
+                    val provider = controller.ask("provider.create", "name" to "Wait fixture", "base_url" to providerUrl)
+                    controller.ask("provider.select", "provider" to provider.str("created_provider"))
+                    waitSteering(drop = false)
+                    isolatedWait(otherClient = false)
+                    isolatedWait(otherClient = true)
+                    waitSteering(drop = true)
+                    blockedParent()
+                } finally {
+                    controller.disconnect().join()
+                    controller.close()
+                }
+            }
+        }
+    }
+
     @Test
     fun exercisesHistoryAndBothImplementationPaces() = runBlocking {
         val directory = System.getenv("SOS_MOBILE_LIVE_ROOT")
@@ -233,7 +433,7 @@ class MobileDaemonTest {
                     assertEquals("Two\n", rememberedSecond.toFile().readText())
                     assertTrue(current().draft.blank)
                     controller.freshSession()
-                    controller.setMode("slop").join()
+                    assertEquals("slop", current().mode)
                     controller.editDraft("Exercise queued draft")
                     controller.submit()
                     val waitingToRun = await("permission before queuing") { it.permission.isNotEmpty() }
@@ -289,7 +489,11 @@ class MobileDaemonTest {
                     val stopped = withTimeout(12_000) { controller.state.first { !it.busy } }
                     assertEquals("Execution cancelled", stopped.failure)
                     controller.clearError()
+                    controller.setMode("sane").join()
+                    controller.attach(remembered)
+                    assertEquals("slop", current().mode)
                     controller.freshSession()
+                    assertEquals("sane", current().mode)
 
                     for (pace in listOf("step_by_step", "everything")) {
                         Files.deleteIfExists(first)
@@ -423,12 +627,12 @@ class MobileDaemonTest {
         val input = FlowAgent(id = "start", name = "Input", input = true)
         val extra = input.copy(id = "extra", name = "Extra")
         val tests = FlowAgent(id = "tests", name = "Tests", instructions = "Report the test results.",
-            selection = model,
+            selection = model, inboxRunning = true,
             rules = listOf(FlowRule(input.id, "input"), FlowRule(extra.id, "input")))
         val review = FlowAgent(id = "review", name = "Review", mode = "sane", instructions = "Review this change.",
-            selection = model,
+            selection = model, notifySuccess = true,
             rules = listOf(FlowRule(input.id, "input")))
-        val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", notifyFailure = true,
+        val handoff = FlowAgent(id = "handoff", name = "Handoff", mode = "sane", instructions = "Summarize both results.", inboxFailure = true,
             rules = listOf(FlowRule(tests.id, "finished"), FlowRule(review.id)))
         val nodes = listOf(input, extra, tests, review, handoff, FlowAgent(id = "idle", instructions = "Stay idle.", selection = model))
         controller.saveFlow(Flow(name = "Mobile fixture", stages = listOf(nodes), graph = true))
@@ -443,6 +647,7 @@ class MobileDaemonTest {
                 state.runs.any { it.agentId == tests.id && it.sessionId.isNotBlank() }
         }
         assertEquals(setOf(tests.id, review.id), running.runs.map { it.agentId }.toSet())
+        assertEquals(tests.id, running.clearableNotifications.single().agentId)
         controller.attach(running.runs.single { it.agentId == tests.id }.sessionId)
         val writer = withTimeout(12_000) { controller.state.first { it.permission.isNotEmpty() } }
         assertEquals("slop", writer.mode)
@@ -512,7 +717,7 @@ class MobileDaemonTest {
             selection = model,
             rules = listOf(FlowRule(input.id, "input")))
         val validate = FlowAgent(id = "validate", name = "Human validation", icon = "user-round-check", policy = "any",
-            humanValidation = true, notifyArrival = true, criterion = "", onSuccess = "", onFailure = "",
+            humanValidation = true, criterion = "", onSuccess = "", onFailure = "",
             rules = listOf(FlowRule(implement.id)))
         val ship = FlowAgent(id = "ship", name = "Ship", instructions = "Check the latest result.", rules = listOf(FlowRule(validate.id)))
         val validationNodes = listOf(input, implement, validate, ship)
@@ -524,6 +729,7 @@ class MobileDaemonTest {
         assertTrue(arrival.unread)
         controller.attach(arrival.sessionId)
         snapshot { it.runs.none { run -> run.unread } }
+        assertEquals(arrival.id, controller.state.value.flowState.inbox.single().second.single().id)
         assertEquals(ValidationContext("Restore unsent drafts", emptyList(), FlowContextOutput("Implement", "Restored drafts.", "success")),
             discussion().source.validationContext)
         assertTrue(project(controller.state.value.records).isEmpty())
@@ -549,10 +755,14 @@ class MobileDaemonTest {
             assertTrue(controller.state.value.draft.blank)
             assertFalse(controller.state.value.flowState.runs.any { it.agentId == ship.id })
         }
+        val note = "Verify the retry on reconnect."
+        controller.editDraft(note, commands = false)
         controller.decideFlow(assertNotNull(controller.state.value.waitingValidation), true)
         val approved = snapshot { it.runs.any { run -> run.agentId == ship.id && run.status !in listOf("running", "queued") } }
         assertEquals("success", approved.runs.single { it.agentId == ship.id }.status)
         assertEquals("Approved", approved.runs.single { it.humanValidation }.statusLabel)
+        assertEquals(note, approved.runs.single { it.humanValidation }.decisionText)
+        assertTrue(controller.state.value.draft.blank)
         assertEquals(arrival.validationContext, approved.runs.single { it.humanValidation }.validationContext)
         assertEquals(listOf("Why did sending fail?", "Keep the draft until success."),
             controller.state.value.records.filter { it.str("role") == "user" }.map { it.text() })
@@ -560,6 +770,24 @@ class MobileDaemonTest {
         controller.attach(approved.runs.single { it.agentId == ship.id }.sessionId)
         assertEquals(listOf("Implement", "Human validation"), discussion().previousContext.map { it.agentName })
         assertEquals("Approved", discussion().previousContext.last().statusLabel)
+        assertTrue(note in discussion().previousContext.last().output)
         assertEquals(listOf(arrival.id), discussion().inputs.map { it.id })
+        controller.attach(arrival.sessionId)
+        assertEquals(note, assertIs<MessageRow>(discussion().visibleRows(project(controller.state.value.records)).last()).text)
+
+        assertTrue(controller.state.value.flowSharing)
+        val before = snapshot { it.flows.size == 2 }
+        val exported = CompletableDeferred<String>()
+        controller.exportFlow(drafts.id, { fail(it) }) { exported.complete(it) }
+        val blueprint = withTimeout(5_000) { exported.await() }
+        assertTrue(blueprint.startsWith("SOSF1:"))
+        val imported = CompletableDeferred<String>()
+        controller.importFlow("\n$blueprint ", { fail(it) }) { imported.complete(it) }
+        val copy = withTimeout(5_000) { imported.await() }
+        val after = snapshot { it.flows.size == 3 }
+        assertNotEquals(drafts.id, copy)
+        assertEquals(drafts.copy(id = copy), after.flows.single { it.id == copy })
+        assertEquals(before.tasks, after.tasks)
+        assertEquals(before.runs, after.runs)
     }
 }

@@ -1,0 +1,41 @@
+#ifndef SOS_NAVIGATOR_STORE_HPP
+#define SOS_NAVIGATOR_STORE_HPP
+
+#include "../session/session_database.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+class FlowStore;
+
+// Owned by the daemon's io_context thread. Only the caller supplies the launch workspace.
+class NavigatorStore {
+public:
+    explicit NavigatorStore(std::filesystem::path sessionsDirectory);
+    nlohmann::json state(const std::string& workspace, FlowStore& flows);
+    std::string apply(const std::string& workspace, const nlohmann::json& request, FlowStore& flows);
+
+    std::string owner(const std::string& workspace, const std::string& sessionId);
+    std::string workspaceFor(const std::string& sessionId);
+    void bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,
+        const std::string& title, const std::string& source);
+    void record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision);
+    void retract(const std::string& sessionId, const std::string& anchor);
+    void exchange(const std::string& workspace, const std::string& fromSessionId, const std::string& toSessionId,
+        const std::string& text);
+    void renameVoyage(const std::string& sessionId, const std::string& title);
+    void eraseVoyage(const std::string& sessionId);
+
+    std::optional<std::int64_t> nextDeadline();
+    // Consume each elapsed interval once, even after downtime. Returns (workspace, listener ID).
+    std::vector<std::pair<std::string, std::string>> due(std::int64_t nowMs);
+
+private:
+    SessionDatabase db;
+};
+
+#endif // SOS_NAVIGATOR_STORE_HPP

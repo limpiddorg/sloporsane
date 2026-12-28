@@ -7,7 +7,7 @@ from .mode_button import ModeButton
 from .agent_info_bar import AgentInfoBar
 from .objective_plan import ObjectivePlan
 from .implementation_plan import ImplementationPlan
-from .objective_workspace import ObjectiveWorkspace, ImplementationPlanWorkspace
+from .objective_workspace import ObjectiveWorkspace
 from .implementation_workspace import ImplementationWorkspace
 from .discussion_preview import DiscussionPreview
 
@@ -103,7 +103,6 @@ class ImplementationConversations:
         workspace.display = inspecting
         app.query_one("#discussion-body").display = not inspecting
         app.query_one(ObjectiveWorkspace).sync()
-        app.query_one(ImplementationPlanWorkspace).sync()
         app.query_one("#discussion-column").display = not self.discussion_preview
         app.query_one("#agent-info").display = not inspecting
         app.query_one("#chat").display = not inspecting
