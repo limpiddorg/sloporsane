@@ -20,7 +20,7 @@
 </script>
 
 <div class="settings-row settings-shortcuts">
-  <div class="settings-copy"><h4>Subsessions</h4><p>Allow each agent to delegate up to eight tasks at once. Changes apply from the next turn.</p></div>
+  <div class="settings-copy"><h4>Subsessions</h4><p>Allow each agent to delegate up to 50 tasks at once. Changes apply from the next turn.</p></div>
   <Choice kind="switch" label="Subsessions" bind:checked={enabled} disabled={!ready || busy} onchange={value => save({ enabled: value })} />
 </div>
 {#if enabled}

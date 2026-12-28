@@ -12,6 +12,7 @@
 namespace {
 constexpr std::size_t MAX_PUSHES = 4;
 constexpr std::size_t MAX_FLOW_REFERENCES = 32;
+constexpr auto FLOW_PUSH_TTL = std::chrono::hours(24);
 
 bool validToken(const nlohmann::json& value) {
     if (!value.is_string()) return false;
@@ -47,16 +48,19 @@ std::optional<ReplyPush> ReplyPush::parse(const nlohmann::json& value) {
     return ReplyPush{value.at("delivery").get<std::string>(), value.at("reference").get<std::string>()};
 }
 
+std::string FlowPush::parseReference(const nlohmann::json& value) {
+    return validToken(value) ? value.get<std::string>() : std::string{};
+}
+
 std::optional<FlowPush> FlowPush::parse(const nlohmann::json& value) {
     if (!value.contains("delivery") || !validToken(value.at("delivery")) || !value.contains("references")) return std::nullopt;
     const auto& refs = value.at("references");
     if (!refs.is_array() || refs.empty() || refs.size() > MAX_FLOW_REFERENCES) return std::nullopt;
     FlowPush result{value.at("delivery").get<std::string>(), {}};
     for (const auto& ref : refs) {
-        if (!validToken(ref)) return std::nullopt;
-        const auto& token = ref.get_ref<const std::string&>();
-        if (token == result.delivery || std::ranges::contains(result.references, token)) return std::nullopt;
-        result.references.push_back(token);
+        auto token = parseReference(ref);
+        if (token.empty() || token == result.delivery || std::ranges::contains(result.references, token)) return std::nullopt;
+        result.references.push_back(std::move(token));
     }
     return result;
 }
@@ -65,18 +69,30 @@ void FlowPushSubscriptions::subscribe(const std::string& workspace, const FlowPu
     std::erase_if(subscriptions, [&](const auto& item) {
         return item.expires <= now || item.push.delivery == push.delivery;
     });
-    if (subscriptions.size() < MAX_PUSHES) subscriptions.push_back({workspace, push, now + std::chrono::hours(24)});
+    if (subscriptions.size() < MAX_PUSHES) subscriptions.push_back({workspace, push, now + FLOW_PUSH_TTL});
 }
 
-std::vector<ReplyPush> FlowPushSubscriptions::take(const std::string& workspace, Clock::time_point now) {
+std::vector<ReplyPush> FlowPushSubscriptions::take(const std::string& workspace, const std::string& directRunId, Clock::time_point now) {
     std::vector<ReplyPush> result;
     for (auto& item : subscriptions) {
         if (item.workspace != workspace || item.expires <= now) continue;
         result.push_back({item.push.delivery, std::move(item.push.references.back())});
         item.push.references.pop_back();
+        const auto& reference = result.back().reference;
+        std::erase_if(routes, [&](const auto& route) { return route.expires <= now || route.reference == reference; });
+        if (!directRunId.empty()) {
+            if (routes.size() >= MAX_PUSHES * MAX_FLOW_REFERENCES) routes.pop_front();
+            routes.push_back({workspace, reference, directRunId, now + FLOW_PUSH_TTL});
+        }
     }
     std::erase_if(subscriptions, [&](const auto& item) { return item.expires <= now || item.push.references.empty(); });
     return result;
+}
+
+std::string FlowPushSubscriptions::resolve(const std::string& workspace, const std::string& reference, Clock::time_point now) const {
+    for (const auto& route : routes)
+        if (route.expires > now && route.workspace == workspace && route.reference == reference) return route.runId;
+    return {};
 }
 
 namespace {

@@ -599,7 +599,8 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsNotNone(app.pending_turn)
             app.query_one(MessageInput).text = "Next draft"
-            app.handle_event({"type": "execution.cancelled", "requestId": app.pending_request, "messages": []})
+            app.handle_event({"type": "execution.cancelled", "requestId": app.pending_request,
+                              "sessionId": "preparing", "messages": []})
             await pilot.pause()
             self.assertEqual(app.query_one(MessageInput).text, "First request\n\nNext draft")
             self.assertEqual(len(app.query(UserMessage)), 0)
@@ -1114,15 +1115,16 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             percent = app.query_one("#context-percent", Static)
             self.assertEqual(str(percent.render()), "[13%]")
-            fields = ("model-info", "reasoning-info", "context-info", "context-percent")
+            fields = ("model-info", "reasoning-info", "context-info", "context-percent", "memory-info", "memory-shortcut")
             cases = [
-                (100, set(fields)),
-                (AgentInfoBar.BUTTON_WIDTH + 37, {"model-info", "reasoning-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 22, {"model-info", "context-percent"}),
-                (AgentInfoBar.BUTTON_WIDTH + 15, {"model-info"}),
+                (100, set(fields) - {"memory-shortcut"}),
+                (AgentInfoBar.BUTTON_WIDTH + 50, {"model-info", "reasoning-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 35, {"model-info", "context-percent", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 28, {"model-info", "memory-info"}),
+                (AgentInfoBar.BUTTON_WIDTH + 15, {"memory-info"}),
                 (AgentInfoBar.BUTTON_WIDTH + 7, set()),
                 (AgentInfoBar.BUTTON_WIDTH - 3, set()),
-                (100, set(fields)),
+                (100, set(fields) - {"memory-shortcut"}),
             ]
             for width, expected in cases:
                 await pilot.resize_terminal(width, 30)
@@ -1132,8 +1134,7 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(button.region.right, width)
                 self.assertEqual(button.region.width, min(AgentInfoBar.BUTTON_WIDTH, width - 1))
                 self.assertGreater(app.query_one("#message").content_size.width, 0)
-                if width in (12, 100):
-                    self.assertEqual(app.query_one("#composer .dictate").display, width == 100)
+                self.assertFalse(app.query(".dictate"))
             app.update_agent_info({"last_turn_used_context": 1249, "total_context": 10000})
             self.assertEqual(str(percent.render()), "[12%]")
             app.update_agent_info({"last_turn_used_context": 0, "total_context": 10000})
@@ -2886,6 +2887,34 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 restored = ToolView(decision, "write", {})
                 restored.set_result(result)
                 self.assertIn(" • " + label + " • ", restored.title)
+
+    async def test_delete_flow_requires_a_one_time_choice_and_defaults_to_no(self):
+        app = SosApp(self.path)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self.until(pilot, lambda: app.connected)
+            app.busy = True
+            scope = 'Delete flow "Delivery" (ID "flow-7", etag "v1"): remove the definition, tasks, jobs, notifications and pending triggers; keep conversations.'
+            details = {"arguments": {"flowId": "flow-7", "etag": "v1"}, "working_directory": "/other"}
+            for decision, keys in (("no", ()), ("yes", ("left",))):
+                app.handle_event({"type": "permission.requested", "permissionId": decision, "callId": decision,
+                                  "permission": "flow", "tool": "delete_flow", "patterns": [scope], "always": [scope],
+                                  "details": details})
+                card = app.permission_card
+                await self.until(pilot, card.owns_button_focus)
+                self.assertEqual([str(button.label) for button in card.query(Button)], ["Yes", "No"])
+                self.assertTrue(card.query_one("#permission-no", Button).has_focus)
+                self.assertEqual(str(card.query_one(".permission-heading", Static).content), details.get("title", "Delete flow?"))
+                preview = [str(widget.content) for widget in card.query(".permission-preview Static")]
+                self.assertIn(details.get("consequences", scope), preview)
+                self.assertEqual(preview[0], "flow-7  ·  /project" if "workspace" in details else "flow-7")
+                with patch.object(app.client, "send", new_callable=AsyncMock) as send:
+                    await pilot.press(*keys, "enter", "enter")
+                    send.assert_awaited_once()
+                    self.assertEqual(send.call_args.args[0]["decision"], decision)
+                app.handle_event({"type": "permission.dismissed", "permissionId": decision})
+                await pilot.pause()
+                details = {**details, "title": "Delete flow “Delivery”?", "workspace": "/project",
+                           "consequences": "This permanently deletes the flow definition, tasks, jobs, notifications and pending triggers. Conversation history is kept."}
 
     async def test_permission_keyboard_choices_enter_and_retry(self):
         app = SosApp(self.path)

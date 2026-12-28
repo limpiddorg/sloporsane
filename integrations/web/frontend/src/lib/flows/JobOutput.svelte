@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { FlowRun } from './types';
-  let { run }: { run: FlowRun } = $props();
+  let { run }: { run: Pick<FlowRun, 'switchNode' | 'results' | 'output'> } = $props();
 </script>
 
 {#if run.switchNode}

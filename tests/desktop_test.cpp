@@ -354,6 +354,45 @@ TEST_F(DesktopTest, SharesOnlyValidatedExportsAndOpensPngAfterStop) {
     EXPECT_EQ(SessionJournal(home).readDesktopImage(image.id).data, image.data);
 }
 
+TEST_F(DesktopTest, ViewersReceiveOnlyConfirmedClicksOnceAndIndependently) {
+    power("start");
+    const auto id = agent->activeId(home);
+    auto tools = catalogue(agent);
+    const auto run = [&](const std::string& name, const Json& args) { return control(tools, name).execute(args, context); };
+    const Json point{{"x", 100}, {"y", 150}};
+    const Json click{{"x", 100}, {"y", 150}, {"button", 1}, {"count", 1}};
+    run("click", click);
+    auto first = agent->watch(id, "a", "", {});
+    auto second = agent->watch(id, "a", "", {});
+    EXPECT_FALSE(agent->frame(id, first).contains("clicks"));
+    permissions.setMode(ExecutionMode::SANE);
+    EXPECT_THROW(run("click", click), std::runtime_error);
+    permissions.setMode(ExecutionMode::SLOP);
+    run("scroll", {{"x", 100}, {"y", 150}, {"steps", 2}});
+    run("scroll", {{"x", 100}, {"y", 150}, {"steps", -2}});
+    run("drag", {{"x", 100}, {"y", 150}, {"toX", 120}, {"toY", 170}});
+    run("move", point);
+    EXPECT_FALSE(agent->frame(id, first).contains("clicks"));
+    run("click", click);
+    const auto stationary = agent->frame(id, first);
+    EXPECT_EQ(stationary.at("pointer"), point);
+    EXPECT_EQ(stationary.at("clicks"), Json::array({point}));
+    // A later failure must neither hide an injected click nor report a skipped one.
+    const Json actions = Json::array({{{"click", {{"x", 100}, {"y", 150}, {"button", 2}, {"count", 1}}}},
+                                      {{"key", "Ctrl+BadKey"}}, {{"click", click}}});
+    EXPECT_THROW(run("actions", {{"actions", actions}}), std::runtime_error);
+    run("click", {{"x", 100}, {"y", 150}, {"button", 3}, {"count", 1}});
+    first = agent->watch(id, "b", "a", std::move(first));
+    EXPECT_EQ(agent->frame(id, first).at("clicks"), Json::array({point, point}));
+    EXPECT_EQ(agent->frame(id, second).at("clicks"), Json::array({point, point, point}));
+    EXPECT_FALSE(agent->frame(id, first).contains("clicks"));
+    run("click", click);
+    first = agent->watch(id, "c", "", std::move(first)); // Reopen.
+    second = agent->watch(id, "d", "stale", std::move(second));
+    EXPECT_FALSE(agent->frame(id, first).contains("clicks"));
+    EXPECT_FALSE(agent->frame(id, second).contains("clicks"));
+}
+
 TEST_F(DesktopTest, SpectatingDoesNotInterruptAgentOrLeaveAnObserverRunning) {
     using namespace std::chrono_literals;
     EXPECT_TRUE(agent->activeId(home).empty());
@@ -362,13 +401,19 @@ TEST_F(DesktopTest, SpectatingDoesNotInterruptAgentOrLeaveAnObserverRunning) {
     const auto id = agent->activeId(home);
     ASSERT_FALSE(id.empty());
     auto tools = catalogue(agent);
-    Json actions = Json::array();
-    for (int i = 0; i < 32; ++i) actions.push_back({{"move", {{"x", 100 + i}, {"y", 42}}}});
+    auto viewer = agent->watch(id, "first", "", {});
+    Json actions = Json::array({{{"click", {{"x", 100}, {"y", 150}, {"button", 1}, {"count", 2}}}}});
+    for (int i = 0; i < 31; ++i) actions.push_back({{"move", {{"x", 100 + i}, {"y", 42}}}});
     auto batch = std::async(std::launch::async, [&] {
         control(tools, "actions").execute({{"actions", actions}}, context);
     });
-    std::this_thread::sleep_for(400ms);
-    auto frame = agent->frame(id);
+    Json frame;
+    do {
+        frame = agent->frame(id, viewer);
+    } while (!frame.contains("clicks") && batch.wait_for(0ms) != std::future_status::ready);
+    EXPECT_EQ(batch.wait_for(0ms), std::future_status::timeout);
+    const Json point{{"x", 100}, {"y", 150}};
+    EXPECT_EQ(frame.at("clicks"), Json::array({point, point}));
     ASSERT_TRUE(frame.contains("data"));
     EXPECT_EQ(frame.at("desktopId"), id);
     EXPECT_FALSE(frame.contains("control"));
@@ -376,7 +421,10 @@ TEST_F(DesktopTest, SpectatingDoesNotInterruptAgentOrLeaveAnObserverRunning) {
     control(tools, "move").execute({{"x", 50}, {"y", 80}}, context);
     const auto state = Json::parse(control(tools, "status").execute(Json::object(), context).output);
     EXPECT_EQ(state.at("pointer"), Json({{"x", 50}, {"y", 80}}));
-    EXPECT_NE(agent->frame(id).at("data"), frame.at("data"));
+    const auto next = agent->frame(id, viewer);
+    EXPECT_NE(next.at("data"), frame.at("data"));
+    EXPECT_EQ(next.at("pointer"), state.at("pointer"));
+    EXPECT_FALSE(next.contains("clicks"));
     power("stop");
     EXPECT_FALSE(agent->frame(id).at("active").get<bool>());
     EXPECT_TRUE(fs::is_empty(PathResolution::cacheDirectory() / "desktops"));

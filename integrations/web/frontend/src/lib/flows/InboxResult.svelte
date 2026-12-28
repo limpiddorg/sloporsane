@@ -3,7 +3,7 @@
   import Icon from '../ui/Icon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import ValidationActions from './ValidationActions.svelte';
-  import { runNumberLabel, runStatusLabel, type FlowRun } from './types';
+  import { runNumberLabel, runStatusLabel, runStatusTone, type FlowRun } from './types';
 
   let { run, task, disabled, canDecide, onDecide, onClear, onOpen }: {
     run: FlowRun; task?: string; disabled: boolean; canDecide: boolean;
@@ -45,11 +45,11 @@
     aria-disabled={!run.sessionId || undefined} tabindex={run.sessionId ? 0 : -1}
     onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onlostpointercapture={cancel}
     onclick={event => { if (run.sessionId && (!moved || !event.detail)) onOpen(); }}>
-    <FlowSignals {run} />
+    <FlowSignals {run} pending={run.awaitingDecision} />
     <span class="summary">
       <span class="title">
         <span class="clip">{name}</span>
-        <strong class:pending={run.awaitingDecision} class:failure={run.status === 'failure' || run.status === 'error'}>{runStatusLabel(run)}</strong>
+        <strong class="flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</strong>
       </span>
       <span class="details"><span class="clip">{details}</span>{#if !run.sessionId} · No session{/if}</span>
     </span>
@@ -70,9 +70,7 @@
   .title, .details { display: flex; align-items: center; gap: var(--space-3); white-space: nowrap; }
   .title { flex-wrap: wrap; row-gap: var(--space-1); font-size: var(--text-body); }
   .clip { overflow: hidden; text-overflow: ellipsis; }
-  strong { font-size: var(--text-control); color: var(--color-added); }
-  strong.pending { color: var(--color-tool); }
-  strong.failure { color: var(--color-error); }
+  strong { font-size: var(--text-control); }
   .details { gap: var(--space-1); color: var(--color-text-secondary); font-weight: var(--font-weight-regular); }
   @container workspace (max-width: 570px) {
     .validation { flex-wrap: wrap; justify-content: flex-end; padding-bottom: var(--space-3); }

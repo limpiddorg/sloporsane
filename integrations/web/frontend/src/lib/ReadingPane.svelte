@@ -16,6 +16,11 @@
   let loading = $state(false);
   let lastTop = 0;
 
+  // Expanding a long plan should leave its heading in view, not jump to its end.
+  export function pauseFollowing() {
+    following = false;
+  }
+
   export function jumpToLatest() {
     if (!viewport || !active) return;
     following = followLatest;

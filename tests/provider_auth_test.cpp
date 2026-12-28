@@ -800,6 +800,27 @@ TEST(ProviderAuthTest, RestoresReasoningCapabilitiesFromDiskByModel) {
     EXPECT_EQ(persisted.dump().find("fake-openai-key"), std::string::npos);
 }
 
+TEST(ProviderAuthTest, RestoresLegacyCodexReasoningLevelsWithoutUltra) {
+    TempAuth temp;
+    Environment config("XDG_CONFIG_HOME", temp.directory.string()), cache("XDG_CACHE_HOME", temp.directory.string());
+    auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
+    const ProviderSelection model{"openai", "gpt-6.1-sol-fast", "max", {}};
+    store->set("openai", ProviderCredential{.kind = AuthKind::OAUTH, .access = "fake-token",
+        .refresh = "fake-refresh", .expires = oauthNow() + 3600000, .method = AuthMethod::DEVICE});
+    store->set("openrouter", ProviderCredential{.key = "fake-router-key"});
+    const ProviderSelection other{"openrouter", "other/model", "low", {}};
+    const std::vector<std::string> original{"low", "max", "ultra"};
+    writePrivateJson(PathResolution::reasoningCacheFile(), {
+        {Json::array({model.provider, model.model, "device"}).dump(), original},
+        {Json::array({other.provider, other.model, "api"}).dump(), original}
+    });
+    ProviderConnections restarted(store);
+    const std::vector<std::string> expected{"low", "max"};
+    ASSERT_EQ(restarted.cachedReasoningLevels(model), expected);
+    EXPECT_EQ(restarted.loadReasoningLevels(model), expected);
+    EXPECT_EQ(restarted.cachedReasoningLevels(other), original);
+}
+
 TEST(ProviderAuthTest, PersistsBothProvidersOwnerOnlyWithoutPuttingKeysInConfig) {
     TempAuth temp;
     auto store = std::make_shared<AuthStore>(temp.directory / "auth.json");
@@ -1027,12 +1048,12 @@ TEST(ProviderAuthTest, CodexReasoningLevelsUseCatalogIncludingNoneAndFastAliases
         .refresh = "fake-refresh", .expires = oauthNow() + 3600000, .method = AuthMethod::BROWSER});
     AuthHttpServer server({R"({"models":[
         {"slug":"gpt-5.4","context_window":128000,"visibility":"list","service_tiers":[{"id":"priority"}],
-         "supported_reasoning_levels":[{"effort":"high"},{"effort":"none"},{"effort":"low"}]},
+         "supported_reasoning_levels":[{"effort":"high"},{"effort":"none"},{"effort":"low"},"ultra","max"]},
         {"slug":"gpt-5.3-codex","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}
     ]})", "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"});
     OpenAIProvider provider(std::make_shared<OpenAIProviderAuth>(store), server.url, server.url,
         ModelCatalogEndpoints{.codex = server.url, .codexPublic = ""});
-    EXPECT_EQ(provider.getReasoningEfforts("gpt-5.4"), (std::vector<std::string>{"none", "low", "high"}));
+    EXPECT_EQ(provider.getReasoningEfforts("gpt-5.4"), (std::vector<std::string>{"none", "low", "high", "max"}));
     EXPECT_EQ(provider.getReasoningEfforts("gpt-5.4-fast"), provider.getReasoningEfforts("gpt-5.4"));
     EXPECT_EQ(provider.getReasoningEfforts("gpt-5.3-codex"), (std::vector<std::string>{"low", "high"}));
     provider.generate(Json::array(), "gpt-5.4-fast", {}, "none");
@@ -1125,6 +1146,7 @@ TEST(ProviderAuthTest, PublicCodexModelProvidesCapabilitiesAndUsesCodexWireModel
         "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"});
     AuthHttpServer publicServer({R"({"models":[{"slug":"gpt-6.1-sol","visibility":"list",
         "supported_in_api":true,"context_window":272000,"max_context_window":872000,
+        "service_tiers":[{"id":"priority"}],
         "input_modalities":["text","image"],"supported_reasoning_levels":[
         {"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},
         {"effort":"max"},{"effort":"ultra"}]}]})"});
@@ -1134,14 +1156,15 @@ TEST(ProviderAuthTest, PublicCodexModelProvidesCapabilitiesAndUsesCodexWireModel
     EXPECT_EQ(info.contextLimit, 272000);
     EXPECT_EQ(info.maxContextLimit, 872000);
     EXPECT_EQ(info.imageInput, ImageSupport::SUPPORTED);
-    EXPECT_EQ(provider.getReasoningEfforts("gpt-6.1-sol"),
-        (std::vector<std::string>{"low", "medium", "high", "xhigh", "max", "ultra"}));
-    provider.generate(Json::array({{{"role", "user"}, {"content", "Hello"}}}), "gpt-6.1-sol", {}, "high");
+    const std::vector<std::string> expected{"low", "medium", "high", "xhigh", "max"};
+    EXPECT_EQ(provider.getReasoningEfforts("gpt-6.1-sol"), expected);
+    EXPECT_EQ(provider.getReasoningEfforts("gpt-6.1-sol-fast"), expected);
+    provider.generate(Json::array({{{"role", "user"}, {"content", "Hello"}}}), "gpt-6.1-sol", {}, "max");
     const auto requests = server.worker.get();
     ASSERT_EQ(requests.size(), 2);
     const auto body = Json::parse(requests[1].substr(requests[1].find("\r\n\r\n") + 4));
     EXPECT_EQ(body.at("model"), "gpt-6.1-sol");
-    EXPECT_EQ(body.at("reasoning").at("effort"), "high");
+    EXPECT_EQ(body.at("reasoning").at("effort"), "max");
     EXPECT_NE(requests[1].find("ChatGPT-Account-Id: account"), std::string::npos);
     const auto publicRequests = publicServer.worker.get();
     ASSERT_EQ(publicRequests.size(), 1);

@@ -34,7 +34,7 @@
       {/snippet}
       Triggers <Icon name="chevronDown" size="sm" />
     </IconMenu>
-    <Button variant="ghost" disabled={disabled || !onFork} aria-label="Fork to chat" title="Fork to chat" onclick={onFork}>
+    <Button disabled={disabled || !onFork} aria-label="Fork to chat" title="Fork to chat" onclick={onFork}>
       <Icon name="branch" /><span class="fork-label">Fork to chat</span>
     </Button>
   </div>
@@ -48,21 +48,29 @@
 
 <style>
   .run-heading, .actions, .trigger-job { display: flex; align-items: center; gap: var(--space-2); }
-  .run-heading { flex: none; padding: var(--space-4) 6rem var(--space-3) var(--panel-padding); }
+  .run-heading {
+    --inset: max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2));
+    flex: none; margin-inline: var(--inset);
+    padding-block: var(--space-6); border-bottom: var(--border-width) solid var(--border-subtle);
+  }
   .validation-task {
     display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2);
     padding: var(--space-2) max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2));
-    border-block: var(--border-width) solid var(--border-subtle);
+    border-bottom: var(--border-width) solid var(--border-subtle);
   }
   .validation-task strong { flex: 1 1 12rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .validation-task .secondary { font-size: var(--text-control); overflow-wrap: anywhere; }
-  .session-title { display: flex; gap: var(--space-1); min-width: 0; }
+  .session-title { display: flex; align-items: baseline; gap: var(--space-3); min-width: 0; }
   .agent-name { flex: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .session-title .secondary { flex: none; }
   .actions { margin-left: auto; flex: none; }
   .actions :global(.triggers) { width: auto; font-size: var(--text-control); padding-inline: var(--control-padding-x); gap: var(--space-2); }
+  @media (min-width: 701px) {
+    /* Leave room for the version in the top right until the margin is wide enough. */
+    .run-heading { padding-right: max(0px, calc(6rem - var(--inset))); }
+  }
   @container workspace (max-width: 650px) {
-    .run-heading { padding: var(--space-2); gap: var(--space-1); }
+    .run-heading { --inset: var(--space-3); padding-block: var(--space-3); gap: var(--space-1); }
     .fork-label { display: none; }
     .session-title { font-size: var(--text-body); }
   }

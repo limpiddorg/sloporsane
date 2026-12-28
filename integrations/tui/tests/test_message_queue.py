@@ -113,6 +113,80 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
                                "session": {"id": "s", "title": "Plan"}, "retractMs": 5000})
         self.assertIsNone(self.app.retractable)
 
+    async def accept_turn(self, token, session="s", kind="message.accepted"):
+        self.app.busy = False
+        await self.enqueue("Start")
+        request = self.app.pending_request
+        self.app.handle_event({"type": kind, "requestId": request, "steeringToken": token,
+                               "session": {"id": session, "title": "Chat"}})
+        self.app.handle_event({"type": "harness.message_arrived", "messages": [
+            {"id": request, "role": "user", "content": [{"type": "text", "text": "Start"}]}]})
+        return request
+
+    async def attach(self, session, turn, *, automatic=False):
+        await self.app.send_resume_request("session.attach", session, automatic=automatic)
+        sent = self.app.client.send.call_args.args[0]
+        common = {"requestId": sent["requestId"], "sessionId": session, "messageCount": 0}
+        self.app.handle_event(dict(common, type="session.attach_started", session={
+            "id": session, "title": "Chat", "workspace": self.app.workspace}))
+        self.app.handle_event(dict(common, type="session.attached", live={"executing": bool(turn), "turnRequestId": turn}))
+        await self.settle()
+        return sent.get("steeringToken")
+
+    async def test_private_turn_tokens_survive_navigation_but_only_attach_to_their_own_daemon_and_session(self):
+        first = await self.accept_turn("a" * 64, kind="session.created")
+        await self.app.reset_session({"info": {}}).wait()
+        second = await self.accept_turn("b" * 64, "other", "session.created")
+        await self.app.send_resume_request("session.preview", "s")
+        self.assertNotIn("steeringToken", self.app.client.send.call_args.args[0])
+        with patch.object(self.app.client, "endpoint", "wss://another/sos"):
+            self.assertIsNone(await self.attach("s", first))
+        self.assertEqual(await self.attach("s", first), "a" * 64)
+        self.assertEqual(await self.attach("other", second), "b" * 64)
+        self.assertEqual(await self.attach("s", "different"), "a" * 64)
+        self.assertIsNone(await self.attach("s", "different", automatic=True))
+        self.assertEqual(await self.attach("other", ""), "b" * 64)
+        self.assertIsNone(await self.attach("other", ""))
+
+    async def test_sender_token_expires_on_terminal_events_and_never_comes_from_observer_events(self):
+        for kind in ("execution.completed", "execution.cancelled", "execution.failed", "message.retracted"):
+            with self.subTest(kind=kind):
+                turn = await self.accept_turn("c" * 64)
+                self.app.handle_event({"type": kind, "sessionId": "s", "messageId": turn})
+                self.assertIsNone(await self.attach("s", ""))
+        turn = await self.accept_turn("d" * 64)
+        self.app.handle_event({"type": "message.accepted", "turnRequestId": turn, "steeringToken": "a" * 64,
+                               "session": {"id": "s", "title": "Shared"}})
+        self.assertIsNone(await self.attach("s", turn))
+        turn = await self.accept_turn("not-a-token")
+        self.assertIsNone(await self.attach("s", turn))
+
+    async def test_only_a_private_continuation_replaces_the_turn_token(self):
+        self.app.client.info["message_queue"] = True
+        for kind in ("execution.completed", "message.queued", "message.queue_changed"):
+            with self.subTest(kind=kind):
+                turn = await self.accept_turn("e" * 64)
+                self.assertEqual(await self.attach("s", turn, automatic=True), "e" * 64)
+                await self.enqueue("Follow-up")
+                queued = self.app.client.send.call_args.args[0]
+                self.assertNotIn("steeringToken", queued)
+                self.assertEqual(queued["afterRequestId"], turn)
+                revision = queued["requestId"]
+                if kind == "execution.completed":
+                    self.app.handle_event({"type": "message.queued", "requestId": revision})
+                else:
+                    self.app.handle_event({"type": "execution.completed", "sessionId": "s"})
+                event = {"type": kind, "continued": revision, "sessionId": "s", "steeringToken": "f" * 64}
+                if kind == "message.queued":
+                    event["requestId"] = revision
+                self.app.handle_event(event)
+                self.assertTrue(self.app.busy)
+                self.assertIsNone(self.app.queued_message)
+                self.assertEqual(self.entry.text, "")
+                self.assertEqual(await self.attach("s", revision), "f" * 64)
+                self.app.handle_event({"type": "execution.completed", "sessionId": "s", "continued": "peer"})
+                self.assertIsNone(await self.attach("s", "peer"))
+
     async def test_steering_starts_separate_activity_without_another_turn(self):
         first = self.app.running_activity
         self.app.client.info["message_queue"] = True
@@ -257,6 +331,21 @@ class MessageQueueTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(call.args[0]["busy"] for call in publish.call_args_list))
         self.assertIsNone(self.app.queued_message)
         self.assertEqual(self.entry.text, "Late append\nDraft")
+        self.assertEqual(self.app.client.send.await_count, 2)
+
+    async def test_completion_clears_confirmed_pending_without_waiting_for_a_stale_append(self):
+        self.app.client.info["message_queue"] = True
+        self.app.turn_request_id = "current"
+        await self.enqueue("First")
+        self.app.handle_event({"type": "message.queued", "requestId": self.app.queued_message.queue_id})
+        await self.enqueue("Late append")
+        late = self.app.queued_message.queue_id
+        self.app.handle_event({"type": "execution.completed", "sessionId": "s"})
+        self.app.handle_event({"type": "request.failed", "requestId": late, "error": "The pending message has changed"})
+        await self.settle()
+        self.assertFalse(self.app.busy)
+        self.assertFalse(self.app.query(QueuedMessage))
+        self.assertEqual(self.entry.text, "Late append")
         self.assertEqual(self.app.client.send.await_count, 2)
 
     async def test_recall_waits_for_daemon_acknowledgement(self):

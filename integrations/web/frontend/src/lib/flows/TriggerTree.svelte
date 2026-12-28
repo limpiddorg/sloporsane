@@ -5,10 +5,11 @@
   import Select from '../ui/Select.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import TimerSelect from './TimerSelect.svelte';
-  import { canGroup, conditionName, groupBoth, hasTimer, levels, newTimer, outputLabel, placeCondition, ungroup } from './graph';
+  import { canGroup, conditionName, groupBoth, hasTimer, levels, missingConditions, newTimer, outputLabel,
+    placeCondition, triggerLeaves, ungroup } from './graph';
   import { clock, durationLabel, remainingSeconds } from './timers';
   import { dragCondition, type DragPreview } from './triggerDrag';
-  import type { Agent, Rule, TriggerGroup, TriggerProgressGroup } from './types';
+  import type { Agent, Rule, TriggerCondition, TriggerGroup, TriggerProgressGroup } from './types';
 
   // Editors bind a draft and supply the connected agents. Jobs use the daemon's
   // names, icons and progress for the actual pending batch.
@@ -32,11 +33,26 @@
     return () => clearInterval(interval);
   });
 
-  async function addTimer() {
+  const leaves = $derived(agents ? triggerLeaves(group) : []);
+  const additions = $derived.by(() => {
+    const items: { label: string; source?: Agent; event?: Rule['event']; outcome?: string; onselect: () => void }[] = [];
+    if (!agents || !rules) return items;
+    if (timers) items.push({ label: 'Timer', onselect: () => append(newTimer()) });
+    for (const leaf of missingConditions(rules, leaves)) {
+      const source = agents.get(leaf.agentId);
+      if (!source) continue;
+      const outcome = leaf.event === 'condition' ? conditionName(source, leaf.conditionId) : outputLabel(leaf.event, source.humanValidation);
+      items.push({ label: `${source.name.trim() || 'Unnamed'} / ${outcome}`, source, event: leaf.event, outcome, onselect: () => append(leaf) });
+    }
+    return items;
+  });
+
+  async function append(leaf: TriggerCondition) {
     if ('satisfied' in group) return;
-    group.children.push(newTimer());
+    group.children.push(leaf);
     await tick();
-    tree.querySelector<HTMLButtonElement>(':scope > .level > .condition:last-child .ds-select > button')?.focus();
+    const focus = 'timerId' in leaf ? '.ds-select > button' : '.handle';
+    tree.querySelector<HTMLButtonElement>(`:scope > .level > .condition:last-child ${focus}`)?.focus();
   }
 
   function edgeName(node: TriggerGroup['children'][number], first: boolean): string {
@@ -114,10 +130,8 @@
             </div>
           {:else if 'timerId' in child}
             <TimerSelect bind:seconds={child.durationSeconds} />
-            <button type="button" class="trash icon-control" aria-label="Remove timer: {durationLabel(child.durationSeconds)}" title="Remove timer"
-              onclick={() => group = placeCondition(group, child)}><Icon name="trash" /></button>
           {:else if 'received' in child}
-            <span class="secondary outcome">{child.event === 'condition' ? child.conditionName : outputLabel(child.event, human)}</span>
+            <span class="secondary outcome" data-verdict={child.event}>{child.event === 'condition' ? child.conditionName : outputLabel(child.event, human)}</span>
             <span class="progress" class:satisfied={child.satisfied}>
               {child.received}/{child.count} · {child.skipped ? 'Skipped' : child.satisfied ? 'Satisfied' : 'Waiting'}
             </span>
@@ -126,7 +140,7 @@
               <span class="secondary outcome">{conditionName(agents?.get(child.agentId), child.conditionId)}</span>
             {:else}
               {@const port = rules?.find(rule => rule.agentId === child.agentId)?.event}
-              <Select label="Verdict from {name}: {outputLabel(child.event, human)}"
+              <Select verdicts label="Verdict from {name}: {outputLabel(child.event, human)}"
                 options={human ? decisions : verdicts} disabled={port !== 'finished'} bind:value={child.event} />
             {/if}
             <div class="count">
@@ -135,17 +149,29 @@
               <button type="button" class="icon-control" aria-label="Increase results from {label}" disabled={child.count >= 2_147_483_647} onclick={() => child.count++}>+</button>
             </div>
           {/if}
+          {#if leaves.length > 1}
+            {@const remove = 'timerId' in child ? `Remove timer: ${durationLabel(child.durationSeconds)}` : `Remove condition: ${label}`}
+            <button type="button" class="trash icon-control" aria-label={remove} title={remove}
+              onclick={() => group = placeCondition(group, child)}><Icon name="trash" /></button>
+          {/if}
         </div>
       {/if}
     {/each}
   </div>
 {/snippet}
 
-<div class="tree" class:dragging={drag} style:--levels={levels(group)} bind:this={tree}>{@render branch(drag?.group ?? group, 0)}</div>
-{#if agents && timers}
-  <button type="button" class="control add-timer" aria-label="Add timer" title="Add timer" onclick={addTimer}>
-    <Icon name="plus" size="sm" /><Icon name="clock" />
-  </button>
+<div class="tree" class:dragging={drag} style:--levels={levels(group)} bind:this={tree}>
+  {@render branch(drag?.group ?? group, 0)}
+</div>
+{#if additions.length}
+  <IconMenu label="Add condition" title="Add condition" class="add-condition" disabled={false} items={additions}>
+    <Icon name="plus" />
+    {#snippet itemContent(index: number)}
+      {@const { label, source, event, outcome } = additions[index]}
+      <span title={label}>{#if source}{source.name.trim() || 'Unnamed'} / <span data-verdict={event}>{outcome}</span>{:else}{label}{/if}</span>
+      {#if source}<AgentIcon icon={source.icon} color={source.color} />{:else}<Icon name="clock" />{/if}
+    {/snippet}
+  </IconMenu>
 {/if}
 
 <style>
@@ -178,8 +204,8 @@
   progress::-webkit-progress-value { background: currentColor; }
   progress::-moz-progress-bar { background: currentColor; }
   .satisfied { color: var(--color-added); }
-  .add-timer { justify-self: start; gap: var(--space-1); }
-  .trash { justify-self: end; color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
+  :global(.add-condition) { background: var(--color-button); }
+  .trash { grid-column: 4; grid-row: 1; justify-self: end; color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
   .trash:hover:not(:disabled) { color: var(--color-slop); background: color-mix(in srgb, currentColor 22%, transparent); }
   .handle { touch-action: none; cursor: grab; color: var(--color-text-muted); width: var(--space-7); }
   .dragging { cursor: grabbing; user-select: none; }
@@ -193,6 +219,11 @@
     .count button { width: var(--space-8); }
     .source { gap: var(--space-1); }
     .condition :global(.ds-select > button) { padding-inline: var(--space-1); }
+  }
+  @container (max-width: 310px) {
+    .condition:has(.trash) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .condition:has(.trash) .source { grid-column: 1 / -1; }
+    .trash { grid-column: 3; grid-row: 2; }
   }
   @container (max-width: 260px) {
     .condition, .condition.jobs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

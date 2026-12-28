@@ -47,19 +47,14 @@ it's for people who don't want to ship code they don't understand.
 
 ## How it works
 
-<table>
-  <tr>
-    <th align="left">Video demo: the Sane workflow</th>
-  </tr>
-  <tr>
-    <td>
-      <a href="https://www.limpidd.com/video.mp4"><img src="docs/images/sane-implementation.png" alt="Video preview: watch the Sane workflow walkthrough" width="100%"></a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center"><a href="https://www.limpidd.com/video.mp4"><strong>Watch the video</strong></a></td>
-  </tr>
-</table>
+![Sane code review showing the implementation plan, a Python diff and a discussion about negative limits](docs/images/sos-code-review.png)
+
+<p align="center">
+  <strong>Video demos:</strong>
+  <a href="https://www.limpidd.com/video.mp4">Sane mode</a> ·
+  <a href="https://www.limpidd.com/parallel-agents.mp4">Parallel agents</a> ·
+  <a href="https://www.limpidd.com/flows.mp4">Flows</a>
+</p>
 
 SOS has two modes:
 
@@ -85,6 +80,23 @@ In Sane or Slop Discussion, agents can delegate independent work to subsessions 
 [one-off flow](docs/product-contracts.md#one-off-flows) for tasks with dependencies.
 By default only the main agent can delegate. Raising the subsession depth lets
 subsessions coordinate their own flows, still read-only in Sane Discussion.
+
+## Persistent memory
+
+Use the book in the web or mobile conversation header, or press **Ctrl+R** in
+the terminal, to choose **Off**, **Read only** or **Read & Write**. Memory starts
+off. Your choice is saved for this conversation and becomes the default for new
+ones. Resuming another conversation restores its own choice.
+
+**Global** memories follow you across projects. **Repository** memories follow
+the current Git repository across worktrees, or the workspace folder outside Git.
+Browse, edit or delete shared entries in **Settings → Memory** or `/memory`, even
+when memory is off. Deletion affects every conversation that shares the entry.
+
+Memory is local to the daemon, not model training or chat history. With reading
+enabled, the chosen provider receives short summaries and can request details.
+Turning memory off stops new memory access, not disclosure that already happened.
+Never store secrets. See the [memory contract](docs/product-contracts.md#memory).
 
 ## Exploring source
 

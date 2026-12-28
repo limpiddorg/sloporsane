@@ -82,7 +82,8 @@ std::optional<std::uint64_t> OpenAIProvider::getContextLimit(const std::string& 
             imageInputs[entry["slug"].get<std::string>()] = declaredImageSupport(entry.value("input_modalities", nlohmann::json(nullptr)));
             if (const auto levels = entry.find("supported_reasoning_levels"); levels != entry.end() && levels->is_array()) {
                 auto& supported = reasoningEfforts[entry["slug"].get<std::string>()];
-                for (const auto* effort : {"none", "low", "medium", "high", "xhigh", "max", "ultra"})
+                // Codex ultra also enables automatic delegation; max is the highest reasoning-only effort.
+                for (const auto* effort : {"none", "low", "medium", "high", "xhigh", "max"})
                     if (std::any_of(levels->begin(), levels->end(), [effort](const auto& level) {
                         return level == effort || (level.is_object() && level.contains("effort") && level["effort"] == effort);
                     })) supported.emplace_back(effort);

@@ -265,6 +265,27 @@ TEST(AgentTest, RetriesGenerationWithoutDuplicatingTheUserMessage) {
     EXPECT_EQ(events.back().type, AgentEventType::EXECUTION_COMPLETED);
 }
 
+TEST(AgentTest, PendingDuringRetryReachesTheNextAttemptOnce) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    fake->transientFailures = 2;
+    Agent agent(std::move(provider), "model");
+    bool pending = false;
+    agent.setEventHandler([&](const auto& event) {
+        if (event.retry && event.retry->attempt == 1) pending = true;
+        if (event.retry && event.retry->attempt == 2) EXPECT_FALSE(pending);
+    });
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        return std::vector<Message>{{"steer_retry", MessageRole::USER, {TextContent{"Correction"}}}};
+    }, {});
+    agent.append({"initial", MessageRole::USER, {TextContent{"Hi"}}});
+    agent.run().get();
+    ASSERT_EQ(fake->calls, 3);
+    ASSERT_EQ(fake->received.size(), 2u);
+    EXPECT_EQ(fake->received.back().at("content"), "Correction");
+}
+
 TEST(AgentTest, RetriesModelCatalogBeforeGenerating) {
     auto provider = std::make_unique<FakeProvider>();
     auto* fake = provider.get();
@@ -759,6 +780,63 @@ TEST(AgentTest, DiscussionInputIsDeliveredAfterTheWholeBatchAndNeverBeforeFirstO
     agent.setDiscussionInput({}, {}, {});
 }
 
+TEST(AgentTest, PendingDuringPreparationOfAChildReplyReachesTheSameGeneration) {
+    struct Child : Agent::Subsessions {
+        bool running = true;
+        bool ready = false;
+        std::vector<std::unique_ptr<Tool>> tools() override { return {}; }
+        bool pending() const override { return running; }
+        std::vector<Message> receive(bool wait, const std::function<void()>&) override {
+            EXPECT_FALSE(wait);
+            if (!running || !ready) return {};
+            running = false;
+            return {{"subsession_reply_child", MessageRole::SYSTEM, {TextContent{"Child finished"}}}};
+        }
+        void stop() override { running = false; }
+    };
+    auto child = std::make_shared<Child>();
+    auto provider = std::make_unique<FakeProvider>();
+    const auto* fake = provider.get();
+    bool pending = false;
+    provider->generateTools = [&](const auto&) {
+        auto response = answer();
+        if (fake->calls == 1) {
+            pending = true;
+            response["id"] = "waiting";
+        }
+        return response;
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setSubsessions(child);
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        if (child->running) {
+            // Recall wins the first claim. Wait for the child rather than inferring on empty input.
+            child->ready = true;
+            return std::vector<Message>{};
+        }
+        return std::vector<Message>{{"steer_test", MessageRole::USER, {TextContent{"Use the result"}}}};
+    }, {});
+    std::vector<std::string> prepared;
+    agent.setContextPreparation([&](const CompactionContext& context, Provider&, core::CancellationCheck) -> std::optional<Conversation> {
+        prepared.push_back(context.conversation.getMessages().back().id);
+        if (prepared.back() == "subsession_reply_child") pending = true;
+        return std::nullopt;
+    });
+    agent.append({"initial", MessageRole::USER, {TextContent{"Check"}}});
+    auto run = agent.run();
+    if (run.wait_for(2s) != std::future_status::ready) {
+        agent.cancel();
+        run.get();
+        FAIL() << "Parent remained blocked waiting for the child";
+    }
+    run.get();
+    EXPECT_EQ(fake->calls, 2);
+    EXPECT_EQ(prepared, (std::vector<std::string>{"initial", "subsession_reply_child", "steer_test"}));
+    EXPECT_TRUE(fake->received.dump().contains("Child finished"));
+    EXPECT_EQ(fake->received.back().at("content"), "Use the result");
+}
+
 TEST(AgentTest, GraceAllowsLocalReadsButDefersPendingInput) {
     ToolRegistry tools;
     tools.add(std::make_unique<ReadTool>());
@@ -932,7 +1010,8 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
         }
         if (fake->calls == 4) {
             EXPECT_TRUE(interrupted.load());
-            const auto report = fake->received.back().at("content").get<std::string>();
+            EXPECT_EQ(fake->received.back().at("content"), "Run the next check");
+            const auto report = fake->received.at(fake->received.size() - 2).at("content").get<std::string>();
             EXPECT_TRUE(report.starts_with("<background_result>"));
             EXPECT_NE(report.find(id), std::string::npos);
             EXPECT_NE(report.find("Local command stopped"), std::string::npos);
@@ -949,6 +1028,7 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
     });
     agent.setDiscussionInput([&] { return pending; }, [&] {
         pending = false;
+        if (interrupted.load()) return std::vector<Message>{{"next", MessageRole::USER, {TextContent{"Run the next check"}}}};
         return std::vector<Message>{{"followup", MessageRole::USER, {TextContent{"Stop that command"}}}};
     }, {});
     int reports = 0;
@@ -958,6 +1038,7 @@ TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
         for (const auto& message : event.messages) {
             if (message.id.starts_with("background_")) {
                 ++reports;
+                pending = true; // Queue while the final command result is being delivered.
                 ASSERT_TRUE(message.backgroundResult);
                 const auto& result = *message.backgroundResult;
                 EXPECT_EQ(result.callId, "watch0");

@@ -52,8 +52,16 @@ void inject(Screen& screen, const std::string& name, const Json& args) {
     if (name == "key") screen.key(args.at("chord"));
     else if (name == "type") screen.type(args.at("text"));
     else if (name == "move") screen.move(args.at("x"), args.at("y"));
-    else if (name == "click") screen.click(args.at("x"), args.at("y"), args.at("button"), args.at("count"));
-    else if (name == "drag") screen.drag(args.at("x"), args.at("y"), args.at("toX"), args.at("toY"));
+    else if (name == "click") {
+        screen.click(args.at("x"), args.at("y"), args.at("button"), args.at("count"));
+        // XTEST has acknowledged the press/release pairs. Report them before
+        // any waits or later steps can fail, never for wheel or drag input.
+        if (std::getenv("SOS_DESKTOP_CLICKS")) {
+            Json click{{"x", args.at("x")}, {"y", args.at("y")}, {"count", args.at("count")}};
+            std::cout << Json{{"jsonrpc", "2.0"}, {"method", "notifications/sos/desktop/click"},
+                              {"params", std::move(click)}}.dump() << std::endl;
+        }
+    } else if (name == "drag") screen.drag(args.at("x"), args.at("y"), args.at("toX"), args.at("toY"));
     else if (name == "scroll") {
         const int steps = args.at("steps");
         if (!steps) throw std::invalid_argument("Specify nonzero scroll steps");
@@ -93,7 +101,11 @@ Json capture(const Screen& screen, const Json& args, Json& result) {
     result["imageHeight"] = h * zoom;
     const bool share = args.value("share", false);
     result["sharing"] = share ? "requested" : "private";
-    auto encoded = screen.screenshot(x, y, w, h, zoom, args.value("showCursor", false));
+    // Use the hotspot from the exact XFixes sample composited into this PNG.
+    std::pair<int, int> cursor;
+    const bool showCursor = args.value("showCursor", false);
+    auto encoded = screen.screenshot(x, y, w, h, zoom, showCursor ? &cursor : nullptr);
+    if (showCursor) result["pointer"] = {{"x", cursor.first}, {"y", cursor.second}};
     if (encoded.size() > 4 * ((5 * 1024 * 1024 + 2) / 3)) throw std::runtime_error("PNG exceeds 5 MiB. Capture a smaller region.");
     if (args.contains("savePath") || args.value("save", false)) {
         if (!args.value("save", true)) throw std::invalid_argument("savePath conflicts with save:false");

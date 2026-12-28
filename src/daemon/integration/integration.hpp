@@ -2,7 +2,9 @@
 #define SOS_INTEGRATION_HPP
 
 #include "../session/session_registry.hpp"
+#include "../flows/flow_store.hpp"
 #include "../walkthrough/walkthrough.hpp"
+#include "../memory/memory_store.hpp"
 #include "../session/session_title.hpp"
 #include "../transport/connection_socket.hpp"
 #include "integration_peer.hpp"
@@ -21,9 +23,7 @@
 #include <functional>
 #include <future>
 #include <map>
-struct FlowLaunch;
 class Desktop;
-enum class FlowSelectionSource;
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -39,8 +39,10 @@ struct IntegrationRequest {
     std::string previousQueueId;
     std::string afterRequestId;
     std::string replyWatchId;
+    std::string steeringToken;
     std::optional<ReplyPush> replyPush;
     std::optional<FlowPush> flowPush;
+    std::string flowPushReference;
     bool interpretCommands = true;
     bool retractable = false;
     bool saneRequest = false;
@@ -48,7 +50,7 @@ struct IntegrationRequest {
     std::string implementationPace;
     std::string repositoryTree, repositoryPath;
     std::uint64_t fileOffset = 0;
-    std::string desktopAction, desktopId, desktopImage;
+    std::string desktopAction, desktopId, desktopImage, afterFrame;
     std::size_t subsessionOffset = 0;
     std::optional<bool> subsessionsEnabled;
     std::optional<std::uint64_t> maxSubsessionDepth;
@@ -79,6 +81,7 @@ struct IntegrationRequest {
     std::string branchId;
     std::string objectiveId;
     std::string worktreeName, worktreePath, worktreeCleanup;
+    bool setWorkspaceDefault = false;
     std::vector<std::string> worktreePaths;
     std::string confirmation;
     bool acceptLoss = false;
@@ -87,10 +90,11 @@ struct IntegrationRequest {
     std::string sizeScan;
     walkthrough::Request walkthrough;
     std::string explanationTurn;
-    std::string flowId, flowRunId, flowAgentId;
+    std::string flowId, flowRunId, flowAgentId, flowReadStatus, switchActivation;
     bool validationChat = false, flowApproved = false, inboxDecision = false;
     std::vector<std::string> flowRunIds;
     nlohmann::json flowDefinition;
+    std::optional<FlowRetention> flowRetention;
     std::vector<Image> images;
     bool hasImages = false;
     std::string workspace;
@@ -98,6 +102,8 @@ struct IntegrationRequest {
     std::string model = daemon_config::DEFAULT_MODEL;
     std::string reasoningProvider;
     std::optional<std::string> reasoning;
+    std::string memoryMode;
+    MemoryEntry memory;
     std::optional<ExecutionMode> mode;
     std::optional<ExecutionMode> messageMode;
     std::string permissionId;
@@ -117,6 +123,7 @@ struct IntegrationRequest {
     std::weak_ptr<IntegrationPeer> remoteSource;
     std::filesystem::path queuedRoot; // Captured by the daemon, never from client JSON.
     std::filesystem::path queuedLaunchWorkspace;
+    bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -177,6 +184,7 @@ private:
     struct WorkspaceRequest {
         nlohmann::json arguments;
         std::shared_ptr<std::promise<nlohmann::json>> result;
+        std::filesystem::path defaultKey;
     };
     using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply, DesktopFrame>;
     bool dispatching = false;
@@ -201,6 +209,10 @@ private:
     std::filesystem::path pendingWorkspace;
     std::filesystem::path idleWorkspace;
     std::filesystem::path currentWorkspace() const;
+    std::filesystem::path newConversationWorkspace() const;
+    MemoryMode currentMemoryMode() const;
+    MemoryMode draftMemoryMode = MemoryMode::OFF;
+    asio::awaitable<nlohmann::json> handleMemory(const IntegrationRequest& request);
     std::shared_ptr<QuestionState> questions = std::make_shared<QuestionState>();
     std::map<std::string, std::shared_ptr<BtwRun>> btwRuns;
     std::uint64_t btwTransfer = 0;
@@ -232,6 +244,12 @@ private:
     asio::awaitable<nlohmann::json> retractMessage(const IntegrationRequest& request);
     std::function<void(ReplyPush)> notifyReply;
     ReplyWatch replyWatch;
+    // This turn's sender may reconnect without becoming the permission owner.
+    struct SteeringResume {
+        std::string token;
+        std::weak_ptr<IntegrationPeer> sender;
+    } steeringResume;
+    bool isTurnSender() const;
     std::string turnRequestId;
     bool turnCompleted = false;
     asio::awaitable<void> finishQueuedMessage(nlohmann::json& reply, bool success);
@@ -260,7 +278,7 @@ private:
     std::string mcpOAuthName, mcpOAuthIdentity;
     nlohmann::json handlePermissions(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> selectPermissions(const IntegrationRequest& request);
-    nlohmann::json newSession(const IntegrationRequest& request);
+    nlohmann::json newSession(const IntegrationRequest& request, std::filesystem::path workspace);
     asio::awaitable<nlohmann::json> attachSession(const IntegrationRequest& request);
     asio::awaitable<void> prepareAttachment(const std::string& sessionId, bool remote, core::CancellationCheck cancelled);
     asio::awaitable<void> recoverTurn(const SessionRegistry::InterruptedTurn& turn);
@@ -307,9 +325,11 @@ private:
     asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
     Agent::FlowHandler flowHandler(const IntegrationRequest& request);
+    TurnFiles::NavigateFlows flowNavigation();
     std::string submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);
     void dispatchJobs(std::vector<FlowLaunch> jobs);
+    void pushFlowEvent(const std::string& workspace, const std::string& runId, FlowDelivery channels);
     void recordFlowResult(const std::string& workspace, const std::string& runId, std::optional<bool> verdict, const std::string& output);
     asio::awaitable<void> launchFlowTurn();
     void finishFlowTurn(std::string error, bool cancelled = false);

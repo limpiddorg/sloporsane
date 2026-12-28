@@ -14,9 +14,18 @@ To check, start a long message on the web, open it on Android, scroll, confirm, 
 
 ## Flow results
 
-Connect Android to a daemon with `flow_push` and allow notifications. Enable **Success** or **Failure** on a flow agent. Lock the phone and start a task from the web. A matching job result should alert the phone once. Tap **Flows** to open that profile's flow list, then open **Inbox** in the drawer to find the job. Opening the list does not acknowledge the result. Check that the other outcome and **Running** alone produce no completion alert.
+Connect Android to a daemon with `flow_push`, allow notifications and start tasks from the web with the phone locked. Check each event separately:
 
-The phone supplies 32 single-use routes for the next requested results, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The Inbox remains available independently of Android delivery.
+| Delivery | Expected behavior |
+| --- | --- |
+| Push only | Tap **Flows** to open that job's session directly. |
+| Inbox only | The event appears in **Inbox** without a phone alert. |
+| Push and Inbox | Tap **Flows** to open **Inbox** without marking the event read. |
+| Human validation | A push always opens **Inbox**. The decision stays pending even if push is disabled. |
+
+Repeat after closing the app and changing profiles. The tap uses the original event's channels, even if the job has since finished. If its route or session is no longer available, SOS opens **Inbox** instead of guessing another job.
+
+The phone supplies 32 single-use routes for the next requested events, renewed on reconnection and during flow refreshes. They last up to 24 hours or until the daemon restarts. Each profile has a single Flows notification. No job IDs, names, requests or results travel through the relay. The Inbox remains available independently of Android delivery.
 
 ## Grouped replies
 
@@ -30,7 +39,7 @@ Registrations expire after 90 days without a phone sync. When the relay reports 
 
 For maintainers: register `org.limpidd.sos.mobile` in the relay's Firebase project. Put its client `google-services.json` in `integrations/mobile/` beside `build.gradle.kts` before [building Android](README.md#build-android). Never put the service account key in the build. Google Play services are required, not Play Store publication. Challenge verification proves receipt, not APK authenticity.
 
-Delivery is best effort. Only regular messages sent from this installation and requested flow results opt in automatically. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Chat visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
+Delivery is best effort. Only regular messages sent from this installation and requested flow events opt in automatically. The relay and Google see delivery metadata, not conversation text. Android resolves a random reference locally for up to 24 hours. If connectivity is lost before a new chat's ID arrives, choose the conversation from the drawer. Chat visibility is checked on this phone at delivery, not via read receipts. A daemon restart loses pending sends. Disabling or deleting a profile removes local authorization and attempts relay deletion; an offline deletion can leave a stale registration on the relay.
 
 ## Future design
 
