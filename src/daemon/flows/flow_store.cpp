@@ -169,6 +169,7 @@ struct Agent : AgentFields {
     bool isSwitch() const { return !conditions.empty(); }
     std::optional<Trigger> trigger;
     std::optional<ProviderSelection> selection;
+    std::optional<MemoryMode> memoryMode;
     bool operator==(const Agent&) const = default;
 
     // Task inputs start runs directly, never as part of a result batch.
@@ -189,6 +190,7 @@ void to_json(json& target, const Agent& agent) {
         target["notifyArrival"] = agent.notifyArrival;
     }
     if (agent.trigger) target["trigger"] = *agent.trigger;
+    if (agent.memoryMode) target["memoryMode"] = memoryModeName(*agent.memoryMode);
     if (agent.selection) {
         const auto& choice = *agent.selection;
         auto& value = target["selection"];
@@ -220,6 +222,11 @@ void from_json(const json& source, Agent& agent) {
         throw std::invalid_argument("Only Switch nodes can have conditions");
     }
     if (source.contains("trigger")) agent.trigger = parseTrigger(source.at("trigger"));
+    if (source.contains("memoryMode")) {
+        if (agent.input || agent.humanValidation || agent.isSwitch())
+            throw std::invalid_argument("Only flow agents can select a memory mode");
+        agent.memoryMode = parseMemoryMode(source.at("memoryMode").get<std::string>());
+    }
     if (source.contains("selection")) {
         if (agent.input) throw std::invalid_argument("Flow inputs cannot select a model");
         const auto& value = source.at("selection");
@@ -1230,7 +1237,8 @@ FlowLaunch Record::launch(const Run& run, bool oneOff) const {
         "and a nonempty string output containing your complete result. Do not wrap it in Markdown. "
         "Example: {\"success\":true,\"output\":\"Result text\"}";
     return {run.id, flow.id, task.id, agent.id, agent.name, workspace, std::move(instructions), task.request,
-        task.request + parentContext(run, lineage(run)), settings.mode, settings.selection, run.runNumber, settings.selectionSource};
+        task.request + parentContext(run, lineage(run)), settings.mode, settings.selection, run.runNumber,
+        settings.selectionSource, std::nullopt, nullptr, agent.memoryMode};
 }
 
 std::vector<Record::RunActions> Record::runActions() const {
@@ -1958,6 +1966,7 @@ void FlowStore::edit(const std::string& workspace, const std::string& flowId,
         throw std::invalid_argument(std::string("Invalid flow patch: ") + error.what());
     }
     flow["switchSupport"] = true;
+    flow["memorySupport"] = true;
     save(workspace, flow, journal);
 }
 
@@ -2048,6 +2057,8 @@ std::string FlowStore::save(const std::string& workspace, const json& data, cons
                 throw std::invalid_argument("Use a new ID to change a node's type");
             if (agent.humanValidation != edited->humanValidation)
                 throw std::invalid_argument("Use a validation-aware editor and a new ID to change a node's type");
+            if (agent.memoryMode && !edited->memoryMode && !data.value("memorySupport", false))
+                throw std::invalid_argument("Use a memory-aware editor to remove a node's memory setting");
             agent.notifyArrival = edited->notifyArrival;
             if (agent.trigger && !edited->trigger && edited->triggerCount())
                 throw std::invalid_argument("Use a trigger-aware editor to change this agent");

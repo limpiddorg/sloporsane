@@ -1,6 +1,7 @@
 #ifndef SOS_FLOW_STORE_HPP
 #define SOS_FLOW_STORE_HPP
 
+#include "../memory/memory_mode.hpp"
 #include "../permissions/execution_mode.hpp"
 #include "../providers/provider_selection.hpp"
 #include <cstddef>
@@ -40,6 +41,7 @@ struct FlowLaunch {
     // Bind a fresh validation journal with this source's settings; do not start a turn.
     std::optional<std::string> validationSource;
     nlohmann::json switchConditions;
+    std::optional<MemoryMode> memoryMode;
 };
 
 // One owner on the daemon's io_context thread. The caller supplies the authorized workspace.

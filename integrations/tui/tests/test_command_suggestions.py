@@ -16,7 +16,7 @@ from sos_tui.config import ALGAE_MD, MISC_MD, MUTED_COLOR
 
 class SlashCommandsTest(unittest.TestCase):
     def test_matching_is_alphabetical_and_only_for_a_command_prefix(self):
-        self.assertEqual(matching_commands("/"), ("/btw", "/compact", "/connect", "/daemon", "/mcps", "/memory", "/model", "/new", "/permissions", "/recap", "/redo", "/resume", "/subsessions", "/undo", "/voice", "/walkthrough", "/worktree"))
+        self.assertEqual(matching_commands("/"), ("/btw", "/compact", "/connect", "/daemon", "/flows", "/mcps", "/memory", "/model", "/new", "/permissions", "/recap", "/redo", "/resume", "/subsessions", "/undo", "/voice", "/walkthrough", "/worktree"))
         self.assertEqual(matching_commands("/re"), ("/recap", "/redo", "/resume"))
         self.assertEqual(COMMANDS, tuple(sorted(COMMANDS)))
         self.assertEqual(matching_commands("/co"), ("/compact", "/connect"))
@@ -152,6 +152,8 @@ class CommandSuggestionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.menu.selected_command, "/compact")
         await self.pilot.press("down", "down")
         self.assertEqual(self.menu.selected_command, "/daemon")
+        await self.pilot.press("down")
+        self.assertEqual(self.menu.selected_command, "/flows")
         await self.pilot.press("down")
         self.assertEqual(self.menu.selected_command, "/mcps")
         await self.pilot.press("down")

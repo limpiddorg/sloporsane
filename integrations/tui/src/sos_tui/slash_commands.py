@@ -9,6 +9,7 @@ COMMAND_DESCRIPTIONS = {
     "/compact": "Summarize the conversation to free up model context. The visible chat history is kept.",
     "/connect": "Connect an AI provider or replace its credentials. Other connected providers stay available.",
     "/daemon": "Choose the local daemon or add, select, and delete named remote connections.",
+    "/flows": "Choose memory for new jobs of individual agents in saved flows.",
     "/model": "Choose the model, reasoning level and context limit. These preferences apply across sessions.",
     "/new": "Start a new conversation. Your current session remains available through /resume.",
     "/permissions": "Review and manage the permissions that control tool actions.",

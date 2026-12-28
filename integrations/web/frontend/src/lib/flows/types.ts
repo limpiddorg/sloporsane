@@ -1,4 +1,4 @@
-import type { Mode } from '../protocol';
+import type { MemoryMode, Mode } from '../protocol';
 
 export interface Rule {
   agentId: string;
@@ -44,6 +44,7 @@ export interface Agent {
   notifyArrival?: boolean;
   name: string;
   mode: Mode;
+  memoryMode?: MemoryMode;
   selection?: { provider: string; model: string; contextLimit?: number; reasoning?: string };
   icon: string;
   color: string;
@@ -65,6 +66,11 @@ export interface Agent {
   trigger?: TriggerGroup;
 }
 
+export function nodeMemoryMode(agent: Agent, fallback?: MemoryMode) {
+  if (!fallback || agent.input || agent.humanValidation || agent.switchNode) return undefined;
+  return agent.memoryMode ?? fallback;
+}
+
 export interface Flow {
   id: string;
   name: string;
@@ -72,6 +78,7 @@ export interface Flow {
   canDelete?: boolean;
   graph?: boolean;
   switchSupport?: boolean;
+  memorySupport?: boolean;
   stages: Agent[][];
 }
 
@@ -259,6 +266,7 @@ export interface FlowRetention {
 
 export interface FlowState {
   flows: Flow[]; tasks: FlowTask[]; runs: FlowRun[]; queues: FlowQueue[]; batches?: FlowBatch[];
+  defaultMemoryMode?: MemoryMode;
   contextOutputs?: Record<string, FlowContextOutput>;
   retention?: FlowRetention;
   retentionError?: string;

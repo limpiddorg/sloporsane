@@ -429,7 +429,12 @@ internal class MobileController(
             update { it.copy(flowError = "Update the daemon to save agent model settings.") }
             return
         }
-        flowRequest("flow.save", "flow" to flow.payload(), onSuccess = onSaved)
+        val memorySupport = s.flowState.defaultMemoryMode != null
+        if (!memorySupport && flow.stages.any { stage -> stage.any { it.memoryMode != null } }) {
+            update { it.copy(flowError = "Update the daemon to save agent memory settings.") }
+            return
+        }
+        flowRequest("flow.save", "flow" to flow.payload(memorySupport), onSuccess = onSaved)
     }
 
     fun exportFlow(flowId: String, onFailure: (String) -> Unit, onExported: (String) -> Unit) {

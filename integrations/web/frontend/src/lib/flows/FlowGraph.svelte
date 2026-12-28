@@ -1,13 +1,16 @@
 <script lang="ts">
+  import { book, memoryChoice } from '../MemoryPicker.svelte';
+  import type { MemoryMode } from '../protocol';
   import Icon from '../ui/Icon.svelte';
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
-  import { needsDecision, statusLabel, type DiscussionFlow, type Flow, type FlowRun } from './types';
+  import { needsDecision, nodeMemoryMode, statusLabel, type Agent, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
-  let { flow, selected, onSelect, onInput, onConnect, runs = [], pendingCounts, vertical = $bindable(false) }: {
+  let { flow, selected, onSelect, onInput, onConnect, defaultMemoryMode, onMemory, runs = [], pendingCounts, vertical = $bindable(false) }: {
     flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
     onInput?: (id: string) => void; onConnect?: (port: Port, target: string) => void; runs?: FlowRun[];
+    defaultMemoryMode?: MemoryMode; onMemory?: (agent: Agent) => void;
     pendingCounts?: Map<string, number>; vertical?: boolean;
   } = $props();
   let diagram: HTMLDivElement;
@@ -48,7 +51,7 @@
   });
 </script>
 
-<svelte:window onkeydown={e => { if (e.key === 'Escape') pending = undefined; }} />
+<svelte:window onkeydown={e => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) pending = undefined; }} />
 
 <!-- The parent conversation is hidden during Read. Keep its layout and horizontal position. -->
 <div class="flow-graph" role="group" aria-label="Flow nodes" bind:clientWidth={null, (next) => { if (next) width = next; }}>
@@ -78,6 +81,7 @@
       {@const decisionLabel = awaiting ? `${awaiting} awaiting decision` : undefined}
       {@const count = !agent.input && pendingCounts?.get(agent.id)}
       {@const name = agent.name.trim() || 'Unnamed'}
+      {@const memory = onMemory && nodeMemoryMode(agent, defaultMemoryMode)}
       {@const available = active && canConnect(agent, active)}
       {@const linked = active && agent.rules.some(rule => rule.agentId === active.source.id && connects(rule, active))}
       {@const dependencies = node?.dependsOn.map(id => jobs?.get(id)?.name).join(', ')}
@@ -90,7 +94,7 @@
           title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
           disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
-          <span class="heading">
+          <span class="heading" class:with-memory={!!memory}>
             <span class="identity">{#if !agent.switchNode}<AgentIcon icon={agent.icon} color={agent.color} />{/if}<span class="name">{name}</span></span>
             {#if node || running || awaiting || count}
               <span class="signals">
@@ -105,6 +109,11 @@
             </span>
           {/if}
         </button>
+        {#if memory}
+          {@const label = `Memory for ${name}: ${memoryChoice(memory).label}`}
+          <button type="button" class="icon-control memory" aria-label={label} title={label} aria-haspopup="dialog"
+            onclick={() => onMemory?.(agent)}>{@render book(memory)}</button>
+        {/if}
         {#snippet input()}
           <span class="dot"><Icon name={linked ? 'close' : graph.vertical ? 'chevronDown' : 'chevronRight'} size="xs" /></span>
           {#if !graph.vertical && !agent.switchNode && !node}{linked ? 'Remove' : 'Input'}{/if}
@@ -180,6 +189,9 @@
   .heading, .identity, .signals, .port, .dot { display: flex; align-items: center; }
   .heading { inset: 0 var(--space-4) auto; flex-wrap: wrap; justify-content: center; align-content: center; column-gap: var(--space-2);
     height: 48px; border-bottom: 1px solid var(--border-default); }
+  .with-memory { padding-right: 40px; }
+  .memory { position: absolute; top: 0; right: 3px; width: 44px; height: 44px; min-height: 0; }
+  .vertical .memory { top: 14px; right: 0; }
   .identity { flex: auto; min-width: 0; gap: var(--space-2); }
   .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .signals { gap: var(--space-2); font-size: var(--text-description); font-weight: var(--font-weight-regular); }

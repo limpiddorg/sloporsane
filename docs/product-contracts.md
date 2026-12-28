@@ -876,6 +876,13 @@ REPLACE_ALL ["old value","new value"]
   the menu on mobile. Show a muted slashed book when off, a Depth book with eye
   for reading or pencil for writing. Preserve context, timer, Redo, send and
   stop at narrow widths.
+- In the persistent flow editor, show the same three book states on each agent
+  and in **Node settings** beside **Model** and **Thinking**. Input, Switch and
+  Human validation have no Memory control. In Textual use `/flows`, Enter to
+  choose, Ctrl+S to save and Escape to go back or discard. **Save flow** sets
+  access only for newly queued jobs of the edited agent, never for existing jobs,
+  the current chat or the conversation default. Until explicitly set, the agent
+  continues to use the fresh-session default.
 - Show one Depth square on each Activity that contains memory calls, independent
   of the current mode. Use Depth for those tool titles, preserving status colors.
 - `/memory` and Settings → Memory (plain open book) open the scope lists directly,

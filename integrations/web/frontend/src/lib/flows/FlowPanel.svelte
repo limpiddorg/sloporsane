@@ -225,6 +225,7 @@
     {#if flowId === '' || (flow && editing)}
       <div hidden={!!inbox}>
         <FlowEditor flow={flow ?? null} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation} {switchSupport}
+          defaultMemoryMode={live.defaultMemoryMode}
           onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
       </div>
     {:else if !inbox && flow}

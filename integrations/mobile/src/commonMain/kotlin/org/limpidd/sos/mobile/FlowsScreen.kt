@@ -299,7 +299,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             }
         }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers,
             flowHumanValidation = state.flowHumanValidation, flowSwitch = state.flowSwitch,
-            modelController = controller.takeIf { state.flowModelSelection })
+            modelController = controller.takeIf { state.flowModelSelection }, defaultMemoryMode = live.defaultMemoryMode)
         return
     }
     sharingFlowId?.let { flowId ->

@@ -4808,6 +4808,100 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(label).to_have_count(0)
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_flow_memory_graph_and_settings_share_only_the_agent_draft(self):
+        page = self.page
+        model = dict(provider='openai', model='first')
+        build = dict(id='build', name='Build', mode='slop', memoryMode='off', selection=model, rules=[],
+                     instructions='Code', criterion='Done', onSuccess='Ready', onFailure='Blocked')
+        downstream = dict(rules=[dict(agentId='build', event='success')])
+        review = dict(id='review', name='Review', mode='sane', instructions='Review', criterion='Done',
+                      onSuccess='Ready', onFailure='Blocked', **downstream)
+        validation = dict(id='check', name='Check', humanValidation=True, **downstream)
+        switch = dict(id='router', name='Router', switchNode=True, **downstream,
+                      conditions=[dict(id='code', name='Code', criterion='Code changed')])
+        flow = dict(id='f', name='Delivery', stages=[[build, review, dict(review, id='test', name='Test'), validation, switch]])
+        state = dict(flows=[flow], runs=[], tasks=[], queues=[], defaultMemoryMode='read_only')
+        info = dict(agent_flows=True, flow_model_selection=True, flow_switch=True, flow_human_validation=True,
+                    memoryMode='read_write')
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        await page.get_by_role('button', name='Delivery').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        settings = page.get_by_role('dialog', name='Node settings')
+        done = settings.get_by_role('button', name='Done')
+        picker = page.get_by_role('dialog', name='Memory', exact=True)
+        graph = page.get_by_role('group', name='Flow nodes')
+        books = graph.get_by_role('button', name=re.compile('^Memory for '))
+        build_book = graph.get_by_role('button', name='Memory for Build: Off')
+        review_book = graph.get_by_role('button', name='Memory for Review: Read only')
+        await edit.click()
+        await expect(books).to_have_count(3)
+        await expect(build_book.locator('svg.off')).to_be_visible()
+        await expect(review_book.locator('svg')).to_have_css('color', DEPTH)
+        await expect(review_book.locator('circle')).to_have_count(1)
+        for name in ('Input', 'Check', 'Router'):
+            await graph.get_by_role('button', name=name, exact=True).click()
+            await expect(settings.get_by_text('Memory', exact=True)).to_have_count(0)
+            await done.click()
+
+        await graph.get_by_role('button', name='Success from Build').click()
+        await review_book.click()
+        await expect(picker).to_contain_text('New jobs for Review')
+        await expect(picker).not_to_contain_text('chat')
+        await expect(picker.get_by_role('button', name='Read only')).to_have_attribute('aria-pressed', 'true')
+        await page.keyboard.press('Escape')
+        await expect(review_book).to_be_focused()
+        await expect(graph.get_by_role('button', name='Input of Review')).to_be_visible()
+        await page.keyboard.press('Escape')
+        await build_book.click()
+        await picker.get_by_role('button', name='Read only').click()
+        await graph.get_by_role('button', name='Build', exact=True).click()
+        request = await self.next_request('reasoning.list')
+        await self.emit(dict(type='reasoning.listed', requestId=request['requestId'], **model, levels=['high']))
+        await expect(settings.get_by_role('slider', name='Thinking')).to_be_visible()
+        await settings.get_by_role('button', name='Memory: Read only').click()
+        await picker.get_by_role('button', name='Read & Write').click()
+        await expect(settings.get_by_role('button', name='Memory: Read & Write')).to_be_visible()
+        await done.click()
+        await expect(graph.get_by_role('button', name='Memory for Build: Read & Write')).to_be_visible()
+        await page.get_by_role('button', name='Cancel', exact=True).click()
+        self.assertFalse(any(r['type'] in ('flow.save', 'memory.set') for r in self.requests))
+
+        await edit.click()
+        await page.set_viewport_size(dict(width=320, height=800))
+        await graph.get_by_role('button', name='Switch to vertical layout').click()
+        await build_book.click()
+        await picker.get_by_role('button', name='Read & Write').click()
+        await review_book.click()
+        await picker.get_by_role('button', name='Read only').click()
+        await page.get_by_role('button', name='Save flow').click()
+        request = await self.next_request('flow.save')
+        saved = request['flow'].copy()
+        self.assertTrue(saved.pop('memorySupport'))
+        entry, source, target, untouched, check, router = saved['stages'][0]
+        for node in (entry, untouched, check, router):
+            self.assertNotIn('memoryMode', node)
+        self.assertEqual(source['memoryMode'], 'read_write')
+        self.assertEqual(target['memoryMode'], 'read_only')
+        self.assertEqual(target['rules'], review['rules'])
+        self.assertFalse(any(r['type'] == 'memory.set' for r in self.requests))
+        await self.emit(dict(type='flow.state', requestId=request['requestId'], flowRevision=2,
+                             state=dict(state, flows=[saved], defaultMemoryMode='off'), info=info))
+        await edit.click()
+        await expect(review_book).to_be_visible()
+        await expect(graph.get_by_role('button', name='Memory for Test: Off')).to_be_visible()
+        pencil = graph.get_by_role('button', name='Memory for Build: Read & Write')
+        await expect(pencil.locator('svg')).to_have_css('color', DEPTH)
+        await expect(pencil.locator('circle')).to_have_count(0)
+        await graph.get_by_role('button', name='Review', exact=True).click()
+        await settings.get_by_role('button', name='Memory: Read only').click()
+        await picker.get_by_role('button', name='Off', exact=True).click()
+        await expect(settings.get_by_role('button', name='Memory: Off')).to_be_in_viewport()
+        self.assertTrue(await settings.evaluate('dialog => dialog.scrollWidth <= dialog.clientWidth'))
+        await done.click()
+        await page.get_by_role('button', name='Save flow').click()
+        updated = (await self.next_request('flow.save'))['flow']
+        self.assertEqual(updated['stages'][0][2]['memoryMode'], 'off')
+
     async def test_flow_model_draft_inherits_resets_and_never_selects_for_chat(self):
         page = self.page
         agent = dict(id='build', name='Build', mode='sane', icon='bot', color='mist', rules=[], instructions='Build',
@@ -5006,6 +5100,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('group', name='Flow activity').get_by_role('status')).to_have_accessible_name('0 running')
         await page.get_by_role('button', name='Edit flow').click()
         await expect(graph.locator('.loading-buoy')).to_have_count(1)
+        await expect(graph.get_by_role('button', name=re.compile('^Memory for '))).to_have_count(0)
 
         def button(name):
             return graph.get_by_role('button', name=name, exact=True)
@@ -5032,6 +5127,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         request = await self.next_request('flow.save')
         saved = request['flow']
         self.assertNotIn('paused', saved)
+        self.assertNotIn('memorySupport', saved)
         self.assertTrue(saved['graph'])
         [nodes] = saved['stages']
         entry, build, fix, review = nodes

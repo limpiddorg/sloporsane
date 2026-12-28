@@ -31,6 +31,8 @@ asio::awaitable<nlohmann::json> Integration::handleMemory(const IntegrationReque
             throw;
         }
         draftMemoryMode = mode;
+        // Refresh the displayed fallback for unconfigured agents, not their definitions.
+        if (providers && mode != previous) registry.publishFlows();
         co_return Json{{"type", "memory.updated"}, {"requestId", request.requestId}};
     }
 
