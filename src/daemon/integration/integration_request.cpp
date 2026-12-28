@@ -326,7 +326,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.workspace = json.value("workspace", "");
         request.ephemeral = json.value("ephemeral", false);
     } else if (request.type == "integration.configure" || request.type == "mode.set") {
-        request.mode = parseExecutionMode(json.at("mode").get<std::string>());
+        if (request.type == "mode.set" || json.contains("mode"))
+            request.mode = parseExecutionMode(json.at("mode").get<std::string>());
         if (request.type == "integration.configure") {
             request.implementationSummaries = json.value("implementationSummaries", false);
             request.integrationKind = json.value("kind", "unknown");

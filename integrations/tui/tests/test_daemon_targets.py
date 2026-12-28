@@ -180,7 +180,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 raise ConnectionError("Remote unavailable")
             client.send = send
             client.receive = receive
-            client.info = {"workspace": "/server/project"}
+            client.info = {"workspace": "/server/project", "mode": "slop"}
             return {}
 
         with patch.object(app, "prepare_daemon", side_effect=prepare), patch("sos_tui.client.connect_or_start", new=AsyncMock()) as local:
@@ -198,6 +198,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertTrue(app.connected)
                 self.assertIsNone(app.session_id)
+                self.assertEqual(app.mode, "slop")
                 self.assertEqual(app.query_one("#workspace", Static).render().plain, "Remote - /server/project")
                 self.assertEqual(sent, [])
                 local.assert_not_awaited()
@@ -311,7 +312,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(client.endpoint, self.endpoint)
             if prepare_mock.await_count == 2:
                 raise ConnectionError("Remote unavailable")
-            client.info = {"workspace": "/server/project"}
+            client.info = {"workspace": "/server/project", "mode": "slop"}
             client.send = send
             client.receive = receive_before_disconnect if prepare_mock.await_count == 1 else incoming.get
             return {}
@@ -321,6 +322,7 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
             async with app.run_test() as pilot:
                 await pilot.pause()
                 self.assertTrue(app.connected)
+                self.assertEqual(app.mode, "slop")
                 await app.send_user_message("Start")
                 turn = app.pending_request
                 app.handle_event({"type": "session.created", "requestId": turn, "steeringToken": "d" * 64,
@@ -350,6 +352,8 @@ class DaemonTargetTest(unittest.IsolatedAsyncioTestCase):
                     "id": "active-session", "title": "Remote session", "workspace": "/server/project"}))
                 incoming.put_nowait(dict(common, type="session.attached", live={"executing": True, "turnRequestId": turn}))
                 await pilot.pause()
+                self.assertEqual(app.mode, "sane")
+                self.assertFalse(any(call.args[0]["type"] == "mode.set" for call in send.await_args_list))
                 self.assertFalse(entry.disabled)
                 self.assertEqual(entry.text, "Unsent draft")
                 self.assertFalse(app.query(".remote-retry"))

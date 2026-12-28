@@ -123,7 +123,6 @@
   const updates = new HostUpdates((type, offerId) => connection.hostUpdate(type, offerId), state => update = state);
   let identity = '';
   let savedSession = '';
-  let displayedSession = '';
   let reloadConfirmed = false;
   let reconnectOnShow = false;
   const managedView = document.querySelector<HTMLMetaElement>('meta[name="sos-managed"]')?.content;
@@ -708,6 +707,9 @@
     if (id) sessionStorage.setItem(`sos.web.session.${identity}`, id);
     else sessionStorage.removeItem(`sos.web.session.${identity}`);
   }
+  function executionMode({ info, session }: { info?: Payload; session?: Payload | null }) {
+    return (info?.mode ?? session?.mode) === 'slop' ? 'slop' : 'sane';
+  }
   function receiveState(next: LiveState) {
     const id = next.session?.id ?? '';
     if (!next.recovery) joinedSession = next.connected && !next.restoring ? id : null;
@@ -716,11 +718,17 @@
     if (inboxVisit && id !== inboxVisit.sessionId) selectFlow(null);
     if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
-    if (next.session?.id !== live.session?.id) { preview = []; previewPage = {}; previewLoaded = false; }
+    if (next.session?.id !== live.session?.id) {
+      preview = []; previewPage = {}; previewLoaded = false;
+      if (id && next.info.implementation_view) tab = 'implement';
+    }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
     // Only a confirmed attachment or New chat replaces the tab's restore target.
-    if (next.connected && !next.restoring) rememberSession(id);
+    if (next.connected && !next.restoring) {
+      rememberSession(id);
+      if (id !== composerSession || live.recovery || !live.connected) mode = executionMode(next);
+    }
     if (live.recovery && live.restoring && next.connected && !next.restoring && !id) {
       composerDrafts.delete(composerSession);
       composerSession = ''; composer = emptyDraft(); queuedReady = false;
@@ -769,6 +777,8 @@
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
+      // New chat can replace another empty draft without changing the session ID.
+      if (event.type === 'session.reset' || event.type === 'provider.selected') mode = executionMode(event);
       if (event.type === 'connection.closed') worktreeCleanups = [];
       if (event.type === 'session.deleted') {
         forgetLegacyPin(event.sessionId);
@@ -890,15 +900,6 @@
   function pageHide() { if (switchingDaemon) connection.close(); else reconnectOnShow = connection.releaseOnUnload(); }
   function pageShow(event: PageTransitionEvent) { if (event.persisted && reconnectOnShow) start(); }
   $effect(() => { document.title = `${live.running ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
-  $effect(() => {
-    const id = live.session?.id;
-    untrack(() => {
-      if (id && id !== displayedSession) {
-        displayedSession = id; mode = live.session?.mode ?? 'sane';
-        if (live.info.implementation_view) tab = 'implement';
-      }
-    });
-  });
   async function request(type: string, fields: Payload = {}) {
     error = '';
     // The daemon processes a session switch after the send, preserving the running turn.
@@ -928,7 +929,8 @@
   function showConversation(state: LiveState, visit?: typeof inboxVisit) {
     if (visit && inboxParent && state.connected && state.session?.id === visit.sessionId) inboxVisit = visit;
     else { flowId = null; inboxParent = inboxVisit = undefined; }
-    mode = state.session?.mode ?? 'sane'; tab = state.info.implementation_view ? 'implement' : 'discussion';
+    if (state.session) mode = executionMode(state);
+    tab = state.info.implementation_view ? 'implement' : 'discussion';
   }
   async function navigate(id: string | null, temporary = false, visit?: typeof inboxVisit) {
     if (resumeSwitch) return false;
@@ -1072,14 +1074,15 @@
   }
   function changeMode(value: 'sane' | 'slop') {
     if (modeChange) return modeChange;
-    const id = live.session?.id;
+    const state = connection.state, id = live.session?.id;
+    const current = () => connection.state === state && live.session?.id === id;
     error = ''; connection.clearError();
     modeChange = connection.request('mode.set', { mode: value }).then(result => {
-      if (result.type !== 'mode.updated' || live.session?.id !== id) return false;
+      if (!current() || result.type !== 'mode.updated' || result.mode !== value) return false;
       mode = result.mode;
       return true;
     }).catch(failure => {
-      if (live.session?.id === id) error = failure instanceof Error ? failure.message : String(failure);
+      if (current()) error = failure instanceof Error ? failure.message : String(failure);
       return false;
     }).finally(() => { modeChange = null; });
     return modeChange;
@@ -1267,7 +1270,7 @@
       source.literal = direction === 'undo';
     }
     if (source.attachments === previousAttachments) source.attachments = direction === 'undo' ? result.draft.attachments : [];
-    mode = live.session?.mode ?? mode;
+    mode = executionMode(live);
     preview = []; previewLoaded = false;
     if (result.navigationWarning) error = result.navigationWarning;
     return true;
@@ -1528,7 +1531,7 @@
           {/if}
         {:else if settings && settingsSection === 'providers'}
           {#if ready}<ProvidersDialog inline {connection} managed={!!managedView} initialAuth={live.providerAuth} currentProvider={live.info.provider} onclose={() => settingsDialog.close()}
-            onselected={() => { mode = 'sane'; tab = 'discussion'; preview = []; }} />
+            onselected={() => { tab = 'discussion'; preview = []; }} />
           {:else}<p class="secondary">Providers are unavailable while SOS is reconnecting or busy.</p>{/if}
         {/if}
       </div>

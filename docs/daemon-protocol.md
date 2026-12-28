@@ -2065,11 +2065,18 @@ an idle session. The TUI waits for acknowledgement before closing the picker.
 Before using a saved session, the integration identifies its launch workspace:
 
 ```json
-{"type":"integration.configure","requestId":"configure","workspace":"/absolute/launch-directory","mode":"sane","kind":"tui"}
+{"type":"integration.configure","requestId":"configure","workspace":"/absolute/launch-directory","kind":"tui"}
 ```
 
 Response: `integration.configured`, with `mode` and the effective canonical
 `workspace`, also in `info.workspace`. This may differ from the launch directory.
+`daemon.ready.info.mode` is the initial Sane/Slop selection on both transports.
+Omit `mode` in `integration.configure` to keep it. An explicit `"sane"` or `"slop"`
+overrides it for this connection only. Older protocol-7 daemons without `info.mode`
+require an explicit mode at configuration; use `"sane"` by default with them.
+`info.mode` reports the receiving connection's selection, not another viewer's
+selection, a live worker's phase or the last saved turn. Clients use it at startup
+and on reset (`session.reset`, `provider.selected`) before accepting the first send.
 The optional `kind` identifies the integration (`tui`, `web`, or another name of
 1–32 lowercase ASCII letters, digits, hyphens or underscores). It defaults to
 `unknown` and does not grant authorization. `web` peers receive session events.
@@ -2086,23 +2093,31 @@ workspace implicitly.
 {"type":"mode.set","requestId":"mode-1","mode":"slop"}
 ```
 
-Response: `mode.updated`, with `mode`. This changes only the connection's runtime
-permission policy, not the conversation or the persisted `session.mode`.
+Response: `mode.updated`, with `mode`. Use `mode.set` for a deliberate user choice,
+not to initialize or restore a view. Before acknowledging a choice, the daemon
+saves `mode` in `$XDG_CONFIG_HOME/sos/config.json` independently of provider, model,
+reasoning, context limit and `permission_mode`. This applies even without a session
+or message. A rejected switch, a fixed Implement mode or automation does not update
+the preference. The change affects this connection and future conversations on the
+same host, not other open connections or the persisted `session.mode`.
+
 `session.mode` records the mode used at the last user-message launch. `session.attach`
-restores that saved mode into the permission policy and the TUI; `mode` is required
-in stored session metadata. Workspace grants and remembered approvals remain
+restores that saved mode for the attaching client; `mode` is required in stored
+session metadata. Workspace grants and remembered approvals remain
 connection-local and are not restored with it. `message.send` also accepts an optional
 `mode`, applied before running the message; otherwise it uses the runtime mode.
-The initial system prompt explains both modes and announces the starting mode.
+Neither attachment nor `message.send.mode` (often echoed automatically) saves a
+preference. The initial system prompt explains both modes and announces the first
+message's effective mode, including any override.
 On subsequent user messages, a different mode appends a system announcement just
 before the user message and updates `session.mode`. Identical modes and switches
 without a message append nothing. Existing messages and tool definitions are not
 rewritten. Loading older sessions preserves their original prompts unchanged.
 No mode announcement is injected between tool iterations of an active turn.
-Runtime mode changes still apply to subsequent permission checks immediately;
-switching to Sane dismisses a pending forbidden mutation.
-Already performed effects are not rolled back. `/new` restores Sane while keeping
-the connection's root and remembered approvals.
+Connection-level restrictions change immediately. As with detachment, a turn
+already running keeps its launch policy. When a permission manager switches to
+Sane it dismisses pending forbidden mutations; previous effects are not rolled
+back. The preference grants no approvals or workspace access.
 
 ### Permission policy selection
 
@@ -3244,9 +3259,11 @@ boundary so later reloads retain this distinction.
 {"type":"session.new","requestId":"new-1"}
 ```
 
-Response: `session.reset`, echoing `requestId`, with the current global model/reasoning and
-unknown context in `info`. The current session is detached without cancelling its
-turn. No new session or agent is created until the next `message.send`.
+Response: `session.reset`, echoing `requestId`, with the current global model,
+reasoning, context limit and `info.mode`, and unknown context usage. As at startup,
+only `"slop"` selects Slop; a missing or invalid preference falls back to Sane.
+The current session is detached without cancelling its turn. No new session or
+agent is created until the next `message.send`.
 Also valid when already unattached. `session.reset` returns the next workspace in
 both `workspace` and `info.workspace`. The local TUI clears the view after
 acknowledgement and keeps the current directory.

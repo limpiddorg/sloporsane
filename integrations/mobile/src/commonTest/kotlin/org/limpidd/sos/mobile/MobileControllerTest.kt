@@ -1730,9 +1730,7 @@ class MobileControllerTest {
 
     @Test
     fun retractionExpiresAndFailuresNeverRestoreTheSentDraft() = runTest {
-        withController { controller, (wire) ->
-            wire.emit("mode.updated", "mode" to "slop")
-            runCurrent()
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
             val sent = firstMessage(controller, wire)
             assertTrue(sent.flag("retractable"))
             assertEquals("slop", sent.str("mode"))
@@ -3643,6 +3641,90 @@ class MobileControllerTest {
     }
 
     @Test
+    fun daemonDefaultControlsTheFirstSendOnConnectAndAfterProviderSelection() = runTest {
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
+            assertEquals("slop", controller.state.value.mode)
+            assertEquals("slop", firstMessage(controller, wire).str("mode"))
+        }
+        withController { controller, (wire) ->
+            assertEquals("sane", controller.state.value.mode)
+            controller.task { controller.ask("provider.select", "provider" to "fixture") }
+            runCurrent()
+            wire.reply(wire.take("provider.select"), "provider.selected", "info" to obj("mode" to "slop"))
+            runCurrent()
+            assertEquals("slop", controller.state.value.mode)
+            assertEquals("slop", firstMessage(controller, wire).str("mode"))
+        }
+    }
+
+    @Test
+    fun confirmedModeAppliesBeforeAnySendAndNewChatUsesTheDaemonDefault() = runTest {
+        withController { controller, (wire) ->
+            controller.setMode("slop")
+            runCurrent()
+            val switch = wire.take("mode.set")
+            assertEquals("slop", switch.str("mode"))
+            assertFalse("remember" in switch)
+            assertEquals("sane", controller.state.value.mode)
+            wire.reply(switch, "mode.updated", "mode" to "slop")
+            runCurrent()
+            assertEquals("slop", controller.state.value.mode)
+            controller.task { controller.freshSession() }
+            runCurrent()
+            val reset = wire.take("session.new")
+            assertFalse("mode" in reset)
+            wire.reply(reset, "session.reset", "info" to obj("mode" to "slop"))
+            runCurrent()
+            assertEquals("slop", controller.state.value.mode)
+            assertEquals("slop", firstMessage(controller, wire).str("mode"))
+        }
+    }
+
+    @Test
+    fun attachedSlopNeverOverridesNewChatOrLegacySaneFallback() = runTest {
+        for (reset in listOf(obj("mode" to "sane"), emptyRecord, obj("mode" to "invalid"))) {
+            withController { controller, (wire) ->
+                controller.task { controller.attach("old") }
+                runCurrent()
+                wire.history(wire.take("session.attach"), obj("id" to "old", "mode" to "slop"), emptyList(),
+                    info = obj("mode" to "slop"))
+                runCurrent()
+                wire.finishBtwList()
+                assertEquals("slop", controller.state.value.mode)
+                controller.task { controller.freshSession() }
+                runCurrent()
+                wire.reply(wire.take("session.new"), "session.reset", "info" to reset)
+                runCurrent()
+                assertEquals("sane", controller.state.value.mode)
+                assertEquals("sane", firstMessage(controller, wire).str("mode"))
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
+    fun pendingModeBlocksStaleSendsAndRejectionPreservesTheConfirmedModeAndDraft() = runTest {
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
+            controller.editDraft("Keep this")
+            controller.setMode("sane")
+            runCurrent()
+            val switch = wire.take("mode.set")
+            controller.submit()
+            runCurrent()
+            wire.assertNoRequest()
+            wire.reply(switch, "request.failed", "error" to "Mode unavailable")
+            runCurrent()
+            assertEquals("Mode unavailable", controller.state.value.failure)
+            assertEquals("Keep this", controller.state.value.draft.text)
+            assertEquals("slop", controller.state.value.mode)
+            wire.assertNoRequest()
+            controller.submit()
+            runCurrent()
+            assertEquals("slop", wire.take("message.send").str("mode"))
+        }
+    }
+
+    @Test
     fun temporaryChatOnlyAppliesToTheSelectedConversation() = runTest {
         withController { controller, (wire) ->
             wire.emit("execution.completed", "info" to obj("temporary_chats" to true))
@@ -3974,8 +4056,7 @@ class MobileControllerTest {
 
     @Test
     fun deletedConversationsOfferCleanupOneRepositoryAtATimeEvenIfALaterDeleteFails() = runTest {
-        withController { controller, (wire) ->
-            wire.emit("mode.updated", "mode" to "slop")
+        withController(info = obj("mode" to "slop")) { controller, (wire) ->
             val cleanup = WorktreeCleanup(controller)
             val first = obj("paths" to listOf("/a/one"), "cleanup" to "keep")
             val second = obj("paths" to listOf("/b/two", "/b/three"), "cleanup" to "remove")

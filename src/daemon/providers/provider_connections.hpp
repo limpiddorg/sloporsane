@@ -78,6 +78,8 @@ public:
     std::string defaultReasoning(const ProviderSelection& selection) const;
     void select(const ProviderSelection& selection);
     void setReasoning(const std::string& reasoning);
+    ExecutionMode defaultExecutionMode() const;
+    void saveExecutionMode(ExecutionMode mode);
     MemoryMode defaultMemoryMode() const;
     void setDefaultMemoryMode(MemoryMode mode);
     PermissionMode permissionMode() const;

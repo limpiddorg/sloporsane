@@ -957,6 +957,15 @@ REPLACE_ALL ["old value","new value"]
   connected provider. OpenRouter: `sort=newest`; OpenAI API: created descending,
   missing last; Codex: priority ascending, missing/invalid last; stable ties.
   Textual selects the first result on opening and each search, never randomly.
+- Save an accepted Sane/Slop selection immediately as `config.json`'s `mode`, even
+  before the first message. New conversations on this daemon host start with the
+  last explicit choice across clients, workspaces and restarts. Use Sane if absent
+  or invalid. Textual, web and mobile display the daemon's selection before sending.
+  A connection or message override takes precedence without changing the default.
+  Resume restores the session's last user-message mode, not the global preference.
+  Neither restoration, a forced phase, automation nor a refused change selects a
+  new default. Keep other connections, prior messages, model settings, permission
+  policy and workspace grants independent of the preference.
 - Model/reasoning/context maximum form a persisted per-conversation triple; explicit
   model or reasoning selection also saves the triple in `config.json` for new
   conversations. `reasoning.set` does not reload provider capabilities. `/resume`

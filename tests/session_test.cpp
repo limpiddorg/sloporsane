@@ -11402,7 +11402,7 @@ TEST_F(SessionTest, RuntimeSwitchesDoNotChangeSessionUntilAMessageStarts) {
         co_await send("sane"); // Explicit message mode overrides the runtime selection.
         EXPECT_EQ(provider->inputs[4].size(), 12);
         EXPECT_NE(provider->inputs[4][10]["content"].get<std::string>().find("Current execution mode: sane."), std::string::npos);
-        co_await switchMode("slop"); // Leaving without sending must not persist this selection.
+        co_await switchMode("slop"); // The session still records its last launch, not the next default.
         co_await client.send({{"type", "integration.close"}});
     });
     SessionRegistry registry(directory / "sessions", factory());
@@ -11461,19 +11461,30 @@ TEST_F(SessionTest, ResumeRestoresConversationPreferencesAndNewUsesLastExplicitS
         EXPECT_EQ(preferences->selection().model, "gpt-4.1");
         EXPECT_EQ(preferences->selection().reasoning, "high");
         EXPECT_EQ(preferences->selection().contextLimit, 131072);
+        co_await client.send({{"type", "mode.set"}, {"mode", "slop"}});
+        const auto switched = co_await client.receive();
+        EXPECT_EQ(switched->at("info").at("mode"), "slop");
+        EXPECT_EQ(switched->at("info").at("context_limit"), 65536);
+        EXPECT_EQ(preferences->selection().model, "gpt-4.1");
+        EXPECT_EQ(preferences->selection().reasoning, "high");
+        EXPECT_EQ(preferences->selection().contextLimit, 131072);
         co_await client.send({{"type", "reasoning.next"}});
         EXPECT_EQ((co_await client.receive())->at("info").at("reasoning"), "medium");
         co_await client.send({{"type", "session.new"}});
         const auto fresh = co_await client.receive();
+        EXPECT_EQ(fresh->at("info").at("mode"), "slop");
         EXPECT_EQ(fresh->at("info").at("model"), "gpt-5.4");
         EXPECT_EQ(fresh->at("info").at("reasoning"), "medium");
         EXPECT_EQ(fresh->at("info").at("context_limit"), 65536);
         co_await client.send({{"type", "session.attach"}, {"sessionId", id}});
-        EXPECT_EQ((co_await receiveReply(client))->at("info").at("reasoning"), "medium");
+        const auto resumed = co_await receiveReply(client);
+        EXPECT_EQ(resumed->at("info").at("reasoning"), "medium");
+        EXPECT_EQ(resumed->at("info").at("mode"), "sane");
         co_await client.send({{"type", "model.select"}, {"provider", "openai"}, {"model", "gpt-4.1"}});
         const auto selected = co_await client.receive();
         EXPECT_EQ(selected->at("type"), "model.selected");
         EXPECT_EQ(selected->at("info").at("model"), "gpt-4.1");
+        EXPECT_EQ(selected->at("info").at("mode"), "sane");
         EXPECT_EQ(selected->at("info").at("reasoning"), "medium");
         co_await client.send({{"type", "model.select"}, {"provider", "openrouter"}, {"model", "vendor/model"}});
         EXPECT_EQ((co_await client.receive())->at("type"), "request.failed");
@@ -11503,6 +11514,7 @@ TEST_F(SessionTest, ResumeRestoresConversationPreferencesAndNewUsesLastExplicitS
     ASSERT_EQ(run.wait_for(std::chrono::seconds(0)), std::future_status::ready);
     run.get();
     ProviderConnections restarted(auth, directory / "config.json");
+    EXPECT_EQ(restarted.defaultExecutionMode(), ExecutionMode::SLOP);
     EXPECT_EQ(restarted.selection().model, "gpt-5.4");
     EXPECT_EQ(restarted.selection().reasoning, "medium");
     const auto restored = registry.load(id);

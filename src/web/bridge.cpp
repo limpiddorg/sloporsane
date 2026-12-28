@@ -153,17 +153,18 @@ net::awaitable<void> BrowserIntegration::start() {
     auto ready = co_await receive();
     if (ready.value("type", "") != "daemon.ready" || ready.value("protocolVersion", 0) != 7)
         throw std::runtime_error("Unsupported daemon handshake: expected protocol 7");
-    send({{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", remote ? "" : config.workspace},
-        {"mode", "sane"}, {"kind", "web"}, {"implementationSummaries", true}});
+    Json configure{{"type", "integration.configure"}, {"requestId", "bridge:configure"}, {"workspace", remote ? "" : config.workspace},
+        {"kind", "web"}, {"implementationSummaries", true}};
+    // Older protocol-7 daemons require an explicit mode and do not advertise one.
+    if (!ready.contains("info") || !ready.at("info").contains("mode")) configure["mode"] = "sane";
+    send(std::move(configure));
     auto configured = co_await receive();
     if (configured.value("type", "") != "integration.configured") throw std::runtime_error("Cannot configure workspace");
-    info = decodeInfo(configured.value("info", Json::object()));
+    auto configuredInfo = configured.value("info", Json::object());
+    if (!configuredInfo.contains("mode") && configured.contains("mode")) configuredInfo["mode"] = configured.at("mode");
     workspace = configured.value("workspace", remote ? "" : config.workspace);
-    if (remote) {
-        auto configuredInfo = Json::parse(info.serialized);
-        configuredInfo["workspace"] = workspace;
-        info.serialized = configuredInfo.dump();
-    }
+    if (remote) configuredInfo["workspace"] = workspace;
+    info = decodeInfo(configuredInfo);
     handshakeDeadline.cancel();
     beast::get_lowest_layer(daemon).expires_never();
     net::co_spawn(daemon.get_executor(), listen(), [self = shared_from_this()](std::exception_ptr) { self->stop("Daemon stream ended or invalid event"); });

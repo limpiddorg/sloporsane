@@ -104,7 +104,7 @@ struct IntegrationRequest {
     std::optional<std::string> reasoning;
     std::string memoryMode;
     MemoryEntry memory;
-    ExecutionMode mode = ExecutionMode::SANE;
+    std::optional<ExecutionMode> mode;
     std::optional<ExecutionMode> messageMode;
     std::string permissionId;
     PermissionMode permissionMode = PermissionMode::ASK;

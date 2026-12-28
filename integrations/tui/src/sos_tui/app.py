@@ -321,6 +321,10 @@ class SosApp(App[None]):
         self.compaction_attempt = 0
         self.compaction_attempt_limit = 3
         self.mode = "sane"
+        self.startup_mode: str | None = None
+        self.mode_requests: dict[str, str] = {}
+        self.confirmed_mode = (0, self.mode)
+        self.waiting_mode: str | None = None
         self.submitted_mode = self.mode
         self.pending_tools: dict[str, ToolView | ReadView] = {}
         self.background_jobs: dict[str, str] = {}
@@ -743,9 +747,14 @@ class SosApp(App[None]):
         if self.permission_card is not None and self.permission_card.owns_button_focus():
             self.permission_card.action_next_choice()
             return
-        self.set_mode("slop" if self.mode == "sane" else "sane")
+        if self.new_request or self.switch_request:
+            return
+        mode = "slop" if self.mode == "sane" else "sane"
         if self.connected:
-            self.send_mode(self.mode)
+            self.send_mode(mode)
+        elif self.starting:
+            self.startup_mode = mode
+            self.set_mode(mode)
 
     def set_mode(self, mode: str) -> None:
         self.mode = mode
@@ -757,19 +766,52 @@ class SosApp(App[None]):
         workspace = self.query_one(ImplementationWorkspace)
         self.active_info_bar().set_mode("sane" if workspace.display and workspace.chat_open else self.mode)
 
-    @work(group="mode")
-    async def send_mode(self, mode: str, *, cleanup: WorktreeScreen | None = None) -> None:
+    def restore_mode(self, mode: str | None) -> None:
+        # A restore is authoritative for this connection, never a new choice.
+        self.mode_requests.clear()
+        self.waiting_mode = None
+        self.startup_message = None
+        self.set_mode("slop" if mode == "slop" else "sane")
+        self.submitted_mode = self.mode
+
+    def send_mode(self, mode: str, *, cleanup: WorktreeScreen | None = None) -> None:
         self.request_number += 1
         request_id = str(self.request_number)
         if cleanup is not None:
             self.worktree_requests[request_id] = (cleanup, False)
+        else:
+            if not self.mode_requests:
+                self.confirmed_mode = (0, self.mode)
+            self.mode_requests[request_id] = mode
+            self.set_mode(mode)
+        self.transmit_mode(request_id, mode)
+
+    @work(group="mode")
+    async def transmit_mode(self, request_id: str, mode: str) -> None:
+        if request_id not in self.mode_requests and request_id not in self.worktree_requests:
+            return
         try:
             await self.client.send({"type": "mode.set", "requestId": request_id, "mode": mode})
         except (OSError, ValueError) as error:
-            if cleanup is not None:
-                self.handle_event({"type": "request.failed", "requestId": request_id, "error": str(error)})
-                return
-            self.append_chat("Mode update failed", str(error), f"bold {SLOP_COLOR}")
+            self.handle_event({"type": "request.failed", "requestId": request_id, "error": str(error)})
+
+    def finish_mode(self, event: dict[str, Any]) -> None:
+        request = event["requestId"]
+        mode = self.mode_requests.pop(request)
+        accepted = event["type"] == "mode.updated" and event.get("mode") == mode
+        if accepted:
+            self.confirmed_mode = max(self.confirmed_mode, (int(request), mode))
+        else:
+            self.append_chat("Mode update failed", event.get("error", "Mode change was not confirmed."), f"bold {SLOP_COLOR}")
+        if not self.mode_requests:
+            self.set_mode(self.confirmed_mode[1])
+        if self.waiting_mode == request and self.startup_message is not None:
+            if accepted:
+                message, self.startup_message = self.startup_message, None
+                self.waiting_mode = None
+                self.run_worker(self.dispatch_user_message(message, self.pending_images))
+            else:
+                self.cancel_deferred_send()
 
     async def on_permission_card_decided(self, event: PermissionCard.Decided) -> None:
         if self.permission_card is None or self.permission_card.permission_id != event.permission_id:
@@ -1037,13 +1079,7 @@ class SosApp(App[None]):
             self.cancel_timer = None
         self.cancel_deadline = None
         if self.startup_message is not None:
-            self.startup_message = None
-            self.busy = False
-            self.restore_queued_message()
-            self.restore_pending_text()
-            self.pending_request = None
-            self.reset_cancel_confirmation()
-            self.set_status("Ready")
+            self.cancel_deferred_send()
             return
         self.request_number += 1
         self.cancel_request_id = str(self.request_number)
@@ -1244,6 +1280,8 @@ class SosApp(App[None]):
                              "Write a message and press Enter" if status in ("Ready", "Connected") else status)
 
     def restore_pending_text(self) -> None:
+        self.startup_message = None
+        self.waiting_mode = None
         if self.pending_text is not None:
             self.discard_pending_turn()
             self.prepend_draft(self.pending_text, images=self.pending_images, pasted=not self.pending_interpret_commands)
@@ -1774,6 +1812,9 @@ class SosApp(App[None]):
 
     def handle_daemon_event(self, event: dict[str, Any]) -> None:
         request = event.get("requestId") or ""
+        if request in self.mode_requests and event["type"] in ("mode.updated", "request.failed"):
+            self.finish_mode(event)
+            return
         if request.startswith("explain:"):
             if self.running_explanation is not None and self.running_explanation.request_id == request:
                 self.running_explanation.finish(event)
@@ -2282,19 +2323,23 @@ class SosApp(App[None]):
             self.daemon_screen = DaemonScreen(self.daemon_targets, self.connected)
             self.push_screen(self.daemon_screen, lambda _: setattr(self, "daemon_screen", None))
 
-    async def prepare_daemon(self, client: DaemonClient, remote: bool, mode: str) -> dict:
+    async def prepare_daemon(self, client: DaemonClient, remote: bool, mode: str | None = None) -> dict:
         await client.connect()
         if remote:
             return {}
         configuration = {"type": "integration.configure", "requestId": "configure",
-                         "workspace": self.launch_workspace, "mode": mode, "kind": "tui"}
+                         "workspace": self.launch_workspace, "kind": "tui"}
+        # Older protocol-7 daemons require a mode and do not advertise one.
+        if mode is not None or "mode" not in client.info:
+            configuration["mode"] = mode or "sane"
         if self.terminal_identity is not None:
             configuration["terminalSessionId"] = self.terminal_identity.key
         await client.send(configuration)
         configured = await asyncio.wait_for(client.receive(), timeout=5)
         if configured["type"] != "integration.configured":
             raise ValueError(configured.get("error", "Could not configure integration permissions"))
-        return configured.get("info", {})
+        info = configured.get("info", {})
+        return {**info, "mode": configured.get("mode", info.get("mode", mode or client.info.get("mode")))}
 
     @work(group="daemon-switch", exclusive=True)
     async def switch_daemon(self, screen: DaemonScreen, endpoint: str, token: str, name: str | None,
@@ -2313,7 +2358,7 @@ class SosApp(App[None]):
             credential = (token or targets.token(endpoint)) if remote else ""
             candidate = DaemonClient(targets.socket_path, endpoint=endpoint, token=credential)
             changed = remote != targets.remote or (remote and endpoint != targets.endpoint)
-            configured = await self.prepare_daemon(candidate, remote, "sane" if changed else self.mode)
+            configured = await self.prepare_daemon(candidate, remote, None)
             if self.daemon_screen is not screen or screen not in self.screen_stack:
                 return
             if forget:
@@ -2426,7 +2471,7 @@ class SosApp(App[None]):
                     if seconds:
                         await sleep(1)
                 try:
-                    return await self.prepare_daemon(self.client, True, self.mode)
+                    return await self.prepare_daemon(self.client, True, None)
                 except (RemoteDaemonConfigurationError, ValueError, KeyError, TypeError) as error:
                     self.set_status("Disconnected · /daemon or F2 to configure")
                     self.append_chat("Connection error", str(error), f"bold {SLOP_COLOR}")
@@ -2446,13 +2491,16 @@ class SosApp(App[None]):
         client = self.client
         remote = self.daemon_targets.remote
         try:
-            configured = await self.prepare_daemon(client, remote, self.mode) if prepared is None else prepared
+            configured = await self.prepare_daemon(client, remote, None) if prepared is None else prepared
             if remote:
                 self.workspace = client.info.get("workspace", "")
                 self.update_workspace_path()
             self.runtime_info.pop("memoryMode", None)
             self.update_agent_info(client.info)
             self.update_agent_info(configured)
+            selected = configured.get("mode", client.info.get("mode"))
+            mode = "slop" if selected == "slop" else "sane"
+            self.set_mode(mode)
             self.reasoning_request = None
             self.memory_mode_request = None
             self.connected = True
@@ -2464,9 +2512,16 @@ class SosApp(App[None]):
                 await self.send_resume_request("session.attach", self.session_id, automatic=remote)
             else:
                 entry.focus()
+            if self.startup_mode is not None:
+                self.send_mode(self.startup_mode)
+                self.startup_mode = None
             request, self.startup_message = self.startup_message, None
             if request is not None and not remote:
-                await self.dispatch_user_message(request, self.pending_images)
+                if "mode" not in request:
+                    # The optimistic turn was mounted before the handshake.
+                    request["mode"] = self.submitted_mode = mode
+                    self.pending_turn.user.set_mode(mode)
+                await self.send_when_mode_ready(request, self.pending_images)
             while True:
                 self.handle_event(await client.receive())
         except asyncio.CancelledError:
@@ -2527,6 +2582,8 @@ class SosApp(App[None]):
             self.resume_transfer = None
             self.live_restore_events = None
             self.resume_requests.clear()
+            self.mode_requests.clear()
+            self.startup_mode = self.waiting_mode = None
             self.worktree_requests.clear()
             for screen in self.walkthrough_requests.values():
                 if self.screen is screen:
@@ -2728,9 +2785,27 @@ class SosApp(App[None]):
         self.pending_turn.user.add_class("pending-turn")
         self.set_status("Sending…")
         if not self.connected and self.starting:
+            if self.startup_mode is None:
+                request.pop("mode")
+            self.startup_message = request
+            return
+        await self.send_when_mode_ready(request, images)
+
+    async def send_when_mode_ready(self, request: dict[str, Any], images) -> None:
+        # An optimistic toggle must not become a turn override if saving fails.
+        if self.mode_requests and request["mode"] == self.mode:
+            self.waiting_mode = next(reversed(self.mode_requests))
             self.startup_message = request
             return
         await self.dispatch_user_message(request, images)
+
+    def cancel_deferred_send(self) -> None:
+        self.busy = False
+        self.restore_queued_message()
+        self.restore_pending_text()
+        self.pending_request = None
+        self.reset_cancel_confirmation()
+        self.set_status("Ready")
 
     def attach_message_content(self, request: dict[str, Any], images, interpret_commands: bool) -> list:
         check_budget(images)
@@ -3260,8 +3335,7 @@ class SosApp(App[None]):
         self.activity_after_text = False
         session = event["session"]
         self.session_id = session["id"]
-        self.set_mode(session.get("mode", "sane"))
-        self.submitted_mode = self.mode
+        self.restore_mode(session.get("mode"))
         self.workspace = session["workspace"]
         self.update_workspace_path()
         self.query_one("#session-title", Static).update(Text(" ".join(session["title"].split())))
@@ -3329,8 +3403,7 @@ class SosApp(App[None]):
         self.workspace = event.get("workspace", self.workspace)
         self.update_workspace_path()
         self.query_one("#session-title", Static).update("-")
-        self.set_mode("sane")
-        self.submitted_mode = self.mode
+        self.restore_mode(event["info"].get("mode"))
         self.runtime_info.clear()
         self.update_agent_info(event["info"])
         entry = self.query_one(MessageInput)
