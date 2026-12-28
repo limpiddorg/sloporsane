@@ -143,7 +143,10 @@ async def check_screens(page, url, artifacts):
         if name == 'Historical implementation':
             await expect(page.get_by_role('button', name='Version', exact=True)).to_have_text('Archived · read-only')
         if name == 'Restoring history':
-            await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
+            loading = page.get_by_role('status', name='Loading conversation')
+            await expect(loading.locator('.loading-buoy')).to_be_visible()
+            await expect(loading).to_have_text('')
+            await expect(page.get_by_role('dialog')).to_have_count(0)
             await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         if name == 'Disconnected':
             await expect(page.get_by_role('dialog', name='Connection lost')).to_be_visible()
