@@ -412,7 +412,7 @@ internal fun ConversationMenu(open: () -> Unit) {
 }
 
 @Composable
-private fun HumanRequests(state: MobileState, controller: MobileController) {
+internal fun HumanRequests(state: MobileState, controller: MobileController) {
     val permission = state.permission
     val question = state.question
     var reviewing by remember(state.endpoint, state.sessionId, permission.str("permissionId"), question.str("questionId")) { mutableStateOf(false) }
@@ -430,9 +430,16 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
         val details = permission.obj("details")
         val arguments = details.obj("arguments").ifEmpty { permission.obj("arguments") }
         val edit = permission.str("tool") == "edit" && (arguments.isBatchEdit() || "files" in details)
-        AlertDialog(onDismissRequest = { reviewing = false }, title = { Text("Allow ${permission.str("tool")}?", color = Sand) },
+        val deletingFlow = permission.str("tool") == "delete_flow"
+        val title = if (deletingFlow) details.str("title").ifEmpty { "Delete flow?" } else "Allow ${permission.str("tool")}?"
+        AlertDialog(onDismissRequest = { reviewing = false }, title = { Text(title, color = Sand) },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (deletingFlow) {
+                        Muted(listOf(arguments.str("flowId"), details.str("workspace")).filter { it.isNotBlank() }.joinToString(" · "))
+                        Text(details.str("consequences").ifEmpty { permission.words("patterns").joinToString("\n") })
+                        return@Column
+                    }
                     val directory = details.str("workdir").ifEmpty { permission.str("working_directory") }
                     if (directory.isNotEmpty()) Muted("Working directory: $directory")
                     permission.words("patterns").takeIf { it.isNotEmpty() }?.let { Text(it.joinToString("\n")) }
@@ -451,10 +458,14 @@ private fun HumanRequests(state: MobileState, controller: MobileController) {
                     TextButton(onClick = { reviewing = false }, enabled = !state.answering) { Text("Later") }
                     TextButton(onClick = { controller.replyPermission(permission.str("permissionId"), "no") }, enabled = !state.answering,
                         colors = ButtonDefaults.textButtonColors(contentColor = SlopModeColor)) { Text("No") }
-                    OutlinedButton(onClick = { controller.replyPermission(permission.str("permissionId"), "always") }, enabled = !state.answering,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SaneModeColor)) { Text("Always yes") }
-                    Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering,
-                        colors = decisionButtonColors(approved = true)) { Text("Yes") }
+                    if (deletingFlow) {
+                        DeleteButton("Delete flow", !state.answering) { controller.replyPermission(permission.str("permissionId"), "yes") }
+                    } else {
+                        OutlinedButton(onClick = { controller.replyPermission(permission.str("permissionId"), "always") }, enabled = !state.answering,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = SaneModeColor)) { Text("Always yes") }
+                        Button(onClick = { controller.replyPermission(permission.str("permissionId"), "yes") }, enabled = !state.answering,
+                            colors = decisionButtonColors(approved = true)) { Text("Yes") }
+                    }
                 }
             }, properties = DialogProperties(usePlatformDefaultWidth = false), modifier = Modifier.fillMaxWidth(0.94f))
     } else if (question.isNotEmpty()) {

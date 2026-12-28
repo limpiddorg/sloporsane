@@ -124,12 +124,51 @@ TEST_F(PermissionTest, FlowApprovalCoversOnlyOneInputAndNeverBypassesSane) {
     policy->reply(nextRequest().id, PermissionDecision::ALWAYS);
     EXPECT_EQ(waiting.get().decision, PermissionDecision::ALWAYS);
     EXPECT_EQ(withoutPrompt(request).decision, PermissionDecision::ALWAYS);
+    auto editFlow = request;
+    editFlow.toolName = "edit_flow";
+    EXPECT_THROW(withoutPrompt(editFlow), std::runtime_error);
     request.always = {"flow-1/input-b"};
     EXPECT_THROW(withoutPrompt(request), std::runtime_error);
     request.always = {"flow-1/input-a"};
     policy->setMode(ExecutionMode::SANE);
     EXPECT_THROW(withoutPrompt(request), std::runtime_error);
     policy->setPermissionMode(PermissionMode::DANGER);
+    EXPECT_THROW(withoutPrompt(request), std::runtime_error);
+}
+
+TEST_F(PermissionTest, FlowDeletionInAskRequiresYesOrNoEveryTimeEvenWithAnExactGrant) {
+    const auto workspace = policy->root().string();
+    const json arguments{{"flowId", "flow-7"}, {"etag", "v1"}};
+    const std::string scope = "Delete flow \"Delivery\" (ID \"flow-7\", etag \"v1\"): remove the definition, tasks, jobs, notifications and pending triggers; keep conversations.";
+    ToolPermissionRequest request{"flow", {scope}, {scope},
+        {{"working_directory", workspace}, {"arguments", arguments}}, "delete", "delete_flow"};
+    policy->setManualActions({{{"tool", request.toolName}, {"arguments", arguments},
+        {"working_directory", workspace}, {"workspace", workspace}}});
+    for (const auto decision : {PermissionDecision::YES, PermissionDecision::NO}) {
+        const auto count = events.size();
+        auto waiting = std::async(std::launch::async, [&] { return policy->ask(request, [] {}); });
+        const auto prompt = nextRequest(count);
+        EXPECT_EQ(prompt.request.patterns, request.patterns);
+        EXPECT_THROW(policy->reply(prompt.id, PermissionDecision::ALWAYS), std::invalid_argument);
+        policy->reply(prompt.id, decision);
+        EXPECT_EQ(waiting.get().decision, decision);
+        request.manuallyApproved = true;
+    }
+}
+
+TEST_F(PermissionTest, FlowDeletionUsesTheConfiguredVerifierAndDangerStillRespectsSane) {
+    ToolPermissionRequest request{"flow", {"Delete flow “Delivery”?"}, {}, {}, "delete", "delete_flow"};
+    double confidence = 0.1;
+    policy->setPermissionMode(PermissionMode::AUTO, [&](const auto& action, const auto&) {
+        EXPECT_EQ(action.toolName, request.toolName);
+        return confidence;
+    });
+    EXPECT_EQ(policy->ask(request, [] {}).decision, PermissionDecision::AI_REFUSED);
+    confidence = 0.95;
+    EXPECT_EQ(policy->ask(request, [] {}).decision, PermissionDecision::AI_ACCEPTED);
+    policy->setPermissionMode(PermissionMode::DANGER);
+    EXPECT_EQ(withoutPrompt(request).decision, PermissionDecision::ALLOW);
+    policy->setMode(ExecutionMode::SANE);
     EXPECT_THROW(withoutPrompt(request), std::runtime_error);
 }
 

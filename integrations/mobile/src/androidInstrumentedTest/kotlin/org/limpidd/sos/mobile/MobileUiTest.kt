@@ -3982,6 +3982,31 @@ class MobileUiTest {
     }
 
     @Test
+    fun deleteFlowRequiresOneTimeConsentEvenWithAScope() {
+        val scope = "Delete flow \"Delivery\" (ID \"flow-7\", etag \"v1\"): remove the definition, tasks, jobs, notifications and pending triggers; keep conversations."
+        val title = "Delete flow “Delivery”?"
+        val consequences = "This permanently deletes the flow definition, tasks, jobs, notifications and pending triggers. Conversation history is kept."
+        val details = obj("arguments" to obj("flowId" to "flow-7", "etag" to "v1"), "working_directory" to "/other",
+            "workspace" to "/project", "title" to title, "consequences" to consequences)
+        val permission = obj("type" to "permission.requested", "permissionId" to "p", "tool" to "delete_flow",
+            "permission" to "flow", "patterns" to listOf(scope), "always" to listOf(scope), "details" to details)
+        val state = MobileState(Endpoints(), connected = true, permission = permission)
+        compose.runOnIdle {
+            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
+            compose.activity.setContent { SosTheme { HumanRequests(state, controller) } }
+        }
+        compose.onNodeWithText("Review").performClick()
+        compose.onNodeWithText(title).assertIsDisplayed()
+        compose.onNodeWithText("flow-7 · /project").assertIsDisplayed()
+        compose.onNodeWithText(consequences).assertIsDisplayed()
+        compose.onNodeWithText("Always yes", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("No").assertIsEnabled()
+        compose.onNodeWithContentDescription("Delete flow").assertIsEnabled()
+        compose.onNodeWithText("Later").performClick()
+        compose.onNodeWithText("Review").assertIsDisplayed()
+    }
+
+    @Test
     fun bashPromptReplacesDraftAndAdvancesOneFieldAtATime() {
         val question = obj("type" to "bash_prompt.requested", "questionId" to "q1", "command" to "example \"\$TOKEN\" \"\$PATH\"",
             "workdir" to "/example", "fields" to obj("TOKEN" to true, "PATH" to false))

@@ -1225,7 +1225,7 @@ asio::awaitable<nlohmann::json> Integration::navigateSession(const IntegrationRe
     if (!btwRuns.empty()) throw std::logic_error("Wait for BTW conversations before using /undo or /redo");
     if (!request.anchor.empty() && (session->getInfo().id != request.sessionId || !session->getInfo().discussionId.empty() ||
         !session->getInfo().activeImplementationId.empty())) throw std::invalid_argument("Undo target Discussion is not active");
-    const auto result = co_await session->navigate(request.type == "session.redo", request.anchor);
+    const auto result = co_await session->navigate(request.type == "session.redo", request.anchor, flowNavigation());
     permissions->setMode(session->getInfo().mode);
     selectedMode = session->getInfo().mode;
     if (peer) peer->mode = *selectedMode;

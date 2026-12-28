@@ -2,8 +2,10 @@
 #include "../session/session_database.hpp"
 #include <unistd.h>
 #include "flow_blueprint.hpp"
+#include "../snapshots/turn_snapshot.hpp"
 #include <agent-runtime/conversation/messages/flow_result.hpp>
 #include <agent-runtime/providers/provider_auth.hpp>
+#include <agent-runtime/tools/fs/version.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -876,6 +878,18 @@ struct Record {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pending)
 
+// Include the counters and job columns stored separately from SQLite's JSON payloads.
+std::string undoSnapshot(const Record& record) {
+    json data = record;
+    data["runCounts"] = record.runCounts;
+    data["lastCompletion"] = record.lastCompletion;
+    for (std::size_t i = 0; i < record.runs.size(); ++i) {
+        const auto& run = record.runs[i];
+        data["runs"][i].update({{"slot", run.slot}, {"runNumber", run.runNumber}, {"consumed", run.consumed}});
+    }
+    return data.dump();
+}
+
 void Record::retire(Run& run) {
     // Session ownership is kept separately until an explicit retention purge.
     run.archivedStatus = run.status;
@@ -1242,20 +1256,31 @@ std::vector<Record::RunActions> Record::runActions() const {
     return actions;
 }
 
+struct TaskStatus {
+    Status highest = Status::DELETED;
+    bool pending = false;
+
+    void add(const Run& run) { highest = std::max(highest, run.status); }
+    json value() const {
+        if (highest == Status::DELETED) return "no runs";
+        if (pending && (highest == Status::SUCCESS || highest == Status::FAILURE)) return "waiting";
+        return highest;
+    }
+};
+
 void Record::appendTo(json& result, std::int64_t now) const {
     const auto& flow = revisions.back();
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
     definition["canDelete"] = canDelete();
-    std::vector<Status> statuses(tasks.size(), Status::DELETED);
+    std::vector<TaskStatus> statuses(tasks.size());
     const auto actions = runActions();
     for (std::size_t i = 0; i < runs.size(); ++i) {
         const auto& jobRun = runs[i];
         if (jobRun.status == Status::DELETED || jobRun.switchJob) continue;
         const auto& run = current(jobRun);
         const auto& task = tasks.at(run.task);
-        auto& status = statuses.at(run.task);
-        status = std::max(status, run.status);
+        statuses.at(run.task).add(run);
         std::vector<std::string> parents;
         auto sources = json::array();
         std::set<Port> linkedConditions;
@@ -1313,11 +1338,10 @@ void Record::appendTo(json& result, std::int64_t now) const {
         }
     }
     std::map<std::pair<std::string, std::string>, std::vector<std::string>> queues;
-    std::set<std::size_t> waiting;
     for (const auto& item : pending) {
         const auto& run = runs.at(item.run);
         queues[{item.receiver, run.agentId}].push_back(run.id);
-        waiting.insert(run.task);
+        statuses.at(run.task).pending = true;
     }
     for (const auto& [key, batch] : batches()) {
         const auto& agent = *flow.find(key.receiver);
@@ -1336,10 +1360,41 @@ void Record::appendTo(json& result, std::int64_t now) const {
         auto& task = result["tasks"].emplace_back(tasks[i]);
         task.erase("upstreamModels");
         task["flowId"] = flow.id;
-        if (statuses[i] == Status::DELETED) task["status"] = "no runs";
-        else if (waiting.contains(i) && (statuses[i] == Status::SUCCESS || statuses[i] == Status::FAILURE)) task["status"] = "waiting";
-        else task["status"] = statuses[i];
+        task["status"] = statuses[i].value();
     }
+}
+
+std::string excerpt(const std::string& text, std::size_t limit = 128) {
+    if (text.size() <= limit) return text;
+    while (limit && (static_cast<unsigned char>(text[limit]) & 0xc0) == 0x80) --limit;
+    return text.substr(0, limit) + "...";
+}
+
+// Project only public job fields. In particular, never expand the graph, lineage or session history.
+json jobSummary(const Record& record, const Run& run) {
+    json result = {{"runId", record.jobId(run)}, {"taskId", record.tasks.at(run.task).id}, {"flowVersion", run.version},
+        {"agentId", run.agentId}, {"agentName", excerpt(run.agentName)}, {"runNumber", run.runNumber},
+        {"sessionId", run.sessionId}, {"status", run.status}, {"parents", json::array()}};
+    auto& parents = result["parents"];
+    for (auto index : run.parents) {
+        const auto& parent = record.runs.at(index);
+        if (parent.status == Status::DELETED) continue;
+        if (parents.size() == 20) {
+            result["parentsTruncated"] = true;
+            break;
+        }
+        parents.push_back(record.jobId(parent));
+    }
+    const auto& agent = *record.revision(run).find(run.agentId);
+    if (agent.isSwitch()) result["switchNode"] = true;
+    if (agent.humanValidation) {
+        result["humanValidation"] = true;
+        result["humanValidationEnabled"] = agent.humanValidationEnabled;
+        result["awaitingDecision"] = run.status == Status::WAITING || run.status == Status::RUNNING;
+        if (agent.humanValidationEnabled && (run.status == Status::SUCCESS || run.status == Status::FAILURE))
+            result["decision"] = run.status == Status::SUCCESS ? "approved" : "rejected";
+    }
+    return result;
 }
 }
 
@@ -1352,11 +1407,19 @@ struct FlowStore::State {
     void persist(SessionDatabase& db, const State& previous) const;
     std::string id(const std::string& prefix) { return prefix + std::to_string(++sequence); }
     auto findFlow(const std::string& workspace, const std::string& flowId) {
-        auto it = std::ranges::find_if(records, [&](const Record& record) {
+        const auto matches = [&](const Record& record) {
             return record.workspace == workspace && record.revisions.back().id == flowId;
-        });
+        };
+        auto it = std::ranges::find_if(records, matches);
         if (it == records.end()) throw std::invalid_argument("Unknown flow");
+        if (std::find_if(it + 1, records.end(), matches) != records.end()) throw std::invalid_argument("Ambiguous flow ID");
         return it;
+    }
+    void removeFlow(const std::string& workspace, const std::string& flowId) {
+        const auto record = findFlow(workspace, flowId);
+        if (!record->canDelete())
+            throw std::logic_error("Finish queued and running jobs and resolve human validations before deleting this flow.");
+        records.erase(record);
     }
     const Run& oneOffRun(const std::string& agentId) const {
         const auto& runs = records.front().runs;
@@ -1541,7 +1604,10 @@ void saveRecord(SessionDatabase& db, const Record& record, const Record& before)
             id, record.workspace, json(record.runCounts).dump(), record.lastCompletion);
     // Notification edits can also change the previously current revision.
     const auto revisions = before.revisions.size();
-    for (auto i = revisions ? revisions - 1 : 0; i < record.revisions.size(); ++i) {
+    if (revisions > record.revisions.size())
+        execute(db, "DELETE FROM revisions WHERE flow=? AND version>?", id, record.revisions.size());
+    const auto shared = std::min(revisions, record.revisions.size());
+    for (auto i = shared ? shared - 1 : 0; i < record.revisions.size(); ++i) {
         if (i < revisions && before.revisions[i] == record.revisions[i]) continue;
         execute(db, "INSERT OR REPLACE INTO revisions VALUES(?,?,?)", id, i + 1, json(record.revisions[i]).dump());
     }
@@ -1834,12 +1900,139 @@ std::string FlowStore::importBlueprint(const std::string& workspace, const std::
     return save(workspace, definition);
 }
 
-std::string FlowStore::save(const std::string& workspace, const json& data) {
+json FlowStore::definition(const std::string& workspace, const std::string& flowId) const {
+    // Notification edits change the saved definition without advancing its execution version.
+    const auto& revisions = state->findFlow(workspace, flowId)->revisions;
+    json flow = revisions.back();
+    flow["version"] = revisions.size();
+    const auto etag = fs_tools::contentVersion(flow.dump());
+    return {{"flow", std::move(flow)}, {"etag", etag}};
+}
+
+void FlowStore::edit(const std::string& workspace, const std::string& flowId,
+        const std::string& etag, const json& patch, const Journal& journal) {
+    auto current = definition(workspace, flowId);
+    if (etag != current.at("etag").get<std::string>()) throw std::invalid_argument("Flow changed. Read the definition again before editing.");
+    if (!patch.is_array() || patch.empty()) throw std::invalid_argument("Expected a nonempty flow patch array");
+    auto& flow = current.at("flow");
+    flow.erase("version");
+    try {
+        for (const auto& operation : patch) {
+            const auto& op = operation.at("op");
+            if (op != "add" && op != "remove" && op != "replace" && op != "test")
+                throw std::invalid_argument("Flow patches support add, remove, replace and test only");
+            const auto& path = operation.at("path").get_ref<const std::string&>();
+            if (path != "/name" && !path.starts_with("/stages/"))
+                throw std::invalid_argument("Only /name and paths within /stages can be edited");
+            if (operation.size() != (op == "remove" ? 2 : 3) || (op != "remove" && !operation.contains("value")))
+                throw std::invalid_argument("Unexpected or missing flow patch fields");
+            // An add may create the last member, never missing intermediate containers.
+            const auto& parent = flow.at(json::json_pointer(path).parent_pointer());
+            if (!parent.is_structured()) throw std::invalid_argument("Expected a flow object or array at the parent path");
+            flow.patch_inplace(json::array({operation}));
+        }
+        // Editor saves tolerate extra fields and normalize some values. A patch must
+        // round-trip without losing any of the requested settings.
+        const auto parsed = flow.get<Flow>();
+        for (const auto& node : parsed.agents()) {
+            if (node.humanValidation && (!node.instructions.empty() || !node.criterion.empty() ||
+                    !node.onSuccess.empty() || !node.onFailure.empty() || node.notify || node.notifySuccess || node.notifyFailure))
+                throw std::invalid_argument("Human validation accepts only arrival notifications and no agent role or output settings");
+        }
+        for (auto& stage : flow.at("stages")) for (auto& node : stage) {
+            if (!node.contains("scope")) node["scope"] = "flow";
+            if (node.value("humanValidation", false)) {
+                if (!node.contains("notifyArrival")) node["notifyArrival"] = false;
+                if (!node.contains("humanValidationEnabled")) node["humanValidationEnabled"] = true;
+            } else if (!node.value("input", false) && !node.value("switchNode", false)) {
+                if (!node.contains("notifyRunning")) node["notifyRunning"] = false;
+                if (!node.contains("inboxRunning")) node["inboxRunning"] = false;
+                if (!node.contains("inboxSuccess")) node["inboxSuccess"] = node.at("notifySuccess");
+                if (!node.contains("inboxFailure")) node["inboxFailure"] = node.at("notifyFailure");
+            }
+            for (const auto* flag : {"input", "humanValidation", "switchNode"})
+                if (!node.value(flag, false)) node.erase(flag);
+        }
+        if (json(parsed) != flow) throw std::invalid_argument("Unknown or incompatible flow settings");
+    } catch (const json::exception& error) {
+        throw std::invalid_argument(std::string("Invalid flow patch: ") + error.what());
+    }
+    flow["switchSupport"] = true;
+    save(workspace, flow, journal);
+}
+
+json FlowStore::jobs(const std::string& workspace, const std::string& flowId, const std::string& taskId,
+        std::size_t offset, std::size_t limit) const {
+    if (!limit || limit > 50) throw std::invalid_argument("Flow job limit must be between 1 and 50");
+    const auto& record = *state->findFlow(workspace, flowId);
+    // Both lists page newest first. A selected task stays visible across all pages of its runs.
+    const auto taskCount = record.tasks.size();
+    auto end = taskCount - std::min(offset, taskCount);
+    auto begin = end - std::min(limit, end);
+    if (!taskId.empty()) {
+        const auto task = std::ranges::find(record.tasks, taskId, &Task::id);
+        if (task == record.tasks.end()) throw std::invalid_argument("Unknown flow task");
+        begin = task - record.tasks.begin();
+        end = begin + 1;
+    }
+    std::vector<TaskStatus> statuses(end - begin);
+    auto runs = json::array();
+    std::size_t runCount = 0;
+    for (const auto& job : std::views::reverse(record.runs)) {
+        if (job.switchJob || job.status == Status::DELETED || (!taskId.empty() && job.task != begin)) continue;
+        const auto& run = record.current(job);
+        if (run.task >= begin && run.task < end) statuses[run.task - begin].add(run);
+        if (runCount >= offset && runs.size() < limit) runs.push_back(jobSummary(record, run));
+        ++runCount;
+    }
+    for (const auto& item : record.pending) {
+        const auto task = record.runs.at(item.run).task;
+        if (task >= begin && task < end) statuses[task - begin].pending = true;
+    }
+    auto tasks = json::array();
+    for (auto i = end; i > begin; --i) {
+        const auto& task = record.tasks[i - 1];
+        tasks.push_back({{"taskId", task.id}, {"inputId", task.inputId}, {"request", excerpt(task.request, 256)},
+            {"status", statuses[i - 1 - begin].value()}, {"flowVersion", task.version}});
+    }
+    const auto totalTasks = taskId.empty() ? taskCount : 1;
+    json result = {{"flowId", flowId}, {"tasks", std::move(tasks)}, {"runs", std::move(runs)},
+        {"offset", offset}, {"limit", limit}, {"totalTasks", totalTasks}, {"totalRuns", runCount}};
+    const auto total = std::max(totalTasks, runCount);
+    if (offset < total && total - offset > limit) result["nextOffset"] = offset + limit;
+    return result;
+}
+
+json FlowStore::job(const std::string& workspace, const std::string& flowId, const std::string& runId,
+        const std::string& taskId) const {
+    const auto& record = *state->findFlow(workspace, flowId);
+    const auto job = std::ranges::find(record.runs, runId, &Run::id);
+    if (job == record.runs.end() || job->switchJob) throw std::invalid_argument("Unknown flow job");
+    const auto* run = &record.current(*job);
+    if (run->status == Status::DELETED ||
+            (!taskId.empty() && record.tasks.at(run->task).id != taskId))
+        throw std::invalid_argument("Unknown flow job");
+    auto result = jobSummary(record, *run);
+    result["flowId"] = flowId;
+    if (run->status == Status::ERROR) result["error"] = excerpt(run->output, 8192);
+    else if (run->finished()) {
+        // Legacy validations stored a copy of the source output, not the validator's own result.
+        if (run->legacyValidation) result["output"] = excerpt(record.contribution(*run), 8192);
+        else result["output"] = excerpt(run->output, 8192);
+    }
+    for (const auto& condition : run->results)
+        result["results"].push_back({{"id", condition.id}, {"name", excerpt(condition.name)},
+            {"satisfied", condition.satisfied}, {"reason", excerpt(condition.reason, 1024)}});
+    return result;
+}
+
+std::string FlowStore::save(const std::string& workspace, const json& data, const Journal& journal) {
     auto flow = data.get<Flow>();
     validate(flow);
     flow.resolveModels();
     auto next = *state;
-    if (flow.id.empty()) {
+    const bool creating = flow.id.empty();
+    if (creating) {
         flow.id = next.id("flow-");
         next.records.push_back({workspace, {flow}});
     } else {
@@ -1871,7 +2064,11 @@ std::string FlowStore::save(const std::string& workspace, const json& data) {
             next.reconcilePending(record, now());
         }
     }
-    commit(std::move(next));
+    if (journal) {
+        FlowChange change{workspace, flow.id, {}, undoSnapshot(*next.findFlow(workspace, flow.id))};
+        if (!creating) change.before = undoSnapshot(*state->findFlow(workspace, flow.id));
+        journal(std::move(change), [&] { commit(std::move(next)); });
+    } else commit(std::move(next));
     return flow.id;
 }
 
@@ -1983,12 +2180,63 @@ void FlowStore::deleteRun(const std::string& workspace, const std::string& runId
     commit(std::move(next));
 }
 
-void FlowStore::deleteFlow(const std::string& workspace, const std::string& flowId) {
+void FlowStore::deleteFlow(const std::string& workspace, const std::string& flowId, const Journal& journal) {
     auto next = *state;
-    const auto record = next.findFlow(workspace, flowId);
-    if (!record->canDelete())
-        throw std::logic_error("Finish queued and running jobs and resolve human validations before deleting this flow.");
-    next.records.erase(record);
+    next.removeFlow(workspace, flowId);
+    if (journal) {
+        journal({workspace, flowId, undoSnapshot(*state->findFlow(workspace, flowId)), {}}, [&] { commit(std::move(next)); });
+    } else commit(std::move(next));
+}
+
+// Restore only the records touched by this turn. Never roll back the ID sequence,
+// another flow, a subsequent delivery or the progress of a job.
+void FlowStore::navigate(const std::string& workspace, const std::vector<FlowChange>& changes, bool redo, bool resume) {
+    auto next = *state;
+    for (const auto& change : changes) {
+        if (workspace.empty() || change.workspace != workspace) throw std::logic_error("Flow undo requires the original launch workspace");
+        const auto& expected = redo ? change.before : change.after;
+        const auto& target = redo ? change.after : change.before;
+        auto current = std::ranges::find_if(next.records, [&](const Record& record) {
+            return record.revisions.back().id == change.flowId;
+        });
+        if (current != next.records.end() && current->workspace != workspace) throw std::logic_error("Unknown flow");
+        const auto actual = current == next.records.end() ? std::string{} : undoSnapshot(*current);
+        if (resume && actual == target) continue;
+        if (actual != expected) throw std::logic_error("Flow or jobs changed; cannot undo or redo " + change.flowId);
+        if (target.empty()) {
+            next.removeFlow(workspace, change.flowId);
+            continue;
+        }
+        const auto data = json::parse(target);
+        auto restored = data.get<Record>();
+        data.at("runCounts").get_to(restored.runCounts);
+        data.at("lastCompletion").get_to(restored.lastCompletion);
+        if (restored.workspace != workspace || restored.revisions.empty() || restored.revisions.back().id != change.flowId)
+            throw std::logic_error("Invalid flow undo snapshot");
+        if (current != next.records.end()) {
+            if (restored.runs.size() != current->runs.size() || restored.tasks.size() != current->tasks.size())
+                throw std::logic_error("Cannot undo a flow change that dispatched work");
+        } else if (!restored.canDelete()) throw std::logic_error("Cannot restore active jobs");
+        for (const auto& flow : restored.revisions) validate(flow);
+        std::size_t index = 0;
+        for (auto& run : restored.runs) {
+            const auto& saved = data.at("runs").at(index);
+            saved.at("slot").get_to(run.slot);
+            saved.at("runNumber").get_to(run.runNumber);
+            saved.at("consumed").get_to(run.consumed);
+            if (!run.sessionId.empty() && !next.sessionIds.contains(run.sessionId))
+                throw std::logic_error("Cannot restore a purged flow session");
+            restored.indexRun(run, index++);
+        }
+        for (auto& item : restored.pending) {
+            const auto* receiver = restored.revisions.back().find(item.receiver);
+            if (!receiver) throw std::logic_error("Invalid pending flow result");
+            item.ports = restored.routes(restored.runs.at(item.run), *receiver, restored.revisions.size());
+            restored.indexPending(item);
+        }
+        if (current != next.records.end()) *current = std::move(restored);
+        else next.records.push_back(std::move(restored));
+    }
     commit(std::move(next));
 }
 

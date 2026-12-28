@@ -2773,6 +2773,34 @@ class ChatTest(unittest.IsolatedAsyncioTestCase):
                 restored.set_result(result)
                 self.assertIn(" • " + label + " • ", restored.title)
 
+    async def test_delete_flow_requires_a_one_time_choice_and_defaults_to_no(self):
+        app = SosApp(self.path)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await self.until(pilot, lambda: app.connected)
+            app.busy = True
+            scope = 'Delete flow "Delivery" (ID "flow-7", etag "v1"): remove the definition, tasks, jobs, notifications and pending triggers; keep conversations.'
+            details = {"arguments": {"flowId": "flow-7", "etag": "v1"}, "working_directory": "/other"}
+            for decision, keys in (("no", ()), ("yes", ("left",))):
+                app.handle_event({"type": "permission.requested", "permissionId": decision, "callId": decision,
+                                  "permission": "flow", "tool": "delete_flow", "patterns": [scope], "always": [scope],
+                                  "details": details})
+                card = app.permission_card
+                await self.until(pilot, card.owns_button_focus)
+                self.assertEqual([str(button.label) for button in card.query(Button)], ["Yes", "No"])
+                self.assertTrue(card.query_one("#permission-no", Button).has_focus)
+                self.assertEqual(str(card.query_one(".permission-heading", Static).content), details.get("title", "Delete flow?"))
+                preview = [str(widget.content) for widget in card.query(".permission-preview Static")]
+                self.assertIn(details.get("consequences", scope), preview)
+                self.assertEqual(preview[0], "flow-7  ·  /project" if "workspace" in details else "flow-7")
+                with patch.object(app.client, "send", new_callable=AsyncMock) as send:
+                    await pilot.press(*keys, "enter", "enter")
+                    send.assert_awaited_once()
+                    self.assertEqual(send.call_args.args[0]["decision"], decision)
+                app.handle_event({"type": "permission.dismissed", "permissionId": decision})
+                await pilot.pause()
+                details = {**details, "title": "Delete flow “Delivery”?", "workspace": "/project",
+                           "consequences": "This permanently deletes the flow definition, tasks, jobs, notifications and pending triggers. Conversation history is kept."}
+
     async def test_permission_keyboard_choices_enter_and_retry(self):
         app = SosApp(self.path)
         async with app.run_test(size=(100, 40)) as pilot:

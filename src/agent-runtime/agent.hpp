@@ -10,6 +10,7 @@
 #include "skills/skill_catalog.hpp"
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 
 #include <future>
 #include <memory>
@@ -30,7 +31,12 @@ public:
     void setWorkspaceHandler(WorkspaceHandler handler);
     struct FlowTask { std::string flowId, inputId, request; };
     struct FlowCreation { std::string name; nlohmann::json inputs, agents; };
-    using FlowAction = std::variant<std::monostate, FlowCreation, FlowTask>;
+    struct FlowDefinition { std::string flowId; };
+    struct FlowJobs { std::string flowId, taskId; std::size_t offset = 0, limit = 20; };
+    struct FlowJob { std::string flowId, runId, taskId; };
+    struct FlowEdit { std::string flowId, etag; nlohmann::json patch; };
+    struct FlowDelete { std::string flowId, etag; };
+    using FlowAction = std::variant<std::monostate, FlowCreation, FlowTask, FlowDefinition, FlowJobs, FlowJob, FlowEdit, FlowDelete>;
     using FlowHandler = std::function<nlohmann::json(FlowAction, const std::function<void()>&)>;
     void setFlowTools(FlowHandler handler, bool canWrite);
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);

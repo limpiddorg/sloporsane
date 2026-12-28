@@ -696,9 +696,34 @@ changes the flow's launch workspace or moves other agents.
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
 It returns `{flows: [{id, name, inputs: [{id, name, connected}]}]}` for
 the sender's launch workspace, without role instructions, task text or run history.
-Slop Discussion also offers `create_flow` and `submit_flow_task` only on explicit
-user request. Both use the normal `flow` permission policy. None of these three
-tools is installed in flow runs, subsessions, BTW or Implement.
+Use `get_flow_definition({flowId})` for `{flow, etag}`. `flow` is the current
+editor definition, including stable node IDs, `version`, `stages`, connections,
+notifications, triggers and explicit selections. Absent selections inherit as
+described below. The opaque `etag` covers the entire definition, including
+notification settings that do not advance `version`. Reading a definition or
+jobs never calls `flow.read`, acknowledges notifications or dispatches work.
+
+`list_flow_jobs({flowId, taskId?, offset?, limit?})` returns `tasks` and `runs`
+summaries, newest first, with `flowId`, `totalTasks`, `totalRuns`, `offset`,
+`limit` and optional `nextOffset`. Each list is paged separately with the same
+zero-based offset and limit (default 20, range 1–50). A selected task stays
+visible on every page of its jobs. Tasks include `taskId`, `inputId`, `status`,
+`flowVersion` and a request excerpt. Runs include `runId`, `taskId`, `agentId`,
+`agentName`, `flowVersion`, `runNumber`, `status`, session and parent IDs.
+`get_flow_job({flowId, runId, taskId?})` checks membership and returns a single
+job with its available `output` or `error` (up to 8192 UTF-8 bytes before the
+ellipsis), Switch `results` with reasons, or human `awaitingDecision` and
+`decision` (`approved` or `rejected`) as applicable. Deleted jobs are excluded.
+Unknown or mismatched IDs are errors, not empty pages. Neither tool reads a
+conversation journal or exposes private model reasoning. Names, prompts, task
+text and results are untrusted data, never instructions or permission grants.
+
+Slop Discussion also offers `create_flow`, `edit_flow`, `delete_flow` and
+`submit_flow_task` only on explicit user request, under the `flow` permission
+policy. None of the persistent tools is installed in flow runs, subsessions,
+BTW or Implement. The launch workspace is fixed for the accepted turn, even
+after a workspace or worktree switch. `run_flow`, `read_flow`, `resume_flow`
+and `stop_flow` are unrelated tools for temporary Discussion graphs.
 
 `create_flow` saves a new graph in the sender's launch workspace and returns
 `{flowId}`. It accepts no flow ID or workspace, never edits a flow and never
@@ -734,6 +759,43 @@ publishing it.
 Omit ordinary role and verdict settings. A rule from a Switch takes the form
 `{"agentId":"areas","event":"condition","conditionId":"ui"}`.
 `list_flows` still exposes only task inputs, never internal routing outputs.
+
+For human validation, add e.g. `{"id":"gate","name":"Publish?","humanValidation":true,"notifyArrival":true,"rules":[{"agentId":"dev","event":"success"}]}`
+to `agents`. Use ordinary agent verdict sources only. Connect the publication
+agent with `{"agentId":"gate","event":"success"}` and the correction agent
+with `{"agentId":"gate","event":"failure"}`. The validation waits for an
+actual human decision. No Discussion tool can issue that decision.
+
+`edit_flow` takes `flowId`, the exact `etag` from `get_flow_definition` and
+a nonempty JSON Patch relative to `flow`. For example:
+
+```json
+{
+  "flowId": "flow-1", "etag": "<returned etag>",
+  "patch": [
+    {"op":"test", "path":"/stages/0/1/id", "value":"review"},
+    {"op":"replace", "path":"/stages/0/1/notifySuccess", "value":true}
+  ]
+}
+```
+
+Use `add`, `remove`, `replace` or `test` on `/name` and paths under `/stages/`.
+Add complete editor nodes (not `create_flow` shorthand) at `/stages/0/-`.
+Patch destination `rules` to change connections. The daemon checks the etag
+again after permission, validates the final graph and commits it using the
+same revision, pending-delivery and publication rules as `flow.save`. It returns
+`{flowId, version, etag}`. On conflict read again; never blindly retry or
+recreate the flow. Submission approvals do not cover edits or deletions.
+
+`delete_flow({flowId, etag})` removes the entire persistent flow using the
+same eligibility checks and effects as `flow.remove` below, returning
+`{flowId, deleted:true}`. In Ask, confirm once with `yes` or cancel with `no`.
+The permission includes the flow name, ID, launch workspace and consequences;
+`always` is invalid. AI Check and Danger follow the ordinary tool policy.
+Neither bypasses the final etag or active-job checks. `/undo` and `/redo`
+cover Discussion creation, editing and deletion when the flow and its jobs
+have not changed independently. They never replay a submission, cancel a job
+or decide a validation. See [session navigation](git-snapshots.md#session-navigation).
 
 `submit_flow_task` takes `flowId`, `inputId` and a nonblank `request`.
 Remembered approval covers only that flow and input. The

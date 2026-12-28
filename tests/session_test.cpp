@@ -2167,9 +2167,10 @@ TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
     };
     provider->respond = [&](const json&, std::size_t call) {
         const auto& tools = provider->toolNames;
-        EXPECT_EQ(std::count(tools.begin(), tools.end(), "list_flows"), 1);
-        EXPECT_EQ(std::count(tools.begin(), tools.end(), "create_flow"), call <= 4 ? 1 : 0);
-        EXPECT_EQ(std::count(tools.begin(), tools.end(), "submit_flow_task"), call <= 4 ? 1 : 0);
+        for (const auto* name : {"list_flows", "get_flow_definition", "list_flow_jobs", "get_flow_job"})
+            EXPECT_EQ(std::ranges::count(tools, name), 1) << name;
+        for (const auto* name : {"create_flow", "submit_flow_task", "edit_flow", "delete_flow"})
+            EXPECT_EQ(std::ranges::count(tools, name), call <= 4 ? 1 : 0) << name;
         for (const auto* name : {"run_flow", "read_flow", "resume_flow", "stop_flow"})
             EXPECT_EQ(std::ranges::count(tools, name), 1);
         if (call == 4) return reply("queued", "Queued the local build");
@@ -2215,6 +2216,258 @@ TEST_F(SessionTest, SlopDiscussionListsAndLaunchesTasksOnlyInItsOwnWorkspace) {
     EXPECT_EQ(state.at("runs")[0].at("taskId"), submitted.at("taskId"));
     EXPECT_EQ(state.at("runs")[0].at("status"), "success");
     EXPECT_TRUE(store.list(configurationDirectory.string()).at("tasks").empty());
+}
+
+TEST_F(SessionTest, SaneDiscussionReadsPersistentFlowDefinitionsAndJobsOnlyInItsLaunchWorkspace) {
+    const auto workspace = directory.string();
+    FlowStore store(directory / "sessions");
+    const auto id = store.save(workspace, buildFlow("Check the build"));
+    const auto other = store.save(configurationDirectory.string(), buildFlow("Outside the launch workspace"));
+    const auto task = store.submit(workspace, id, "Build this change");
+    const auto run = store.ready(workspace).at(0).runId;
+    store.start(run, "build-session");
+    store.finish(run, true, "Build succeeded");
+    const std::vector<std::pair<std::string, json>> calls{
+        {"workspace", {{"path", configurationDirectory.string()}}},
+        {"get_flow_definition", {{"flowId", id}}},
+        {"list_flow_jobs", {{"flowId", id}}},
+        {"list_flow_jobs", {{"flowId", id}, {"taskId", task}, {"offset", 1}, {"limit", 50}}},
+        {"get_flow_job", {{"flowId", id}, {"runId", run}, {"taskId", task}}},
+        {"get_flow_job", {{"flowId", id}, {"runId", run}, {"taskId", "wrong"}}},
+        {"get_flow_definition", {{"flowId", other}}}};
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call > calls.size()) return reply("done", "Build succeeded");
+        const auto& [name, args] = calls.at(call - 1);
+        auto result = submitImplementation(args, call);
+        result["output"][0]["name"] = name;
+        return result;
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "sane"}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "sane"}, {"text", "How did the build go?"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    });
+    ASSERT_EQ(provider->inputs.size(), calls.size() + 1);
+    const auto output = [&](std::size_t call) {
+        // A workspace switch appends a harness announcement after the tool result.
+        const auto& input = provider->inputs.at(call);
+        const auto result = std::find_if(input.rbegin(), input.rend(), [](const auto& item) { return item.contains("output"); });
+        if (result == input.rend()) throw std::logic_error("Missing tool result");
+        return json::parse(result->at("output").get<std::string>());
+    };
+    EXPECT_EQ(output(1).at("workspace"), configurationDirectory.string());
+    EXPECT_EQ(output(2), store.definition(workspace, id));
+    EXPECT_EQ(output(3), store.jobs(workspace, id));
+    EXPECT_EQ(output(4), store.jobs(workspace, id, task, 1, 50));
+    EXPECT_EQ(output(5), store.job(workspace, id, run, task));
+    EXPECT_TRUE(output(6).contains("error"));
+    EXPECT_TRUE(output(7).contains("error"));
+    EXPECT_FALSE(output(7).dump().contains("Outside the launch workspace"));
+    EXPECT_EQ(FlowStore(directory / "sessions").list(workspace), store.list(workspace));
+}
+
+asio::awaitable<json> currentFlowState(ConnectionSocket& client) {
+    co_await client.send({{"type", "flow.list"}});
+    co_return (co_await discussionEvent(client, "flow.state")).at("state");
+}
+
+TEST_F(SessionTest, DeletionToolCannotBypassActiveJobsOrARejectedPermission) {
+    const auto workspace = directory.string();
+    FlowStore store(directory / "sessions");
+    const auto busy = store.save(workspace, buildFlow("Keep working"));
+    const auto idle = store.save(workspace, buildFlow("Do not delete"));
+    store.submit(workspace, busy, "Queued work");
+    const auto before = store.list(workspace);
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 2) EXPECT_TRUE(json::parse(input.back().at("output").get<std::string>()).contains("error"));
+        if (call > 2) return reply("done", "Unexpected execution");
+        const auto& id = call == 1 ? busy : idle;
+        auto result = submitImplementation({{"flowId", id}, {"etag", store.definition(workspace, id).at("etag")}}, call);
+        result["output"][0]["name"] = "delete_flow";
+        return result;
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "slop"}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "slop"}, {"text", "Delete both flows"}});
+        for (auto decision : {"yes", "no"}) {
+            const auto request = co_await discussionEvent(client, "permission.requested");
+            EXPECT_EQ(request.at("tool"), "delete_flow");
+            co_await client.send({{"type", "permission.reply"}, {"permissionId", request.at("permissionId")}, {"decision", decision}});
+        }
+        co_await discussionEvent(client, "execution.cancelled");
+        EXPECT_EQ(co_await currentFlowState(client), before);
+        co_await client.send({{"type", "integration.close"}});
+    });
+    EXPECT_EQ(provider->inputs.size(), 2u);
+}
+
+asio::awaitable<json> navigateFlowTurn(ConnectionSocket& client, std::string command) {
+    co_await client.send({{"type", command}, {"requestId", command}});
+    const auto attached = co_await discussionEvent(client, "session.attached");
+    EXPECT_EQ(attached.at("purpose"), "navigation");
+    EXPECT_EQ(attached.at("requestId"), command);
+    co_return co_await currentFlowState(client);
+}
+
+TEST_F(SessionTest, SlopChecksCurrentFlowBeforeAskingSeparatelyForEditAndDeletion) {
+    const auto workspace = directory.string();
+    FlowStore store(directory / "sessions");
+    const auto empty = store.list(workspace);
+    const auto id = store.save(workspace, buildFlow("Check the build"));
+    const auto task = store.submit(workspace, id, "Build this change");
+    const auto run = store.ready(workspace).at(0).runId;
+    store.start(run, "build-session");
+    store.setAnchor(run, "build-request");
+    store.finish(run, true, "Build succeeded");
+    const auto before = store.list(workspace);
+    ASSERT_TRUE(before.at("runs").at(0).at("unread"));
+    const auto original = store.definition(workspace, id).at("etag").get<std::string>();
+    const json patch = json::array({{{"op", "test"}, {"path", "/name"}, {"value", "Build flow"}},
+        {{"op", "replace"}, {"path", "/name"}, {"value", "Updated build"}}});
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("edit_flow", {{"flowId", id}, {"etag", original}, {"patch", patch}});
+        const auto output = json::parse(input.back().at("output").get<std::string>());
+        if (call == 2) {
+            EXPECT_FALSE(output.contains("error")) << output;
+            return delegateCall("delete_flow", {{"flowId", id}, {"etag", original}});
+        }
+        if (call == 3) {
+            EXPECT_TRUE(output.contains("error"));
+            return delegateCall("get_flow_definition", {{"flowId", id}});
+        }
+        if (call == 4) {
+            EXPECT_EQ(output.at("flow").at("name"), "Updated build");
+            EXPECT_NE(output.at("etag"), original);
+            auto result = submitImplementation({{"flowId", id}, {"etag", output.at("etag")}}, call);
+            result["output"][0]["name"] = "delete_flow";
+            return result;
+        }
+        EXPECT_FALSE(output.contains("error")) << output;
+        return reply("done", "Deleted");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "slop"}});
+        co_await discussionEvent(client, "integration.configured");
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "slop"},
+            {"text", "Rename Build flow to Updated build, then delete it"}});
+        const auto edit = co_await discussionEvent(client, "permission.requested");
+        EXPECT_EQ(edit.at("permission"), "flow");
+        EXPECT_EQ(edit.at("tool"), "edit_flow");
+        const auto editScope = edit.at("always").at(0).get<std::string>();
+        EXPECT_TRUE(editScope.starts_with("Edit flow ") && editScope.contains("Build flow"));
+        EXPECT_TRUE(editScope.contains(id) && editScope.contains(original));
+        EXPECT_EQ(edit.at("patterns"), json::array({editScope, patch.dump()}));
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", edit.at("permissionId")}, {"decision", "always"}});
+        const auto remove = co_await discussionEvent(client, "permission.requested");
+        EXPECT_EQ(remove.at("permission"), "flow");
+        EXPECT_EQ(remove.at("tool"), "delete_flow");
+        EXPECT_EQ(remove.at("callId"), "call-4");
+        EXPECT_TRUE(remove.at("always").empty());
+        const auto& details = remove.at("details");
+        EXPECT_EQ(details.at("title"), "Delete flow “Updated build”?");
+        EXPECT_EQ(details.at("workspace"), workspace);
+        EXPECT_EQ(details.at("arguments").at("flowId"), id);
+        EXPECT_TRUE(details.at("consequences").get<std::string>().contains("Conversation history is kept."));
+        const auto scope = remove.at("patterns").at(0).get<std::string>();
+        EXPECT_TRUE(scope.starts_with("Delete flow ") && scope.contains(id) && scope.contains("Updated build"));
+        EXPECT_FALSE(scope.contains(original));
+        for (const auto* consequence : {"definition", "tasks", "jobs", "notifications", "pending triggers", "keep conversations"})
+            EXPECT_TRUE(scope.contains(consequence)) << consequence;
+        EXPECT_EQ(remove.at("patterns"), json::array({scope}));
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", remove.at("permissionId")}, {"decision", "yes"}});
+        co_await discussionEvent(client, "execution.completed");
+        EXPECT_EQ(co_await currentFlowState(client), empty);
+        const auto undone = co_await navigateFlowTurn(client, "session.undo");
+        EXPECT_EQ(undone, before);
+        EXPECT_EQ(undone.at("flows").at(0).at("id"), id);
+        EXPECT_EQ(undone.at("runs").at(0).at("id"), run);
+        EXPECT_EQ(undone.at("runs").at(0).at("taskId"), task);
+        EXPECT_EQ(co_await navigateFlowTurn(client, "session.redo"), empty);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
+    EXPECT_EQ(provider->inputs.size(), 5u);
+    EXPECT_TRUE(FlowStore(directory / "sessions").catalog(workspace).at("flows").empty());
+}
+
+TEST_F(SessionTest, CreationUndoRedoRestoresTheSameFlowAndRefusesToUndoAnEditorsChanges) {
+    const auto definition = json::parse(R"({
+        "name":"Build", "inputs":[{"id":"in","name":"Task"}], "agents":[
+            {"id":"build", "name":"Builder", "mode":"slop", "instructions":"Build the change",
+             "criterion":"Build passes", "onSuccess":"Share results", "onFailure":"Report blockers",
+             "selection":{"provider":"openai","model":"gpt-5.4"}, "rules":[{"agentId":"in","event":"input"}]}
+        ]})");
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("create_flow", definition);
+        EXPECT_TRUE(json::parse(input.back().at("output").get<std::string>()).contains("flowId"));
+        return reply("done", "Created flow");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await approveSlopFlowTurn(client, directory.string(), "Create a build flow", "create_flow", "create_flow");
+        const auto created = co_await currentFlowState(client);
+        EXPECT_EQ(created.at("flows").size(), 1u);
+        const auto undone = co_await navigateFlowTurn(client, "session.undo");
+        EXPECT_TRUE(undone.at("flows").empty());
+        EXPECT_EQ(co_await navigateFlowTurn(client, "session.redo"), created);
+
+        // An editor save outside the Discussion must not be overwritten by undoing creation.
+        auto edited = created.at("flows").at(0);
+        edited["name"] = "Build and publish";
+        co_await client.send({{"type", "flow.save"}, {"flow", edited}});
+        const auto saved = (co_await discussionEvent(client, "flow.state")).at("state");
+        EXPECT_EQ(saved.at("flows").at(0).at("name"), "Build and publish");
+        co_await client.send({{"type", "session.undo"}, {"requestId", "conflict"}});
+        const auto failure = co_await discussionEvent(client, "request.failed");
+        EXPECT_EQ(failure.at("requestId"), "conflict");
+        EXPECT_TRUE(failure.at("error").get<std::string>().contains("Flow or jobs changed")) << failure;
+        EXPECT_EQ(co_await currentFlowState(client), saved);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500));
+    EXPECT_EQ(provider->inputs.size(), 2u);
+}
+
+TEST_F(SessionTest, InvalidPersistentFlowArgumentsNeverReachTheHandlerOrPermissionPrompt) {
+    const std::vector<std::pair<std::string, json>> invalid{
+        {"get_flow_definition", {{"flowId", "f"}, {"workspace", "other"}}},
+        {"get_flow_job", {{"flowId", "f"}, {"runId", " "}}},
+        {"get_flow_job", {{"flowId", "f"}, {"runId", "r"}, {"taskId", nullptr}}},
+        {"list_flow_jobs", {{"flowId", "f"}, {"offset", -1}}},
+        {"list_flow_jobs", {{"flowId", "f"}, {"limit", 0}}},
+        {"list_flow_jobs", {{"flowId", "f"}, {"limit", 1.5}}},
+        {"list_flow_jobs", {{"flowId", "f"}, {"limit", 51}}},
+        {"delete_flow", {{"flowId", "f"}}},
+        {"delete_flow", {{"flowId", "f"}, {"etag", " "}}},
+        {"create_flow", json::parse(R"({"name":"New","inputs":[{"id":"in","name":"Task"}],"agents":[
+            {"id":"v","name":"Review","humanValidation":true,"rules":[{"agentId":"in","event":"input"}]}]})")},
+        {"edit_flow", json::parse(R"({"flowId":"f","patch":[{"op":"replace","path":"/name","value":"x"}]})")},
+        {"edit_flow", json::parse(R"({"flowId":"f","etag":"v","patch":[{"op":"replace","path":"/id","value":"x"}]})")},
+        {"edit_flow", json::parse(R"({"flowId":"f","etag":"v","patch":[{"op":"move","path":"/name","from":"/id"}]})")},
+        {"edit_flow", json::parse(R"({"flowId":"f","etag":"v","patch":[{"op":"add","path":"/stages/0/-"}]})")}};
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call > 1) EXPECT_TRUE(json::parse(input.back().at("output").get<std::string>()).contains("error"));
+        if (call > invalid.size()) return reply("done", "Rejected");
+        const auto& [name, args] = invalid.at(call - 1);
+        auto result = submitImplementation(args, call);
+        result["output"][0]["name"] = name;
+        return result;
+    };
+    Agent agent(std::make_unique<TestProvider>(provider), "test");
+    agent.setFlowTools([](Agent::FlowAction, const auto&) {
+        ADD_FAILURE() << "Malformed action dispatched";
+        return json::object();
+    }, true);
+    agent.setPermissionHandler([](const ToolPermissionRequest& request, const auto&) {
+        EXPECT_EQ(request.permission, "tool");
+        return PermissionAnswer{};
+    }, directory);
+    agent.append({"user", MessageRole::USER, {TextContent{"Invalid calls"}}});
+    agent.run().get();
+    EXPECT_EQ(provider->inputs.size(), invalid.size() + 1);
 }
 
 TEST_F(SessionTest, SlopDiscussionCreatesAFlowWithoutRunningItOrReplacingAnExistingDefinition) {
@@ -2297,7 +2550,15 @@ TEST_F(SessionTest, CreateFlowToolKeepsSwitchCriteriaAndConditionLinks) {
             {"id":"qa", "name":"Desktop QA", "mode":"slop", "instructions":"Test the UI",
              "criterion":"Checks pass", "onSuccess":"Share screenshots", "onFailure":"Report issues",
              "notifyFailure":false,
-             "rules":[{"agentId":"route","event":"condition","conditionId":"ui"}]}
+             "rules":[{"agentId":"route","event":"condition","conditionId":"ui"}]},
+            {"id":"approval", "name":"Sign off", "humanValidation":true, "notifyArrival":true,
+             "rules":[{"agentId":"qa","event":"finished"}]},
+            {"id":"ship", "name":"Ship", "mode":"slop", "instructions":"Ship the approved change",
+             "criterion":"Published", "onSuccess":"Share link", "onFailure":"Report blockers",
+             "rules":[{"agentId":"approval","event":"success"}]},
+            {"id":"revise", "name":"Revise", "mode":"slop", "instructions":"Revise the rejected change",
+             "criterion":"Feedback addressed", "onSuccess":"Share update", "onFailure":"Report blockers",
+             "rules":[{"agentId":"approval","event":"failure"}]}
         ]})");
     provider->respond = [&](const json& input, std::size_t call) {
         if (call == 1) {
@@ -2309,7 +2570,7 @@ TEST_F(SessionTest, CreateFlowToolKeepsSwitchCriteriaAndConditionLinks) {
         return reply("done", "Created flow");
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
-        co_await approveSlopFlowTurn(client, directory.string(), "Create a Switch flow", "create_flow", "call-1");
+        co_await approveSlopFlowTurn(client, directory.string(), "Create a Switch flow with human approval", "create_flow", "call-1");
         co_await client.send({{"type", "integration.close"}});
     });
     FlowStore store(directory / "sessions");
@@ -2322,7 +2583,34 @@ TEST_F(SessionTest, CreateFlowToolKeepsSwitchCriteriaAndConditionLinks) {
     EXPECT_FALSE(nodes.at(2).at("notifyFailure"));
     EXPECT_TRUE(nodes.at(2).at("inboxFailure"));
     EXPECT_EQ(nodes.at(2).at("rules").at(0).at("conditionId"), "ui");
+    EXPECT_EQ(nodes.at(3).at("humanValidation"), true);
+    EXPECT_EQ(nodes.at(3).at("notifyArrival"), true);
+    EXPECT_EQ(nodes.at(3).at("rules").at(0).at("event"), "finished");
+    EXPECT_FALSE(nodes.at(3).contains("selection"));
     EXPECT_EQ(store.catalog(directory.string()).at("flows").at(0).at("inputs").at(0).at("connected"), true);
+
+    const auto workspace = directory.string();
+    const auto id = state.at("flows").at(0).at("id").get<std::string>();
+    for (const bool approved : {true, false}) {
+        store.submit(workspace, id, "Check the frontend");
+        const auto route = store.ready(workspace).at(0).runId;
+        store.start(route, "session-" + route);
+        store.finishSwitch(route, json::array({{{"id", "ui"}, {"satisfied", true}, {"reason", "UI changed"}}}));
+        const auto qa = store.ready(workspace).at(0).runId;
+        store.start(qa, "session-" + qa);
+        store.finish(qa, true, "QA passed");
+        const auto gate = store.ready(workspace).at(0);
+        ASSERT_EQ(gate.agentId, "approval");
+        ASSERT_TRUE(store.start(gate.runId, "session-" + gate.runId).push);
+        EXPECT_TRUE(store.ready(workspace).empty());
+        store.decide(workspace, gate.runId, "session-" + gate.runId, approved, "");
+        const auto next = store.ready(workspace);
+        ASSERT_EQ(next.size(), 1u);
+        EXPECT_EQ(next.front().agentId, approved ? "ship" : "revise");
+        const auto& job = next.front().runId;
+        store.start(job, "session-" + job);
+        store.finish(job, true, "Done");
+    }
 }
 
 asio::awaitable<json> startBuildFlow(ConnectionSocket& client, std::string launch, std::string instructions) {
@@ -4264,7 +4552,8 @@ void SessionTest::exerciseFailedFlowResume(bool removeWorktree) {
     prepareImplementationRepository();
     const auto launch = configurationDirectory.string(); // A plain directory outside the repository.
     provider->respond = [&](const json& input, std::size_t call) {
-        for (const auto* name : {"list_flows", "create_flow", "submit_flow_task"})
+        for (const auto* name : {"list_flows", "create_flow", "submit_flow_task", "get_flow_definition", "list_flow_jobs",
+                "get_flow_job", "edit_flow", "delete_flow"})
             EXPECT_EQ(std::count(provider->toolNames.begin(), provider->toolNames.end(), name), 0);
         if (call <= 2) {
             EXPECT_TRUE(input.dump().contains("use workspace to enter it before calling worktree"));
