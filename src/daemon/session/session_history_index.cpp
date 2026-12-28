@@ -141,7 +141,7 @@ void SessionHistoryIndex::updateGeneration(State& state, const Message& message,
             if (value.record.modelCall) value.record.modelCall->accumulate(call);
             else value.record.modelCall = call;
             if (value.record.missingModelCall) value.record.modelCall->outputTokens.reset();
-        } else {
+        } else if (!message.sharesModelCall()) {
             value.record.missingModelCall = true;
             if (value.record.modelCall) value.record.modelCall->outputTokens.reset();
         }
@@ -364,7 +364,10 @@ Json SessionHistoryIndex::groupSummary(std::int64_t id) const {
     renderer.records.push_back(value.record);
     auto result = renderer.record({}, 0, false);
     result["count"] = value.count;
-    if (value.metadata) result["metadata"] = *value.metadata;
+    if (value.metadata) {
+        value.metadata->flowSuccess.reset();
+        result["metadata"] = *value.metadata;
+    }
     for (const auto& [flag, name] : {std::pair{TOOLS, "tools"}, {READS, "read"}, {SKILLS, "skill"},
             {MEMORY, "memory"}, {REASONING, "reasoning"}, {REFUSED, "refused"}})
         if (value.kinds & flag) result["kinds"].push_back(name);

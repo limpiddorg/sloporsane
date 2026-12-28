@@ -1092,6 +1092,120 @@ TEST(AgentTest, DiscussionWaitYieldsOnlyToInputAndDeliversOneUntrustedResultBefo
     EXPECT_TRUE(messages[9].metadata);
 }
 
+TEST(AgentTest, FlowVerdictsRequireOneWholeAssistantItemAndAToolFreeGeneration) {
+    const std::string envelope = R"({"success":true,"output":"Done"})";
+    const auto item = [](const std::string& id, const std::string& text) {
+        auto value = answer()["output"][0];
+        value["id"] = id;
+        value["content"][0]["text"] = text;
+        return value;
+    };
+    const auto first = item("first", R"({"success":true,)");
+    const auto second = item("second", R"("output":"Done"})");
+    auto otherPhase = second;
+    otherPhase.update({{"id", "first"}, {"phase", "final_answer"}});
+    const json call{{"type", "function_call"}, {"id", "fc"}, {"name", "inspect"}, {"call_id", "check"}, {"arguments", "{}"}};
+    for (const auto& items : {json::array({first, second}), json::array({first, otherPhase}),
+            json::array({item("example", "Example: " + envelope)}), json::array({item("fenced", "```json\n" + envelope + "\n```")}),
+            json::array({item("blank", R"({"success":false,"output":" \t\n"})")}),
+            json::array({item("with_tool", envelope), call})}) {
+        auto response = answer();
+        response["output"] = items;
+        Conversation conversation(ProviderFormat::OPENAI_RESPONSES);
+        EXPECT_FALSE(conversation.appendFlowResponse(response)) << items;
+    }
+    EXPECT_FALSE(FlowResult::parse({"user", MessageRole::USER, {TextContent{envelope}}}));
+    EXPECT_FALSE(FlowResult::parse({"tool", MessageRole::TOOL, {ToolResultContent{"check", envelope}}}));
+    EXPECT_TRUE(FlowResult::parse({"parts", MessageRole::ASSISTANT,
+        {TextContent{envelope.substr(0, 10)}, TextContent{envelope.substr(10)}}}));
+
+    auto response = answer();
+    response["output"] = json::array({item("update", "Checking"), item("done", envelope)});
+    Conversation chat(ProviderFormat::OPENAI_RESPONSES), flow(ProviderFormat::OPENAI_RESPONSES);
+    chat.append(response);
+    ASSERT_TRUE(flow.appendFlowResponse(response));
+    EXPECT_EQ(chat.getMessages().size(), 1u);
+    EXPECT_EQ(flow.getMessages().size(), 2u);
+    flow.rebuildProviderContext(0);
+    EXPECT_EQ(flow.getProviderFormat(), chat.getProviderFormat());
+}
+
+TEST(AgentTest, FlowAnswersInTurnQuestionThenWakesOnFailedWaitAndRetriesBeforeVerdict) {
+    auto provider = std::make_unique<FakeProvider>();
+    const auto* fake = provider.get();
+    provider->generateTools = [&](const auto&) {
+        if (fake->calls == 1) return toolBatch("first", {{"wait", {{"mainCommand", "test"},
+            {"status", "Running tests"}, {"command", "printf failed; exit 1"}}}});
+        auto response = answer();
+        if (fake->calls == 2) {
+            EXPECT_EQ(fake->received.back().at("role"), "user");
+            EXPECT_EQ(fake->received.back().at("content"), "Are the tests done?");
+            response["id"] = "progress";
+            response["output"][0]["content"][0]["text"] = "The tests are still running.";
+            return response;
+        }
+        if (fake->calls == 3) {
+            const auto report = fake->received.back().at("content").get<std::string>();
+            EXPECT_TRUE(report.starts_with("<background_result>"));
+            EXPECT_TRUE(report.contains("Exit code: 1"));
+            return toolBatch("retry", {{"wait", {{"mainCommand", "test"},
+                {"status", "Retrying failed tests"}, {"command", "printf passed"}}}});
+        }
+        EXPECT_EQ(fake->received.back().at("call_id"), "retry0");
+        EXPECT_TRUE(fake->received.back().at("output").get<std::string>().contains("Exit code: 0"));
+        response["id"] = "verdict";
+        response["output"][0]["content"][0]["text"] = R"({"success":true,"output":"Passed on retry."})";
+        return response;
+    };
+    ToolRegistry tools;
+    tools.add(std::make_unique<WaitTool>());
+    const auto cwd = std::filesystem::current_path();
+    Agent agent(std::move(provider), "model", std::move(tools), {cwd, cwd, [](const auto&) {}});
+    bool pending = true;
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        return std::vector<Message>{{"steer_question", MessageRole::USER, {TextContent{"Are the tests done?"}}}};
+    }, {});
+    // Keep the first job pending until the progress reply, independent of shell timing.
+    std::promise<void> progress;
+    agent.setFileMutationHandler([ready = progress.get_future().share()](const auto&, const auto& run, const auto&) {
+        run();
+        EXPECT_EQ(ready.wait_for(2s), std::future_status::ready);
+    });
+    int reports = 0, verdicts = 0;
+    agent.setEventHandler([&](const AgentEvent& event) {
+        if (event.isTerminal()) EXPECT_EQ(event.type, AgentEventType::EXECUTION_COMPLETED);
+        for (const auto& message : event.messages) {
+            if (message.id == "progress") {
+                EXPECT_EQ(std::get<TextContent>(message.content.at(0)).text, "The tests are still running.");
+                EXPECT_FALSE(message.metadata);
+                EXPECT_FALSE(event.flowResult);
+                progress.set_value();
+            }
+            if (message.backgroundResult) {
+                ++reports;
+                EXPECT_EQ(message.backgroundResult->callId, "first0");
+                EXPECT_EQ(message.backgroundResult->metadata.at("exit"), 1);
+            }
+            if (event.flowResult) {
+                ++verdicts;
+                EXPECT_EQ(message.id, "verdict");
+                EXPECT_TRUE(event.flowResult->success);
+                EXPECT_EQ(event.flowResult->output, "Passed on retry.");
+                ASSERT_TRUE(message.metadata);
+                EXPECT_EQ(message.metadata->flowSuccess, true);
+            }
+        }
+    });
+    agent.append({"initial", MessageRole::USER, {TextContent{"Run tests and retry once if needed."}}});
+    auto run = agent.run(std::chrono::steady_clock::now(), true);
+    if (run.wait_for(4s) != std::future_status::ready) agent.cancel();
+    run.get();
+    EXPECT_EQ(fake->calls, 4);
+    EXPECT_EQ(reports, 1);
+    EXPECT_EQ(verdicts, 1);
+}
+
 TEST(AgentTest, TargetedStopUsesTheReportedJobIdAndLeavesDiscussionRunning) {
     ToolRegistry tools;
     tools.add(std::make_unique<WaitTool>());

@@ -1,4 +1,5 @@
 #include "flow_result.hpp"
+#include "../transformers/openai/responses_types.hpp"
 
 #include <unordered_map>
 
@@ -29,23 +30,53 @@ std::string FlowResult::switchSummary(const json& conditions, const json& result
     return summary;
 }
 
+namespace {
+// Match Responses replay boundaries, not per-fragment annotations. Without
+// provider metadata the enclosing Message is the only known text boundary.
+bool sameTextItem(const TextContent& first, const TextContent& next) {
+    if (first.provider != next.provider) return false;
+    if (!first.provider) return true;
+    const auto a = first.providerData.get<openai_responses::TextMetadata>();
+    const auto b = next.providerData.get<openai_responses::TextMetadata>();
+    return a.itemId == b.itemId && a.phase == b.phase;
+}
+}
+
 std::optional<FlowResult> FlowResult::parse(const Message& message, const json& switchConditions) {
     if (message.role != MessageRole::ASSISTANT) return std::nullopt;
-    std::string text;
-    for (const auto& part : message.content) {
-        if (std::holds_alternative<ToolCallContent>(part)) return std::nullopt;
-        if (const auto* value = std::get_if<TextContent>(&part)) text += value->text;
-    }
-    auto result = json::parse(text, nullptr, false);
+    for (const auto& part : message.content)
+        if (std::holds_alternative<ToolCallContent>(part) || std::holds_alternative<ToolResultContent>(part))
+            return std::nullopt;
     if (!switchConditions.is_null()) {
+        std::string text;
+        for (const auto& part : message.content)
+            if (const auto* value = std::get_if<TextContent>(&part)) text += value->text;
+        auto result = json::parse(text, nullptr, false);
         if (result.size() != 1 || !result.contains("results")) return std::nullopt;
         auto summary = switchSummary(switchConditions, result.at("results"));
         if (summary.empty()) return std::nullopt;
         return FlowResult{false, std::move(summary), std::move(result.at("results"))};
     }
-    if (!result.contains("success") || !result.at("success").is_boolean() ||
-        !result.contains("output") || !result.at("output").is_string()) return std::nullopt;
-    const auto& output = result.at("output").get_ref<const std::string&>();
-    if (output.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
-    return FlowResult{result.at("success").get<bool>(), output};
+
+    std::vector<std::size_t> progress;
+    for (std::size_t i = 0; i < message.content.size();) {
+        const auto* first = std::get_if<TextContent>(&message.content[i++]);
+        if (!first) continue;
+        std::string text = first->text;
+        while (i < message.content.size()) {
+            const auto* next = std::get_if<TextContent>(&message.content[i]);
+            if (!next || !sameTextItem(*first, *next)) break;
+            text += next->text;
+            ++i;
+        }
+        const auto result = json::parse(text, nullptr, false);
+        if (result.contains("success") && result.at("success").is_boolean() &&
+                result.contains("output") && result.at("output").is_string()) {
+            const auto& output = result.at("output").get_ref<const std::string&>();
+            if (output.find_first_not_of(" \t\r\n\v\f") != std::string::npos)
+                return FlowResult{result.at("success").get<bool>(), output, nullptr, std::move(progress)};
+        }
+        progress.push_back(i);
+    }
+    return std::nullopt;
 }

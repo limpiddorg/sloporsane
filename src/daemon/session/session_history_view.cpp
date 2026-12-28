@@ -132,7 +132,7 @@ void SessionHistoryView::update(const std::vector<Message>& history) {
                 if (activity.modelCall) activity.modelCall->accumulate(call);
                 else activity.modelCall = call;
                 if (activity.missingModelCall) activity.modelCall->outputTokens.reset();
-            } else {
+            } else if (!message.sharesModelCall()) {
                 activity.missingModelCall = true;
                 if (activity.modelCall) activity.modelCall->outputTokens.reset();
             }
@@ -537,7 +537,11 @@ nlohmann::json SessionHistoryView::record(const std::vector<Message>& history, s
     if (!entry.desktopImages.empty()) result["desktopImages"] = entry.desktopImages;
     if (!entry.desktopSavePaths.empty()) result["desktopSavePaths"] = entry.desktopSavePaths;
     if (!entry.backgroundResults.empty()) result["backgroundResults"] = entry.backgroundResults;
-    if (entry.metadata) result["metadata"] = *history[*entry.metadata].metadata;
+    if (entry.metadata) {
+        auto metadata = *history[*entry.metadata].metadata;
+        metadata.flowSuccess.reset();
+        result["metadata"] = metadata;
+    }
     if (entry.durationMs) result["duration_ms"] = *entry.durationMs;
     if (entry.startedMs) result["started_ms"] = *entry.startedMs;
     if (entry.generation) result["generation"] = {{"model", entry.generation->model}, {"reasoning", entry.generation->reasoning}};

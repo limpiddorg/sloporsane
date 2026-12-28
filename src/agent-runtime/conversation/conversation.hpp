@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "messages/message.hpp"
+#include "messages/flow_result.hpp"
 #include "provider_format.hpp"
 #include "transformers/message_provider_transformer.hpp"
 
@@ -14,6 +15,7 @@ class Conversation {
 
   void append(const Message& message);
   void append(const nlohmann::json& providerResponse);
+  std::optional<FlowResult> appendFlowResponse(const nlohmann::json& providerResponse);
   // Display metadata does not participate in the cached provider input.
    void setLastGenerationMetadata(GenerationMetadata metadata);
     void setLastElapsedMs(std::uint64_t elapsedMs);
