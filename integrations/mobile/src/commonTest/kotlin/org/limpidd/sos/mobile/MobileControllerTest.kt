@@ -2887,50 +2887,78 @@ class MobileControllerTest {
         val index = ConversationIndex(sessions.reversed() + sessions.last())
         val selection = index.Selection("", index.pins)
         fun compact(id: String) = selection.compact(emptyRecord, 0, workingId = "s24", selectedId = id)
-        val ordinary = sessions.slice(1..3) + sessions.last()
+        val ordinary = sessions.slice(1..5) + sessions.last()
         assertEquals(ordinary, compact("s2").rows)
         assertEquals(ordinary, compact("s24").rows)
         assertEquals(ordinary, compact("s0").rows)
         assertEquals(listOf(sessions.first()), compact("s0").pinned)
-        assertEquals(sessions.slice(1..3) + sessions.slice(23..24), compact("s23").rows)
+        assertEquals(sessions.slice(1..5) + sessions.slice(23..24), compact("s23").rows)
         assertEquals(sessions, selection.page(100).rows)
         assertEquals(ordinary, compact("s1").rows)
     }
 
     @Test
-    fun compactSessionsIncludeTheFirstThreeAndEveryLiveOrRecentExceptionOnce() {
-        val now = 1_755_000_000_000L
-        val sessions = listOf(obj("id" to "P", "pinned" to true, "updatedAt" to 10)) +
-            "ABCDEFG".mapIndexed { i, id ->
-                obj("id" to "$id", "lastUserMessageAt" to 7 - i, "unseenCompletion" to (id == 'E'),
-                    "lastActiveEndedAt" to when (id) {
-                        'F' -> now - 599_000
-                        'G' -> now - 600_000
-                        else -> null
-                    })
-            }
-        val activity = obj("P" to obj("working" to true), "A" to obj("working" to true), "D" to obj("working" to true))
-        fun compact(sessions: List<Record>, time: Long = now): ConversationPage {
-            val index = ConversationIndex(sessions)
-            return index.Selection("", index.pins).compact(activity, time)
+    fun compactSessionsShowUpToFiveIdleRowsWithoutLimitingAllSessionsOrSearch() {
+        val idle = List(6) { i -> obj("id" to "s$i", "title" to "Task $i", "lastUserMessageAt" to 6 - i) }
+        for (count in 0..5) {
+            val sessions = idle.take(count)
+            val index = ConversationIndex(sessions.reversed())
+            val page = index.Selection("", index.pins).compact(emptyRecord, 0L)
+            assertEquals(sessions, page.rows)
+            assertFalse(page.hasMore)
         }
-        assertTrue(compact(emptyList()).rows.isEmpty())
-        assertEquals(sessions.slice(1..2), compact(sessions.take(3)).rows)
-        val page = compact(sessions.reversed())
-        assertEquals(listOf(sessions.first()), page.pinned)
-        assertEquals(listOf("A", "B", "C", "D", "E", "F"), page.rows.map { it.str("id") })
-        assertEquals(now + 1000, page.refreshAt)
-        assertEquals(page, compact(sessions + sessions))
-        assertEquals(page, compact(sessions, now + 999))
-        val expired = compact(sessions, now + 1000)
-        assertEquals(sessions.slice(1..5), expired.rows)
+        val pin = obj("id" to "P", "pinned" to true, "updatedAt" to 10)
+        val index = ConversationIndex(idle.reversed() + pin)
+        val selection = index.Selection("", index.pins)
+        val page = selection.compact(emptyRecord, 0L)
+        assertEquals(listOf(pin), page.pinned)
+        assertEquals(idle.take(5), page.rows)
+        assertTrue(page.hasMore)
+        assertEquals(listOf(pin) + idle, selection.page().rows)
+        assertEquals(listOf(idle.last()), index.Selection("Task 5", index.pins).page().rows)
+    }
+
+    @Test
+    fun compactSessionsKeepTheSixthRowOnceUntilTenMinutesAfterItsLastSignal() {
+        val now = 1_755_000_000_000L
+        val pin = obj("id" to "P", "pinned" to true, "updatedAt" to 10)
+        val recent = "ABCDE".mapIndexed { i, id -> obj("id" to "$id", "lastUserMessageAt" to 6 - i) }
+        val working = obj("P" to obj("working" to true), "A" to obj("working" to true), "F" to obj("working" to true))
+        fun compact(sixth: Record, activity: Record = emptyRecord, at: Long = now): ConversationPage {
+            val index = ConversationIndex(listOf(sixth, pin) + recent.reversed() + sixth)
+            return index.Selection("", index.pins).compact(activity, at)
+        }
+        val running = obj("id" to "F")
+        val unseen = obj("id" to "F", "unseenCompletion" to true)
+        val opened = obj("id" to "F", "lastActiveEndedAt" to now)
+        assertEquals(listOf(pin), compact(running, working).pinned)
+        assertEquals(recent + running, compact(running, working).rows)
+        assertEquals(recent + unseen, compact(unseen, working).rows)
+        assertEquals(recent + unseen, compact(unseen).rows)
+        val grace = compact(opened)
+        assertEquals(recent + opened, grace.rows)
+        assertEquals(now + 600_000, grace.refreshAt)
+        assertEquals(grace, compact(opened, at = now + 599_999))
+        val expired = compact(opened, at = now + 600_000)
+        assertEquals(recent, expired.rows)
         assertNull(expired.refreshAt)
+
+        val unread = obj("id" to "G", "unseenCompletion" to true)
+        val finishing = obj("id" to "H", "lastActiveEndedAt" to now - 599_000)
+        val ended = obj("id" to "I", "lastActiveEndedAt" to now - 600_000)
+        val index = ConversationIndex(recent + listOf(pin, running, unread, finishing, ended))
+        val mixed = index.Selection("", index.pins)
+        val page = mixed.compact(working, now)
+        assertEquals(recent + listOf(running, unread, finishing), page.rows)
+        assertEquals(now + 1000, page.refreshAt)
+        assertEquals(recent + listOf(running, unread), mixed.compact(working, now + 1000).rows)
     }
 
     @Test
     fun compactSessionsUseDaemonTransitionsBeyondTheFirstPageAndDropDeletedRows() {
         val now = 1_755_000_000_000L
         val idle = List(45) { i -> obj("id" to "s$i", "updatedAt" to now - i) }
+        val recent = idle.take(5)
         val working = obj("last" to obj("working" to true))
         fun compact(last: Record?, activity: Record = emptyRecord, at: Long = now): ConversationPage {
             val index = ConversationIndex(idle + listOfNotNull(last))
@@ -2939,23 +2967,23 @@ class MobileControllerTest {
         val last = obj("id" to "last")
         val unseen = obj("id" to "last", "unseenCompletion" to true)
         val opened = obj("id" to "last", "lastActiveEndedAt" to now)
-        assertEquals(idle.take(3) + last, compact(last, working).rows)
-        assertEquals(idle.take(3) + last, compact(last, obj("last" to obj("waitingFor" to "permission"))).rows)
-        assertEquals(idle.take(3) + unseen, compact(unseen, at = now + 900_000).rows)
-        assertEquals(idle.take(3) + opened, compact(opened, at = now + 599_999).rows)
-        assertEquals(idle.take(3), compact(opened, at = now + 600_000).rows)
+        assertEquals(recent + last, compact(last, working).rows)
+        assertEquals(recent + last, compact(last, obj("last" to obj("waitingFor" to "permission"))).rows)
+        assertEquals(recent + unseen, compact(unseen, at = now + 900_000).rows)
+        assertEquals(recent + opened, compact(opened, at = now + 599_999).rows)
+        assertEquals(recent, compact(opened, at = now + 600_000).rows)
         val resumed = compact(opened, working, now + 600_000)
-        assertEquals(idle.take(3) + opened, resumed.rows)
+        assertEquals(recent + opened, resumed.rows)
         assertNull(resumed.refreshAt)
         val finished = obj("id" to "last", "lastActiveEndedAt" to now + 700_000)
         assertEquals(now + 1_300_000, compact(finished, at = now + 800_000).refreshAt)
-        assertEquals(idle.take(3), compact(null, working).rows)
+        assertEquals(recent, compact(null, working).rows)
     }
 
     @Test
     fun compactGraceUsesTheLaterDaemonOpeningOrEndWithoutReordering() {
         val now = 1_755_000_000_000L
-        val idle = "ABC".map { obj("id" to "$it", "lastUserMessageAt" to 10) }
+        val idle = "XYABC".map { obj("id" to "$it", "lastUserMessageAt" to 10) }
         val older = listOf(
             obj("id" to "D", "lastUserMessageAt" to 3, "lastOpenedAt" to now - 599_000),
             obj("id" to "E", "lastUserMessageAt" to 2, "lastOpenedAt" to now, "lastActiveEndedAt" to now - 600_000),
@@ -2981,25 +3009,25 @@ class MobileControllerTest {
             val index = ConversationIndex(catalog)
             return index.Selection("", index.pins).compact(activity, 1_755_000_000_000, previous = previous?.displayedRows.orEmpty())
         }
-        val first = project(rows("ABC"))
-        val displaced = project(rows("DABC"), first)
-        assertEquals(rows("DAB"), displaced.rows)
+        val first = project(rows("XYABC"))
+        val displaced = project(rows("DXYABC"), first)
+        assertEquals(rows("DXYAB"), displaced.rows)
         assertTrue(displaced.hasMore)
-        assertEquals(rows("DABC"), displaced.displayedRows)
+        assertEquals(rows("DXYABC"), displaced.displayedRows)
         assertEquals(listOf("C"), displaced.exiting)
         val renamed = obj("id" to "C", "title" to "Renamed")
-        val updated = rows("EDAB") + renamed
+        val updated = rows("EDXYAB") + renamed
         val overlapping = project(updated + updated, displaced)
         assertEquals(updated, overlapping.displayedRows)
         assertEquals(listOf("B", "C"), overlapping.exiting)
         val resumed = project(updated, overlapping, obj("C" to obj("working" to true)))
         assertEquals(updated, resumed.displayedRows)
         assertEquals(listOf("B"), resumed.exiting)
-        assertEquals(first, project(rows("ABC"), resumed))
+        assertEquals(first, project(rows("XYABC"), resumed))
         val pinned = obj("id" to "C", "pinned" to true)
-        val moved = project(rows("EDA") + pinned, overlapping)
+        val moved = project(rows("EDXYA") + pinned, overlapping)
         assertEquals(listOf(pinned), moved.pinned)
-        assertEquals(rows("EDA"), moved.rows)
+        assertEquals(rows("EDXYA"), moved.rows)
         assertTrue(moved.exiting.isEmpty())
     }
 

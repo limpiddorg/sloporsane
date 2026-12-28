@@ -257,7 +257,7 @@ only when the daemon has no saved pin or unpin for that conversation.
 
 **Pinned sessions** appears above **Sessions** only when there are pins.
 **Sessions** starts with **New session** and, when supported by the daemon,
-the **New temporary chat** icon. Below them are the three most recent unpinned
+the **New temporary chat** icon. Below them are the five most recent unpinned
 sessions, plus all working sessions and unseen completions.
 Extra rows remain for ten minutes after the last signal clears or the session
 is opened, whichever comes later. They fade out before the gap closes.

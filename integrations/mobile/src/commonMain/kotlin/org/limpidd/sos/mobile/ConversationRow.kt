@@ -110,7 +110,7 @@ internal class ConversationIndex(catalog: List<Record>) {
             val (pinned, others) = compactGroups
             var refreshAt: Long? = null
             val visible = others.filterIndexed { position, session ->
-                if (position < 3 || session.flag("unseenCompletion")) return@filterIndexed true
+                if (position < 5 || session.flag("unseenCompletion")) return@filterIndexed true
                 val id = session.str("id")
                 if (id == selectedId) return@filterIndexed true
                 val status = activity.obj(id)
