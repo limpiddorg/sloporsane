@@ -142,7 +142,7 @@
   }
 
   async function updateDashboard() {
-    const response = await fetch('/api/daemon');
+    const response = await fetch('/api/daemon', { headers: busy === 'poll' ? { 'X-SOS-Poll': '1' } : {} });
     if (response.status === 401) {
       if (dashboard) await check(response);
       return;
@@ -257,6 +257,9 @@
   <title>Sos Portal | {pageName}</title>
   <link rel="icon" href="/brand/favicon.png" type="image/png" sizes="64x64" />
   <meta name="description" content="Manage your SOS daemon and integration tokens." />
+  {#if dashboard?.session_duration}
+    <meta name="sos-session" content={dashboard.csrf} data-duration={dashboard.session_duration} />
+  {/if}
 </svelte:head>
 
 <svelte:window onkeydown={escapeMenu} />

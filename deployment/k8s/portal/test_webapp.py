@@ -6,14 +6,17 @@ import unittest
 from unittest.mock import AsyncMock, patch
 import uuid
 
+from sessions import PortalSessions
 from webapp import ManagedWeb
 
 
 class ManagedWebTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.sessions = PortalSessions(':memory:')
+        self.addCleanup(self.sessions.db.close)
         with patch('webapp.ssl.create_default_context'):
-            self.web = ManagedWeb()
-        self.key = self.web.sign_in(time.time() + 3600)
+            self.web = ManagedWeb(self.sessions)
+        self.key = self.sessions.sign_in(time.time() + 3600)
         self.tab, self.page = str(uuid.uuid4()), str(uuid.uuid4())
         self.worker = SimpleNamespace(web_host='worker.test')
         self.connections = []
@@ -105,6 +108,28 @@ class ManagedWebTest(unittest.IsolatedAsyncioTestCase):
             await new.inbox.put({'type': 'websocket.disconnect', 'code': 1000})
             await new.task
 
+    async def test_renewal_moves_live_deadlines_then_inactivity_closes_both_tabs(self):
+        self.allow_close.set()
+        start = self.sessions.expiry(self.key) - 3600
+        loop = asyncio.get_running_loop()
+        async with asyncio.timeout(3):
+            with patch('time.time', return_value=start) as now, patch('webapp.httpx.AsyncClient'):
+                tabs = [self.connect(1), self.connect(1, tab=str(uuid.uuid4()))]
+                await asyncio.gather(*(tab.ready.wait() for tab in tabs))
+                now.return_value += 3599
+                self.sessions.renew(self.key, 7 * 86400)
+                self.sessions.reschedule(self.key)
+                for timer in self.sessions.sockets[self.key]:
+                    self.assertAlmostEqual(timer.when() - loop.time(), 7 * 86400, delta=1)
+                now.return_value += 7 * 86400
+                self.assertIsNone(self.sessions.renew(self.key, 7 * 86400))
+                self.sessions.reschedule(self.key)
+                await asyncio.gather(*(tab.task for tab in tabs))
+                for tab in tabs:
+                    self.assertEqual(tab.close.await_args.kwargs['code'], 4401)
+                self.assertNotIn(self.key, self.sessions.sockets)
+                self.assertNotIn(self.key, self.web.tabs)
+
     async def test_logout_during_handoff_cannot_reopen_worker(self):
         async with asyncio.timeout(3):
             old = self.connect(1)
@@ -112,7 +137,9 @@ class ManagedWebTest(unittest.IsolatedAsyncioTestCase):
             new = self.connect(2)
             await self.closing.wait()
             with patch('webapp.httpx.AsyncClient') as client:
-                await self.web.revoke(self.key)
+                self.sessions.revoke(self.key)
+                self.sessions.reschedule(self.key)
+                await self.web.release_tabs(self.key)
                 client.return_value.__aenter__.return_value.post.assert_awaited_once()
             self.allow_close.set()
             await asyncio.gather(old.task, new.task)

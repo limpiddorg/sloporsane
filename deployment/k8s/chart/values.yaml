@@ -39,6 +39,8 @@ identity:
   caSecret: ""
   allowedEmails: []
   localAccountsSecret: ""
+  # Password sign-in only: one week of inactivity by default.
+  sessionDurationSeconds: 604800
 
 ingress:
   className: ""

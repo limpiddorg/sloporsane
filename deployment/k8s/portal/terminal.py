@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import time
 
 import asyncssh
 from fastapi import WebSocketDisconnect
@@ -66,10 +65,11 @@ async def relay(socket, stream):
 
 
 class TerminalSessions:
-    def __init__(self):
+    def __init__(self, sessions):
+        self.sessions = sessions
         self.slots = asyncio.Semaphore(8)
 
-    async def open(self, socket, worker, expires_at):
+    async def open(self, socket, worker, sid):
         await socket.accept()
         if self.slots.locked():
             await socket.close(1013, 'The terminal is busy. Try again shortly.')
@@ -77,7 +77,7 @@ class TerminalSessions:
         async with self.slots:
             code, reason = 1000, 'Terminal closed.'
             try:
-                async with asyncio.timeout(max(0, expires_at - time.time())):
+                async with self.sessions.watch(sid):
                     key, hosts = await run_in_threadpool(worker.terminal_keys)
                     async with asyncssh.connect(worker.vm.guest, username='sos', config=None, agent_path=None,
                                                 client_keys=[asyncssh.import_private_key(key)], known_hosts=hosts,
@@ -93,7 +93,7 @@ class TerminalSessions:
             except InvalidInput:
                 code, reason = 1008, 'Invalid terminal input.'
             except TimeoutError:
-                if time.time() >= expires_at:
+                if not self.sessions.valid(sid):
                     code, reason = 1008, 'Your session expired. Sign in again to continue.'
                 else:
                     code, reason = 1011, 'Could not reach the VM terminal.'
