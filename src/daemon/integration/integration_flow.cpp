@@ -104,7 +104,7 @@ void SessionRegistry::scheduleFlowTimer(bool retry) {
 }
 
 void SessionRegistry::publishFlows() {
-    scheduleFlowTimer();
+    if (flowStore) scheduleFlowTimer();
     ++flowsVersion;
     for (const auto& [key, context] : executions) context->notifySessionsChanged(false);
 }
@@ -148,6 +148,8 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     if (!peer || peer->launchWorkspace.empty()) throw std::logic_error("Configure a workspace before using flows");
     const auto workspace = peer->launchWorkspace.string();
     auto& store = registry.flows();
+    // An attached conversation can have a different mode from fresh job sessions.
+    const auto defaultMemory = providers ? providers->defaultMemoryMode() : MemoryMode::OFF;
     std::string flowId = request.flowId;
     std::string blueprint;
     std::string pushRunId;
@@ -198,6 +200,7 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     if (request.type != "flow.list" && request.type != "flow.submit" && request.type != "flow.export") registry.publishFlows();
     nlohmann::json result = {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
+    result["state"]["defaultMemoryMode"] = memoryModeName(defaultMemory);
     if (deleted) result["deleted"] = *deleted;
     if (!blueprint.empty()) result["blueprint"] = std::move(blueprint);
     if (!pushRunId.empty()) {
@@ -336,6 +339,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             auto info = target->makeSessionInfo(request);
             info.title = title;
             info.flowSwitch = evaluating;
+            info.memoryMode = evaluating ? MemoryMode::OFF : launch.memoryMode.value_or(info.memoryMode);
             target->session = registry.create(std::move(info), launch.instructions);
             target->flowRunId = launch.runId;
             target->flowWorkspace = workspace;

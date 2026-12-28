@@ -75,7 +75,9 @@ internal data class FlowAgent(
     val selection: ModelSelection? = null,
     val humanValidation: Boolean = false, val humanValidationEnabled: Boolean = true, val notifyArrival: Boolean = false,
     val switchNode: Boolean = false, val conditions: List<SwitchCondition> = emptyList(),
+    val memoryMode: MemoryMode? = null,
 ) {
+    val canSetMemory get() = !input && !humanValidation && !switchNode
     val outputs get() = when {
         input -> listOf(FlowOutput(id, "input"))
         switchNode -> conditions.map { FlowOutput(id, "condition", it.id) }
@@ -102,6 +104,7 @@ internal data class FlowAgent(
                         put("inboxSuccess", inboxSuccess)
                         put("inboxFailure", inboxFailure)
                         trigger?.let { put("trigger", it.payload()) }
+                        memoryMode?.let { put("memoryMode", it.wire) }
                     }
                     if (!input) selection?.let { put("selection", it.payload()) }
                 }
@@ -116,10 +119,14 @@ internal data class Flow(
     val switchSupport: Boolean = stages.any { stage -> stage.any { it.switchNode } },
     val canDelete: Boolean = false,
 ) {
-    fun payload() = obj("id" to id, "name" to name, "graph" to graph,
-        "stages" to stages.map { stage -> stage.map { it.payload() } }).let {
-            if (switchSupport) Record(it + obj("switchSupport" to true)) else it
-        }
+    fun payload(memorySupport: Boolean = false) = buildJsonObject {
+        put("id", id)
+        put("name", name)
+        put("graph", graph)
+        put("stages", JsonArray(stages.map { stage -> JsonArray(stage.map { it.payload() }) }))
+        if (switchSupport) put("switchSupport", true)
+        if (memorySupport) put("memorySupport", true)
+    }
 }
 
 internal data class FlowRun(
@@ -179,6 +186,7 @@ internal data class FlowState(
     val contextOutputs: Map<String, FlowContextOutput> = emptyMap(),
     val retention: FlowRetention? = null,
     val retentionError: String = "",
+    val defaultMemoryMode: MemoryMode? = null,
 ) {
     val inbox by lazy {
         val entries = runs.asReversed().filter { it.clearable || it.waitingForDecision }.groupBy { it.flowId }
@@ -187,6 +195,11 @@ internal data class FlowState(
     val clearableNotifications by lazy {
         inbox.flatMap { (_, jobs) -> jobs.filter { it.clearable } }
     }
+}
+
+private fun Record.flowMemoryMode(key: String): MemoryMode? {
+    if (key !in this) return null
+    return requireNotNull(MemoryMode.entries.find { it.wire == str(key) }) { "Invalid flow memory mode." }
 }
 
 private fun Record.flowAgent() = FlowAgent(
@@ -209,6 +222,7 @@ private fun Record.flowAgent() = FlowAgent(
     humanValidationEnabled = this["humanValidationEnabled"] != JsonPrimitive(false), notifyArrival = flag("notifyArrival"),
     switchNode = this["switchNode"] == JsonPrimitive(true),
     conditions = items("conditions").map { SwitchCondition(it.str("id"), it.str("name"), it.str("criterion")) },
+    memoryMode = flowMemoryMode("memoryMode"),
 )
 
 private fun Record.positiveFlowNumber(key: String) =
@@ -271,5 +285,6 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
             FlowRetention(age, it.flag("automatic"))
         },
         retentionError = str("retentionError"),
+        defaultMemoryMode = flowMemoryMode("defaultMemoryMode"),
     )
 }

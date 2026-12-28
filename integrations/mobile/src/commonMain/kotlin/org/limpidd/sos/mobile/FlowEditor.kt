@@ -2,6 +2,7 @@ package org.limpidd.sos.mobile
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -254,7 +255,7 @@ internal class FlowDraft(initial: Flow) {
 @Composable
 internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSave: Boolean, error: String?, onSave: (Flow) -> Unit,
                         onCancel: () -> Unit, flowTriggers: Boolean, flowTimers: Boolean = false, modelController: MobileController? = null,
-                        flowHumanValidation: Boolean = false, flowSwitch: Boolean = false) {
+                        flowHumanValidation: Boolean = false, flowSwitch: Boolean = false, defaultMemoryMode: MemoryMode? = null) {
     // Live updates to runs and notifications must not replace an in-progress edit.
     val draft = remember(initial.id) { FlowDraft(initial) }
     var settings by remember(initial.id) { mutableStateOf(false) }
@@ -276,7 +277,10 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             }
             FlowGraphViewport(draft.flow.id) { vertical ->
                 FlowGraph(draft.flow, runs, draft.agent.id, { draft.select(it); settings = true },
-                    onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy, vertical = vertical)
+                    onConnect = { output, target -> draft.toggle(output, target, flowTriggers) }, enabled = !busy, vertical = vertical,
+                    memoryButton = if (defaultMemoryMode == null) null else { agent ->
+                        AgentMemory(agent, defaultMemoryMode, !busy, compact = true, update = draft::update)
+                    })
             }
         }
     }
@@ -286,7 +290,7 @@ internal fun FlowEditor(initial: Flow, runs: List<FlowRun>, busy: Boolean, canSa
             Text("Node settings", style = MaterialTheme.typography.titleMedium)
             Failure(draft.focus?.message.orEmpty())
             Column(Modifier.weight(1f, fill = false).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                NodeSettings(draft, !busy, modelController)
+                NodeSettings(draft, !busy, modelController, defaultMemoryMode)
                 if (!draft.agent.switchNode) {
                     if (initial.id.isNotEmpty() && !draft.agent.input) Muted("Saving updates notifications and rechecks pending results. New jobs use the saved settings.")
                     if (flowTriggers && !draft.agent.input && !draft.agent.humanValidation) TriggerSettings(draft, !busy, flowTimers)
@@ -337,7 +341,7 @@ internal fun Modifier.choiceBackground(active: Boolean) = semantics { selected =
     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (active) .08f else 0f))
 
 @Composable
-private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: MobileController?) {
+private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: MobileController?, defaultMemoryMode: MemoryMode?) {
     val agent = draft.agent
     var choosing by remember { mutableStateOf(false) }
     if (agent.humanValidation) {
@@ -391,6 +395,7 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
     if (modelController != null) FlowModelSettings(modelController, agent.selection, draft.canInheritModel, enabled) {
         draft.update(agent.copy(selection = it))
     }
+    if (defaultMemoryMode != null) AgentMemory(agent, defaultMemoryMode, enabled, compact = false, update = draft::update)
     draft.Input("Instructions", agent.instructions, enabled, 3) { draft.update(agent.copy(instructions = it)) }
     draft.Input("What counts as success?", agent.criterion, enabled, 2) { draft.update(agent.copy(criterion = it)) }
     draft.Input("Output on success", agent.onSuccess, enabled, 2) { draft.update(agent.copy(onSuccess = it)) }
@@ -409,6 +414,35 @@ private fun NodeSettings(draft: FlowDraft, enabled: Boolean, modelController: Mo
     }
     HorizontalDivider()
     AgentCheck("Show activity while running", agent.notify, enabled) { draft.update(agent.copy(notify = it)) }
+}
+
+@Composable
+private fun AgentMemory(agent: FlowAgent, defaultMode: MemoryMode, enabled: Boolean, compact: Boolean, update: (FlowAgent) -> Unit) {
+    val current = agent.memoryMode ?: defaultMode
+    var choosing by remember(agent.id) { mutableStateOf(false) }
+    if (compact) {
+        IconButton(onClick = { choosing = true }, enabled = enabled, modifier = Modifier.size(48.dp)
+            .semantics { contentDescription = "Memory for ${agent.label}: ${current.label}" }) {
+            MemoryIcon(current, Depth)
+        }
+    } else SettingsGroup {
+        Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) { choosing = true }
+            .heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MemoryIcon(current, Depth)
+            Text("Memory", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(current.label, style = MaterialTheme.typography.titleSmall)
+            Chevron(MaterialTheme.colorScheme.onSurfaceVariant, -90f)
+        }
+    }
+    if (choosing) SettingsPanel("Memory", { choosing = false }) {
+        Muted("New jobs for ${agent.label}")
+        MemoryModeChoices(current, enabled, Depth) { mode ->
+            // Even the displayed default is an explicit choice when tapped.
+            update(agent.copy(memoryMode = mode))
+            choosing = false
+        }
+    }
 }
 
 @Composable

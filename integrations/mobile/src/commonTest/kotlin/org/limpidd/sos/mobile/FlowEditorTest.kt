@@ -53,6 +53,31 @@ class FlowEditorTest {
     }
 
     @Test
+    fun onlyOrdinaryAgentsCanPinMemoryAndUntouchedNodesStayImplicit() {
+        val draft = FlowDraft(Flow(name = "Delivery"))
+        val (input, agent) = draft.flow.stages.single()
+        assertTrue(agent.canSetMemory)
+        assertFalse("memoryMode" in agent.payload())
+        for (special in listOf(input, agent.copy(humanValidation = true), agent.copy(switchNode = true))) {
+            assertFalse(special.canSetMemory)
+            assertFalse("memoryMode" in special.copy(memoryMode = MemoryMode.READ_WRITE).payload())
+        }
+        draft.toggle(input.outputs.single(), agent.id)
+        draft.update(draft.agent.copy(instructions = "Build it.", selection = model))
+        draft.insert(FlowNodeKind.AGENT)
+        assertNull(draft.agent.memoryMode)
+        draft.remove()
+        draft.select(agent.id)
+        for (mode in MemoryMode.entries) {
+            draft.update(draft.agent.copy(memoryMode = mode))
+            val saved = assertNotNull(draft.prepareSave())
+            val reopened = obj("flows" to listOf(saved.payload()), "defaultMemoryMode" to "read_only",
+                "tasks" to emptyList<Record>(), "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+            assertEquals(mode, reopened.flows.single().stages.single().last().memoryMode)
+        }
+    }
+
+    @Test
     fun agentSelectionRoundTripsIndependentlyOfModeAndResetsToInputInheritance() {
         val review = agent("Review").copy(rules = listOf(FlowRule("Build")), selection = null)
         val draft = FlowDraft(Flow(name = "Delivery", stages = listOf(listOf(agent("Build"), review))))

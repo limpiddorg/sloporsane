@@ -679,8 +679,9 @@ turn.
 
 ## Agent flows
 
-`info.agent_flows` advertises the flow commands. Only web and native mobile
-clients expose flow management. The TUI has no flow editor or dashboard.
+`info.agent_flows` advertises the flow commands. Web and native mobile clients
+expose the full editor and dashboard. Textual `/flows` edits only agent memory
+on saved flows.
 Clients label agent runs as jobs. Opening or switching flows selects the first
 **Input**. **Tasks** lists and counts the flow's tasks with their associated runs
 for an input. **Jobs** lists and counts the selected agent's, Switch's or human validation node's runs.
@@ -1241,6 +1242,21 @@ Clients save an explicit mode per agent. Each run uses its agent's mode from the
 job's frozen definition, never the submitting conversation's mode or a parent's
 mode. Sane remains read-only and Slop follows normal permission checks.
 Notification settings apply immediately.
+
+In `flow.state`, `state.defaultMemoryMode` advertises per-agent memory support
+and gives the current fallback for nodes without `memoryMode`. This is the default
+for fresh sessions, not necessarily the viewer's `info.memoryMode`. Ordinary
+agent nodes may specify `memoryMode` (`off`, `read_only` or `read_write`),
+independent of `selection` and `mode`. Input, Switch and Human validation nodes
+reject this field. Switch sessions have no memory access.
+
+Keep the field absent until the user chooses a mode, even when saving unrelated
+edits. Choosing the displayed fallback explicitly pins it. Send
+`memorySupport: true` on the `flow.save` definition; removing an existing node's
+override requires this so an older editor cannot silently drop it. The flag is
+not persisted. Changes create a revision. At launch the job uses its queued
+revision's override or, if absent, the fresh-session default as before. Resume
+keeps the session's own mode. Never use `memory.set` to edit a node.
 
 With `info.flow_model_selection`, an agent (never an input) may also have a
 `selection` object. For example:

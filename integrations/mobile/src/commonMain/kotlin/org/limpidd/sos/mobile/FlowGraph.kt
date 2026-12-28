@@ -71,7 +71,8 @@ internal fun FlowGraphViewport(flowId: String, vertical: MutableState<Boolean> =
 internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSelect: (String) -> Unit,
                        onConnect: ((FlowOutput, String) -> Unit)? = null, enabled: Boolean = true,
                        pendingCounts: Map<String, Int> = emptyMap(), discussionNodes: Map<String, DiscussionNode> = emptyMap(),
-                       vertical: Boolean = false, scroll: ScrollState = rememberScrollState()) {
+                       vertical: Boolean = false, scroll: ScrollState = rememberScrollState(),
+                       memoryButton: (@Composable (FlowAgent) -> Unit)? = null) {
     val graph = remember(flow.stages) { FlowGraphLayout(flow.stages.flatten()) }
     if (graph.rows.isEmpty()) return
     val activity = remember(flow.id, runs) { runs.filter { it.flowId == flow.id }.groupBy { it.agentId } }
@@ -97,6 +98,8 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
             when {
                 agent.switchNode -> switchCardSize(agent.conditions.size, vertical, labelHeight,
                     if (vertical) contentHeight + switchControls else contentHeight)
+                // Leave the input's 24 dp inset and the full book target clear of the outputs.
+                vertical && agent.canSetMemory && memoryButton != null -> DpSize(width, maxOf(74.dp, contentHeight + 8.dp) + controls)
                 vertical -> DpSize(width, contentHeight + controls)
                 else -> DpSize(172.dp + controls, maxOf(96.dp, contentHeight + 16.dp))
             }
@@ -137,6 +140,7 @@ internal fun FlowGraph(flow: Flow, runs: List<FlowRun>, selected: String?, onSel
                     selected == agent.id, graph.outputs, target, source == null || agent.accepts(source), editing,
                     vertical, if (agent.switchNode) switchControls else controls, enabled,
                     ::select, { pending = if (target == it) null else it }, discussionNodes,
+                    if (agent.canSetMemory) memoryButton else null,
                     Modifier.offset(card.position.x - dx, card.position.y - dy).size(card.size.width + dx * 2, card.size.height + dy * 2))
             }
         }
@@ -215,7 +219,8 @@ private fun DrawScope.connection(start: DpOffset, end: DpOffset, vertical: Boole
 @Composable
 private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, active: Boolean, outputs: Set<FlowOutput>, pending: FlowOutput?,
                       canSelect: Boolean, editing: Boolean, vertical: Boolean, controls: Dp, enabled: Boolean, select: () -> Unit,
-                      choose: (FlowOutput) -> Unit, nodes: Map<String, DiscussionNode>, modifier: Modifier) {
+                      choose: (FlowOutput) -> Unit, nodes: Map<String, DiscussionNode>,
+                      memoryButton: (@Composable (FlowAgent) -> Unit)?, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val line = muted.copy(alpha = .24f)
     val node = nodes[agent.id]
@@ -225,6 +230,11 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
     Box(modifier) {
         val body = Modifier.fillMaxSize().then(if (vertical) Modifier.padding(vertical = 24.dp) else Modifier.padding(horizontal = 24.dp))
         val outputSpace = if (vertical) Modifier.padding(bottom = controls) else Modifier.padding(end = controls)
+        val top = when {
+            agent.switchNode && !vertical -> 0.dp
+            vertical && memoryButton != null -> 24.dp
+            else -> 16.dp
+        }
         Column(body.clip(CompactShape)
             .background(if (selected || target) SelectedSurface else Slate)
             .border(1.dp, if (target) Lagoon else if (selected) muted else line, CompactShape)
@@ -233,17 +243,20 @@ private fun AgentCard(agent: FlowAgent, runs: List<FlowRun>, pendingCount: Int, 
                 contentDescription = node.description(nodes)
                 stateDescription = node.statusLabel
             })
-            .then(outputSpace).padding(start = if (vertical) 0.dp else 16.dp, top = if (agent.switchNode && !vertical) 0.dp else 16.dp),
+            .then(outputSpace).padding(start = if (vertical) 0.dp else 16.dp, top = top),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center) {
-                FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!agent.switchNode) FlowAgentIcon(agent)
-                        Text(agent.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f).fillMaxWidth().padding(start = 8.dp, end = if (memoryButton == null) 8.dp else 0.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.weight(1f), itemVerticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!agent.switchNode) FlowAgentIcon(agent)
+                            Text(agent.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (node == null) FlowSignals(runs)
                     }
-                    if (node == null) FlowSignals(runs)
+                    memoryButton?.invoke(agent)
                 }
                 if (node != null) Row(verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {

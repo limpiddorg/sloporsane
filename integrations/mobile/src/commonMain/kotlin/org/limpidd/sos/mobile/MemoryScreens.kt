@@ -33,6 +33,21 @@ internal fun MemoryIcon(mode: MemoryMode? = null, activeTint: Color = Lagoon) {
 }
 
 @Composable
+internal fun MemoryModeChoices(current: MemoryMode, enabled: Boolean, activeTint: Color, choose: (MemoryMode) -> Unit) {
+    Column(Modifier.selectableGroup()) {
+        for (mode in MemoryMode.entries) {
+            val selected = mode == current
+            SettingsRow(mode.label, mode.explanation, Modifier.fillMaxWidth().clip(CompactShape)
+                .background(if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent)
+                .selectable(selected, enabled = enabled, role = Role.RadioButton) { choose(mode) },
+                leading = { MemoryIcon(mode, activeTint) }) {
+                if (selected) Muted("Current")
+            }
+        }
+    }
+}
+
+@Composable
 internal fun MemoryButton(state: MobileState, controller: MobileController) {
     val current = state.memoryMode
     var choosing by remember(state.endpoint, state.sessionId) { mutableStateOf(false) }
@@ -49,20 +64,11 @@ internal fun MemoryButton(state: MobileState, controller: MobileController) {
     SettingsPanel("Memory", { choosing = false }, canClose = { !action.busy }, leading = { MemoryIcon() }) {
         val supported = "memoryMode" in state.info
         Muted(if (supported) "Applies to this chat and new chats." else "Update the daemon to use memory.")
-        Column(Modifier.selectableGroup()) {
-            for (mode in MemoryMode.entries) {
-                val selected = mode == current
-                SettingsRow(mode.label, mode.explanation, Modifier.fillMaxWidth().clip(CompactShape)
-                    .background(if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else Color.Transparent)
-                    .selectable(selected, enabled = supported && state.sessionReady && !action.busy, role = Role.RadioButton) {
-                        if (selected) choosing = false else scope.launch {
-                            action.run {
-                                controller.setMemoryMode(state, mode)
-                                choosing = false
-                            }
-                        }
-                    }, leading = { MemoryIcon(mode) }) {
-                    if (selected) Muted("Current")
+        MemoryModeChoices(current, supported && state.sessionReady && !action.busy, Lagoon) { mode ->
+            if (mode == current) choosing = false else scope.launch {
+                action.run {
+                    controller.setMemoryMode(state, mode)
+                    choosing = false
                 }
             }
         }

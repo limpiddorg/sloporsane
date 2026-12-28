@@ -2,9 +2,11 @@
   import { tick, untrack } from 'svelte';
   import Button from '../Button.svelte';
   import FeatureDialog from '../FeatureDialog.svelte';
+  import MemoryPicker, { book, memoryChoice } from '../MemoryPicker.svelte';
   import ModelsDialog from '../ModelsDialog.svelte';
   import ReasoningPicker from '../ReasoningPicker.svelte';
   import type { DaemonConnection } from '../daemon';
+  import type { MemoryMode } from '../protocol';
   import Choice from '../ui/Choice.svelte';
   import Icon from '../ui/Icon.svelte';
   import IconMenu from '../ui/IconMenu.svelte';
@@ -14,10 +16,11 @@
   import TriggerTree from './TriggerTree.svelte';
   import { canInheritModel, conditionName, disconnect, hasTimer, newCondition, newHumanValidation, newNode, newSwitch,
     outputLabel, removeCondition, replacePolicy, toggleConnection, withInput } from './graph';
-  import type { Agent, Flow, FlowRun } from './types';
+  import { nodeMemoryMode, type Agent, type Flow, type FlowRun } from './types';
 
-  let { flow, runs, agentId, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
+  let { flow, runs, agentId, connection, modelSelection, defaultMemoryMode, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; switchSupport: boolean;
+    defaultMemoryMode?: MemoryMode;
     flow: Flow | null; runs: FlowRun[]; agentId?: string; triggers: boolean; timers: boolean;
     onSave: (flow: Flow) => Promise<boolean>; onCancel: () => void;
   } = $props();
@@ -62,6 +65,7 @@
   let settings = $state(false), saving = $state(false), error = $state('');
   let choosing = $state(false), icon = $state(''), color = $state('');
   let models = $state(false);
+  let memoryAgent = $state<Agent>();
 
   function chooseModel(provider: string, model: string, contextLimit?: number) {
     const reasoning = provider === selection?.provider && model === selection.model ? selection.reasoning : undefined;
@@ -102,6 +106,11 @@
     if (settings) { settings = false; return; }
     error = '';
     const result = $state.snapshot(draft);
+    if (defaultMemoryMode) result.memorySupport = true;
+    else if (result.stages[0].some(node => node.memoryMode)) {
+      error = 'This daemon does not support agent memory. Reconnect to a compatible daemon before saving.';
+      return;
+    }
     if (result.switchSupport && !switchSupport) {
       error = 'This daemon does not support Switch nodes. Reconnect to a compatible daemon before saving.';
       return;
@@ -192,7 +201,8 @@
   </header>
   {#if error}<p role="alert">{error}</p>{/if}
   <div inert={saving}>
-    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
+    <FlowGraph flow={draft} {selected} {runs} onSelect={edit} {defaultMemoryMode} onMemory={node => memoryAgent = node}
+      onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
     {#if settings}
       <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
@@ -242,24 +252,38 @@
               <span class="secondary">{agent.mode === 'slop' ? 'This agent can make changes, subject to your permissions.' : 'This agent has read-only access.'}</span>
             </div>
           {/if}
-          {#if modelSelection}
-            <div class="model-settings" role="group" aria-label="Model and thinking">
-              <div class="field">
-                <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
-                <div class="row">
-                  <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" aria-describedby="flow-model-label" onclick={() => models = true}>
-                    <span title={selection?.model}>{selection?.model ?? (canInherit ? 'Same as input node' : 'Select model')}</span><Icon name="chevronDown" size="xs" />
-                  </Button>
-                  {#if selection && canInherit}<Button variant="ghost" title="Same as input node" onclick={() => delete agent.selection}>Reset</Button>{/if}
+          {@const memory = nodeMemoryMode(agent, defaultMemoryMode)}
+          {#if modelSelection || memory}
+            <div class="model-settings" role="group" aria-label={memory ? 'Agent settings' : 'Model and thinking'}>
+              {#if modelSelection}
+                <div class="field">
+                  <span class="caption" id="flow-model-label">{canInherit ? 'Model' : 'Model required'}</span>
+                  <div class="row">
+                    <Button class="model-choice" aria-haspopup="dialog" aria-label="Select model" aria-describedby="flow-model-label" onclick={() => models = true}>
+                      <span title={selection?.model}>{selection?.model ?? (canInherit ? 'Same as input node' : 'Select model')}</span><Icon name="chevronDown" size="xs" />
+                    </Button>
+                    {#if selection && canInherit}<Button variant="ghost" title="Same as input node" onclick={() => delete agent.selection}>Reset</Button>{/if}
+                  </div>
+                  {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
                 </div>
-                {#if selection}<span class="secondary">{selection.provider}{#if !agent.switchNode} · {selection.contextLimit ? `${selection.contextLimit.toLocaleString('en-US')} tokens` : 'Default context'}{/if}</span>{/if}
-              </div>
-              {#if selection}
+              {/if}
+              {#if modelSelection && selection}
                 {#key JSON.stringify([selection.provider, selection.model])}
                   <div class="thinking">
                     <ReasoningPicker {connection} info={selection} ready ondraft={reasoning => selection!.reasoning = reasoning} />
                   </div>
                 {/key}
+              {/if}
+              {#if memory}
+                {@const label = memoryChoice(memory).label}
+                <div class="field">
+                  <span class="caption">Memory</span>
+                  <button type="button" class="control memory-choice" aria-haspopup="dialog" aria-label="Memory: {label}"
+                    onclick={() => memoryAgent = agent}>
+                    {@render book(memory)}{label}<Icon name="chevronDown" size="xs" />
+                  </button>
+                  <span class="secondary">For new jobs only</span>
+                </div>
               {/if}
             </div>
           {/if}
@@ -348,6 +372,12 @@
   </div>
 </form>
 
+{#if memoryAgent && defaultMemoryMode}
+  {@const target = memoryAgent}
+  <MemoryPicker mode={target.memoryMode ?? defaultMemoryMode} subtitle="New jobs for {target.name.trim() || 'Unnamed'}"
+    onselect={mode => { target.memoryMode = mode; }} onclose={() => memoryAgent = undefined} />
+{/if}
+
 {#if models && modelSelection}
   <ModelsDialog {connection} info={{ ...selection, context_limit: selection?.contextLimit }} modelOnly={agent.switchNode} ondraft={chooseModel} onclose={() => models = false} />
 {/if}
@@ -391,7 +421,8 @@
   .trash:hover { background: color-mix(in srgb, currentColor 22%, transparent); }
   .field, .caption { color: var(--color-text-secondary); font-size: var(--text-control); }
   .mode { flex-wrap: wrap; }
-  .model-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-4); align-items: start; }
+  .model-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-4); align-items: start; }
+  .memory-choice :global(.ds-icon) { margin-left: auto; }
   .model-settings :global(.model-choice) { min-width: 0; flex-shrink: 1; }
   .model-settings :global(.model-choice span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .model-settings .secondary { overflow-wrap: anywhere; }

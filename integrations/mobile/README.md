@@ -219,8 +219,10 @@ to continue in the same session. For a technical error, **Resume** above the
 last Activity sends `Resume` for you. The message field works even without an
 Activity. Agent results already used or queued downstream
 cannot be resumed. Flow definitions, queues and unread results
-are shared with the web client. The TUI can attach to sessions but does not
-manage flows.
+are shared with the web client. In the editor, tap the book on an agent or
+choose **Memory** below the model settings. **Save flow** applies the choice
+to that agent's new jobs only. Textual `/flows` can edit this setting for
+existing flows but does not provide the full editor.
 
 Typing `/` opens a scrollable list above the composer without the web preview
 pane. Native commands show only their turquoise names. Skills show their green

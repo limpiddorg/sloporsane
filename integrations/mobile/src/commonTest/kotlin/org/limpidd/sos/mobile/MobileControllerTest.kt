@@ -446,6 +446,55 @@ class MobileControllerTest {
     }
 
     @Test
+    fun agentMemoryUsesTheFlowSnapshotAndNeverChangesTheConversation() = runTest {
+        val info = Record(flowInfo + obj("memoryMode" to "read_write"))
+        val build = FlowAgent(id = "a", name = "Build", instructions = "Build it.")
+        val review = build.copy(id = "b", name = "Review", mode = "sane")
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review)))
+        withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            val initial = Record(flowSnapshot + obj("flows" to listOf(flow.payload()), "defaultMemoryMode" to "read_only"))
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to initial, "flowRevision" to 1)
+            runCurrent()
+            val state = controller.state.value.flowState
+            assertEquals(MemoryMode.READ_ONLY, state.defaultMemoryMode)
+            val draft = FlowDraft(state.flows.single())
+            draft.select(review.id)
+            draft.update(draft.agent.copy(memoryMode = MemoryMode.OFF))
+            wire.assertNoRequest()
+            controller.saveFlow(assertNotNull(draft.prepareSave(modelSelection = false)))
+            runCurrent()
+            val save = wire.take("flow.save")
+            val definition = save.obj("flow")
+            assertTrue(definition.flag("memorySupport"))
+            val (input, a, b) = definition.getValue("stages").jsonArray.single().jsonArray.map { it.jsonObject }
+            assertFalse("memoryMode" in input || "memoryMode" in a)
+            assertEquals("off", b.str("memoryMode"))
+            val saved = Record(initial + obj("flows" to listOf(definition), "defaultMemoryMode" to "read_write"))
+            wire.reply(save, "flow.state", "state" to saved, "flowRevision" to 2)
+            runCurrent()
+            val reopened = controller.state.value.flowState
+            assertEquals(MemoryMode.READ_WRITE, reopened.defaultMemoryMode)
+            assertEquals(listOf(null, null, MemoryMode.OFF), reopened.flows.single().stages.single().map { it.memoryMode })
+            assertEquals(info, controller.state.value.info)
+            wire.assertNoRequest()
+        }
+        withController(info = info) { controller, (wire) ->
+            wire.take("session.list")
+            wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+            runCurrent()
+            assertNull(controller.state.value.flowState.defaultMemoryMode)
+            controller.saveFlow(flow.copy(stages = listOf(listOf(build.copy(memoryMode = MemoryMode.READ_ONLY)))))
+            runCurrent()
+            wire.assertNoRequest()
+            assertNotNull(controller.state.value.flowError)
+            controller.saveFlow(flow)
+            runCurrent()
+            assertFalse("memorySupport" in wire.take("flow.save").obj("flow"))
+        }
+    }
+
+    @Test
     fun agentReasoningUsesTheExplicitModelWithoutChangingTheConversation() = runTest {
         val selection = ModelSelection("custom-provider", "shared")
         val agent = FlowAgent(id = "a", selection = selection)

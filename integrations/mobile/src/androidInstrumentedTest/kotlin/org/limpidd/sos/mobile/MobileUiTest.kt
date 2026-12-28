@@ -1790,6 +1790,57 @@ class MobileUiTest {
     }
 
     @Test
+    fun agentMemorySharesTheDraftBetweenTheBookAndSettingsWithoutChangingLinks() {
+        val build = FlowAgent(id = "a", name = "Build", instructions = "Build it.")
+        val review = build.copy(id = "b", name = "Review", mode = "sane", memoryMode = MemoryMode.OFF)
+        val flow = Flow("f", "Delivery", listOf(listOf(build, review))).asGraph()
+        val editing = mutableStateOf(true)
+        var saved: Flow? = null
+        compose.runOnIdle {
+            compose.activity.setContent {
+                SosTheme {
+                    Box(Modifier.requiredWidth(320.dp)) {
+                        if (editing.value) FlowEditor(flow, emptyList(), false, true, null, { saved = it },
+                            { editing.value = false }, flowTriggers = true, defaultMemoryMode = MemoryMode.READ_ONLY)
+                    }
+                }
+            }
+        }
+        fun book(label: String) = compose.onNodeWithContentDescription("Memory for Build: $label")
+        compose.onAllNodesWithContentDescription("Memory for ", substring = true).assertCountEquals(2)
+        book("Read only").performScrollTo().performTouchInput { click() }
+        compose.onNodeWithText("New jobs for Build").assertIsDisplayed()
+        compose.onNodeWithText("Node settings").assertDoesNotExist()
+        compose.onNodeWithText("Applies to this chat and new chats.").assertDoesNotExist()
+        compose.onNodeWithText("Read only").assertIsSelected()
+        compose.onNodeWithText("Read & Write").performScrollTo().performClick()
+        book("Read & Write").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertNull(saved); editing.value = true }
+        switchLayout("vertical").performClick()
+        compose.onNodeWithContentDescription("Output from Input").performClick()
+        val bounds = book("Read only").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(bounds.top >= compose.onNodeWithContentDescription("Input to Build").getUnclippedBoundsInRoot().bottom)
+        assertTrue(bounds.bottom <= compose.onNodeWithContentDescription("Failure from Build").getUnclippedBoundsInRoot().top)
+        book("Read only").performTouchInput { click() }
+        compose.onNodeWithText("Read only").performClick()
+        flowNode("Build").performScrollTo().performClick()
+        compose.onNode(hasText("Memory") and hasText("Read only")).performScrollTo().performClick()
+        compose.onNodeWithText("Off").performScrollTo().performClick()
+        compose.onNode(hasText("Memory") and hasText("Off")).assertExists()
+        compose.onNodeWithText("Done").performClick()
+        book("Off").assertExists()
+        compose.onNodeWithContentDescription("Memory for Review: Off").assertExists()
+        compose.runOnIdle { assertNull(saved) }
+        compose.onNodeWithText("Save flow").performClick()
+        compose.runOnIdle {
+            val (_, a, b) = requireNotNull(saved).stages.single()
+            assertEquals(flow.stages.single()[1].copy(memoryMode = MemoryMode.OFF), a)
+            assertEquals(flow.stages.single()[2], b)
+        }
+    }
+
+    @Test
     fun agentModelAndThinkingStayInTheDraftUntilTheFlowIsSaved() {
         val info = obj("agent_flows" to true, "flow_model_selection" to true, "provider" to "openai",
             "model" to "shared", "reasoning" to "low", "reasoning_levels" to listOf("low"))

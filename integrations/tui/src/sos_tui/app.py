@@ -64,6 +64,7 @@ from .conversation_recap import ConversationRecap
 from .recap_idle import RecapIdle
 from .model_screen import ModelScreen
 from .mcps_screen import McpsScreen
+from .flows_screen import FlowsScreen
 from .memory_screen import MemoryScreen
 from .permissions_screen import PermissionsScreen
 from .decision_model_screen import DecisionModelScreen
@@ -591,9 +592,9 @@ class SosApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         workspace = self.query_one(ImplementationWorkspace) if self.is_mounted else None
         inspecting = workspace is not None and workspace.display and not workspace.revision_page_visible and not isinstance(self.screen, ModalScreen)
-        if action in ("request_cancel", "tab_key") and isinstance(self.screen, (ImplementationSettings, MemoryScreen)):
+        if action in ("request_cancel", "tab_key") and isinstance(self.screen, (ImplementationSettings, MemoryScreen, FlowsScreen)):
             return False
-        if action in ("next_reasoning", "choose_daemon") and isinstance(self.screen, MemoryScreen):
+        if action in ("next_reasoning", "choose_daemon") and isinstance(self.screen, (MemoryScreen, FlowsScreen)):
             return False
         if action == "request_cancel" and isinstance(self.focused, FlowGraph):
             return False
@@ -1833,9 +1834,9 @@ class SosApp(App[None]):
             if event["type"] != "memory.updated" or "memoryMode" not in event.get("info", {}):
                 self.call_later(self.show_input_error, event.get("error") or "Memory mode update failed.")
             return
-        if request.startswith("memory:"):
+        if request.startswith(("memory:", "flow:")):
             for screen in self.screen_stack:
-                if isinstance(screen, MemoryScreen) and screen.request_id == request:
+                if isinstance(screen, (MemoryScreen, FlowsScreen)) and screen.request_id == request:
                     screen.receive(event)
             return
         if isinstance(self.screen, SubsessionSettings) and self.screen.request_id and self.screen.request_id == event.get("requestId"):
@@ -2531,6 +2532,8 @@ class SosApp(App[None]):
             for screen in self.screen_stack:
                 if isinstance(screen, MemoryScreen):
                     screen.fail("Daemon disconnected")
+                if isinstance(screen, FlowsScreen):
+                    screen.unavailable("Daemon disconnected. Reopen Flows after reconnecting.")
                 if isinstance(screen, VoiceScreen) and screen.entry:
                     screen.cancel()
                     screen.notice("Daemon disconnected. Esc to close.")
@@ -2851,6 +2854,13 @@ class SosApp(App[None]):
                 return True
             entry.text = ""
             await self.push_screen(SubsessionSettings(self.runtime_info))
+            return True
+        if command == "/flows":
+            if not self.runtime_info.get("agent_flows"):
+                await self.show_input_error("Update the daemon to use flows.")
+                return True
+            entry.text = ""
+            await self.push_screen(FlowsScreen())
             return True
         if command == "/memory":
             if "memoryMode" not in self.runtime_info:

@@ -1313,6 +1313,61 @@ TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRev
     EXPECT_EQ(store.ready(ROOT).front().agentId, "Check");
 }
 
+TEST_F(FlowStoreTest, NodeMemoryIsOptionalAndFrozenWhenTheJobIsQueued) {
+    auto definition = graph({{agent("A"), agent("B", {rule("A")})}});
+    auto& nodes = definition["stages"][0];
+    FlowStore initial(directory);
+    const auto id = initial.save(ROOT, definition);
+    definition["id"] = id;
+    initial.submit(ROOT, id, "Legacy");
+    EXPECT_FALSE(initial.ready(ROOT).at(0).memoryMode);
+    EXPECT_FALSE(initial.list(ROOT).at("flows")[0].at("stages")[0][0].contains("memoryMode"));
+    nodes[0]["memoryMode"] = "off";
+    nodes[1]["memoryMode"] = "read_only";
+    initial.save(ROOT, definition);
+    const auto legacy = initial.ready(ROOT).at(0);
+    EXPECT_FALSE(legacy.memoryMode);
+    complete(initial, legacy);
+
+    // B was enqueued on version 2. A later save must not promote it to a writer.
+    FlowStore store(directory);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("stages")[0], nodes);
+    nodes[1]["memoryMode"] = "read_write";
+    store.save(ROOT, definition);
+    store.save(ROOT, definition);
+    EXPECT_EQ(store.list(ROOT).at("flows")[0].at("version"), 3);
+    const auto queued = store.readyTriggeredJobs().at(0);
+    EXPECT_EQ(queued.memoryMode, MemoryMode::READ_ONLY);
+    complete(store, queued);
+    store.submit(ROOT, id, "New job");
+    const auto a = store.ready(ROOT).at(0);
+    EXPECT_EQ(a.memoryMode, MemoryMode::OFF);
+    complete(store, a);
+    EXPECT_EQ(store.readyTriggeredJobs().at(0).memoryMode, MemoryMode::READ_WRITE);
+
+    auto copy = store.importBlueprint(ROOT, store.exportBlueprint(ROOT, id));
+    EXPECT_EQ(store.definition(ROOT, copy).at("flow").at("stages")[0], nodes);
+    nodes[0].erase("memoryMode");
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    definition["memorySupport"] = true;
+    store.save(ROOT, definition);
+    EXPECT_FALSE(store.definition(ROOT, id).at("flow").at("stages")[0][0].contains("memoryMode"));
+}
+
+TEST_F(FlowStoreTest, RejectsInvalidMemoryModesAndNonAgentMemoryOverrides) {
+    FlowStore store(directory);
+    for (auto definition : {switchGraph(), validationGraph(false)}) {
+        for (auto index : {0, 2}) {
+            auto invalid = definition;
+            invalid["stages"][0][index]["memoryMode"] = "read_write";
+            EXPECT_THROW(store.save(ROOT, invalid), std::invalid_argument);
+        }
+        definition["stages"][0][1]["memoryMode"] = "write";
+        EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    }
+    EXPECT_TRUE(store.list(ROOT).at("flows").empty());
+}
+
 TEST_F(FlowStoreTest, InheritsTheNearestFrozenModelButNotItsReasoningAcrossRestartsAndResume) {
     auto definition = graph({{input("start"), withModel(agent("A", {inputRule("start")})),
         agent("B", {rule("A")}), agent("C", {rule("B")})}});

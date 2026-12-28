@@ -2327,14 +2327,16 @@ asio::awaitable<json> navigateFlowTurn(ConnectionSocket& client, std::string com
 TEST_F(SessionTest, SlopChecksCurrentFlowBeforeAskingSeparatelyForEditAndDeletion) {
     const auto workspace = directory.string();
     FlowStore store(directory / "sessions");
-    const auto empty = store.list(workspace);
+    auto empty = store.list(workspace);
+    empty["defaultMemoryMode"] = "off";
     const auto id = store.save(workspace, buildFlow("Check the build"));
     const auto task = store.submit(workspace, id, "Build this change");
     const auto run = store.ready(workspace).at(0).runId;
     store.start(run, "build-session");
     store.setAnchor(run, "build-request");
     store.finish(run, true, "Build succeeded");
-    const auto before = store.list(workspace);
+    auto before = store.list(workspace);
+    before["defaultMemoryMode"] = "off";
     ASSERT_TRUE(before.at("runs").at(0).at("unread"));
     const auto original = store.definition(workspace, id).at("etag").get<std::string>();
     const json patch = json::array({{{"op", "test"}, {"path", "/name"}, {"value", "Build flow"}},
@@ -3439,6 +3441,63 @@ json switchHistoryEntry(const json& job) {
         {"results", job.at("results")}};
     if (job.contains("switchMessage")) entry["message"] = job.at("switchMessage");
     return entry;
+}
+
+TEST_F(SessionTest, FlowNodeMemoryControlsOnlyFreshJobCatalogsAndTools) {
+    prepareImplementationRepository(); // Isolate the shared memory store.
+    auto auth = std::make_shared<AuthStore>(directory / "auth.json");
+    auth->set("openai", ProviderCredential{.key = "fake-openai-key"});
+    auto preferences = std::make_shared<ProviderConnections>(auth, directory / "config.json");
+    preferences->select({"openai", "gpt-5.4", "medium"});
+    preferences->setDefaultMemoryMode(MemoryMode::READ_ONLY);
+    const ModelDescriptor model{"openai", "gpt-5.4", AuthMethod::API_KEY, 65536};
+    writePrivateJson(directory / "models" / "openai.json", {{"models", json::array({model})}});
+    provider->respond = [&](const json& input, std::size_t call) {
+        // Implement (off) -> Switch -> Desktop QA (read only, then read/write).
+        const bool reader = call % 3 == 0;
+        EXPECT_EQ(input.dump().contains("SOS memory ("), reader);
+        EXPECT_EQ(std::ranges::contains(provider->toolNames, "memory_read"), reader);
+        for (const auto* tool : {"memory_save", "memory_update", "memory_delete"})
+            EXPECT_EQ(std::ranges::contains(provider->toolNames, tool), call == 6) << tool;
+        if (call % 3 == 2)
+            return reply("routed", R"({"results":[{"id":"ui","satisfied":true,"reason":"UI"},
+                {"id":"api","satisfied":false,"reason":"No API"}]})");
+        return reply("verdict", R"({"success":true,"output":"Done"})");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        auto definition = draftSwitchFlow();
+        definition["stages"][0][1]["memoryMode"] = "off";
+        definition["stages"][0][3]["memoryMode"] = "read_only";
+        const auto first = co_await runDraftSwitch(client, directory.string(), definition);
+        EXPECT_EQ(first.size(), 3u);
+        co_await client.send({{"type", "flow.list"}});
+        const auto state = (co_await discussionEvent(client, "flow.state")).at("state");
+        EXPECT_EQ(state.at("defaultMemoryMode"), "read_only");
+        definition = state.at("flows").at(0);
+        EXPECT_EQ(definition.at("stages")[0][3].at("memoryMode"), "read_only");
+        definition.update({{"switchSupport", true}, {"memorySupport", true}});
+        definition["stages"][0][3]["memoryMode"] = "read_write";
+        co_await client.send({{"type", "flow.save"}, {"flow", definition}});
+        const auto saved = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(saved.at("info").at("memoryMode"), "read_only");
+        co_await client.send({{"type", "flow.submit"}, {"flowId", definition.at("id")}, {"request", "Again"}});
+        co_await discussionEvent(client, "flow.state");
+        const auto runs = co_await finishedFlowRuns(client);
+        EXPECT_EQ(runs.size(), 6u);
+        for (std::size_t i = 0; i < runs.size(); ++i) {
+            co_await client.send({{"type", "session.attach"}, {"sessionId", runs.at(i).at("sessionId")}});
+            const auto info = (co_await discussionEvent(client, "session.attached")).at("info");
+            EXPECT_EQ(info.at("memoryMode"), i == 2 ? "read_only" : i == 5 ? "read_write" : "off");
+        }
+        // The last attached writer is not the fallback for an unconfigured node.
+        co_await client.send({{"type", "flow.list"}});
+        const auto refreshed = co_await discussionEvent(client, "flow.state");
+        EXPECT_EQ(refreshed.at("info").at("memoryMode"), "read_write");
+        EXPECT_EQ(refreshed.at("state").at("defaultMemoryMode"), "read_only");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000), preferences);
+    EXPECT_EQ(provider->inputs.size(), 6u);
+    EXPECT_EQ(preferences->defaultMemoryMode(), MemoryMode::READ_ONLY);
 }
 
 TEST_F(SessionTest, FlowSwitchEvaluatesBothCriteriaInOneJobAndHandsOriginalWorkToSelectedAgent) {
