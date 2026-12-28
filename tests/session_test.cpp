@@ -2290,7 +2290,8 @@ TEST_F(SessionTest, DeletionToolCannotBypassActiveJobsOrARejectedPermission) {
     const auto busy = store.save(workspace, buildFlow("Keep working"));
     const auto idle = store.save(workspace, buildFlow("Do not delete"));
     store.submit(workspace, busy, "Queued work");
-    const auto before = store.list(workspace);
+    auto before = store.list(workspace);
+    before["defaultMemoryMode"] = "off";
     provider->respond = [&](const json& input, std::size_t call) {
         if (call == 2) EXPECT_TRUE(json::parse(input.back().at("output").get<std::string>()).contains("error"));
         if (call > 2) return reply("done", "Unexpected execution");
