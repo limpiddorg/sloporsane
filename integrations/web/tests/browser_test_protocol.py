@@ -235,6 +235,46 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(search).to_have_value('')
         return picker
 
+    async def test_new_session_actions_follow_sessions_heading_and_survive_sidebar_collapse(self):
+        page = self.page
+        sidebar = page.locator('#session-sidebar')
+        actions = sidebar.locator('.new-chat-actions')
+        normal = actions.get_by_role('button', name='New session', exact=True)
+        temporary = actions.get_by_role('button', name='New temporary chat')
+        info = dict(agent_flows=True, session_pins=True, temporary_chats=True)
+        pins = [dict(id=f'{i:032x}', title=f'Pinned {i}', pinned=True) for i in range(20)]
+        await self.emit(dict(type='session.listed', sessions=[self.session, *pins], info=info))
+        pinned_heading = sidebar.get_by_role('heading', name='Pinned sessions', exact=True)
+        pinned = sidebar.get_by_role('navigation', name='Pinned sessions', exact=True)
+        inbox = sidebar.get_by_role('button', name='Flow Inbox')
+        sessions = sidebar.locator('#recents-heading')
+        for width in (1280, 320):
+            await page.set_viewport_size(dict(width=width, height=600))
+            if width == 320:
+                await page.get_by_role('button', name='Saved sessions').click()
+            await expect(actions).to_have_count(1)
+            await expect(sidebar.locator('.flow-heading:has(#recents-heading) + .new-chat-actions')).to_be_visible()
+            await pinned.evaluate('node => node.scrollTop = node.scrollHeight')
+            self.assertGreater(await pinned.evaluate('node => node.scrollTop'), 0)
+            bottom = 0
+            for item in (sidebar.locator('#flows-heading'), inbox, pinned_heading, pinned, sessions, actions,
+                         sidebar.locator('.recent-sessions'), sidebar.locator('.sessions-more')):
+                await expect(item).to_be_in_viewport(ratio=1)
+                box = await item.bounding_box()
+                self.assertGreaterEqual(box['y'], bottom)
+                bottom = box['y'] + box['height']
+            left, right = await normal.bounding_box(), await temporary.bounding_box()
+            self.assertEqual(left['y'] + left['height'] / 2, right['y'] + right['height'] / 2)
+            self.assertLessEqual(left['x'] + left['width'], right['x'])
+            if width == 1280:
+                await page.get_by_role('button', name='Collapse sidebar').click()
+                await expect(sidebar).to_have_css('width', '48px')
+                await expect(sessions).to_be_hidden()
+                await expect(actions).to_have_count(1)
+                for button in (normal, temporary):
+                    await expect(button).to_be_in_viewport(ratio=1)
+                    await button.click(trial=True)
+
     async def test_sidebar_shows_three_latest_plus_working_unseen_and_recently_finished(self):
         page = self.page
         nav = page.get_by_role('navigation', name='Sessions', exact=True)
@@ -255,7 +295,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         sessions = [*reversed(rows), dict(self.session, lastUserMessageAt=101), rows[1], rows[5]]
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': activity,
                          'info': {'session_pins': True}})
-        await expect(page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')).to_have_text(['Chat 0'])
+        await expect(page.get_by_role('navigation', name='Pinned sessions', exact=True).locator('.recent-session-title')).to_have_text(['Chat 0'])
         latest = [self.session['title'], 'Chat 1', 'Chat 2']
         await expect(titles).to_have_text([*latest, 'Chat 5', 'Chat 6', 'Chat 7'])
         await expect(nav.locator('[data-activity="unseen"]')).to_contain_text('Chat 6')
@@ -301,6 +341,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_sessions_dialog_empty_and_backdrop_dismissal(self):
         await self.emit({'type': 'session.listed', 'sessions': []})
         await expect(self.page.locator('.session-sidebar .session-search-empty')).to_have_text('No saved sessions')
+        await expect(self.page.locator('#pinned-heading, #flows-heading')).to_have_count(0)
+        await expect(self.page.locator('.flow-heading:has(#recents-heading) + .new-chat-actions')).to_be_visible()
+        await expect(self.page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         picker = await self.open_sessions()
         await expect(picker.locator('.session-search-empty')).to_have_text('No saved sessions')
         await self.page.mouse.click(10, 10)
@@ -394,7 +437,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(picker.locator('.recent-session-title').first).to_have_text('Renamed')
         await page.keyboard.press('Escape')
         await expect(picker).to_be_hidden()
-        await expect(page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')).to_have_text(['Renamed'])
+        await expect(page.get_by_role('navigation', name='Pinned sessions', exact=True).locator('.recent-session-title')).to_have_text(['Renamed'])
         self.assertFalse(any(r['type'] in ('session.attach', 'session.new') for r in self.requests))
 
     async def create_navigator(self):
@@ -501,7 +544,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         navigator['voyages'][0]['memories'].append(dict(id='memo', text=note['text']))
         await self.emit(dict(type='navigator.state', requestId=note['requestId'], state=self.navigator_state))
         await expect(rail.get_by_text(note['text'])).to_be_visible()
-        await page.get_by_role('button', name='New chat', exact=True).click()
+        await page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=info))
         await expect(draft).to_have_attribute('placeholder', 'What would you like to build?')
@@ -532,7 +575,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request['sessionId'], legacy['id'])
         self.assertTrue(request['ifUnset'] and request['pinned'])
         await self.emit({**request, 'type': 'session.pinned'})
-        pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
+        pinned = page.get_by_role('navigation', name='Pinned sessions', exact=True).locator('.recent-session-title')
         await expect(pinned).to_have_text(['Legacy'])
         self.assertEqual(await page.evaluate("JSON.parse(localStorage.getItem('sos.web.pinnedSessions'))"), ['other-daemon'])
         await self.emit({'type': 'sessions.changed', 'sessions': [dict(legacy, pinned=False), unpinned]})
@@ -543,14 +586,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         page = self.page
         titles = page.locator('.recent-session-title')
         headings = page.locator('.recents-heading')
-        pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
+        pinned = page.get_by_role('navigation', name='Pinned sessions', exact=True).locator('.recent-session-title')
         conversations = page.get_by_role('navigation', name='Sessions', exact=True).locator('.recent-session-title')
         await expect(titles).to_have_text([self.session['title']])
         await expect(headings).to_have_text(['Sessions'])
         recent = {'id': 'b' * 32, 'title': 'Recent chat', 'lastUserMessageAt': 30}
         older = {'id': 'c' * 32, 'title': 'Older chat', 'lastUserMessageAt': 10}
         sessions = [recent, older, self.session]
-        await self.emit({'type': 'session.listed', 'sessions': sessions, 'info': {'session_pins': True}})
+        await self.emit({'type': 'session.listed', 'sessions': sessions, 'info': {'session_pins': True, 'temporary_chats': True}})
         await expect(titles).to_have_text(['Recent chat', 'Older chat', self.session['title']])
         row = page.locator('.recent-session-row').filter(has_text='Older chat')
         pin = row.get_by_role('button', name='Pin session: Older chat')
@@ -559,9 +602,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         unaffected = page.locator('.recent-session').filter(has_text='Recent chat')
         await expect(unaffected).to_be_disabled()
         await expect(unaffected).to_have_css('opacity', '1')
-        await expect(page.get_by_role('button', name='New chat', exact=True)).to_have_css('opacity', '1')
+        for label in ('New session', 'New temporary chat'):
+            button = page.get_by_role('button', name=label, exact=True)
+            await expect(button).to_be_disabled()
+            await expect(button).to_have_css('opacity', '1')
         await self.confirm_pin(older, True)
-        await expect(headings).to_have_text(['Pinned', 'Sessions'])
+        await expect(headings).to_have_text(['Pinned sessions', 'Sessions'])
         await expect(pinned).to_have_text(['Older chat'])
         await expect(conversations).to_have_text(['Recent chat', self.session['title']])
         picker = await self.open_sessions()
@@ -600,7 +646,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         sessions = [first, second, self.session]
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'info': {'session_pins': True}})
         conversations = page.get_by_role('navigation', name='Sessions', exact=True)
-        pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
+        pinned = page.get_by_role('navigation', name='Pinned sessions', exact=True).locator('.recent-session-title')
         for session in (first, second):
             title = session['title']
             await conversations.locator('.recent-session-row').filter(has_text=title).hover()
@@ -687,7 +733,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.locator('.recent-session-row').filter(has_text='Older chat').hover()
         await page.get_by_role('button', name='Pin session: Older chat').click()
         await self.confirm_pin(older, True)
-        await expect(page.get_by_role('navigation', name='Pinned')).to_be_visible()
+        await expect(page.get_by_role('navigation', name='Pinned sessions', exact=True)).to_be_visible()
         await page.reload()
         await expect(titles).to_have_text([self.session['title']])
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'info': info})
@@ -747,7 +793,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(tag).to_be_disabled()
         await expect(picker.get_by_role('checkbox', name='Locked')).to_be_disabled()
         await expect(picker.locator('.pin-session, .more-session')).to_have_count(0)
-        await picker.get_by_role('navigation', name='Pinned').get_by_text(first['title']).click()
+        await picker.get_by_role('navigation', name='Pinned sessions', exact=True).get_by_text(first['title']).click()
         search = picker.get_by_role('searchbox')
         await search.fill('Other')
         await picker.get_by_role('checkbox', name='Other session').check()
@@ -775,7 +821,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(search).to_have_value('Other')
         await expect(picker.get_by_role('button', name='Remove filter: web')).to_be_visible()
         await search.clear()
-        await expect(picker.get_by_role('navigation', name='Pinned')).to_be_visible()
+        await expect(picker.get_by_role('navigation', name='Pinned sessions', exact=True)).to_be_visible()
         self.assertFalse(any(r['type'] in ('session.attach', 'session.set_tags') for r in self.requests))
 
     async def test_sidebar_narrow_selection_actions_and_cancel(self):
@@ -789,6 +835,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Clear tag filter').click()
         await menu.click()
         await page.get_by_role('menuitem', name='Select').click()
+        await expect(page.locator('.new-chat-actions')).to_have_count(0)
         choice = page.get_by_role('checkbox', name=self.session['title'])
         await choice.check()
         await expect(page.get_by_text('1 selected')).to_be_visible()
@@ -799,6 +846,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(delete).to_be_disabled()
         await page.get_by_role('button', name='Cancel selection').click()
         await expect(menu).to_be_visible()
+        await expect(page.locator('.new-chat-actions')).to_be_visible()
         self.assertFalse(any(r['type'] in ('session.delete', 'session.new') for r in self.requests))
 
     async def test_sidebar_selection_delete_requires_confirmation_and_reset(self):
@@ -1062,7 +1110,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(request['stopRunning'])
         await self.emit({'type': 'session.deleted', 'requestId': request['requestId'], 'sessionId': other['id']})
         await expect(row).to_have_count(0)
-        await expect(page.get_by_role('heading', name='Pinned')).to_have_count(0)
+        await expect(page.get_by_role('heading', name='Pinned sessions', exact=True)).to_have_count(0)
         self.assertNotIn(other['id'], await page.evaluate('JSON.stringify(localStorage)'))
         self.assertFalse(any(item['type'] in ('session.attach', 'session.new') for item in self.requests))
 
@@ -2972,7 +3020,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(toggle).not_to_be_checked()
         await toggle.click()
         await expect(toggle).to_be_checked()
-        await page.get_by_role('button', name='New chat', exact=True).click()
+        await page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': self.ready_info}, self.writers[1])
         await expect(toggle).to_be_enabled()
@@ -2990,7 +3038,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.page.locator('.recent-session').filter(has_text=self.session['title']).click()
         toggle = self.page.get_by_role('switch', name='Slop mode')
         await expect(toggle).to_be_checked()
-        await self.page.get_by_role('button', name='New chat', exact=True).click()
+        await self.page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {'mode': 'sane'}})
         await expect(toggle).not_to_be_checked()
@@ -3023,7 +3071,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         change = await self.next_request('mode.set')
         await expect(toggle).to_have_attribute('aria-busy', 'true')
         await expect(toggle).to_be_focused()
-        await expect(self.page.get_by_role('button', name='New chat')).to_be_enabled()
+        await expect(self.page.get_by_role('button', name='New session')).to_be_enabled()
         await expect(self.page.get_by_role('button', name='Send', exact=True)).to_be_enabled()
         await self.emit({'type': 'request.failed', 'requestId': change['requestId'], 'error': 'Mode rejected'})
         await expect(toggle).not_to_have_attribute('aria-busy', 'true')
@@ -3513,7 +3561,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
     async def test_first_message_after_reset_uses_daemon_workspace(self):
         page = self.page
         await self.finish_workspace_turn('/projects/previous')
-        await page.get_by_role('button', name='New chat', exact=True).click()
+        await page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         target = '/projects/default'
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'workspace': target, 'info': {'workspace': target}})
@@ -4369,7 +4417,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await row.click()
         await page.clock.resume()
         await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
-        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+        await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         self.assertFalse(any(item['type'] == 'session.attach' for item in self.requests))
         self.history_ready.set()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], other['id'])
@@ -4452,7 +4500,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.reload()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], self.session['id'])
         await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
-        await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+        await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=self.attach_info), self.writers[-1])
         await page.set_viewport_size(dict(width=390, height=800))
         menu = page.get_by_role('button', name='Saved sessions')
@@ -4850,11 +4898,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await draft.fill('First message')
         await draft.press('Enter')
         send = await self.next_request('message.send')
-        new = self.page.get_by_role('button', name='New chat', exact=True)
+        new = self.page.get_by_role('button', name='New session', exact=True)
         await new.click(timeout=2000)
         reset = await self.next_request('session.new')
         await self.emit({'type': 'session.created', 'requestId': send['requestId'], 'session': self.session})
-        await expect(self.page.locator('.session-title')).to_have_text('New chat')
+        await expect(self.page.locator('.session-title')).to_have_text('New session')
         await expect(new).to_be_enabled()
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
         await expect(self.page.locator('.chat-composer .mode-pill').first).to_be_enabled()
@@ -4876,7 +4924,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_ready.set()
         await expect(self.page).to_have_title('Bash prompt test · SOS')
         await expect(draft).to_have_value('')
-        await self.page.get_by_role('button', name='New chat', exact=True).click(timeout=2000)
+        await self.page.get_by_role('button', name='New session', exact=True).click(timeout=2000)
         reset = await self.next_request('session.new')
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': {}})
         await expect(draft).to_have_value('Rejected first message')
@@ -4911,7 +4959,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         notice = await indicator.bounding_box()
         self.assertLessEqual(notice['y'] + notice['height'], (await first.bounding_box())['y'])
         await self.emit({'type': 'execution.completed', 'info': dict(info, ephemeral=True)})
-        await self.page.get_by_role('button', name='New chat', exact=True).click()
+        await self.page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         self.assertNotIn('ephemeral', reset)
         await self.emit({'type': 'session.reset', 'requestId': reset['requestId'], 'info': info})
@@ -6313,7 +6361,7 @@ L'utilisateur dit 'c'est prêt'.'''
         await page.get_by_role('button', name='Existing discussion', exact=True).click()
         await expect(page.get_by_text('Other message')).to_be_visible()
         await expect(draft).to_have_value('')
-        await page.get_by_role('button', name='New chat', exact=True).click()
+        await page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=self.attach_info))
         await expect(draft).to_have_value(send['text'])
@@ -6379,7 +6427,7 @@ L'utilisateur dit 'c'est prêt'.'''
         await page.get_by_role('button', name='Delivery').click(timeout=2000)
         await page.get_by_role('button', name='Show Human validation jobs').click()
         await expect(page.locator('.row .run')).to_have_count(2)
-        await page.get_by_role('button', name='New chat', exact=True).click(timeout=2000)
+        await page.get_by_role('button', name='New session', exact=True).click(timeout=2000)
         self.history_ready.set()
         reset = await self.next_request('session.new')
         await page.get_by_role('button', name='Flow Inbox', exact=True).click(timeout=2000)
@@ -7890,7 +7938,7 @@ L'utilisateur dit 'c'est prêt'.'''
         job = page.locator('.run').filter(has=page.locator('.job-flag'))
         await expect(job).to_be_enabled()
         sidebar = page.locator('#session-sidebar')
-        new_chat = sidebar.get_by_role('button', name='New chat', exact=True)
+        new_chat = sidebar.get_by_role('button', name='New session', exact=True)
         inbox = sidebar.get_by_role('button', name='Flow Inbox', exact=True)
         flows = sidebar.locator('#flows-heading')
         for width in (1280, 360):
@@ -7916,9 +7964,10 @@ L'utilisateur dit 'c'est prêt'.'''
             chat_box = await new_chat.bounding_box()
             heading_box = await flows.bounding_box()
             inbox_box = await inbox.bounding_box()
-            self.assertLessEqual(chat_box['y'] + chat_box['height'], heading_box['y'])
+            delivery_box = await delivery.bounding_box()
             self.assertLessEqual(heading_box['y'] + heading_box['height'], inbox_box['y'])
-            self.assertLessEqual(inbox_box['y'] + inbox_box['height'], (await delivery.bounding_box())['y'])
+            self.assertLessEqual(inbox_box['y'] + inbox_box['height'], delivery_box['y'])
+            self.assertLessEqual(delivery_box['y'] + delivery_box['height'], chat_box['y'])
         await inbox.click()
         await expect(page.get_by_role('heading', name='Flow Inbox', exact=True)).to_be_visible()
         self.assertTrue(await page.locator('.flow-panel').evaluate('el => el.scrollWidth <= el.clientWidth'))
@@ -7944,10 +7993,14 @@ L'utilisateur dit 'c'est prêt'.'''
         self.assertFalse(any(r['type'] == 'session.attach' for r in self.requests))
         await page.get_by_role('button', name='Saved sessions').click()
         await expect(inbox.locator('.session-sprite')).to_have_count(0)
-        for item, box in ((new_chat, chat_box), (flows, heading_box), (inbox, inbox_box)):
+        for item, box in ((flows, heading_box), (inbox, inbox_box)):
             await expect(item).to_be_in_viewport()
             self.assertEqual((await item.bounding_box())['y'], box['y'])
         await expect(delivery).to_be_in_viewport()
+        await expect(new_chat).to_be_in_viewport()
+        # Clearing the unread signal changes the Inbox height above both rows.
+        self.assertEqual((await new_chat.bounding_box())['y'] - (await delivery.bounding_box())['y'],
+                         chat_box['y'] - delivery_box['y'])
 
     async def test_flow_inbox_running_and_completion_acknowledge_the_same_run_separately(self):
         page = self.page

@@ -201,7 +201,7 @@ class WorkspaceLinkTest(unittest.IsolatedAsyncioTestCase):
         await draft.fill('')
         await diagram.click()
         await expect(viewer.get_by_alt_text('diagram.svg')).to_be_visible()
-        await page.get_by_role('button', name='New chat', exact=True).click()
+        await page.get_by_role('button', name='New session', exact=True).click()
         await expect(viewer).to_have_count(0)
         await expect(links).to_have_count(0)
 

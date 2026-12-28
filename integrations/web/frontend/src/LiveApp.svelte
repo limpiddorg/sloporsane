@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack, tick } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { MediaQuery, SvelteMap } from 'svelte/reactivity';
   import Button from './lib/Button.svelte';
   import WorkspaceWaves from './lib/WorkspaceWaves.svelte';
   import DesktopViewer from './lib/DesktopViewer.svelte';
@@ -196,6 +196,8 @@
   let walkthroughOpen = $state(false);
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
+  const desktopSidebar = new MediaQuery('(min-width: 701px)');
+  const sidebarRail = $derived(sidebarCollapsed && desktopSidebar.current);
   let flowId = $state<string | null>(null);
   let navigatorId = $state<string | null>(null);
   let navigatorSection = $state('voyages');
@@ -213,7 +215,7 @@
   let choice = $state.raw<{ id: string | null; temporary: boolean }>();
   const choiceTitle = $derived(choice?.id ? live.sessions.find(item => item.id === choice?.id)?.title ??
     live.flows.runs.find(item => item.sessionId === choice?.id)?.agentName ?? 'Conversation' :
-    choice?.temporary ? 'New temporary chat' : 'New chat');
+    choice?.temporary ? 'New temporary chat' : 'New session');
   const inboxOpen = $derived(!!inboxParent && !inboxVisit);
   let retentionOpen = $state(false);
   const retention = $derived(live.info.flow_retention === true ? live.flows.retention : undefined);
@@ -799,7 +801,7 @@
     }
     if (feature === 'context' && (!next.connected || next.restoring || next.navigating || next.info.implementation_archive ||
         id !== (live.session?.id ?? '') || next.info.provider !== live.info.provider || next.info.model !== live.info.model)) feature = '';
-    // Only a confirmed attachment or New chat replaces the tab's restore target.
+    // Only a confirmed attachment or New session replaces the tab's restore target.
     if (next.connected && !next.restoring) {
       rememberSession(id);
       if (id || !next.info.navigators) newVoyageOwner = '';
@@ -854,7 +856,7 @@
     remoteDaemon = !managedView && sessionStorage.getItem('sos.web.remote') === '1';
     updates.resume(); start(); void updates.poll();
     const unsubscribe = connection.subscribe(event => {
-      // New chat can replace another empty draft without changing the session ID.
+      // New session can replace another empty draft without changing the session ID.
       if (event.type === 'session.reset' || event.type === 'provider.selected') mode = executionMode(event);
       if (event.type === 'session.reset') newVoyageOwner = '';
       if (event.type === 'connection.closed') worktreeCleanups = [];
@@ -1790,6 +1792,21 @@
       </div>
     {/if}
   {/snippet}
+  {#snippet newChatActions()}
+    <div class="new-chat-actions">
+      <Button class="sidebar-action" aria-label="New session" title="New session" disabled={!canChooseSession} onclick={() => navigate(null)}>
+        <Icon name="newChat" />
+        <span class="sidebar-label">New session</span>
+      </Button>
+      {#if live.info.temporary_chats}
+        <Tooltip label="New temporary chat" align="end">
+          <button type="button" class="icon-control temporary-chat" aria-label="New temporary chat" disabled={!canChooseSession} onclick={() => navigate(null, true)}>
+            <Icon name="temporaryChat" />
+          </button>
+        </Tooltip>
+      {/if}
+    </div>
+  {/snippet}
   {#if allSessions}
     <SessionsDialog bind:this={sessionsDialog} sessions={filteredSessions} pins={pinnedSessions} tags={tagFilter}
       {sessionRow} actions={sessionActions} filters={sessionFilters} {selection} onclose={() => allSessions = false} />
@@ -1807,19 +1824,7 @@
     {#if selecting}
       {#if !allSessions}{@render selection()}{/if}
     {:else}
-      <div class="new-chat-actions">
-        <Button class="sidebar-action" aria-label="New chat" title="New chat" disabled={!canChooseSession} onclick={() => navigate(null)}>
-          <Icon name="newChat" />
-          <span class="sidebar-label">New chat</span>
-        </Button>
-        {#if live.info.temporary_chats}
-          <Tooltip label="New temporary chat" align="end">
-            <button type="button" class="icon-control temporary-chat" aria-label="New temporary chat" disabled={!canChooseSession} onclick={() => navigate(null, true)}>
-              <Icon name="temporaryChat" />
-            </button>
-          </Tooltip>
-        {/if}
-      </div>
+      {#if sidebarRail}{@render newChatActions()}{/if}
       {#if showFlowList}
         <div class="flow-heading">
           <h2 class="recents-heading" id="flows-heading">
@@ -1895,7 +1900,7 @@
         {/if}
       {/if}
       {#if sidebarSessions.pinned.length}
-        <h2 class="recents-heading" id="pinned-heading">Pinned</h2>
+        <h2 class="recents-heading" id="pinned-heading">Pinned sessions</h2>
         <nav class="pinned-sessions" aria-labelledby="pinned-heading">
           {#each sidebarSessions.pinned as session (session.id)}
             {@render sessionRow(session, true)}
@@ -1906,6 +1911,7 @@
         <h2 class="recents-heading" id="recents-heading">Sessions</h2>
         {@render sessionActions()}
       </div>
+      {#if !selecting && !sidebarRail}{@render newChatActions()}{/if}
       {#if !allSessions}{@render sessionFilters()}{/if}
       <nav class="recent-sessions" aria-labelledby="recents-heading">
         {#if pendingTitle}

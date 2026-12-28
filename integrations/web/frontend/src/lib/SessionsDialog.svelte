@@ -69,7 +69,7 @@
   <!-- Headers and single-line rows share one measured stride, including on touch screens.
        Keep a buffer on either side for continuous scrolling and keyboard focus. -->
   {#snippet group(rows: Payload[], pinned: boolean, offset: number)}
-    {@const title = pinned ? 'Pinned' : 'Sessions'}
+    {@const title = pinned ? 'Pinned sessions' : 'Sessions'}
     {@const start = Math.min(rows.length, Math.max(0, Math.floor(top / stride) - offset - 8))}
     {@const end = Math.max(0, Math.min(rows.length, Math.ceil((top + height) / stride) - offset + 8))}
     <h3 class="recents-heading" bind:clientHeight={stride}>{title}</h3>

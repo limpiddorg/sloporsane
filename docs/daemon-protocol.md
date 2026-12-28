@@ -3381,7 +3381,7 @@ direct send. Both `session.workspace` and `info.workspace` reflect the persisted
 move. An unrelated missing folder or an unidentifiable Primary still fails on load.
 
 When `info.temporary_chats` is true, `session.new` accepts `"ephemeral":true`.
-The Web sidebar and mobile drawer offer **New temporary chat** beside **New chat**.
+The Web sidebar and mobile drawer offer **New temporary chat** beside **New session**.
 Both clients show the deletion conditions at the start of the scrollable
 discussion, including before the first message is sent.
 `info.ephemeral` identifies the draft and the attached conversation. The first

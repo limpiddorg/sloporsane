@@ -144,7 +144,7 @@ async def check_screens(page, url, artifacts):
             await expect(page.get_by_role('button', name='Version', exact=True)).to_have_text('Archived · read-only')
         if name == 'Restoring history':
             await expect(page.get_by_text('Restoring your conversation')).to_be_visible()
-            await expect(page.get_by_role('button', name='New chat', exact=True)).to_be_enabled()
+            await expect(page.get_by_role('button', name='New session', exact=True)).to_be_enabled()
         if name == 'Disconnected':
             await expect(page.get_by_role('dialog', name='Connection lost')).to_be_visible()
         if name == 'Sane · Interrupted':
@@ -507,7 +507,7 @@ async def check_screens(page, url, artifacts):
         sidebar = page.locator('.live-shell .session-sidebar')
         await expect(sidebar).to_have_css('width', '48px')
         rail = await sidebar.bounding_box()
-        for label in ('Expand sidebar', 'New chat', 'Settings'):
+        for label in ('Expand sidebar', 'New session', 'Settings'):
             button = sidebar.get_by_role('button', name=label, exact=True)
             before = await button.bounding_box()
             await button.hover()
@@ -519,7 +519,7 @@ async def check_screens(page, url, artifacts):
             assert abs(bounds['x'] + bounds['width'] / 2 - rail['x'] - rail['width'] / 2) <= .5, (label, rail, bounds)
             assert icon['x'] + icon['width'] / 2 == bounds['x'] + bounds['width'] / 2, (label, icon, bounds)
             assert icon['y'] + icon['height'] / 2 == bounds['y'] + bounds['height'] / 2, (label, icon, bounds)
-        await sidebar.get_by_role('button', name='New chat', exact=True).hover()
+        await sidebar.get_by_role('button', name='New session', exact=True).hover()
         await screenshot(f'sidebar-collapsed-hover-{width}.png')
         await sidebar.get_by_role('button', name='Expand sidebar', exact=True).click()
         await expect(sidebar).to_have_css('width', '260px')
