@@ -283,6 +283,7 @@ internal data class MobileState(
     val page: Record = emptyRecord,
     val unseenReply: UnseenReply? = null,
     val historyBusy: Boolean = false,
+    val pendingSessionId: String? = null,
     val groupDetails: Map<String, Record> = emptyMap(),
     val itemDetails: Map<Pair<String, Int>, Record> = emptyMap(),
     val detailsEpoch: Int = 0,
@@ -318,8 +319,9 @@ internal data class MobileState(
         val chatting = flowRun?.takeIf { it.waitingForDecision } ?: return flowState
         return flowState.copy(runs = flowState.runs.map { if (it === chatting) it.copy(status = "running") else it })
     }
-    val pendingTitle get() = sessionId.isEmpty() && unconfirmed != null
+    val pendingTitle get() = pendingSessionId == null && sessionId.isEmpty() && unconfirmed != null
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
+    val selectedDiscussionId get() = pendingSessionId ?: discussionId
     val implementationView get() = info.flag("implementation_view")
     val archive get() = info.flag("implementation_archive")
     val constructing get() = info.flag("implementation_execution") || info.flag("auto_plan_pending")

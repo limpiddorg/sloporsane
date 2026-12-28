@@ -105,12 +105,14 @@ internal class ConversationIndex(catalog: List<Record>) {
         private val compactGroups by lazy { matches.partition { it.str("id") in pins } }
 
         // Exceptions can be anywhere in the catalog, including beyond the first search page.
-        fun compact(activity: Record, now: Long, workingId: String? = null, previous: List<Record> = emptyList()): ConversationPage {
+        fun compact(activity: Record, now: Long, workingId: String? = null, previous: List<Record> = emptyList(),
+                    selectedId: String? = null): ConversationPage {
             val (pinned, others) = compactGroups
             var refreshAt: Long? = null
             val visible = others.filterIndexed { position, session ->
                 if (position < 3 || session.flag("unseenCompletion")) return@filterIndexed true
                 val id = session.str("id")
+                if (id == selectedId) return@filterIndexed true
                 val status = activity.obj(id)
                 if (id == workingId || status.flag("working") || status.str("waitingFor").isNotEmpty()) return@filterIndexed true
                 val latest = maxOf(session.long("lastActiveEndedAt") ?: 0L, session.long("lastOpenedAt") ?: 0L)
@@ -277,16 +279,16 @@ internal fun compactExit(finished: () -> Unit): Modifier {
 }
 
 @Composable
-internal fun ConversationRow(item: Record, activity: Record, current: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
+internal fun ConversationRow(item: Record, activity: Record, current: Boolean, attached: Boolean, busy: Boolean, shared: Boolean, pinned: Boolean, saving: Boolean,
                              animate: Boolean, open: () -> Unit, togglePin: (() -> Unit)?, rename: () -> Unit,
                              editTags: () -> Unit, delete: () -> Unit, checked: Boolean? = null, expiry: TimeMark? = null,
                              exit: Modifier? = null) {
     val modifier = exit ?: Modifier
     val title = item.str("title").ifBlank { "Untitled conversation" }
-    val elsewhere = !current && activity.str("openedBy").isNotEmpty()
+    val elsewhere = !attached && activity.str("openedBy").isNotEmpty()
     val temporary = item.flag("ephemeral")
     val signal = conversationSignal(activity.str("waitingFor"), activity.flag("working") || busy,
-        !current && !elsewhere && item.flag("unseenCompletion"), temporary && !current && !elsewhere && expiry != null)
+        !attached && !elsewhere && item.flag("unseenCompletion"), temporary && !attached && !elsewhere && expiry != null)
     val status = listOfNotNull(if (temporary) "Temporary chat" else null, if (elsewhere) "Open in ${activity.str("openedBy")}" else null,
         signal?.description).joinToString(" · ")
     val canOpen = !saving && exit == null && (!elsewhere || shared)

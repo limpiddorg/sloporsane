@@ -228,7 +228,8 @@ private fun sessionTime() = kotlin.time.Clock.System.now().toEpochMilliseconds()
 internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileState, controller: MobileController,
                                  showDaemons: Boolean, expandDaemons: (Boolean) -> Unit, connected: () -> Unit,
                                  fresh: (Boolean) -> Unit, select: (Record) -> Unit, settings: (Screen) -> Unit) {
-    val listing = remember(state.endpoint, state.connected, visible) { LoadState<ConversationIndex>() }
+    // Reuse the current daemon's index on reopen. A fresh list may be queued behind the attach.
+    val listing = remember(state.endpoint, state.connected) { LoadState<ConversationIndex>() }
     val endpoint = state.endpoints.saved.find { it.id == state.endpoint }
     val watch = state.info.flag("session_watch")
     var showAll by remember(listing, open) { mutableStateOf(false) }
@@ -327,13 +328,14 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
         if (open) SideEffect { observedSails.addAll(state.sessionExpiries.keys) }
         val reduced = LocalReducedMotion.current
         val activity = state.sessionActivity
-        val currentId = state.discussionId
-        val workingId = currentId.takeIf { state.busy }
         val pins = if (supportsPins) listing.value?.pins.orEmpty() else legacyPins
+        val selectedId = state.selectedDiscussionId
+        val attachedId = state.discussionId
+        val workingId = attachedId.takeIf { state.busy }
         if (open) listing.value?.let { index ->
             val selection = remember(index, query, pins, tagFilter) { index.Selection(query, pins, tagFilter) }
             val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-            LaunchedEffect(selection, limit, reduced, lifecycle, if (all) null else activity, if (all) null else workingId) {
+            LaunchedEffect(selection, limit, reduced, lifecycle, if (all) null else activity, if (all) null else workingId, selectedId) {
                 val count = limit
                 val previous = page
                 if (previous != null && !reduced && !selecting && !saving && observedSails.isNotEmpty()) {
@@ -353,7 +355,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     val prior = page
                     val next = withContext(Dispatchers.Default) {
                         if (all) selection.page(count) else selection.compact(activity, sessionTime(), workingId,
-                            if (reduced) emptyList() else prior?.displayedRows.orEmpty())
+                            if (reduced) emptyList() else prior?.displayedRows.orEmpty(), selectedId)
                     }
                     // A row may have finished collapsing while the worker was filtering the catalog.
                     if (page !== prior) continue
@@ -415,7 +417,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                     }
                     val pinned = id in pins
                     val exit = exits[id]
-                    ConversationRow(item, activity.obj(id), id == currentId, id == workingId, shared, pinned,
+                    ConversationRow(item, activity.obj(id), id == selectedId, id == attachedId, id == workingId, shared, pinned,
                         changing, animate, {
                             if (selecting) checked = if (id in checked) checked - id else checked + id
                             else { showAll = false; select(item) }

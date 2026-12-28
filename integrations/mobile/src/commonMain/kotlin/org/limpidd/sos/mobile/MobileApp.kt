@@ -150,7 +150,7 @@ private fun MobileContent(controller: MobileController) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) showChat()
         else switchConversation { controller.task { controller.freshSession(temporary); showChat() } }
     }
-    fun openSession(id: String, fromInbox: InboxVisit? = null) {
+    fun openSession(id: String, fromInbox: InboxVisit? = null, fromDrawer: Boolean = false) {
         val current = controller.state.value
         val source = screen
         if (fromInbox?.returning == true) return
@@ -168,8 +168,10 @@ private fun MobileContent(controller: MobileController) {
             controller.task {
                 require(controller.state.value.endpoint == endpoint) { "The daemon connection changed. Choose a session again." }
                 closeDrawer()
+                if (fromDrawer) home()
                 controller.attach(id)
-                opened()
+                // A drawer reopened during the transfer belongs to the next interaction.
+                if (!fromDrawer) opened()
             }
         }
     }
@@ -259,13 +261,14 @@ private fun MobileContent(controller: MobileController) {
             drawerContent = {
                 ModalDrawerSheet(modifier = Modifier.graphicsLayer(), drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
                     ConversationsDrawer(drawerVisible, drawer.isOpen, drawerState, controller,
-                        showDaemons, { showDaemons = it }, ::showChat, ::openNew, { openSession(it.str("id")) }) { page -> closeDrawer(); go(page) }
+                        showDaemons, { showDaemons = it }, ::showChat, ::openNew, { openSession(it.str("id"), fromDrawer = true) }) { page -> closeDrawer(); go(page) }
                 }
             },
             scrimColor = Color.Black.copy(alpha = 0.55f),
         ) {
             val background = MaterialTheme.colorScheme.background
-            val discussion = screen == Screen.HOME && !(state.implementationView && state.constructing) ||
+            val switching = screen == Screen.HOME && state.pendingSessionId != null
+            val discussion = screen == Screen.HOME && (switching || !(state.implementationView && state.constructing)) ||
                 screen == Screen.PARENT && reading.active != null
             val implementationWorkspace = screen == Screen.HOME && state.implementationView && state.constructing &&
                 !state.info.flag("auto_plan_pending") && state.implementation.isNotEmpty()
@@ -315,7 +318,10 @@ private fun MobileContent(controller: MobileController) {
                     if (!state.historyBusy && state.bashPrompt == null && (state.permission.isNotEmpty() || state.question.isNotEmpty())) HumanRequests(state, controller)
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when (screen) {
-                            Screen.HOME -> if (state.implementationView && state.constructing) {
+                            Screen.HOME -> if (switching) {
+                                Box(Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = 4.dp)) { ConversationMenu(::openDrawer) }
+                                Progress("Loading conversation…", modifier = Modifier.align(Alignment.Center).size(50.dp))
+                            } else if (state.implementationView && state.constructing) {
                                 saveableScreenState.SaveableStateProvider("implement:${state.endpoint}:${state.sessionId}") {
                                     ImplementationScreen(state, controller, onParent = { go(Screen.PARENT) }, onSettings = ::go, onSessions = ::openDrawer)
                                 }

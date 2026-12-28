@@ -52,10 +52,11 @@ export function searchSessions<T extends SearchableSession>(sessions: T[], query
 // Only successful openings and activity transitions dated by the daemon extend visibility.
 export function compactSessions<T extends SearchableSession>(
   sessions: T[], activity: Record<string, SessionActivity>, runningId: string | undefined, now: number,
+  currentId?: string | null,
 ) {
   let nextExpiry = Infinity;
   const rows = sessions.filter((session, index) => {
-    if (index < 3 || session.unseenCompletion) return true;
+    if (index < 3 || session.unseenCompletion || (currentId && session.id === currentId)) return true;
     const status = session.id ? activity[session.id] : undefined;
     if (status?.working || status?.waitingFor || (runningId && session.id === runningId)) return true;
     const recent = Math.max(session.lastActiveEndedAt ?? 0, session.lastOpenedAt ?? 0);
