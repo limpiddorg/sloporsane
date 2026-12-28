@@ -821,6 +821,7 @@ TEST_F(SessionTest, DiscussionFlowResumesTheBlockedJobThenJoinsBothBranchesOnce)
             EXPECT_TRUE(text.contains("Columns: id,timestamp"));
             if (text.contains(answer)) {
                 EXPECT_TRUE(text.contains(question));
+                EXPECT_TRUE(text.contains("The timestamp has no timezone."));
                 if (input.back().value("type", "") == "function_call_output") {
                     EXPECT_TRUE(input.back().at("output").get<std::string>().contains("verified fixture"));
                     return verdict(true, "Mobile fixture passed with UTC");
@@ -841,7 +842,9 @@ TEST_F(SessionTest, DiscussionFlowResumesTheBlockedJobThenJoinsBothBranchesOnce)
                 return result;
             }
             EXPECT_EQ(webReady.wait_for(std::chrono::seconds(2)), std::future_status::ready);
-            return verdict(false, question);
+            auto blocked = reply("progress", "The timestamp has no timezone.");
+            blocked["output"].push_back(verdict(false, question).at("output").front());
+            return blocked;
         }
         if (text.contains("Compare both exports")) {
             EXPECT_TRUE(text.contains("Web fixture passed"));
@@ -954,6 +957,17 @@ TEST_F(SessionTest, DiscussionFlowResumesTheBlockedJobThenJoinsBothBranchesOnce)
     const auto transcript = journal.subsessionHistory("turn", mobile, 0).messages;
     EXPECT_EQ(std::ranges::count_if(transcript, [](const auto& m) { return m.role == MessageRole::USER; }), 2);
     EXPECT_TRUE(json(transcript).dump().contains(answer));
+    const auto progress = std::ranges::find_if(transcript, [](const auto& m) {
+        return m.role == MessageRole::ASSISTANT && !m.content.empty() && std::holds_alternative<TextContent>(m.content.front()) &&
+            std::get<TextContent>(m.content.front()).text == "The timestamp has no timezone.";
+    });
+    ASSERT_NE(progress, transcript.end());
+    EXPECT_FALSE(progress->metadata);
+    ASSERT_NE(std::next(progress), transcript.end());
+    const auto& blocker = *std::next(progress);
+    ASSERT_TRUE(blocker.metadata);
+    EXPECT_EQ(blocker.metadata->flowSuccess, false);
+    EXPECT_EQ(std::get<TextContent>(blocker.content.at(0)).text, question);
 
     TurnSubsessions restored(directory, selection, "turn", factory(), {}, {}, *parent);
     tools.replaceDynamic(restored.tools());
@@ -4800,6 +4814,62 @@ TEST_F(SessionTest, RunningFlowTakesEditedPendingTextInTurnAndNeverDispatchesAft
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000));
     EXPECT_EQ(provider->inputs.size(), 2u);
+}
+
+TEST_F(SessionTest, FlowPublishesProgressThenOnlyTheFirstStandaloneVerdictLiveAndOnReopen) {
+    std::promise<void> release;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t) {
+        EXPECT_EQ(ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+        auto response = reply("batch", "The retry completed.");
+        response["output"][0]["phase"] = "commentary";
+        auto verdict = reply("done", R"({"success":true,)").at("output").front();
+        verdict["content"].push_back({{"type", "output_text"}, {"text", R"("output":"Build passed"})"}});
+        response["output"].push_back(verdict);
+        response["output"].push_back(reply("late", R"({"success":false,"output":"Too late"})").at("output").front());
+        return response;
+    };
+    const auto checkMessages = [](const json& messages) {
+        int updates = 0, verdicts = 0;
+        for (const auto& message : messages) {
+            const auto metadata = message.value("metadata", json::object());
+            if (message.at("role") != "assistant") {
+                EXPECT_FALSE(metadata.contains("flow_success"));
+                continue;
+            }
+            ASSERT_EQ(message.at("content").size(), 1u);
+            const auto& text = message.at("content")[0].at("text");
+            if (metadata.contains("flow_success")) {
+                EXPECT_EQ(updates, 1);
+                EXPECT_EQ(metadata.at("flow_success"), true);
+                EXPECT_EQ(text, "Build passed");
+                ++verdicts;
+            } else {
+                EXPECT_EQ(text, "The retry completed.");
+                ++updates;
+            }
+        }
+        EXPECT_EQ(updates, 1);
+        EXPECT_EQ(verdicts, 1);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        const auto run = co_await startBuildFlow(client, directory.string(), "Verify the build");
+        const json attach{{"type", "session.attach"}, {"sessionId", run.at("sessionId")}};
+        co_await client.send(attach);
+        co_await discussionEvent(client, "session.attached");
+        release.set_value();
+        const auto live = co_await discussionEvent(client, "provider.message_arrived");
+        checkMessages(live.at("messages"));
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "flow.list"}});
+        const auto runs = (co_await discussionEvent(client, "flow.state")).at("state").at("runs");
+        EXPECT_EQ(runs.size(), 1u);
+        EXPECT_EQ(runs.at(0).at("status"), "success");
+        EXPECT_EQ(runs.at(0).at("output"), "Build passed");
+        co_await client.send(attach);
+        checkMessages((co_await discussionEvent(client, "session.attached")).at("messages"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(8), std::chrono::milliseconds(1000));
+    EXPECT_EQ(provider->inputs.size(), 1u);
 }
 
 TEST_F(SessionTest, FlowProgressWaitsForAReplyButFirstVerdictStopsRemainingSubsessions) {

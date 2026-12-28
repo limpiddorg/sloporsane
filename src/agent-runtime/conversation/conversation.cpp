@@ -54,6 +54,26 @@ void Conversation::append(const nlohmann::json& providerResponse) {
     append(messageTransformer->fromProviderFormat(providerResponse));
 }
 
+std::optional<FlowResult> Conversation::appendFlowResponse(const nlohmann::json& providerResponse) {
+    auto message = messageTransformer->fromProviderFormat(providerResponse);
+    auto verdict = FlowResult::parse(message);
+    if (verdict && !verdict->progressEnds.empty()) {
+        // Give each update its own journal identity. Only the final message gets
+        // generation metadata. Keep all original items, even after the first verdict,
+        // for exact replay; the verdict projection stops at that first result.
+        auto start = message.content.begin();
+        for (const auto end : verdict->progressEnds) {
+            const auto next = message.content.begin() + end;
+            append(Message{"flow_progress_" + message.id + "_" + std::to_string(end), MessageRole::ASSISTANT,
+                {std::make_move_iterator(start), std::make_move_iterator(next)}});
+            start = next;
+        }
+        message.content.erase(message.content.begin(), start);
+    }
+    append(message);
+    return verdict;
+}
+
 ProviderFormat Conversation::getProvider() const { return provider; }
 
 void Conversation::rebuildProviderContext(std::size_t portableBefore) {

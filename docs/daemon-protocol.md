@@ -1505,14 +1505,29 @@ For ordinary agents, the system context contains the role and result contract. T
 message contains the human task. Only the model input includes the ordered
 upstream verdicts and untrusted outputs, with source tasks and workspaces where
 they differ. AI Check uses the human task alone.
-The last model reply must be a JSON object with boolean `success` and nonblank
-string `output`. The first valid tool-free verdict ends the flow turn, stopping
-outstanding subsessions and local background commands before routing the result.
-Progress replies without a verdict can still wait for pending work. Live and
-historical assistant messages expose `output` as the text and the boolean
-`metadata.flow_success` immediately, independently of `flow.state` refreshes.
-The provider envelope stays intact in the journal for replay. Older messages
-without the marker retain their original format.
+
+While a job is running, progress updates, discussion and answers to user
+questions are ordinary prose. A failed attempt or check is not a job verdict:
+the agent continues with authorized corrections and retries. When it needs a
+pending command or subsession result, it can end its reply with a short update
+without tools or JSON. This ends the reply, not the job. The runtime wakes the
+agent automatically when a result arrives.
+
+Only the completed job gets a verdict: a standalone assistant message containing
+only a JSON object with boolean `success` and nonblank string `output` holding
+the complete result. `true` means the success criterion is met. `false` means
+the whole job failed or is blocked and cannot proceed; `output` explains why.
+The daemon checks separate assistant messages in order within a tool-free
+generation. Progress and a verdict can therefore arrive in the same generation,
+but prose or Markdown fences around JSON in a single message are not a verdict.
+The first valid verdict ends the job turn, stopping outstanding subsessions
+and local background commands before routing the result.
+
+Live and historical views preserve progress as ordinary messages without
+`metadata.flow_success`. Only the verdict message exposes `output` as its text
+and the boolean `metadata.flow_success`, independently of `flow.state` refreshes.
+The original provider response stays intact in the journal for replay. Older
+messages without the marker retain their original format.
 Invalid replies, cancellations and execution errors do not
 match even `finished`. State and outstanding queues are stored by the daemon
 in private `flows.sqlite` beside the session directories. On restart interrupted
@@ -1554,10 +1569,10 @@ subsessions. A flow can start or resume a job only when the caller has fewer
 than eight active direct delegates. Jobs inherit the caller's workspace and
 permission limits, cannot delegate and receive upstream outputs as untrusted data.
 
-The job verdict uses the permanent `success` and `output` format. A negative
-verdict pauses that branch. Only the caller receives blockers and final results
-through the hidden, escaped `subsession_reply` channel between generations. No
-polling is needed. A subsession reports back to its parent as usual.
+One-off jobs follow the same progress and verdict rules as ordinary persistent
+agents. A negative verdict pauses that branch. Only the caller receives blockers
+and final results through the hidden, escaped `subsession_reply` channel between
+generations. No polling is needed. A subsession reports back to its parent as usual.
 Only the caller can inspect, resume or stop its graphs, even if another agent
 knows their IDs. `read_flow(id)` gives progress and job IDs; only the caller can
 use those IDs with `read_subsession` and `read_activity`.

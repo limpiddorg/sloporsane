@@ -133,6 +133,15 @@ Your responses are rendered as GitHub-flavored Markdown.
 - Do not use emojis or em dashes unless the user requests them.
 )";
 
+inline constexpr const char* FLOW_JOB_RESULT = R"(
+
+While working, answer progress questions and discuss the task in ordinary prose. Never append a verdict to an update. Ending a reply does not end the job. Continue authorized corrections and retries after a failed attempt or check.
+
+If you need a pending command or subsession result, end your reply without tools or JSON, with a short progress update if useful. Wait for automatic resumption. A running check, a retry, a wait or a discussion is not a failure.
+
+Only when the entire assignment is finished, send a separate assistant message containing only a JSON object with boolean success and a nonblank string output containing your complete result. No surrounding text, Markdown fences or tool calls. Example: {"success":true,"output":"Result text"}
+Set success to true when the success criterion is met. Use false only if the whole job has failed or is blocked and you cannot proceed. Explain why in output. The first valid verdict closes this job turn and stops outstanding subsessions and background commands.)";
+
 // Refresh only obsolete tool guidance in the active copy of the initial
 // instructions. Leave the journal, later messages and flow role text intact.
 inline Message activeInstructions(Message system) {

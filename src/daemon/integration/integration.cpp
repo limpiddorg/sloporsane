@@ -1953,7 +1953,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
             // Ordinary verdicts keep their provider envelope in the journal. Switch messages are already projected.
             flowResult = event.flowResult;
             if (flowResult->switchResults.is_null()) {
-                auto& content = reply.at("messages").at(0).at("content").get_ref<nlohmann::json::array_t&>();
+                auto& content = reply.at("messages").back().at("content").get_ref<nlohmann::json::array_t&>();
                 std::erase_if(content, [](const auto& part) { return part.at("type") == "text"; });
                 content.push_back({{"type", "text"}, {"text", flowResult->output}});
             }

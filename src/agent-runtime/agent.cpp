@@ -1304,7 +1304,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     {
                         std::lock_guard responseLock(mutex);
                         contextUsage.lastTurnUsedContext = provider->getUsedContext(response);
-                        conversation.append(response);
+                        const auto firstMessage = conversation.getMessages().size();
+                        if (flowTurn && !evaluating) arrived.flowResult = conversation.appendFlowResponse(response);
+                        else conversation.append(response);
                         conversation.setLastElapsedMs(generationMetadata().durationMs);
                         conversation.setLastModelCall({model, reasoningEffort, static_cast<std::uint64_t>(modelDuration),
                             provider->getOutputTokens(response)});
@@ -1313,16 +1315,18 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         responseId = message.id;
                         for (const auto& content : message.content)
                             if (const auto* call = std::get_if<ToolCallContent>(&content)) calls.push_back(*call);
-                        if ((flowTurn || evaluating) && calls.empty()) arrived.flowResult = FlowResult::parse(message, switchConditions);
+                        if (evaluating && calls.empty()) arrived.flowResult = FlowResult::parse(message, switchConditions);
                         if (evaluating && calls.empty() && !arrived.flowResult)
                             throw std::runtime_error("Switch requires exactly one boolean decision and a nonblank reason for each condition.");
                         waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (subsessions && subsessions->canWait()));
                         if (calls.empty() && !waiting) {
                             finalMetadata = generationMetadata();
-                            if (arrived.flowResult && !evaluating) finalMetadata->flowSuccess = arrived.flowResult->success;
-                            conversation.setLastGenerationMetadata(*finalMetadata);
+                            auto metadata = *finalMetadata;
+                            if (arrived.flowResult && !evaluating) metadata.flowSuccess = arrived.flowResult->success;
+                            conversation.setLastGenerationMetadata(std::move(metadata));
                         }
-                        arrived.messages.push_back(message);
+                        const auto& messages = conversation.getMessages();
+                        arrived.messages.assign(messages.begin() + firstMessage, messages.end());
                         if (evaluating) {
                             // Keep provider replay only in this worker. Journal and live viewers see the same validated summary.
                             auto& content = arrived.messages.back().content;

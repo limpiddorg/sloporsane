@@ -96,6 +96,8 @@ struct Message {
     std::optional<BackgroundResult> backgroundResult;
 
     bool displayOnly() const { return manualApproval.has_value() || recap || turnOutcome.has_value(); }
+    // Progress split from a verdict shares the verdict's model call.
+    bool sharesModelCall() const { return id.starts_with("flow_progress_"); }
     // Steering splits the visible Activity, not the snapshot or execution.
     bool startsTurn() const { return role == MessageRole::USER && !recap && !id.starts_with("steer_"); }
 };
