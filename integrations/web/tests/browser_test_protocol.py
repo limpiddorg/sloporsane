@@ -180,10 +180,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         page = self.page
         await page.set_viewport_size({'width': 390, 'height': 780})
         await page.get_by_role('button', name='Saved sessions').click()
-        nav = page.get_by_role('navigation', name='Conversations')
+        nav = page.get_by_role('navigation', name='Sessions', exact=True)
         await expect(nav.locator('.recent-session-title')).to_have_text([self.session['title']])
         rows = [{'id': f'{i:032x}', 'title': f'Older session {i}'} for i in range(50)]
-        await self.emit({'type': 'sessions.changed', 'sessions': rows, 'catalogVersion': 'cached', 'activity': {}})
+        activity = {row['id']: {'working': True} for row in rows}
+        await self.emit({'type': 'sessions.changed', 'sessions': rows, 'catalogVersion': 'cached', 'activity': activity})
         await expect(nav.locator('.recent-session')).to_have_count(50)
         cdp = await page.context.new_cdp_session(page)
         await cdp.send('Emulation.setTouchEmulationEnabled', {'enabled': True})
@@ -207,12 +208,176 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request['type'] for request in requests], ['session.list'])
         self.assertEqual(requests[0]['catalogVersion'], 'cached')
 
+    async def open_sessions(self):
+        await self.page.locator('button.sessions-more').click()
+        picker = self.page.locator('dialog.sessions-dialog')
+        await expect(picker).to_be_visible()
+        search = picker.get_by_role('searchbox', name='Search sessions')
+        await expect(search).to_be_focused()
+        await expect(search).to_have_value('')
+        return picker
+
+    async def test_sidebar_shows_three_latest_plus_working_unseen_and_recently_finished(self):
+        page = self.page
+        nav = page.get_by_role('navigation', name='Sessions', exact=True)
+        titles = nav.locator('.recent-session-title')
+        await expect(titles).to_have_text([self.session['title']])
+        await expect(page.locator('.session-sidebar').get_by_role('searchbox')).to_have_count(0)
+        await page.clock.install()
+        await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        now = await page.evaluate('Date.now()')
+        rows = [{'id': f'{i:032x}', 'title': f'Chat {i}', 'lastUserMessageAt': 100 - i} for i in range(9)]
+        rows[0]['pinned'] = True
+        rows[4].update(updatedAt=now, lastOpenedAt=now)
+        rows[6]['unseenCompletion'] = True
+        rows[7]['lastActiveEndedAt'] = now - 599_000
+        rows[8]['lastActiveEndedAt'] = now - 10 * 60_000
+        activity = {rows[i]['id']: {'working': True} for i in (0, 1, 5)}
+        activity[rows[4]['id']] = {'openedBy': 'mobile'}
+        sessions = [*reversed(rows), dict(self.session, lastUserMessageAt=101), rows[1], rows[5]]
+        await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': activity,
+                         'info': {'session_pins': True}})
+        await expect(page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')).to_have_text(['Chat 0'])
+        latest = [self.session['title'], 'Chat 1', 'Chat 2']
+        await expect(titles).to_have_text([*latest, 'Chat 5', 'Chat 6', 'Chat 7'])
+        await expect(nav.locator('[data-activity="unseen"]')).to_contain_text('Chat 6')
+        activity[rows[3]['id']] = {'working': True}
+        await self.emit({'type': 'sessions.changed', 'activity': activity})
+        await expect(titles).to_have_text([*latest, 'Chat 3', 'Chat 5', 'Chat 6', 'Chat 7'])
+        rows[6].update(unseenCompletion=False, lastActiveEndedAt=now)
+        rows[3]['lastActiveEndedAt'] = now
+        del activity[rows[3]['id']]
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': activity})
+        await expect(nav.locator('[data-activity="unseen"]')).to_have_count(0)
+        await expect(titles).to_have_text([*latest, 'Chat 3', 'Chat 5', 'Chat 6', 'Chat 7'])
+        await page.clock.run_for(999)
+        await expect(titles).to_have_text([*latest, 'Chat 3', 'Chat 5', 'Chat 6', 'Chat 7'])
+        await page.clock.run_for(1)
+        await expect(titles).to_have_text([*latest, 'Chat 3', 'Chat 5', 'Chat 6'])
+        activity[rows[3]['id']] = {'working': True, 'waitingFor': 'question'}
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': activity})
+        await expect(nav.locator('[data-activity="waiting"]')).to_contain_text('Chat 3')
+        await page.clock.fast_forward(599_000)
+        await expect(titles).to_have_text([*latest, 'Chat 3', 'Chat 5'])
+        del activity[rows[3]['id']]
+        rows[3]['unseenCompletion'] = True
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': activity})
+        await expect(nav.locator('[data-activity="unseen"]')).to_contain_text('Chat 3')
+        await page.clock.fast_forward(601_000)
+        await expect(titles).to_have_text([*latest, 'Chat 3', 'Chat 5'])
+        rows[3].update(unseenCompletion=False, lastActiveEndedAt=await page.evaluate('Date.now()'))
+        await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': activity})
+        await expect(nav.locator('[data-activity="unseen"]')).to_have_count(0)
+        await page.clock.fast_forward(599_999)
+        rows[3]['title'] = 'Renamed'
+        await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': activity})
+        await expect(titles).to_have_text([*latest, 'Renamed', 'Chat 5'])
+        await page.clock.run_for(1)
+        await expect(titles).to_have_text([*latest, 'Chat 5'])
+        await self.emit({'type': 'session.deleted', 'sessionId': rows[5]['id']})
+        await expect(titles).to_have_text(latest)
+        await self.emit({'type': 'sessions.changed', 'activity': activity})
+        await page.clock.fast_forward(600_000)
+        await expect(titles).to_have_text(latest)
+
+    async def test_sessions_dialog_empty_and_backdrop_dismissal(self):
+        await self.emit({'type': 'session.listed', 'sessions': []})
+        await expect(self.page.locator('.session-sidebar .session-search-empty')).to_have_text('No saved sessions')
+        picker = await self.open_sessions()
+        await expect(picker.locator('.session-search-empty')).to_have_text('No saved sessions')
+        await self.page.mouse.click(10, 10)
+        await expect(picker).to_be_hidden()
+        await expect(self.page.locator('button.sessions-more')).to_be_focused()
+
+    async def test_sessions_dialog_scrolls_a_bounded_window_and_opens_an_older_chat(self):
+        page = self.page
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Keep this draft')
+        rows = [{'id': f'{i:032x}', 'title': f'Archive {i}', 'lastUserMessageAt': 500 - i} for i in range(500)]
+        rows[-1]['workspace'] = '/projects/café'
+        self.histories[rows[-1]['id']] = (rows[-1], [])
+        await self.emit({'type': 'session.listed', 'sessions': [*reversed(rows), dict(self.session, lastUserMessageAt=501)]})
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title'], 'Archive 0', 'Archive 1'])
+        picker = await self.open_sessions()
+        scroll = picker.locator('.sessions-scroll')
+        titles = scroll.locator('.recent-session-title')
+        first = scroll.get_by_text(self.session['title'], exact=True)
+        last = scroll.get_by_text('Archive 499', exact=True)
+        await expect(first).to_be_in_viewport()
+        await expect(titles.nth(3)).to_have_text('Archive 2')
+        await expect(last).to_have_count(0)
+        self.assertLess(await titles.count(), 100)
+        full_height = await scroll.evaluate('node => node.scrollHeight')
+        await scroll.evaluate('node => node.scrollTop = (node.scrollHeight - node.clientHeight) / 2')
+        await expect(scroll.get_by_text('Archive 249', exact=True)).to_be_in_viewport()
+        await scroll.evaluate('node => node.scrollTop = node.scrollHeight')
+        await expect(last).to_be_in_viewport()
+        await expect(first).to_have_count(0)
+        self.assertLess(await titles.count(), 100)
+        self.assertEqual(full_height, await scroll.evaluate('node => node.scrollHeight'))
+        await scroll.evaluate('node => node.scrollTop = 0')
+        await expect(first).to_be_in_viewport()
+        await expect(last).to_have_count(0)
+        search = picker.locator('.session-search')
+        await search.fill('missing')
+        await expect(titles).to_have_count(0)
+        await expect(picker.locator('.session-search-empty')).to_have_text('No matching sessions')
+        await search.clear()
+        await expect(first).to_be_in_viewport()
+        self.assertEqual(full_height, await scroll.evaluate('node => node.scrollHeight'))
+        await search.fill('Archive')
+        await page.keyboard.press('Escape')
+        await expect(picker).to_be_hidden()
+        await expect(page.locator('button.sessions-more')).to_be_focused()
+        await expect(draft).to_have_value('Keep this draft')
+        await expect(page.locator('.session-sidebar .recent-session[aria-current="page"]')).to_have_text(self.session['title'])
+        self.assertFalse(any(r['type'] in ('session.attach', 'session.new') for r in self.requests))
+        await draft.clear()
+        await self.open_sessions()
+        await expect(first).to_be_in_viewport()
+        await search.fill('arch cafe')
+        await expect(titles).to_have_text(['Archive 499'])
+        await last.click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], rows[-1]['id'])
+        await expect(picker).to_be_hidden()
+        await expect(page.locator('.session-title')).to_have_text('Archive 499')
+
     async def confirm_pin(self, session, pinned):
         request = await self.next_request('session.set_pinned')
         self.assertEqual((request['sessionId'], request['pinned']), (session['id'], pinned))
         self.assertFalse(request.get('ifUnset'))
         session['pinned'] = pinned
         await self.emit({**request, 'type': 'session.pinned'})
+
+    async def test_sessions_dialog_edits_a_hidden_chat_without_switching(self):
+        page = self.page
+        rows = [{'id': letter * 32, 'title': f'Chat {letter}'} for letter in 'bcde']
+        await self.emit({'type': 'session.listed', 'sessions': [self.session, *rows], 'info': {'session_pins': True},
+                         'activity': {rows[2]['id']: {'openedBy': 'mobile'}}})
+        await expect(page.locator('.recent-session-title')).to_have_text([self.session['title'], 'Chat b', 'Chat c'])
+        picker = await self.open_sessions()
+        locked = picker.locator('.recent-session-row').filter(has_text='Chat d')
+        await expect(locked.locator('.recent-session')).to_be_disabled()
+        await expect(locked.locator('.pin-session')).to_be_disabled()
+        row = picker.locator('.recent-session-row').filter(has_text='Chat e')
+        await row.hover()
+        await row.get_by_role('button', name='More actions: Chat e').click()
+        await row.get_by_role('menuitem', name='Rename').click()
+        field = page.get_by_role('dialog', name='Rename session').get_by_label('Session title')
+        await field.fill('Renamed')
+        await field.press('Enter')
+        request = await self.next_request('session.rename')
+        self.assertEqual((request['sessionId'], request['title']), (rows[-1]['id'], 'Renamed'))
+        await self.emit({**request, 'type': 'session.renamed'})
+        row = picker.locator('.recent-session-row').filter(has_text='Renamed')
+        await row.hover()
+        await row.get_by_role('button', name='Pin session: Renamed').click()
+        await self.confirm_pin(rows[-1], True)
+        await expect(picker.locator('.recent-session-title').first).to_have_text('Renamed')
+        await page.keyboard.press('Escape')
+        await expect(picker).to_be_hidden()
+        await expect(page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')).to_have_text(['Renamed'])
+        self.assertFalse(any(r['type'] in ('session.attach', 'session.new') for r in self.requests))
 
     async def test_sidebar_imports_only_legacy_pins_without_a_daemon_choice(self):
         page = self.page
@@ -239,9 +404,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         titles = page.locator('.recent-session-title')
         headings = page.locator('.recents-heading')
         pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
-        conversations = page.get_by_role('navigation', name='Conversations').locator('.recent-session-title')
+        conversations = page.get_by_role('navigation', name='Sessions', exact=True).locator('.recent-session-title')
         await expect(titles).to_have_text([self.session['title']])
-        await expect(headings).to_have_text(['Conversations'])
+        await expect(headings).to_have_text(['Sessions'])
         recent = {'id': 'b' * 32, 'title': 'Recent chat', 'lastUserMessageAt': 30}
         older = {'id': 'c' * 32, 'title': 'Older chat', 'lastUserMessageAt': 10}
         sessions = [recent, older, self.session]
@@ -256,22 +421,24 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(unaffected).to_have_css('opacity', '1')
         await expect(page.get_by_role('button', name='New chat', exact=True)).to_have_css('opacity', '1')
         await self.confirm_pin(older, True)
-        await expect(headings).to_have_text(['Pinned', 'Conversations'])
+        await expect(headings).to_have_text(['Pinned', 'Sessions'])
         await expect(pinned).to_have_text(['Older chat'])
         await expect(conversations).to_have_text(['Recent chat', self.session['title']])
-        search = page.get_by_role('searchbox', name='Search conversations')
-        await search.click()
+        picker = await self.open_sessions()
+        search = picker.locator('.session-search')
+        results = picker.locator('.recent-session-title')
+        await expect(results).to_have_text(['Older chat', 'Recent chat', self.session['title']])
+        pin = picker.get_by_role('button', name='Pin session: Older chat')
         await expect(pin).to_have_attribute('aria-pressed', 'true')
         await search.fill('older')
-        await expect(titles).to_have_text(['Older chat'])
-        await expect(page.locator('.session-search-empty')).to_have_count(0)
+        await expect(results).to_have_text(['Older chat'])
+        await expect(picker.locator('.session-search-empty')).to_have_count(0)
         await search.fill('recent')
-        await expect(titles).to_have_text(['Recent chat'])
-        await expect(headings).to_have_text(['Conversations'])
+        await expect(results).to_have_text(['Recent chat'])
         await search.fill('chat')
         older['title'] = 'Renamed chat'
         await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'activity': {}})
-        await expect(titles).to_have_text(['Renamed chat', 'Recent chat'])
+        await expect(results).to_have_text(['Renamed chat', 'Recent chat'])
         self.assertFalse(any(item['type'] in ('session.attach', 'session.new') for item in self.requests))
 
         await page.reload()
@@ -282,7 +449,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(pin).to_have_attribute('title', 'Unpin session')
         await pin.click()
         await self.confirm_pin(older, False)
-        await expect(headings).to_have_text(['Conversations'])
+        await expect(headings).to_have_text(['Sessions'])
         await expect(conversations).to_have_text(['Recent chat', 'Renamed chat', self.session['title']])
 
     async def test_sidebar_sorts_pinned_conversations_by_last_send(self):
@@ -292,7 +459,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         second = {'id': 'c' * 32, 'title': 'Second', 'lastUserMessageAt': 10, 'updatedAt': 40}
         sessions = [first, second, self.session]
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'info': {'session_pins': True}})
-        conversations = page.get_by_role('navigation', name='Conversations')
+        conversations = page.get_by_role('navigation', name='Sessions', exact=True)
         pinned = page.get_by_role('navigation', name='Pinned').locator('.recent-session-title')
         for session in (first, second):
             title = session['title']
@@ -343,8 +510,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         titles = page.locator('.recent-session-title')
         menu = page.get_by_role('button', name='Conversation actions')
         await expect(menu).to_be_enabled()
-        search = page.get_by_role('searchbox', name='Search conversations')
-        self.assertGreater((await menu.bounding_box())['x'], (await search.bounding_box())['x'])
         dialog = page.get_by_role('dialog', name='Tags')
         field = dialog.get_by_label('Add tags')
 
@@ -400,10 +565,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await tag_field.fill('URGENT')
         await tag_field.press('Enter')
         await expect(titles).to_have_text(['Older chat'])
-        await search.fill('recent')
-        await expect(page.locator('.session-search-empty')).to_have_text('No matching conversations')
-        await page.get_by_role('button', name='Remove filter: urgent').click()
-        await expect(titles).to_have_text(['Recent chat'])
+        picker = await self.open_sessions()
+        await picker.get_by_role('searchbox').fill('recent')
+        await expect(picker.locator('.session-search-empty')).to_have_text('No matching sessions')
+        await picker.get_by_role('button', name='Remove filter: urgent').click()
+        await expect(picker.locator('.recent-session-title')).to_have_text(['Recent chat'])
+        await picker.get_by_role('button', name='Close sessions').click()
+        await expect(picker).to_be_hidden()
+        await expect(titles).to_have_text(['Older chat', 'Recent chat'])
         await edit('Recent chat')
         await dialog.get_by_role('button', name='Remove tag: web').click()
         await dialog.get_by_role('button', name='Cancel').click()
@@ -411,12 +580,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await dialog.get_by_role('button', name='Remove tag: web').click()
         await dialog.get_by_role('button', name='Save').click()
         await saved(recent, [])
-        await expect(titles).to_have_count(0)
+        await expect(titles).to_have_text(['Older chat'])
         recent['tags'] = ['web']
         await self.emit({'type': 'sessions.changed', 'sessions': sessions, 'catalogChanged': True})
-        await expect(titles).to_have_text(['Recent chat'])
+        await expect(titles).to_have_text(['Older chat', 'Recent chat'])
         await page.get_by_role('button', name='Remove filter: web').click()
-        await expect(titles).to_have_text(['Recent chat'])
+        await expect(titles).to_have_text(['Older chat', 'Recent chat', self.session['title']])
 
     async def test_sidebar_selection_preserves_filters_and_retries_only_unfinished_tags(self):
         page = self.page
@@ -430,17 +599,19 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await menu.click()
         await page.get_by_role('menuitem', name='Filter by tag').click()
         await page.get_by_role('textbox', name='Filter by tag').press_sequentially('web ')
+        picker = await self.open_sessions()
+        menu = picker.get_by_role('button', name='Conversation actions')
         await menu.click()
-        await page.get_by_role('menuitem', name='Select').click()
-        tag = page.get_by_role('button', name='Tag selected conversations')
+        await picker.get_by_role('menuitem', name='Select').click()
+        tag = picker.get_by_role('button', name='Tag selected conversations')
         await expect(tag).to_be_disabled()
-        await expect(page.get_by_role('checkbox', name='Locked')).to_be_disabled()
-        await expect(page.locator('.pin-session, .more-session')).to_have_count(0)
-        await page.get_by_role('navigation', name='Pinned').get_by_text(first['title']).click()
-        search = page.get_by_role('searchbox', name='Search conversations')
+        await expect(picker.get_by_role('checkbox', name='Locked')).to_be_disabled()
+        await expect(picker.locator('.pin-session, .more-session')).to_have_count(0)
+        await picker.get_by_role('navigation', name='Pinned').get_by_text(first['title']).click()
+        search = picker.get_by_role('searchbox')
         await search.fill('Other')
-        await page.get_by_role('checkbox', name='Other session').check()
-        await expect(page.get_by_text('2 selected')).to_be_visible()
+        await picker.get_by_role('checkbox', name='Other session').check()
+        await expect(picker.get_by_text('2 selected')).to_be_visible()
         await tag.click()
         dialog = page.get_by_role('dialog', name='Tag 2 conversations')
         apply = dialog.get_by_role('button', name='Apply')
@@ -462,9 +633,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({**req, 'type': 'session.tagged', 'tags': ['web', 'mobile', 'urgent']})
         await expect(menu).to_be_visible()
         await expect(search).to_have_value('Other')
-        await expect(page.get_by_role('button', name='Remove filter: web')).to_be_visible()
+        await expect(picker.get_by_role('button', name='Remove filter: web')).to_be_visible()
         await search.clear()
-        await expect(page.get_by_role('navigation', name='Pinned')).to_be_visible()
+        await expect(picker.get_by_role('navigation', name='Pinned')).to_be_visible()
         self.assertFalse(any(r['type'] in ('session.attach', 'session.set_tags') for r in self.requests))
 
     async def test_sidebar_narrow_selection_actions_and_cancel(self):
@@ -732,7 +903,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await row.hover()
         await more.click()
         await expect(delete).to_be_visible()
-        await page.get_by_role('searchbox', name='Search conversations').click()
+        await page.get_by_role('heading', name='Sessions', exact=True).click()
         await expect(delete).to_have_count(0)
         await row.hover()
         await more.click()
@@ -815,15 +986,21 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             {'id': 'c' * 32, 'title': 'Fix sidebar', 'lastUserMessageAt': 10, 'updatedAt': 35, 'lastOpenedAt': 40},
         ]
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': {}})
-        titles = page.locator('.recent-session-title')
+        titles = page.locator('.session-sidebar .recent-session-title')
         await expect(titles).to_have_text(['Fix settings', 'Fix sidebar', self.session['title']])
-        search = page.get_by_role('searchbox', name='Search conversations')
+        picker = await self.open_sessions()
+        search = picker.locator('.session-search')
+        results = picker.locator('.recent-session-title')
         await search.fill('fx s')
-        await expect(titles).to_have_text(['Fix settings', 'Fix sidebar'])
+        await expect(results).to_have_text(['Fix settings', 'Fix sidebar'])
         sessions[2].update(lastUserMessageAt=50, updatedAt=50)
         await self.emit({'type': 'session.listed', 'sessions': sessions, 'activity': {}})
-        await expect(titles).to_have_text(['Fix sidebar', 'Fix settings'])
-        row = page.locator('.recent-session').filter(has_text='Fix sidebar')
+        await expect(results).to_have_text(['Fix sidebar', 'Fix settings'])
+        await search.clear()
+        await expect(results).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
+        await page.keyboard.press('Escape')
+        await expect(picker).to_be_hidden()
+        row = page.locator('.session-sidebar .recent-session').filter(has_text='Fix sidebar')
         title = row.locator('.recent-session-title')
         left = await title.evaluate('node => node.getBoundingClientRect().left')
         await self.emit({'type': 'sessions.changed', 'activity': {'c' * 32: {'openedBy': 'tui', 'working': True}}, 'catalogChanged': False})
@@ -841,7 +1018,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(title).to_have_css('background-image', 'none')
         await self.emit({'type': 'sessions.changed', 'activity': {
             'b' * 32: {'working': True}, 'c' * 32: {'working': True}}, 'catalogChanged': False})
-        await expect(page.locator('[data-activity="working"] .loading-buoy')).to_have_count(2)
+        working = page.locator('.session-sidebar [data-activity="working"]').filter(has_text='Fix ')
+        await expect(working.locator('.loading-buoy')).to_have_count(2)
         sessions[2]['unseenCompletion'] = True
         await self.emit({'type': 'sessions.changed', 'activity': {}, 'catalogChanged': True, 'sessions': sessions})
         await expect(row.locator('..')).to_have_attribute('data-activity', 'unseen')
@@ -859,7 +1037,6 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(row.locator('..')).not_to_have_attribute('data-activity', 'unseen')
         await expect(row.locator('.session-signal > *')).to_have_count(0)
         self.assertEqual(left, await title.evaluate('node => node.getBoundingClientRect().left'))
-        await search.clear()
         await expect(titles).to_have_text(['Fix sidebar', 'Fix settings', self.session['title']])
 
     async def test_temporary_sail_waits_for_catalog_removal_and_cancels_on_reattachment(self):
@@ -3704,7 +3881,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit({'type': 'session.reset', 'info': {}})
         await self.emit({'type': 'session.listed', 'sessions': []})
         conversations = self.page.locator('.recent-sessions')
-        empty = conversations.get_by_text('No saved conversations')
+        empty = conversations.get_by_text('No saved sessions')
         pending = conversations.get_by_role('status', name='Generating title')
         await expect(empty).to_be_visible()
         draft = self.page.get_by_label('Discussion draft', exact=True)

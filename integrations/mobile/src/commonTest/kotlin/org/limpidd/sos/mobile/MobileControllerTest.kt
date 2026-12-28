@@ -2088,6 +2088,61 @@ class MobileControllerTest {
     }
 
     @Test
+    fun compactSessionsIncludeTheFirstThreeAndEveryLiveOrRecentExceptionOnce() {
+        val now = 1_755_000_000_000L
+        val sessions = listOf(obj("id" to "P", "pinned" to true, "updatedAt" to 10)) +
+            "ABCDEFG".mapIndexed { i, id ->
+                obj("id" to "$id", "lastUserMessageAt" to 7 - i, "unseenCompletion" to (id == 'E'),
+                    "lastActiveEndedAt" to when (id) {
+                        'F' -> now - 599_000
+                        'G' -> now - 600_000
+                        else -> null
+                    })
+            }
+        val activity = obj("P" to obj("working" to true), "A" to obj("working" to true), "D" to obj("working" to true))
+        fun compact(sessions: List<Record>, time: Long = now): ConversationPage {
+            val index = ConversationIndex(sessions)
+            return index.Selection("", index.pins).compact(activity, time)
+        }
+        assertTrue(compact(emptyList()).others.isEmpty())
+        assertEquals(sessions.slice(1..2), compact(sessions.take(3)).others)
+        val page = compact(sessions.reversed())
+        assertEquals(listOf(sessions.first()), page.pinned)
+        assertEquals(listOf("A", "B", "C", "D", "E", "F"), page.others.map { it.str("id") })
+        assertEquals(now + 1000, page.refreshAt)
+        assertEquals(page, compact(sessions + sessions))
+        assertEquals(page, compact(sessions, now + 999))
+        val expired = compact(sessions, now + 1000)
+        assertEquals(sessions.slice(1..5), expired.others)
+        assertNull(expired.refreshAt)
+    }
+
+    @Test
+    fun compactSessionsUseDaemonTransitionsBeyondTheFirstPageAndDropDeletedRows() {
+        val now = 1_755_000_000_000L
+        val idle = List(45) { i -> obj("id" to "s$i", "updatedAt" to now - i) }
+        val working = obj("last" to obj("working" to true))
+        fun compact(last: Record?, activity: Record = emptyRecord, at: Long = now): ConversationPage {
+            val index = ConversationIndex(idle + listOfNotNull(last))
+            return index.Selection("", index.pins).compact(activity, at)
+        }
+        val last = obj("id" to "last")
+        val unseen = obj("id" to "last", "unseenCompletion" to true)
+        val opened = obj("id" to "last", "lastActiveEndedAt" to now)
+        assertEquals(idle.take(3) + last, compact(last, working).others)
+        assertEquals(idle.take(3) + last, compact(last, obj("last" to obj("waitingFor" to "permission"))).others)
+        assertEquals(idle.take(3) + unseen, compact(unseen, at = now + 900_000).others)
+        assertEquals(idle.take(3) + opened, compact(opened, at = now + 599_999).others)
+        assertEquals(idle.take(3), compact(opened, at = now + 600_000).others)
+        val resumed = compact(opened, working, now + 600_000)
+        assertEquals(idle.take(3) + opened, resumed.others)
+        assertNull(resumed.refreshAt)
+        val finished = obj("id" to "last", "lastActiveEndedAt" to now + 700_000)
+        assertEquals(now + 1_300_000, compact(finished, at = now + 800_000).refreshAt)
+        assertEquals(idle.take(3), compact(null, working).others)
+    }
+
+    @Test
     fun pinsComeFromDaemonAndLegacyPinsAreClearedOnlyAfterAck() = runTest {
         val storage = MemoryStorage()
         val profile = Endpoint("Fixture", "wss://daemon.test/sos", pins = setOf("old"))

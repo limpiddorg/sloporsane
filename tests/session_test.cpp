@@ -1078,6 +1078,7 @@ TEST_F(SessionTest, DisconnectDoesNotCancelAcceptedGeneration) {
         auto saved = registry.load(id);
         EXPECT_EQ(saved->getInfo().ephemeral, ephemeral);
         EXPECT_TRUE(saved->getInfo().unseenCompletion);
+        EXPECT_EQ(saved->getInfo().lastActiveEndedAt, 0u);
         EXPECT_NE(json(saved->activeConversation().getMessages()).dump().find("Completed without a client"), std::string::npos);
     }
 }
@@ -1260,6 +1261,49 @@ TEST_F(SessionTest, PinChangesSurviveRestartAndLegacyImportsRespectUnpin) {
     EXPECT_FALSE(reader.setPinned(id, true, true, nullptr));
     EXPECT_EQ(reader.inspect(id).pinned, false);
     EXPECT_EQ(reader.inspect(id).tags, (std::vector<std::string>{"web"}));
+}
+
+TEST_F(SessionTest, WatchedCatalogDatesTheEndOfAttachedWorkIncludingCancellation) {
+    std::string id;
+    std::uint64_t ended = 0;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.list"}, {"watch", true}});
+        co_await receiveEvent(client);
+        for (const bool cancel : {false, true}) {
+            provider->waitForCancellation = cancel;
+            co_await client.send({{"type", "message.send"}, {"text", "Hello"}, {"workspace", directory.string()}});
+            std::string version;
+            bool terminal = false;
+            for (;;) {
+                const auto event = co_await receiveEvent(client);
+                if (event.at("type") == "session.created") id = event.at("session").at("id");
+                if (event.at("type") == (cancel ? "execution.cancelled" : "execution.completed")) terminal = true;
+                if (event.at("type") != "sessions.changed" || !event.contains("sessions")) continue;
+                const auto& item = event.at("sessions").at(0);
+                if (event.at("activity").at(id).at("working")) {
+                    EXPECT_EQ(item.value("lastActiveEndedAt", std::uint64_t{0}), ended);
+                    if (cancel && version.empty()) co_await client.send({{"type", "execution.cancel"}});
+                    version = event.at("catalogVersion");
+                    continue;
+                }
+                EXPECT_TRUE(terminal);
+                EXPECT_FALSE(version.empty());
+                EXPECT_FALSE(item.contains("unseenCompletion"));
+                ended = item.at("lastActiveEndedAt");
+                EXPECT_GE(ended, item.at("lastUserMessageAt").get<std::uint64_t>());
+                EXPECT_NE(event.at("catalogVersion"), version);
+                break;
+            }
+            co_await client.send({{"type", "session.list"}, {"catalogVersion", version}});
+            const auto listed = co_await receiveWebEvent(client);
+            EXPECT_EQ(listed.at("sessions").at(0).at("lastActiveEndedAt"), ended);
+        }
+        co_await client.send({{"type", "integration.close"}});
+    });
+    SessionRegistry restarted(directory / "sessions", factory());
+    EXPECT_EQ(restarted.inspect(id).lastActiveEndedAt, ended);
+    EXPECT_EQ(restarted.list().at(0).lastActiveEndedAt, ended);
 }
 
 TEST_F(SessionTest, ConditionalSessionListTracksCreationRenameAndDeletion) {
@@ -5128,6 +5172,28 @@ TEST_F(SessionTest, LastUserMessageTimeSurvivesRepliesAndReopening) {
     auto legacy = json(sessions.front());
     legacy.erase("lastUserMessageAt");
     EXPECT_EQ(legacy.get<SessionInfo>().lastUserMessageAt, sessions.front().updatedAt);
+}
+
+TEST_F(SessionTest, OnlyOpeningAnIdleUnreadDiscussionDatesTheEndOfActivity) {
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto session = registry.create(info());
+    const auto id = session->getInfo().id;
+    const auto updatedAt = session->getInfo().updatedAt;
+    session->recordOpen("", 10);
+    EXPECT_FALSE(json(session->getInfo()).contains("lastActiveEndedAt"));
+    session->recordUnseenCompletion();
+    session->recordOpen("", 20, true);
+    EXPECT_FALSE(session->getInfo().unseenCompletion);
+    EXPECT_EQ(session->getInfo().lastActiveEndedAt, 0u);
+    session->recordUnseenCompletion();
+    session->recordOpen("", 30);
+    session->recordOpen("terminal", 40);
+    registry.renameSession(id, "Edited", session.get());
+    const auto listed = registry.list().at(0);
+    EXPECT_FALSE(listed.unseenCompletion);
+    EXPECT_EQ(listed.lastOpenedAt, 40u);
+    EXPECT_EQ(listed.lastActiveEndedAt, 30u);
+    EXPECT_EQ(listed.updatedAt, updatedAt);
 }
 
 TEST_F(SessionTest, TerminalOpeningsPersistAndDoNotChangeActivity) {

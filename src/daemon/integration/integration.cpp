@@ -792,8 +792,9 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
     return result;
 }
 void Integration::detachSession() {
-    // A disconnected worker keeps its session until its last turn has finished saving.
-    if (session) registry.scheduleExpiry((discussion ? discussion : session)->getInfo());
+    // Keep the Discussion alive through the last activity publication, even on cancellation.
+    const auto family = discussion ? discussion : session;
+    if (family) registry.scheduleExpiry(family->getInfo());
     temporaryDraft = false;
     retraction.reset();
     queuedMessage.reset();
@@ -1047,7 +1048,7 @@ asio::awaitable<void> Integration::sendAttachedHistory(const IntegrationRequest&
     catch (...) { disconnectPeer(peer); throw; } // A partial transfer must never leave a usable, stale client view.
     if (peer) {
         registry.recoveredDrafts.erase(id);
-        (discussion ? discussion : session)->recordOpen(peer->terminalSessionId);
+        (discussion ? discussion : session)->recordOpen(peer->terminalSessionId, 0, !workingSessionFamily().empty());
         registry.publishSessionActivity(true);
     }
 }

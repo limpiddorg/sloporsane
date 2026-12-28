@@ -2466,9 +2466,9 @@ List metadata without loading agents:
 
 Response: `session.listed`, with `sessions`, ordered by `updatedAt` descending.
 `lastOpenedAt` (Unix milliseconds) records the most recent successful opening
-across integrations. The web sidebar and its search results put browser-local
-pins first. Within each group, they sort by `lastUserMessageAt` (Unix milliseconds,
-zero before the first send), newest first. Older sessions without this field
+across integrations. Web and mobile separate pinned and unpinned discussions.
+Within each group, they sort by `lastUserMessageAt` (Unix milliseconds, zero
+before the first send), newest first. Older sessions without this field
 fall back to `updatedAt`.
 Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the terminal
 configured on this connection. It is absent when that terminal has never opened
@@ -2477,6 +2477,16 @@ creation and attachment refresh the opening time without changing `updatedAt`.
 `unseenCompletion: true` marks a successful turn completed without an attached
 integration. It persists on the discussion until the next successful opening
 from any integration. An absent field means false.
+`lastActiveEndedAt` (optional Unix milliseconds) records when the Discussion
+last went from `working` or `unseenCompletion` to neither. This includes
+finishing an attached turn, cancellation and failure. A successful detached
+turn remains active until opened; clearing its unread marker while work still
+runs does not start the clock. Ordinary openings and catalog updates do not
+refresh the timestamp. It persists across reconnects and daemon restarts;
+absence means no known transition, not `updatedAt` or `lastOpenedAt`.
+The full `session.listed` and watched `sessions.changed` catalogs include
+this field when known. Compact lists can keep recently active discussions
+visible for ten minutes without changing sort order or pruning the catalog.
 Each conversation persists up to 100 distinct terminal identities with their
 latest opening times in its SQLite metadata; the least recently opened is evicted.
 New conversations start with no terminal history; the persisted metadata requires

@@ -197,7 +197,12 @@ Only removal from the daemon catalog dissolves the row. A filled pin marks a pin
 are shared with the web app through the daemon. Older device pins are imported
 only when the daemon has no saved pin or unpin for that conversation.
 
-Use the three dots beside **Search conversations** to **Filter by tag** or
+**Sessions** shows the three most recent unpinned sessions, plus all working
+sessions and unseen completions. Extra rows remain for ten minutes after the
+last signal clears. Tap **More** to scroll through all sessions or search by
+title or workspace. Opening a session dismisses the dialog.
+
+Use the three dots beside **Sessions** or **Search sessions** to **Filter by tag** or
 **Select**. Every active tag must match. In selection mode, tapping a row toggles
 it without opening it. The count includes pinned conversations and selections
 hidden by search. Use the blue tag at the bottom to add tags without replacing
