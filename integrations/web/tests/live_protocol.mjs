@@ -41,7 +41,7 @@ test('Navigator snapshots survive New chat and refresh for confirmed voyages, no
   const info = { navigators: true };
   connection.receive({ type: 'daemon.ready', protocolVersion: 7, info });
   assert.equal(lists(), 1);
-  const state = { navigators: [{ id: 'marketing', voyages: [] }], flows: [] };
+  const state = { navigators: [{ id: 'marketing', voyages: [], sessions: [{ sessionId: 'talk' }], logbook: [] }], flows: [] };
   connection.receive({ type: 'navigator.state', state });
   connection.receive({ type: 'session.reset', info });
   assert.deepEqual(connection.state.navigators, state);
@@ -61,6 +61,26 @@ test('Navigator snapshots survive New chat and refresh for confirmed voyages, no
   connection.receive({ type: 'daemon.ready', protocolVersion: 7, info: {} });
   connection.receive({ type: 'sessions.changed', activity: {} });
   assert.equal(lists(), 4);
+});
+
+test('Navigator logbook preserves contiguous pages across refreshes and ignores obsolete cursors', () => {
+  const connection = new Connection(() => {});
+  const history = Array.from({ length: 60 }, (_, i) => ({ id: `entry-${i}` }));
+  const receive = (logbook, before) => connection.receive({ type: 'navigator.state', navigatorId: 'marketing', before,
+    state: { navigators: [{ id: 'marketing', logbook }], flows: [] } });
+  const current = () => connection.state.navigators.navigators[0];
+  receive(history.slice(1, 51));
+  receive(history.slice(51), history[50].id);
+  assert.equal(current().logbookEnd, true);
+  receive(history.slice(0, 50));
+  assert.deepEqual(current().logbook, history);
+  assert.equal(current().logbookEnd, true);
+  receive(history.slice(51), history[50].id);
+  assert.deepEqual(current().logbook, history);
+  const replacement = history.slice(0, 50).map(item => ({ id: `new-${item.id}` }));
+  receive(replacement);
+  assert.deepEqual(current().logbook, replacement);
+  assert.notEqual(current().logbookEnd, true);
 });
 
 test('history requires correlation, contiguous parts and exact completion count', () => {

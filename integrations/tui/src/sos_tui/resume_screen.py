@@ -147,6 +147,7 @@ class ResumeScreen(DialogScreen):
         self.attaching = options.disabled = False
         self.titles.clear()
         self.timestamps.clear()
+        sessions = [item for item in sessions if not item.get("voyage")]
         recent = sorted((item for item in sessions if item.get("terminalLastOpenedAt", 0)),
                         key=lambda item: item["terminalLastOpenedAt"], reverse=True)
         others = sorted((item for item in sessions if not item.get("terminalLastOpenedAt", 0)),

@@ -47,8 +47,7 @@ public:
         bool slop = false;
         bool automated = false;
         std::function<std::string()> notes;
-        bool navigation = false;
-        bool discussion() const { return !automated && !navigation; }
+        bool coordinator = false; // Direct conversation or automated routing, never a voyage.
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
@@ -135,7 +134,8 @@ private:
     std::size_t measuredMessages = 0;
     ContextPreparation prepareContext;
     ToolSource toolSource;
-    FlowHandler createFlow;
+    FlowHandler flowHandler;
+    bool canWriteFlows = false;
     MemorySource memorySource;
     std::function<void()> finishToolTurn;
     std::shared_ptr<Subsessions> subsessions;

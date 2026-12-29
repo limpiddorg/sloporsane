@@ -25,7 +25,7 @@ Json previousVoyage(SessionRegistry& registry, const std::string& id) {
     for (auto index = count; index && count - index < 200 && messages.size() < 20 && remaining; ) {
         const auto message = read(--index);
         if (message.role != MessageRole::USER && message.role != MessageRole::ASSISTANT) continue;
-        if (message.userSkill || message.compaction || message.implementationPlan || message.recap) continue;
+        if (message.userSkill || message.compaction || message.implementationPlan || message.displayOnly()) continue;
         std::string text;
         for (const auto& part : message.content)
             if (const auto* item = std::get_if<TextContent>(&part)) text += item->text;
@@ -53,6 +53,34 @@ Json recent(const Json& items, std::size_t limit) {
     std::reverse(result.begin(), result.end());
     return result;
 }
+
+void addActivity(Json& item, const Json& activity) {
+    const auto id = item.at("sessionId").get<std::string>();
+    item["running"] = activity.contains(id) && activity.at(id).value("working", false);
+    if (activity.contains(id) && activity.at(id).contains("waitingFor"))
+        item["waitingFor"] = activity.at(id).at("waitingFor");
+    if (item.contains("status") && item.at("running") == true)
+        item["status"] = item.contains("waitingFor") ? "waiting" : "running";
+}
+
+// Models only need references and status to choose a target. Do not copy the
+// catalog's notes, revisions, exchanges or Logbook into other conversations.
+Json summaries(const Json& conversations, const Json& activity, const std::string& exclude = {}) {
+    auto result = Json::array();
+    for (const auto& item : conversations) {
+        if (item.at("sessionId") == exclude) continue;
+        Json summary{{"sessionId", item.at("sessionId")}, {"title", item.at("title")}, {"updatedAt", item.at("updatedAt")}};
+        if (item.contains("status")) summary["status"] = item.at("status");
+        addActivity(summary, activity);
+        result.push_back(std::move(summary));
+    }
+    return result;
+}
+
+std::string noteAction(const Json& note) {
+    if (note.at("text") == "") return "Deleted memory";
+    return note.contains("id") ? "Updated memory" : "Added memory";
+}
 }
 
 Json Integration::handleNavigator(const IntegrationRequest& request) {
@@ -73,19 +101,27 @@ Json Integration::handleNavigator(const IntegrationRequest& request) {
     } else if (request.type != "navigator.list") {
         const auto id = store.apply(workspace, input, registry.flows());
         if (request.type == "navigator.save") reply["navigatorId"] = id;
+        if (request.type == "navigator.note") {
+            const auto target = input.value("sessionId", "");
+            store.log(workspace, id, {{"source", "You"}, {"action", noteAction(input)}, {"voyageId", target},
+                {"text", target.empty() ? "Navigator memory" : "Voyage memory"}});
+        }
         registry.scheduleNavigatorTimer();
     }
     if (request.type != "navigator.list") registry.publishSessionActivity(true);
     auto state = store.state(workspace, registry.flows());
     const auto activity = registry.sessionActivity();
+    if (request.type == "navigator.list" && input.contains("before")) {
+        const auto id = input.at("navigatorId").get<std::string>();
+        auto page = store.logbook(workspace, id, input.at("before").get<std::string>());
+        for (auto& nav : state.at("navigators")) if (nav.at("id") == id) nav["logbook"] = std::move(page);
+        reply["navigatorId"] = id;
+        reply["before"] = input.at("before");
+    }
     for (auto& nav : state.at("navigators")) {
-        for (auto& voyage : nav.at("voyages")) {
-            const auto id = voyage.at("sessionId").get<std::string>();
-            voyage["running"] = activity.contains(id) && activity.at(id).value("working", false);
-            const auto worker = voyage.value("navigationSessionId", "");
-            voyage["navigationRunning"] = activity.contains(worker) && activity.at(worker).value("working", false);
-            if (activity.contains(worker)) voyage["navigationWaitingFor"] = activity.at(worker).value("waitingFor", "");
-        }
+        nav.erase("routing");
+        for (auto& item : nav.at("sessions")) addActivity(item, activity);
+        for (auto& item : nav.at("voyages")) addActivity(item, activity);
     }
     reply["state"] = std::move(state);
     return reply;
@@ -93,27 +129,28 @@ Json Integration::handleNavigator(const IntegrationRequest& request) {
 
 int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
     auto& store = registry.navigators();
+    // Only an interrupted legacy worker can resume against its original voyage revision.
     const auto current = session->getInfo().id;
-    navigationParent = store.discussionFor(current);
+    if (recovering) navigationParent = store.discussionFor(current);
     const auto& sessionId = navigationParent.empty() ? current : navigationParent;
+    const auto kind = store.kind(sessionId);
+    const bool routing = kind == "routing";
+    if ((routing && !automaticVoyageTurn) || (kind == "session" && automaticVoyageTurn) || kind.empty())
+        throw std::logic_error("Invalid Navigator conversation");
     const auto id = store.owner(workspace, sessionId);
-    const auto state = store.state(workspace, registry.flows());
+    const auto state = store.state(workspace, registry.flows(), routing ? sessionId : std::string{});
     const auto& nav = byId(state.at("navigators"), "id", id);
-    const auto& voyage = byId(nav.at("voyages"), "sessionId", sessionId);
+    const auto& voyage = byId(nav.at(routing ? "routing" : kind == "session" ? "sessions" : "voyages"), "sessionId", sessionId);
     const auto& revisions = nav.at("revisions");
     const auto& turns = voyage.at(navigationParent.empty() ? "turns" : "navigationTurns");
     if (recovering && turns.empty()) throw std::logic_error("No saved Navigator revision");
     const int revision = recovering ? turns.back().at("revision") : nav.at("revision");
     const auto& config = revisions.at(revision - 1);
     Json context{{"name", config.at("name")}, {"role", config.at("prompt")}, {"revision", revision},
-        {"navigatorId", id}, {"voyageId", sessionId}, {"conavigators", Json::array()}, {"flows", Json::array()}};
-    if (navigationParent.empty() && !automaticVoyageTurn) {
-        const auto worker = voyage.value("navigationSessionId", "");
-        auto target = worker.empty() ? nullptr : registry.familyExecution(worker, this);
-        context["navigationRunning"] = target && !target->workingSessionFamily().empty();
-        if (target) context["navigationWaitingFor"] = target->waitingFor();
-    }
-    context["listeners"] = recent(config.at("listeners"), 10000);
+        {"navigatorId", id}, {"kind", kind}, {"sessionId", sessionId}, {"conavigators", Json::array()}, {"flows", Json::array()}};
+    if (kind == "voyage") context["voyageId"] = sessionId;
+    const auto activity = registry.sessionActivity();
+    if (routing) context["directSessions"] = summaries(nav.at("sessions"), activity);
     for (const auto& flow : config.at("flows")) {
         // Use the turn's saved revision, not a live definition that may have changed during recovery.
         auto inputs = Json::array();
@@ -128,14 +165,9 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
         if (std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
             context["conavigators"].push_back({{"id", other.at("id")}, {"name", other.at("name")}});
     }
-    const Json notes{{"navigatorNotes", recent(nav.at("memories"), 8000)},
-        {"voyageNotes", recent(voyage.at("memories"), 8000)}};
-    auto past = Json::array();
-    for (const auto& other : nav.at("voyages")) {
-        if (other.at("sessionId") != sessionId)
-            past.push_back({{"sessionId", other.at("sessionId")}, {"title", other.at("title")}});
-        if (past.size() == 30) break;
-    }
+    Json notes{{"navigatorNotes", recent(nav.at("memories"), 8000)}};
+    if (kind == "voyage") notes["voyageNotes"] = recent(voyage.at("memories"), 8000);
+    auto past = summaries(nav.at("voyages"), activity, sessionId);
     std::reverse(past.begin(), past.end());
     context["previousVoyages"] = recent(past, 8000);
     auto shared = Json::array();
@@ -156,7 +188,7 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
         auto result = task.get_future();
         asio::post(executor, std::move(task));
         return result.get();
-    }, automaticVoyageTurn, "\n" + notes.dump(), !navigationParent.empty());
+    }, automaticVoyageTurn, "\n" + notes.dump(), kind != "voyage");
     return revision;
 }
 
@@ -164,46 +196,64 @@ Json Integration::navigatorAction(const std::string& workspace, const std::strin
     registry.requireWorkspaceAvailable(workspace);
     auto& store = registry.navigators();
     const auto id = store.owner(workspace, sessionId);
-    if (id.empty()) throw std::logic_error("Voyage no longer available");
+    const auto kind = store.kind(sessionId);
+    const bool routing = kind == "routing";
+    const bool coordinator = routing || kind == "session";
+    if (id.empty() || !session || (coordinator && (session->getInfo().id != sessionId || routing != automaticVoyageTurn)))
+        throw std::logic_error("Navigator conversation unavailable");
     const auto action = args.at("action").get<std::string>();
-    if (action == "navigate" || action == "status" || action == "stop") {
-        if (automaticVoyageTurn || session->getInfo().id != sessionId)
-            throw std::logic_error("Only a voyage Discussion can control Navigation");
-        if (action != "status") return navigateVoyage(workspace, sessionId, args);
-        const auto worker = store.navigationFor(sessionId);
-        if (worker.empty()) return {{"running", false}, {"messages", Json::array()}};
-        const auto target = registry.familyExecution(worker, this);
-        auto status = previousVoyage(registry, worker);
-        status["running"] = target && !target->workingSessionFamily().empty();
-        if (target) status["waitingFor"] = target->waitingFor();
-        return status;
-    }
-    if (action == "read") {
+    if (action == "list" || action == "read") {
+        const auto state = store.state(workspace, registry.flows());
+        const auto& voyages = byId(state.at("navigators"), "id", id).at("voyages");
+        const auto activity = registry.sessionActivity();
+        if (action == "list") return {{"voyages", summaries(voyages, activity, sessionId)}};
         const auto other = args.at("sessionId").get<std::string>();
-        if (other == sessionId || store.owner(workspace, other) != id) throw std::invalid_argument("Unknown previous voyage");
-        return previousVoyage(registry, other);
+        if (other == sessionId) throw std::invalid_argument("Choose a different voyage");
+        const auto& voyage = byId(voyages, "sessionId", other);
+        auto report = previousVoyage(registry, other);
+        report["sessionId"] = other;
+        report["status"] = voyage.at("status");
+        if (voyage.contains("objective")) report["objective"] = voyage.at("objective");
+        addActivity(report, activity);
+        if (coordinator && session->getInfo().memoryMode != MemoryMode::OFF)
+            report["memories"] = recent(voyage.at("memories"), 16000);
+        return report;
     }
-    if (action == "note") {
+    if (coordinator && (action == "start" || action == "update" || (action == "stop_voyage" && !routing)))
+        return routeVoyage(workspace, sessionId, args);
+
+    Json entry{{"source", routing ? "Routing" : coordinator ? "Session" : "Voyage"},
+        {"parentId", kind == "session" ? store.sessionRequest(sessionId) : store.lastEvent(sessionId)},
+        {routing ? "routingId" : coordinator ? "sessionId" : "voyageId", sessionId}};
+    if (coordinator && action == "skip") {
+        entry.update({{"action", "No action"}, {"text", args.at("text")}});
+    } else if (routing && action == "notify") {
+        const auto target = args.at("sessionId").get<std::string>();
+        if (store.owner(workspace, target) != id || store.kind(target) != "session" || registry.isLoading(target))
+            throw std::invalid_argument("Choose an available direct session of this Navigator");
+        const auto text = args.at("text").get<std::string>();
+        if (text.size() > 8192) throw std::invalid_argument("Navigator update is too long");
+        deliverNavigationResult({target, "Automated Navigator update:\n" + text, {}});
+        entry.update({{"action", "Notified user"}, {"text", text}, {"sessionId", target}});
+    } else if (automaticVoyageTurn) {
+        throw std::logic_error("Automated Navigator work is read-only");
+    } else if (action == "note") {
         if (session->getInfo().memoryMode != MemoryMode::READ_WRITE) throw std::logic_error("Memory is not writable");
         Json note{{"type", "navigator.note"}, {"navigatorId", id}, {"text", args.at("text")}};
-        if (args.at("scope") == "voyage") note["sessionId"] = sessionId;
+        if (args.at("scope") == "voyage" && !coordinator) note["sessionId"] = sessionId;
+        else if (args.at("scope") != "navigator") throw std::invalid_argument("Invalid Navigator memory scope");
         if (args.contains("id")) note["id"] = args.at("id");
         store.apply(workspace, note, registry.flows());
-    } else if (session->getInfo().mode != ExecutionMode::SLOP || automaticVoyageTurn) {
+        entry.update({{"action", noteAction(note)}, {"text", note.contains("sessionId") ? "Voyage memory" : "Navigator memory"}});
+    } else if (session->getInfo().mode != ExecutionMode::SLOP) {
         throw std::logic_error("Navigator delegation requires a Slop Discussion");
     } else if (action == "link_flow") {
         store.linkFlow(workspace, id, args.at("flowId"), registry.flows());
+        entry.update({{"action", "Linked flow"}, {"text", args.at("flowId")}});
     } else if (action == "share") {
         shareVoyage(workspace, sessionId, args.at("peerId"), args.at("text"));
-    } else if (action == "listen") {
-        const auto& listener = args.at("listener");
-        if (listener.at("kind") == "webhook") throw std::invalid_argument("Only the user can create API listeners");
-        const auto state = store.state(workspace, registry.flows());
-        const auto& nav = byId(state.at("navigators"), "id", id);
-        store.apply(workspace, {{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", nav.at("revision")},
-            {"listener", listener}, {"addedBy", nav.at("name")}}, registry.flows());
-        registry.scheduleNavigatorTimer();
     } else throw std::invalid_argument("Unsupported Navigator action");
+    if (action != "share") store.log(workspace, id, entry);
     registry.publishSessionActivity(true);
     return {{"ok", true}};
 }

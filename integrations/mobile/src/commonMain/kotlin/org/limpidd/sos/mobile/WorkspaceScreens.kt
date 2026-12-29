@@ -270,7 +270,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 val previous = listing.value
                 withContext(Dispatchers.Default) {
                     val sessions = response.items("sessions")
-                    if (previous != null && previous.sessions == sessions) previous else ConversationIndex(sessions)
+                    if (previous != null && previous.catalog == sessions) previous else ConversationIndex(sessions)
                 }
             }
         }

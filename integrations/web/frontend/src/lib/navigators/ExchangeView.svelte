@@ -4,15 +4,15 @@
   import Icon from '../ui/Icon.svelte';
   import { voyageTitle, type Exchange, type Navigator, type PanelProps, type Voyage } from './types';
 
-  let { navigator, voyage, exchange, peer, onvoyage, onshare, onlisteners }: {
+  let { navigator, voyage, exchange, peer, onvoyage, onshare }: {
     navigator: Navigator; voyage: Voyage; exchange: Exchange; peer?: Navigator; onvoyage: PanelProps['onvoyage'];
-    onshare?: () => void; onlisteners?: () => void;
+    onshare?: () => void;
   } = $props();
   const linked = $derived(peer?.voyages.find(item => item.sessionId === exchange.sessionId));
   const name = $derived(peer?.name || exchange.navigatorId);
 </script>
 
-{#if onlisteners}
+{#if onshare}
 <h2>{linked ? voyageTitle(linked) : exchange.sessionId}</h2>
 <p>One shared session between two separate voyages.</p>
 <div class="participants">
@@ -39,11 +39,10 @@
     <p class="plain-message">{message.text}</p>
   {:else}<p>No shared messages yet.</p>{/each}
 </div>
-{#if onlisteners}
+{#if onshare}
 <p class="privacy"><Icon name="lock" /> Only messages are shared. Each Navigator keeps its own memory.</p>
 <div class="controls">
-  {#if onshare && navigator.conavigatorIds.includes(exchange.navigatorId)}<Button variant="primary" onclick={onshare}>Share message</Button>{/if}
-  <Button variant="ghost" onclick={onlisteners}>View listeners <Icon name="chevronRight" /></Button>
+  {#if navigator.conavigatorIds.includes(exchange.navigatorId)}<Button variant="primary" onclick={onshare}>Share message</Button>{/if}
 </div>
 {/if}
 

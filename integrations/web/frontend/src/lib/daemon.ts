@@ -50,6 +50,30 @@ export function emptyState(): LiveState {
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
 
+const logbookPageSize = 50;
+function navigatorState(previous: NavigatorState, state: NavigatorState, navigatorId?: string, before?: string): NavigatorState {
+  const cached = new Map(previous.navigators.map(nav => [nav.id, nav]));
+  const navigators = state.navigators.map(nav => {
+    const old = cached.get(nav.id);
+    const page = nav.logbook;
+    if (!page) return nav;
+    const logbookEnd = page.length < logbookPageSize;
+    if (before && nav.id === navigatorId) {
+      // Only append to the cursor we requested. A repeat or obsolete reply must not duplicate entries.
+      if (!old || old.logbook?.at(-1)?.id !== before)
+        return { ...nav, logbook: old?.logbook ?? [], logbookEnd: old?.logbookEnd };
+      return { ...nav, logbook: [...old.logbook, ...page], logbookEnd };
+    }
+    // Until the first Older request, the component can infer the end from the snapshot itself.
+    // Keep paged history across live refreshes only if there is no gap in insertion order.
+    if (logbookEnd || old?.logbookEnd === undefined) return nav;
+    const overlap = old.logbook.findIndex(entry => entry.id === page.at(-1)?.id);
+    if (overlap < 0) return nav;
+    return { ...nav, logbook: [...page, ...old.logbook.slice(overlap + 1)], logbookEnd: old.logbookEnd };
+  });
+  return { ...state, navigators };
+}
+
 // A transfer is committed only after all correlated parts and the declared count match.
 export class HistoryTransfer {
   records: RecordMessage[] = [];
@@ -683,7 +707,7 @@ export class DaemonConnection {
       }
       this.settle(event);
     } else if (type === 'navigator.state') {
-      this.state.navigators = event.state;
+      this.state.navigators = navigatorState(this.state.navigators, event.state, event.navigatorId, event.before);
     } else if (type === 'flow.state') {
       // An older refresh must not resurrect acknowledged results or decision actions.
       if (event.flowRevision < (this.state.flowRevision ?? 0)) { this.settle(event); return; }

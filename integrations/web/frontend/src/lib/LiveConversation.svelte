@@ -32,7 +32,8 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, flowWork, validationContext, decisionText, onresume }: {
+    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, separateActivity = false, flowWork, validationContext, decisionText, onresume }: {
+    separateActivity?: boolean;
     navigatorName?: string;
     unseenReply?: UnseenReply;
     waiting?: WaitLine[];
@@ -171,7 +172,7 @@
       if (record.recap) headed = false;
       if (record.compaction || record.recap || record.backgroundDone) activeId = '';
       const assistant = groupAssistant && !record.compaction && !record.recap && (history || record.role === 'assistant' || row.bundled);
-      const heading = assistant && !headed && (activity || message);
+      const heading = assistant && !headed && ((!separateActivity && activity) || message);
       if (heading) headed = true;
       if (assistant && (message || activity)) activeId = activity ? record.id : '';
       // The persisted summary replaces raw calls with a different record ID.
@@ -202,7 +203,7 @@
     if (generating && !waiting.length && !activeId && !drawers.get(tail)?.running && !flows.get(tail)?.some(({ flow }) => flow.running)) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
+        turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !separateActivity && !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
     if (flowWork && !flowWork.run.humanValidation && reply && matchesLegacyResult(reply, flowWork.run)) {
@@ -210,7 +211,44 @@
     }
     return { rows, lastActivity, activeId, mode, liveFooter, drawers, flows, verdicts };
   });
+  type Row = typeof discussion.rows[number];
+  // The voyage panel uses the same lazy history sources and expansion state as inline Activity.
+  export function activityView(): Snippet { return activityPanel; }
 </script>
+
+{#snippet activity(row: Row, active: boolean)}
+  {#if onresume && row.record === discussion.lastActivity}
+    <div class="resume-run"><Button disabled={readonly} onclick={onresume}>Resume</Button></div>
+  {/if}
+  <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt}
+    open={expandedActivities.has(row.activityKey)} onchange={open => {
+      if (open) expandedActivities.add(row.activityKey); else expandedActivities.delete(row.activityKey);
+    }} />
+{/snippet}
+
+{#snippet delegation(row: Row)}
+  {@const subsessions = discussion.drawers.get(row)}
+  {#if onread && subsessions?.items.length}
+    <Subsessions summary={subsessions} {sessionId} {expandedSubsessions} {expandedBranches}
+      onread={id => onread?.(subsessions.turn, id)} />
+  {/if}
+  {#if onread}
+    {#each discussion.flows.get(row) ?? [] as { turn, flow } (`${turn}/${flow.id}`)}
+      {@const key = `${sessionId}/${turn}/${flow.id}`}
+      <FlowDrawer {flow} open={expandedFlows.has(key)} onchange={open => open ? expandedFlows.add(key) : expandedFlows.delete(key)}
+        bind:vertical={() => verticalFlows.has(key), vertical => vertical ? verticalFlows.add(key) : verticalFlows.delete(key)}
+        onread={id => onread?.(turn, id)} />
+    {/each}
+  {/if}
+{/snippet}
+
+{#snippet activityPanel()}
+  {@const rows = discussion.rows.filter(row => row.activity || discussion.drawers.has(row) || discussion.flows.has(row)).reverse()}
+  {#each rows as row (row.activity ? row.activityKey : recordKey(row.record))}
+    {#if row.activity}{@render activity(row, generating && discussion.activeId === row.record.id)}{/if}
+    {@render delegation(row)}
+  {:else}<p class="secondary">No activity on this page.</p>{/each}
+{/snippet}
 
 {#snippet messageFooter(metadata: Payload, live = false)}
   <p class="message-footer secondary">{metadata.model} · {metadata.reasoning} · {#if live}<ExecutionTiming startedAt={clockStart} />{:else}<span class="statistics">{statistics(metadata.duration_ms, null)}</span>{/if}</p>
@@ -274,11 +312,7 @@
     {@const record = row.record}
     {@const work = flowWork && !flowWork.run.validationContext && record.id === flowWork.run.anchor}
     {@const verdict = discussion.verdicts.get(record)}
-    {@const subsessions = discussion.drawers.get(row)}
     {@const active = (generating && discussion.activeId === record.id) || (waiting.length > 0 && row === discussion.rows.at(-1))}
-    {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
-      if (open) expandedActivities.add(row.activityKey); else expandedActivities.delete(row.activityKey);
-    } }}
     {@const turn = (info.objective_plan_turns ?? []).find((item: Payload) => item.message_id === record.id)}
     {@const plan = turn && (info.objective_plans ?? []).find((item: Payload) => item.id === turn.objective_id)}
     {@const branch = plan && (info.implementation_branches ?? []).find((item: Payload) => item.objective_id === plan.id)}
@@ -364,12 +398,7 @@
             {/if}
           {/if}
         {/if}
-        {#if row.activity}
-          {#if onresume && record === discussion.lastActivity}
-            <div class="resume-run"><Button disabled={readonly} onclick={onresume}>Resume</Button></div>
-          {/if}
-          <LiveActivity sources={row.sources} {connection} {sessionId} {readonly} {active} {startedAt} {...expansion} />
-        {/if}
+        {#if row.activity && !separateActivity}{@render activity(row, active)}{/if}
         {#each row.images as id (id)}
           <DesktopImage {id} {sessionId} {connection} grouped={!!onpreview} onunavailable={markUnavailable} />
         {/each}
@@ -390,18 +419,7 @@
           </Disclosure>
         {/if}
       {/if}
-      {#if onread && subsessions?.items.length}
-        <Subsessions summary={subsessions} {sessionId} {expandedSubsessions} {expandedBranches}
-          onread={id => onread?.(subsessions.turn, id)} />
-      {/if}
-      {#if onread}
-        {#each discussion.flows.get(row) ?? [] as { turn, flow } (`${turn}/${flow.id}`)}
-          {@const key = `${sessionId}/${turn}/${flow.id}`}
-          <FlowDrawer {flow} open={expandedFlows.has(key)} onchange={open => open ? expandedFlows.add(key) : expandedFlows.delete(key)}
-            bind:vertical={() => verticalFlows.has(key), vertical => vertical ? verticalFlows.add(key) : verticalFlows.delete(key)}
-            onread={id => onread?.(turn, id)} />
-        {/each}
-      {/if}
+      {#if !separateActivity}{@render delegation(row)}{/if}
       {#if row.footer && !runSession && !work && !verdict && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
         {@const turnId = record.metadata.explain_changes}
         {#if turnActions && record.role === 'assistant' && row.message && !record.recap && row.mode !== 'sane' && typeof turnId === 'string' && turnId}

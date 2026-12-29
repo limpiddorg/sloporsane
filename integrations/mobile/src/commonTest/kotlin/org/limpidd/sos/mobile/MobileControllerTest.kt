@@ -2882,6 +2882,24 @@ class MobileControllerTest {
     }
 
     @Test
+    fun navigatorConversationsStayOutOfPinsRecentSessionsAndSearch() {
+        val hidden = listOf(
+            obj("id" to "direct", "title" to "Navigator", "voyage" to true, "pinned" to true, "tags" to listOf("private")),
+            obj("id" to "voyage", "title" to "Navigator work", "voyage" to true, "unseenCompletion" to true)
+        )
+        val ordinary = obj("id" to "ordinary", "title" to "Ordinary")
+        val index = ConversationIndex(hidden + ordinary)
+        val selection = index.Selection("", index.pins)
+        val compact = selection.compact(obj("voyage" to obj("working" to true)), 0, selectedId = "voyage")
+        assertTrue(compact.pinned.isEmpty())
+        assertEquals(listOf(ordinary), compact.rows)
+        assertEquals(listOf(ordinary), selection.page().rows)
+        assertTrue(index.Selection("Navigator", index.pins).page().rows.isEmpty())
+        assertTrue(index.availableTags.isEmpty())
+        assertTrue(ConversationIndex(hidden).sessions.isEmpty())
+    }
+
+    @Test
     fun compactSelectionDoesNotChangeOrderPinsOrOtherVisibilityRules() {
         val sessions = List(25) { i -> obj("id" to "s$i", "updatedAt" to 100 - i, "pinned" to (i == 0)) }
         val index = ConversationIndex(sessions.reversed() + sessions.last())

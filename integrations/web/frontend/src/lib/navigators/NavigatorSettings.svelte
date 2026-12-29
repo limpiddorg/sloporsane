@@ -3,7 +3,7 @@
   import Button from '../Button.svelte';
   import Field from '../ui/Field.svelte';
   import Icon from '../ui/Icon.svelte';
-  import type { Navigator, PanelProps } from './types';
+  import { sectionLabel, type Navigator, type PanelProps } from './types';
 
   let { navigator, state: catalog, section, busy, oncommand, onselect, onopenflow, onback }:
     Pick<PanelProps, 'state' | 'section' | 'busy' | 'oncommand' | 'onselect' | 'onopenflow' | 'onback'> & {
@@ -40,7 +40,7 @@
   }
 </script>
 
-<form onsubmit={event => { event.preventDefault(); save(); }}>
+<form class:profile={!links} onsubmit={event => { event.preventDefault(); save(); }}>
   {#if links}
     {#if flows}
       <div class="heading">
@@ -65,7 +65,7 @@
       <h2>Your flows</h2>
       <p>Link a flow without changing who owns it.</p>
     {:else}
-      <h1>Conavigators</h1>
+      <h1>Co-Navigators</h1>
       <p>Choose which Navigators to link to {navigator?.name}.</p>
     {/if}
     {#each available as item (item.id)}
@@ -78,23 +78,39 @@
       <label class="item"><input type="checkbox" bind:group={ids} value={id} disabled={busy} /> Unavailable · {id}</label>
     {/each}
   {:else}
-    <h1>{navigator ? 'Edit Navigator' : 'New Navigator'}</h1>
-    <p>{navigator ? `Navigator / ${navigator.id}` : 'A permanent ID is assigned when you save.'}</p>
+    <h1>{navigator ? 'Profile' : 'New Navigator'}</h1>
     <Field label="Name" bind:value={name} disabled={busy} required />
-    <label class="ds-field">Instructions<textarea rows="9" bind:value={prompt} disabled={busy} required></textarea></label>
+    <label class="ds-field">Description
+      <span class="type-description">Describe the Navigator’s role, responsibilities and overall mission.</span>
+      <textarea rows="6" aria-label="Description" bind:value={prompt} disabled={busy} required></textarea>
+    </label>
   {/if}
   {#if stale}<p role="alert">The saved revision changed. Reload it before editing again.</p>{/if}
   <div class="controls">
-    {#if stale}<Button disabled={busy} onclick={reset}>Reload revision</Button>
-    {:else if navigator}<Button disabled={busy} onclick={() => onselect(navigator!.id, 'voyages')}>Cancel</Button>{/if}
     <Button variant="primary" type="submit" disabled={busy || stale || !changed || !name.trim() || !prompt.trim()}>
       {navigator ? 'Save changes' : 'Create Navigator'}
     </Button>
+    {#if stale}<Button disabled={busy} onclick={reset}>Reload revision</Button>
+    {:else if navigator}<Button disabled={busy} onclick={() => onselect(navigator!.id, 'voyages')}>Cancel</Button>
+    {:else if onback}<Button disabled={busy} onclick={onback}>Cancel</Button>
+    {:else}<Button disabled={busy || (!name && !prompt)} onclick={reset}>Clear</Button>{/if}
   </div>
+  {#if !links && navigator}
+    <div class="profile-links">
+      {#each ['memory', 'conavigators', 'flows'] as key}
+        <button type="button" class="link" onclick={() => onselect(navigator!.id, key)}>{sectionLabel(key)} <Icon name="chevronRight" size="sm" /></button>
+      {/each}
+    </div>
+    <button type="button" class="link" onclick={() => onselect(navigator!.id, 'history')}>Review revision history <Icon name="chevronRight" size="sm" /></button>
+  {/if}
 </form>
 
 <style>
   form { display: grid; gap: var(--space-5); grid-template-columns: minmax(0, 1fr); }
+  .profile { max-width: 47rem; gap: var(--space-8); }
+  .profile h1 { margin-bottom: var(--space-5); }
+  .profile :global(.ds-field) { gap: var(--space-4); font-size: var(--text-subsection); }
+  .profile-links { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-10); border-top: 1px solid var(--border-default); padding-top: var(--space-7); }
   p, .item span { color: var(--color-text-secondary); }
   [role='alert'] { color: var(--color-attention); }
   textarea { resize: vertical; }
@@ -117,4 +133,5 @@
     .owned .link { margin-left: 0; }
   }
   .controls { justify-content: flex-end; }
+  .profile .controls { justify-content: flex-start; }
 </style>

@@ -4,20 +4,19 @@
   import Notice from '../Notice.svelte';
   import NavigatorPage from './NavigatorPage.svelte';
   import NavigatorSettings from './NavigatorSettings.svelte';
-  import type { PanelProps } from './types';
+  import { sectionLabel, type PanelProps } from './types';
 
   let props: PanelProps = $props();
   const navigator = $derived(props.state.navigators.find(item => item.id === props.navigatorId));
-  const label = $derived(props.section.charAt(0).toUpperCase() + props.section.slice(1));
 </script>
 
-{#key JSON.stringify([props.navigatorId, props.section])}
+{#key JSON.stringify([props.navigatorId, props.section, props.logbookContext])}
     <section class="navigator-panel" aria-label="Navigator">
       <header>
         {#if props.onMenu}<button class="icon-control menu" type="button" aria-label="Saved sessions" aria-controls="session-sidebar" onclick={props.onMenu}><Icon name="menu" /></button>{/if}
         {#if navigator}
           <button type="button" class="recent-session" onclick={() => props.onselect(props.navigatorId, 'voyages')}>
-            <Icon name="compass" size="lg" /><strong>{navigator.name}</strong><Icon name="chevronRight" size="sm" /> {label}
+            <Icon name="compass" size="lg" /><strong>{navigator.name}</strong><Icon name="chevronRight" size="sm" /> {sectionLabel(props.section)}
           </button>
           <Button variant="ghost" onclick={() => props.onselect(props.navigatorId, 'history')}>
             <Icon name="resume" /> Revision {navigator.revision} <Icon name="chevronDown" size="sm" />
@@ -27,7 +26,7 @@
       </header>
       <div class="page">
         {#if props.error}<Notice tone="error" title={props.error} />{/if}
-        {#if props.section === 'create' || (navigator && props.section === 'edit')}
+        {#if props.section === 'create' || (navigator && props.section === 'profile')}
           <NavigatorSettings {...props} {navigator} />
         {:else if navigator}
           <NavigatorPage {...props} {navigator} />

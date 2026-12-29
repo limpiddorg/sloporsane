@@ -3,6 +3,7 @@
 #include "../memory/memory_store.hpp"
 #include <agent-runtime/tools/fs/version.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
@@ -20,6 +21,8 @@ using Transaction = SessionDatabase::Transaction;
 using Strings = std::vector<std::string>;
 constexpr std::size_t MAX_NAME = 128, MAX_PROMPT = 32768, MAX_TEXT = 8192, MAX_LINKS = 32;
 constexpr int MAX_LISTENERS = 64, MAX_MEMORIES = 128, MAX_MINUTES = 525600;
+constexpr int LOGBOOK_PAGE_SIZE = 50;
+constexpr int MAX_RECENT_ROUTERS = 50;
 constexpr std::int64_t MINUTE_MS = 60000;
 
 std::int64_t nowMs() {
@@ -61,6 +64,24 @@ std::string field(const json& input, const std::string& name, std::size_t limit 
     return value;
 }
 
+std::string logExcerpt(const json& entry) {
+    const auto it = entry.find("text");
+    if (it == entry.end() || !it->is_string()) throw std::invalid_argument("Expected text for Logbook");
+    const auto& text = it->get_ref<const std::string&>();
+    if (text.size() <= MAX_TEXT) return text;
+    auto end = MAX_TEXT - 3;
+    while (end && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+    return text.substr(0, end) + "...";
+}
+
+std::string lifecycleStatus(std::string action) {
+    std::ranges::transform(action, action.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    if (action == "completed" || action == "failed" || action == "stopped") return action;
+    if (action == "cancelled") return "stopped";
+    if (action == "waiting for input" || action == "waiting for you") return "waiting";
+    return {};
+}
+
 std::string optionalId(const json& input, const std::string& key) {
     return input.contains(key) ? field(input, key) : std::string{};
 }
@@ -94,11 +115,20 @@ void requireNavigator(SessionDatabase& db, const std::string& workspace, const s
     if (!query.step()) throw std::invalid_argument("Unknown navigator");
 }
 
-void requireVoyage(SessionDatabase& db, const std::string& navigator, const std::string& session) {
-    Statement query(db, "SELECT 1 FROM voyages WHERE navigator=? AND session=?");
+void requireBinding(SessionDatabase& db, const std::string& navigator, const std::string& session, const std::string& kind) {
+    Statement query(db, "SELECT 1 FROM voyages WHERE navigator=? AND session=? AND kind=?");
     query.bind(1, navigator);
     query.bind(2, session);
-    if (!query.step()) throw std::invalid_argument("Unknown voyage for this navigator");
+    query.bind(3, kind);
+    if (!query.step()) throw std::invalid_argument("Unknown " + kind + " for this navigator");
+}
+
+std::int64_t eventSequence(SessionDatabase& db, const std::string& navigator, const std::string& eventId) {
+    Statement row(db, "SELECT seq FROM logbook WHERE navigator=? AND id=?");
+    row.bind(1, navigator);
+    row.bind(2, eventId);
+    if (!row.step()) throw std::invalid_argument("Unknown Logbook event for this navigator");
+    return row.integer(0);
 }
 
 struct Link {
@@ -216,7 +246,7 @@ void append(SessionDatabase& db, const std::string& id, const Config& previous, 
 
 void note(SessionDatabase& db, const std::string& navigator, const json& request) {
     const auto session = optionalId(request, "sessionId");
-    if (!session.empty()) requireVoyage(db, navigator, session);
+    if (!session.empty()) requireBinding(db, navigator, session, "voyage");
     const auto id = optionalId(request, "id");
     const auto text = field(request, "text", MAX_TEXT, !id.empty());
     if (!text.empty()) validateMemoryText(text, "note", MAX_TEXT);
@@ -257,14 +287,14 @@ void listen(SessionDatabase& db, const std::string& id, const Config& config, co
     const auto name = field(input, "name");
     const auto text = field(input, "text", MAX_TEXT);
     const auto target = optionalId(input, "targetSessionId");
-    if (!target.empty()) requireVoyage(db, id, target);
+    if (!target.empty()) requireBinding(db, id, target, "voyage");
     if (kind != "interval" && kind != "voyage" && kind != "webhook") throw std::invalid_argument("Unknown listener kind");
     if ((kind == "interval") != input.contains("minutes") || (kind == "voyage") != input.contains("sourceSessionId"))
         throw std::invalid_argument("Invalid listener settings");
     const auto minutes = kind == "interval" ? positive(input, "minutes", MAX_MINUTES) : 0;
     const auto source = optionalId(input, "sourceSessionId");
     if (!source.empty()) {
-        Statement row(db, "SELECT navigator FROM voyages WHERE session=?");
+        Statement row(db, "SELECT navigator FROM voyages WHERE session=? AND kind='voyage'");
         row.bind(1, source);
         if (!row.step() || !std::ranges::contains(config.peers, row.text(0)))
             throw std::invalid_argument("Choose a voyage of a linked conavigator");
@@ -340,15 +370,39 @@ json exchanges(SessionDatabase& db, const std::string& session) {
     return result;
 }
 
-json voyages(SessionDatabase& db, const std::string& id) {
-    Statement rows(db, "SELECT session,title,source,updated,navigation FROM voyages WHERE navigator=? ORDER BY updated DESC,rowid DESC");
+json conversations(SessionDatabase& db, const std::string& id, const std::string& kind, const std::string& routingId = {}) {
+    // The first event and current subscribers are indexed independently of the visible Logbook page.
+    const bool specificRouter = kind == "routing" && !routingId.empty();
+    const char* query = R"(
+        SELECT v.session,v.title,v.source,v.updated,v.navigation,v.status,
+            (SELECT text FROM logbook WHERE voyage=v.session AND navigator=v.navigator
+                AND action IN ('Created voyage','Received message') ORDER BY seq LIMIT 1),
+            (SELECT json_group_array(session ORDER BY session) FROM subscriptions WHERE voyage=v.session)
+        FROM voyages v WHERE v.navigator=? AND v.kind=? ORDER BY v.updated DESC,v.rowid DESC
+    )";
+    if (specificRouter)
+        query = "SELECT session,title,source,updated,navigation,status FROM voyages WHERE navigator=? AND kind=? AND session=?";
+    else if (kind != "voyage")
+        query = "SELECT session,title,source,updated,navigation,status FROM voyages WHERE navigator=? AND kind=? "
+            "ORDER BY updated DESC,rowid DESC LIMIT ?";
+    Statement rows(db, query);
     rows.bind(1, id);
+    rows.bind(2, kind);
+    if (specificRouter) rows.bind(3, routingId);
+    else if (kind != "voyage") rows.bind(3, kind == "routing" ? MAX_RECENT_ROUTERS : -1);
     auto result = json::array();
     while (rows.step()) {
+        if (kind == "routing" && rows.text(5) != "idle" && rows.text(5) != "waiting") continue;
         const auto session = rows.text(0);
         json voyage{{"sessionId", session}, {"title", rows.text(1)}, {"source", rows.text(2)},
             {"updatedAt", rows.integer(3)}, {"running", false}, {"turns", json::array()}, {"navigationTurns", json::array()},
-            {"memories", memories(db, id, session)}, {"exchanges", exchanges(db, session)}};
+            {"memories", kind == "voyage" ? memories(db, id, session) : json::array()},
+            {"exchanges", kind == "voyage" ? exchanges(db, session) : json::array()}};
+        if (kind == "voyage") {
+            voyage["status"] = rows.text(5);
+            if (const auto objective = rows.text(6); !objective.empty()) voyage["objective"] = objective;
+            voyage["sessionIds"] = json::parse(rows.text(7));
+        }
         if (const auto navigation = rows.text(4); !navigation.empty()) voyage["navigationSessionId"] = navigation;
         Statement anchors(db, "SELECT anchor,revision,navigation FROM turns WHERE session=? ORDER BY rowid");
         anchors.bind(1, session);
@@ -367,7 +421,7 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
     std::int64_t version;
     {
         Statement query(db, "PRAGMA user_version");
-        if (!query.step() || query.integer(0) > 3) throw std::runtime_error("Unsupported navigator database format");
+        if (!query.step() || query.integer(0) > 4) throw std::runtime_error("Unsupported navigator database format");
         version = query.integer(0);
     }
     if (version == 0) db.execute(R"(
@@ -420,12 +474,28 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
                 SELECT navigator,session,0,anchor,revision FROM discussion_turns ORDER BY rowid;
             DROP TABLE discussion_turns;
         )");
-        db.execute("PRAGMA user_version=3");
     }
+    if (version < 4) db.execute(R"(
+        ALTER TABLE voyages ADD COLUMN kind TEXT NOT NULL DEFAULT 'voyage' CHECK(kind IN ('voyage','session','routing'));
+        ALTER TABLE voyages ADD COLUMN status TEXT NOT NULL DEFAULT 'idle';
+        CREATE INDEX conversation_order ON voyages(navigator,kind,updated);
+        CREATE TABLE logbook(seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL DEFAULT(lower(hex(randomblob(16)))),
+            navigator TEXT NOT NULL REFERENCES navigators, at INTEGER NOT NULL,
+            source TEXT NOT NULL, action TEXT NOT NULL, text TEXT NOT NULL,
+            session TEXT, voyage TEXT, routing TEXT, trigger_id TEXT REFERENCES listeners, parent TEXT REFERENCES logbook(id));
+        CREATE INDEX logbook_page ON logbook(navigator,seq);
+        CREATE INDEX session_events ON logbook(session,seq) WHERE session IS NOT NULL;
+        CREATE INDEX voyage_events ON logbook(voyage,seq) WHERE voyage IS NOT NULL;
+        CREATE INDEX routing_events ON logbook(routing,seq) WHERE routing IS NOT NULL;
+        CREATE TABLE subscriptions(voyage TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            session TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, PRIMARY KEY(voyage,session));
+        CREATE INDEX by_subscriber ON subscriptions(session);
+        PRAGMA user_version=4;
+    )");
     transaction.commit();
 }
 
-json NavigatorStore::state(const std::string& workspace, FlowStore& flows) {
+json NavigatorStore::state(const std::string& workspace, FlowStore& flows, const std::string& routingId) {
     FlowCatalog catalog(workspace, flows);
     auto navigators = json::array();
     Transaction transaction(db);
@@ -446,7 +516,9 @@ json NavigatorStore::state(const std::string& workspace, FlowStore& flows) {
         auto revisions = history(db, id);
         navigators.push_back({{"id", id}, {"name", config.name}, {"prompt", config.prompt}, {"revision", config.revision},
             {"conavigatorIds", config.peers}, {"flowIds", flowIds}, {"listeners", revisions.back().at("listeners")},
-            {"memories", memories(db, id, {})}, {"voyages", voyages(db, id)}, {"revisions", std::move(revisions)}});
+            {"memories", memories(db, id, {})}, {"voyages", conversations(db, id, "voyage")},
+            {"sessions", conversations(db, id, "session")}, {"routing", conversations(db, id, "routing", routingId)},
+            {"logbook", logbook(workspace, id)}, {"revisions", std::move(revisions)}});
     }
     transaction.commit();
     return {{"navigators", std::move(navigators)}, {"flows", std::move(catalog.entries)}};
@@ -536,6 +608,12 @@ std::string NavigatorStore::owner(const std::string& workspace, const std::strin
     return row.step() ? row.text(0) : std::string{};
 }
 
+std::string NavigatorStore::kind(const std::string& sessionId) {
+    Statement row(db, "SELECT kind FROM voyages WHERE session=?");
+    row.bind(1, sessionId);
+    return row.step() ? row.text(0) : std::string{};
+}
+
 std::string NavigatorStore::workspaceFor(const std::string& sessionId) {
     Statement row(db, "SELECT workspace FROM voyages JOIN navigators ON id=navigator WHERE session=?1 OR navigation=?1");
     row.bind(1, sessionId);
@@ -550,20 +628,21 @@ std::unordered_set<std::string> NavigatorStore::voyageSessionIds() {
 }
 
 void NavigatorStore::bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,
-    const std::string& title, const std::string& source) {
+    const std::string& title, const std::string& source, const std::string& kind) {
     requireNavigator(db, workspace, navigatorId);
+    if (kind != "voyage" && kind != "session" && kind != "routing") throw std::invalid_argument("Unknown Navigator context");
     validate(sessionId, "session ID");
     if (!title.empty()) validate(title, "title", MAX_TEXT);
     validate(source, "source", MAX_TEXT);
     if (!workspaceFor(sessionId).empty()) throw std::invalid_argument("Voyage already bound");
-    execute(db, "INSERT INTO voyages(session,navigator,title,source,updated) VALUES(?,?,?,?,?)",
-        sessionId, navigatorId, title, source, nowMs());
+    execute(db, "INSERT INTO voyages(session,navigator,title,source,updated,kind) VALUES(?,?,?,?,?,?)",
+        sessionId, navigatorId, title, source, nowMs(), kind);
 }
 
 void NavigatorStore::bindNavigation(const std::string& workspace, const std::string& voyageId,
     const std::string& navigationSessionId) {
     validate(navigationSessionId, "navigation session ID");
-    if (owner(workspace, voyageId).empty()) throw std::invalid_argument("Unknown voyage");
+    if (owner(workspace, voyageId).empty() || kind(voyageId) != "voyage") throw std::invalid_argument("Unknown voyage");
     if (!navigationFor(voyageId).empty() || !workspaceFor(navigationSessionId).empty())
         throw std::invalid_argument("Navigation already bound");
     execute(db, "UPDATE voyages SET navigation=? WHERE session=?", navigationSessionId, voyageId);
@@ -613,7 +692,8 @@ void NavigatorStore::exchange(const std::string& workspace, const std::string& f
     validate(text, "exchange message", MAX_TEXT);
     const auto from = owner(workspace, fromSessionId);
     const auto to = owner(workspace, toSessionId);
-    if (from.empty() || to.empty() || from == to) throw std::invalid_argument("Invalid voyage exchange");
+    if (from.empty() || to.empty() || from == to || kind(fromSessionId) != "voyage" || kind(toSessionId) != "voyage")
+        throw std::invalid_argument("Invalid voyage exchange");
     if (!std::ranges::contains(current(db, from).peers, to)) throw std::invalid_argument("Unknown conavigator");
     execute(db, "INSERT INTO messages(sender,receiver,text) VALUES(?,?,?)", fromSessionId, toSessionId, text);
 }
@@ -637,6 +717,105 @@ void NavigatorStore::eraseVoyage(const std::string& sessionId) {
     }
     execute(db, "DELETE FROM voyages WHERE session=?", sessionId);
     transaction.commit();
+}
+
+std::string NavigatorStore::log(const std::string& workspace, const std::string& navigatorId, const json& entry) {
+    requireNavigator(db, workspace, navigatorId);
+    auto link = [&](const char* name) {
+        return entry.contains(name) ? field(entry, name, MAX_NAME, true) : std::string{};
+    };
+    const auto session = link("sessionId"), voyage = link("voyageId"), routing = link("routingId");
+    const auto trigger = link("triggerId"), parent = link("parentId");
+    // Validate live bindings at insertion, but keep the historical links after a conversation is deleted.
+    if (!session.empty()) requireBinding(db, navigatorId, session, "session");
+    if (!voyage.empty()) requireBinding(db, navigatorId, voyage, "voyage");
+    if (!routing.empty()) requireBinding(db, navigatorId, routing, "routing");
+    if (!parent.empty()) eventSequence(db, navigatorId, parent);
+    if (!trigger.empty()) {
+        Statement row(db, "SELECT 1 FROM listeners WHERE navigator=? AND id=?");
+        row.bind(1, navigatorId);
+        row.bind(2, trigger);
+        if (!row.step()) throw std::invalid_argument("Unknown trigger for this navigator");
+    }
+    const auto action = field(entry, "action");
+    const auto text = logExcerpt(entry);
+    if (!fs_tools::editableText(text)) throw std::invalid_argument("Invalid Logbook text");
+    const auto at = nowMs();
+    Transaction transaction(db);
+    Statement insert(db, "INSERT INTO logbook(navigator,at,source,action,text,session,voyage,routing,trigger_id,parent) "
+        "VALUES(?,?,?,?,?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,'')) RETURNING id");
+    insert.bind(1, navigatorId);
+    insert.bind(2, at);
+    insert.bind(3, field(entry, "source", MAX_TEXT));
+    insert.bind(4, action);
+    insert.bind(5, text);
+    insert.bind(6, session);
+    insert.bind(7, voyage);
+    insert.bind(8, routing);
+    insert.bind(9, trigger);
+    insert.bind(10, parent);
+    if (!insert.step()) throw std::runtime_error("Cannot append to Logbook");
+    const auto id = insert.text(0);
+    insert.step();
+    // Commit the live projection with the event. Delivery and status must not depend on Logbook pagination.
+    if (!session.empty() && !voyage.empty())
+        execute(db, "INSERT INTO subscriptions(voyage,session) VALUES(?,?) ON CONFLICT DO NOTHING", voyage, session);
+    const auto status = lifecycleStatus(action);
+    execute(db, "UPDATE voyages SET updated=?, status=coalesce(nullif(?,''),status) WHERE session IN (?,?,?)",
+        at, status, session, voyage, routing);
+    if (!voyage.empty() && !status.empty())
+        execute(db, "UPDATE voyages SET updated=? WHERE session IN (SELECT session FROM subscriptions WHERE voyage=?)",
+            at, voyage);
+    transaction.commit();
+    return id;
+}
+
+std::string NavigatorStore::lastEvent(const std::string& contextId) {
+    // Seek once in each context index instead of sorting every matching event.
+    Statement row(db, "SELECT id FROM logbook WHERE seq=(SELECT max(latest) FROM ("
+        "SELECT max(seq) AS latest FROM logbook WHERE session=?1 UNION ALL "
+        "SELECT max(seq) FROM logbook WHERE voyage=?1 UNION ALL "
+        "SELECT max(seq) FROM logbook WHERE routing=?1))");
+    row.bind(1, contextId);
+    return row.step() ? row.text(0) : std::string{};
+}
+
+// One request can launch several voyages. An intervening delivery or another
+// launch is not the reason for the next action in this Session.
+std::string NavigatorStore::sessionRequest(const std::string& sessionId) {
+    Statement row(db, "SELECT id FROM logbook WHERE session=? AND action='Received message' ORDER BY seq DESC LIMIT 1");
+    row.bind(1, sessionId);
+    return row.step() ? row.text(0) : std::string{};
+}
+
+Strings NavigatorStore::subscribers(const std::string& voyageId) {
+    Statement rows(db, "SELECT session FROM subscriptions WHERE voyage=? ORDER BY session");
+    rows.bind(1, voyageId);
+    Strings result;
+    while (rows.step()) result.push_back(rows.text(0));
+    return result;
+}
+
+json NavigatorStore::logbook(const std::string& workspace, const std::string& navigatorId, const std::string& before) {
+    requireNavigator(db, workspace, navigatorId);
+    // Insertion order is stable across equal timestamps, clock changes and concurrent page requests.
+    const auto cursor = before.empty() ? std::numeric_limits<std::int64_t>::max() : eventSequence(db, navigatorId, before);
+    Statement rows(db, "SELECT id,at,source,action,text,session,voyage,routing,trigger_id,parent FROM logbook "
+        "WHERE navigator=? AND seq<? ORDER BY seq DESC LIMIT ?");
+    rows.bind(1, navigatorId);
+    rows.bind(2, cursor);
+    rows.bind(3, LOGBOOK_PAGE_SIZE);
+    auto result = json::array();
+    while (rows.step()) {
+        json event{{"id", rows.text(0)}, {"at", rows.integer(1)}, {"source", rows.text(2)},
+            {"action", rows.text(3)}, {"text", rows.text(4)}};
+        int column = 5;
+        for (const auto* key : {"sessionId", "voyageId", "routingId", "triggerId", "parentId"}) {
+            if (const auto value = rows.text(column++); !value.empty()) event[key] = value;
+        }
+        result.push_back(std::move(event));
+    }
+    return result;
 }
 
 std::optional<std::int64_t> NavigatorStore::nextDeadline() {

@@ -206,7 +206,19 @@ TEST_F(NavigatorStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScope
     EXPECT_EQ(revisions[3].at("flows"), revisions[0].at("flows"));
 }
 
+void restoreVersionThreeSchema(const fs::path& directory) {
+    SessionDatabase(directory / "navigators.sqlite").execute(R"(
+        DROP TABLE logbook;
+        DROP TABLE subscriptions;
+        DROP INDEX conversation_order;
+        ALTER TABLE voyages DROP COLUMN kind;
+        ALTER TABLE voyages DROP COLUMN status;
+        PRAGMA user_version=3;
+    )");
+}
+
 void restoreVersionTwoSchema(const fs::path& directory) {
+    restoreVersionThreeSchema(directory);
     SessionDatabase(directory / "navigators.sqlite").execute(R"(
         DROP INDEX navigation_sessions;
         ALTER TABLE voyages DROP COLUMN navigation;
@@ -394,6 +406,194 @@ TEST_F(NavigatorStoreTest, MigratesVersionTwoWithoutChangingFlowOwnershipOrTurnR
     const auto& voyage = navigator.at("voyages").at(0);
     EXPECT_EQ(voyage.at("turns"), json::parse(R"([{"anchor":"turn","revision":2}])"));
     EXPECT_EQ(voyage.at("navigationTurns"), voyage.at("turns"));
+}
+
+TEST_F(NavigatorStoreTest, MigratesExistingVoyagesAndKeepsSeparateSessionAndRoutingJournals) {
+    FlowStore flows(directory);
+    std::string id;
+    json original;
+    {
+        NavigatorStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "v", "Voyage", "You");
+        store.bindNavigation(ROOT, "v", "worker");
+        store.record(ROOT, "v", "d", 1);
+        store.record(ROOT, "worker", "n", 1);
+        store.apply(ROOT, {{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Global"}}, flows);
+        store.apply(ROOT, {{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Local"}, {"sessionId", "v"}}, flows);
+        store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 1},
+            {"listener", {{"kind", "webhook"}, {"name", "Hook"}, {"text", "Review"}, {"targetSessionId", "v"}}}}, flows);
+        original = store.state(ROOT, flows);
+    }
+    restoreVersionThreeSchema(directory);
+    {
+        NavigatorStore store(directory);
+        EXPECT_EQ(store.state(ROOT, flows), original);
+        EXPECT_EQ(store.kind("v"), "voyage");
+        EXPECT_TRUE(store.kind("missing").empty());
+        EXPECT_THROW(store.bind(ROOT, id, "invalid", "Bad", "You", "invalid"), std::invalid_argument);
+        store.bind(ROOT, id, "s", "Global", "You", "session");
+        store.bind(ROOT, id, "r", "Route", "Hook", "routing");
+        for (const auto* context : {"s", "r"}) {
+            EXPECT_EQ(store.owner(ROOT, context), id);
+            EXPECT_EQ(store.workspaceFor(context), ROOT);
+            EXPECT_THROW(store.bindNavigation(ROOT, context, "new-worker"), std::invalid_argument);
+            EXPECT_THROW(store.apply(ROOT, {{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Local"},
+                {"sessionId", context}}, flows), std::invalid_argument);
+            store.record(ROOT, context, "turn", 2);
+        }
+    }
+    NavigatorStore restored(directory);
+    EXPECT_EQ(restored.kind("s"), "session");
+    EXPECT_EQ(restored.kind("r"), "routing");
+    EXPECT_EQ(restored.voyageSessionIds(), (std::unordered_set<std::string>{"v", "s", "r"}));
+    const auto nav = restored.state(ROOT, flows).at("navigators").at(0);
+    EXPECT_EQ(nav.at("voyages"), original.at("navigators")[0].at("voyages"));
+    EXPECT_EQ(nav.at("voyages")[0].at("status"), "idle");
+    EXPECT_TRUE(nav.at("voyages")[0].at("sessionIds").empty());
+    EXPECT_FALSE(nav.at("voyages")[0].contains("objective"));
+    EXPECT_EQ(nav.at("sessions").at(0).at("sessionId"), "s");
+    EXPECT_EQ(nav.at("routing").at(0).at("sessionId"), "r");
+    for (const auto* key : {"sessions", "routing"}) {
+        ASSERT_EQ(nav.at(key).size(), 1u);
+        EXPECT_TRUE(nav.at(key)[0].at("memories").empty());
+        EXPECT_EQ(nav.at(key)[0].at("turns"), json::parse(R"([{"anchor":"turn","revision":2}])"));
+    }
+}
+
+TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsSubscribersBeyondTheLatestPage) {
+    FlowStore flows(directory);
+    std::string id, first, linked, latest;
+    json event{{"source", "You"}, {"action", "Received message"}, {"text", "Review"}, {"sessionId", "s"}, {"voyageId", ""}};
+    {
+        NavigatorStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "v", "Voyage", "You");
+        store.bind(ROOT, id, "s", "Global", "You", "session");
+        store.bind(ROOT, id, "other", "Other", "You", "session");
+        store.bind(ROOT, id, "r", "Route", "Hook", "routing");
+        store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 1},
+            {"listener", {{"kind", "webhook"}, {"name", "Hook"}, {"text", "Review"}}}}, flows);
+        const auto trigger = store.state(ROOT, flows).at("navigators")[0].at("listeners")[0].at("id");
+        first = store.log(ROOT, id, event);
+        event.update({{"action", "Created voyage"}, {"parentId", first}, {"triggerId", trigger}, {"routingId", "r"}, {"voyageId", "v"}});
+        linked = store.log(ROOT, id, event);
+        store.log(ROOT, id, event);
+        auto other = event;
+        other["sessionId"] = "other";
+        other["action"] = "Waiting for input";
+        store.log(ROOT, id, other);
+        for (int i = 0; i < 100; ++i)
+            latest = store.log(ROOT, id, {{"source", "Navigator"}, {"action", "update"}, {"text", std::to_string(i)}, {"voyageId", "v"}});
+    }
+    NavigatorStore restored(directory);
+    const auto nav = restored.state(ROOT, flows).at("navigators")[0];
+    const auto& voyage = nav.at("voyages").at(0);
+    EXPECT_EQ(voyage.at("sessionIds"), json::array({"other", "s"}));
+    EXPECT_EQ(voyage.at("objective"), "Review");
+    EXPECT_EQ(voyage.at("status"), "waiting");
+    const auto& page = nav.at("logbook");
+    ASSERT_EQ(page.size(), 50u);
+    EXPECT_EQ(page, restored.logbook(ROOT, id));
+    EXPECT_EQ(page.front().at("id"), latest);
+    EXPECT_EQ(page.front().at("text"), "99");
+    EXPECT_EQ(restored.lastEvent("v"), latest);
+    EXPECT_EQ(restored.sessionRequest("s"), first);
+    EXPECT_TRUE(restored.lastEvent("missing").empty());
+    const auto next = restored.logbook(ROOT, id, page.back().at("id"));
+    ASSERT_EQ(next.size(), 50u);
+    EXPECT_EQ(next.front().at("text"), "49");
+    const auto oldest = restored.logbook(ROOT, id, next.back().at("id"));
+    ASSERT_EQ(oldest.size(), 4u);
+    EXPECT_EQ(oldest[1].at("id"), restored.lastEvent("s"));
+    EXPECT_EQ(oldest[0].at("id"), restored.lastEvent("r"));
+    EXPECT_EQ(oldest.back().at("id"), first);
+    EXPECT_FALSE(oldest.back().contains("voyageId"));
+    EXPECT_FALSE(oldest.back().contains("parentId"));
+    EXPECT_GT(oldest[2].at("at").get<std::int64_t>(), 0);
+    event.update({{"id", linked}, {"at", oldest[2].at("at")}});
+    EXPECT_EQ(oldest[2], event);
+    EXPECT_TRUE(restored.logbook(ROOT, id, first).empty());
+    EXPECT_EQ(restored.subscribers("v"), (std::vector<std::string>{"other", "s"}));
+    restored.eraseVoyage("s");
+    EXPECT_EQ(restored.subscribers("v"), (std::vector<std::string>{"other"}));
+    restored.eraseVoyage("v");
+    EXPECT_TRUE(restored.subscribers("v").empty());
+    EXPECT_EQ(restored.logbook(ROOT, id, next.back().at("id")), oldest);
+}
+
+TEST_F(NavigatorStoreTest, NormalizesVoyageOutcomesAndRefreshesSubscriberActivityWithBoundedExcerpts) {
+    FlowStore flows(directory);
+    NavigatorStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    store.bind(ROOT, id, "s", "Global", "You", "session");
+    store.bind(ROOT, id, "v", "Voyage", "You");
+    const std::string prefix(8188, 'a');
+    const auto longText = prefix + "€ continued";
+    store.log(ROOT, id, {{"source", "Session"}, {"action", "Created voyage"}, {"sessionId", "s"},
+        {"voyageId", "v"}, {"text", longText}});
+    const std::vector<std::pair<std::string, std::string>> outcomes{{"Waiting for you", "waiting"},
+        {"Cancelled", "stopped"}, {"Failed", "failed"}, {"Stopped", "stopped"}, {"cOmPlEtEd", "completed"}};
+    for (const auto& [action, expected] : outcomes) {
+        // Make a missed activity update observable even when two writes occur in the same millisecond.
+        SessionDatabase(directory / "navigators.sqlite").execute("UPDATE voyages SET updated=0");
+        store.log(ROOT, id, {{"source", "Voyage"}, {"action", action}, {"voyageId", "v"}, {"text", longText}});
+        const auto nav = store.state(ROOT, flows).at("navigators")[0];
+        const auto& voyage = nav.at("voyages").at(0);
+        const auto& result = nav.at("logbook").at(0);
+        EXPECT_EQ(voyage.at("status"), expected);
+        EXPECT_EQ(voyage.at("objective"), prefix + "...");
+        EXPECT_EQ(result.at("text"), prefix + "...");
+        EXPECT_EQ(voyage.at("updatedAt"), result.at("at"));
+        EXPECT_EQ(nav.at("sessions")[0].at("updatedAt"), result.at("at"));
+    }
+}
+
+TEST_F(NavigatorStoreTest, BoundsRoutingWhileKeepingActiveRoutersAddressableAndTheirHistoryIntact) {
+    FlowStore flows(directory);
+    NavigatorStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    for (int i = 0; i < 51; ++i)
+        store.bind(ROOT, id, "router" + std::to_string(i), "Route", "Hook", "routing");
+    EXPECT_EQ(store.state(ROOT, flows).at("navigators")[0].at("routing").size(), 50u);
+    const auto current = store.state(ROOT, flows, "router0").at("navigators")[0].at("routing");
+    ASSERT_EQ(current.size(), 1u);
+    EXPECT_EQ(current[0].at("sessionId"), "router0");
+    const auto result = store.log(ROOT, id, {{"source", "Routing"}, {"action", "Completed"},
+        {"routingId", "router0"}, {"text", "No action"}});
+    const auto nav = store.state(ROOT, flows, "router0").at("navigators")[0];
+    EXPECT_TRUE(nav.at("routing").empty());
+    EXPECT_EQ(nav.at("logbook")[0].at("id"), result);
+    EXPECT_EQ(store.lastEvent("router0"), result);
+    EXPECT_EQ(store.kind("router0"), "routing");
+}
+
+TEST_F(NavigatorStoreTest, RejectsLogbookLinksOutsideTheOwnerAndWrongContextKinds) {
+    FlowStore flows(directory);
+    NavigatorStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    const auto peer = store.apply(ROOT, save("Peer"), flows);
+    store.bind(ROOT, id, "v", "Voyage", "You");
+    store.bind(ROOT, peer, "s", "Global", "You", "session");
+    store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", peer}, {"revision", 1},
+        {"listener", {{"kind", "webhook"}, {"name", "Hook"}, {"text", "Review"}}}}, flows);
+    const auto trigger = store.state(ROOT, flows).at("navigators")[1].at("listeners")[0].at("id");
+    json event{{"source", "You"}, {"action", "start"}, {"text", "Review"}};
+    const auto parent = store.log(ROOT, peer, event);
+    EXPECT_THROW(store.log(OTHER, id, event), std::invalid_argument);
+    EXPECT_THROW(store.logbook(OTHER, id), std::invalid_argument);
+    EXPECT_THROW(store.logbook(ROOT, id, parent), std::invalid_argument);
+    event["sessionId"] = "s";
+    EXPECT_THROW(store.log(ROOT, id, event), std::invalid_argument);
+    event["sessionId"] = "v";
+    EXPECT_THROW(store.log(ROOT, id, event), std::invalid_argument);
+    event.erase("sessionId");
+    event["parentId"] = parent;
+    EXPECT_THROW(store.log(ROOT, id, event), std::invalid_argument);
+    event.erase("parentId");
+    event["triggerId"] = trigger;
+    EXPECT_THROW(store.log(ROOT, id, event), std::invalid_argument);
+    EXPECT_TRUE(store.logbook(ROOT, id).empty());
 }
 
 TEST_F(NavigatorStoreTest, NavigationCanAttachByIdButOnlyListsAndDeletesWithItsDiscussion) {
