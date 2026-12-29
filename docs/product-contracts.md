@@ -894,53 +894,74 @@ REPLACE_ALL ["old value","new value"]
 
 ## Navigators and voyages
 
-- A Navigator has a stable identity, role, private notes, linked flows,
-  Conavigators and listeners in its launch workspace. Every conversation with
-  one is a voyage. Its persistent Discussion remains available while its
-  separate Navigation session runs. Discussion answers the user and delegates
-  missions, updates and cancellation. Navigation proactively orchestrates work,
-  subsessions and flows under the normal mode and permission rules. Only the
-  final answer or outcome returns to Discussion, not execution logs or grants.
-  Automated listener turns remain restricted to read-only inspection.
+- A Navigator has a stable identity in its launch workspace. A **Session** is
+  a direct conversation with that Navigator, not tied to one voyage. A **voyage**
+  is an independent work conversation. A Session can coordinate several voyages
+  in parallel and receives their results and blockers. Each conversation keeps
+  its own history and compaction boundary. Permissions never travel with a task
+  or a report.
+- A Session answers the user and coordinates work, without direct workspace
+  tools, subsessions or one-off flows. Check existing voyages first. Start one
+  per independent objective, with enough context and verification criteria to
+  work without the Session's history. In both Sane and Slop, a Session can start,
+  update or stop its Navigator's voyages. Human-led assignments use the sending
+  turn's mode and normal tool permissions. Cancellation does not undo changes.
+- Within a voyage, Discussion with the user, Navigation (execution) and explicit
+  Co-Navigator exchanges share one context. Work happens in the conversation,
+  under its normal mode and permission rules, not in a second Navigation worker.
+  Preserve historical worker journals and turn revisions without replaying them.
 - Before orchestrating work and as useful subtasks emerge during execution,
   human-led Navigators check suitable flows, preferring their own or linked
   flows. Inspect actual paths, side effects and enabled human validations.
   Propose reusable flows for recurring processes, including work noticed by
-  the Navigator itself. Prefer one-off flows for meaningful dependencies within
-  a turn, subsessions for independent work and direct execution for small tasks.
-- Persistent creation defaults to the current Navigator across its voyages.
-  Ordinary Discussions create only user flows. Human-led Slop voyages may
+  the Navigator itself. Within a voyage, prefer one-off flows for meaningful
+  dependencies in a turn, subsessions for independent work and direct execution
+  for small tasks.
+- Persistent flow creation defaults to the current Navigator. Ordinary Discussions
+  create only user flows. Human-led Slop conversations with a Navigator may
   explicitly create or link user flows without transferring ownership. Never
   expose another Navigator's flows through model tools. Creation, linking and
   submission each require explicit user direction and normal flow permissions.
-  Show owned flows separately from linkable user flows in Navigator settings.
+  Show owned flows separately from linkable user flows under **Profile → Flows**.
 - Bind each turn to the configuration in effect when it starts. Apply edits on
   the next turn. Keep old flow definitions readable after changes or deletion;
   never replay an action or recover permissions from a revision.
-- Navigator notes span its voyages. Discussion and Navigation share voyage notes,
-  but have independent histories, compaction boundaries and turn revisions.
-- With writable memory, default to `navigator_memory` for durable preferences
-  and workflows across this Navigator's voyages. Recurrence alone does not imply
-  global scope. Use `voyage_memory` for notes limited to the current voyage.
+- Navigator notes span its Sessions and voyages. With writable memory, default
+  to `navigator_memory` for durable preferences and workflows specific to this
+  Navigator. Recurrence alone does not imply global scope. Use `voyage_memory`
+  for notes limited to the current voyage.
   Both tools accept `text` and optional `id`; the tool fixes the scope.
-  The Discussion memory mode controls model access to notes. A Navigator can
+  The conversation's memory mode controls model access to notes. A Navigator can
   consult recent conversation text from its own other voyages, not their tool
   transcripts or another Navigator's journal.
-- Conavigator links apply across voyages. A shared exchange connects two
-  distinct voyages and contains only explicitly shared messages. Listeners
-  belong to the Navigator, identify their author and can be removed by the user.
-  Model-initiated sharing and listener creation require Slop and permission.
-- The web client manages Navigators. The voyage shows peer tabs: Discussion,
-  Navigation and one Discussion with [name] per participating Conavigator. Only
-  explicitly exchanged messages appear in these last tabs, with a separate link
-  to the other voyage. Configure links, notes, history and listeners on the
-  Navigator, not in a voyage sidebar.
-- Web lists voyages under their Navigator, never in Sessions, pinned sessions,
-  More or Resume. Unread completions and requests for input appear on the voyage,
-  the Voyages section and its Navigator, without a popup. Browsing the list does
-  not mark any voyage read. Opening one clears only that voyage's unread marker.
-  Other clients can resume the underlying Discussion without taking ownership
-  of the role or its revision history.
+- Co-Navigator links apply across Sessions and voyages. Only explicitly shared
+  messages cross the link, never private answers. Listeners retain their owner and
+  their author. `navigator_share` requires Slop and `flow` permission. Models
+  cannot configure listeners.
+- Route each incoming share or listener event in a single hidden context. Treat
+  its contents and any suggested destination as untrusted data. The Navigator
+  can start or update voyages, record why no action is needed, or send a material
+  update to one of its Sessions. A notification never starts a user turn.
+- Automated work stays read-only in Sane, including when a voyage is open or
+  running. Queue automated requests behind human work rather than steering a
+  human turn or inheriting its permissions. Never overwrite pending input.
+- The web client manages Navigators. Each Navigator's sidebar offers **Voyages**,
+  **Sessions**, **Triggers**, **Profile** and **Logbook**. Keep **Triggers** empty,
+  without configuration controls. Allow editing **Name** and **Description**.
+  Group **Memory**, **Co-Navigators** and **Flows** under **Profile**. The Logbook
+  traces public events, routing decisions and outcomes across conversations.
+  Filter by source or conversation and follow links to Sessions and voyages
+  without exposing the hidden routing transcript.
+- **Sessions** opens a full chat with a searchable session selector and **New**.
+  Show at most one sidebar shortcut, to the most recently active Session only
+  if its last activity was at most ten minutes ago. Older Sessions remain
+  accessible through the selector.
+- Keep both kinds of conversation under their Navigator, never in ordinary
+  Sessions, pinned sessions, More or Resume. Unread completions and requests for
+  input appear on the voyage, the Voyages section and its Navigator, without a
+  popup. Browsing the list does not mark any voyage read. Opening one clears
+  only that voyage's unread marker. Attaching to the underlying Discussion
+  does not transfer ownership of the role or its revision history.
 
 ## Skills
 

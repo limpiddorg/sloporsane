@@ -5,7 +5,7 @@
   import { flowVersionLabel, type Flow } from '../flows/types';
   import { dateLabel, listenerEvent, voyageTitle, type Navigator, type PanelProps, type Revision } from './types';
 
-  let { navigator, onvoyage }: { navigator: Navigator; onvoyage: PanelProps['onvoyage'] } = $props();
+  let { navigator, onvoyage, onsession }: Pick<PanelProps, 'onvoyage' | 'onsession'> & { navigator: Navigator } = $props();
   let selected = $state<number>();
   let snapshot = $state<number>();
   let flowId = $state('');
@@ -13,13 +13,16 @@
   const number = $derived(snapshot ?? selected ?? navigator.revision);
   const revision = $derived(revisions.find(item => item.revision === number));
   const previous = $derived(revisions[revisions.findIndex(item => item.revision === number) - 1]);
-  const usage = $derived(navigator.voyages.flatMap(voyage => [
-    { voyage, label: 'Discussion', id: voyage.sessionId, turns: voyage.turns },
-    { voyage, label: 'Navigation', id: voyage.navigationSessionId, turns: voyage.navigationTurns ?? [] },
-  ]).filter(session => session.id && session.turns.some(turn => turn.revision === number)));
+  const usage = $derived([
+    ...(navigator.sessions ?? []).map(voyage => ({ voyage, label: 'Session', id: voyage.sessionId, turns: voyage.turns })),
+    ...navigator.voyages.flatMap(voyage => [
+      { voyage, label: 'Voyage', id: voyage.sessionId, turns: voyage.turns },
+      { voyage, label: 'Navigation', id: voyage.navigationSessionId, turns: voyage.navigationTurns ?? [] },
+    ]),
+  ].filter(session => session.id && session.turns.some(turn => turn.revision === number)));
   const changes = $derived.by(() => {
     if (!revision) return [];
-    const fields = { name: 'Name', prompt: 'Instructions', conavigatorIds: 'Conavigators', listeners: 'Listeners', flows: 'Flows' } as const;
+    const fields = { name: 'Name', prompt: 'Description', conavigatorIds: 'Co-Navigators', listeners: 'Listeners', flows: 'Flows' } as const;
     return (Object.keys(fields) as (keyof typeof fields)[]).filter(key =>
       JSON.stringify(previous?.[key]) !== JSON.stringify(revision[key])).map(key => fields[key]);
   });
@@ -54,8 +57,8 @@
       <details><summary>Saved definition</summary><pre>{JSON.stringify(definition, null, 2)}</pre></details>
     </details>
   {:else}<p>No flows saved with this revision.</p>{/each}
-  <h3>Instructions</h3><p class="plain-message">{revision.prompt}</p>
-  <h3>Conavigators</h3><p>{revision.conavigatorIds.join(', ') || 'None'}</p>
+  <h3>Description</h3><p class="plain-message">{revision.prompt}</p>
+  <h3>Co-Navigators</h3><p>{revision.conavigatorIds.join(', ') || 'None'}</p>
   <h3>Listeners</h3>
   {#each revision.listeners as listener}
     <p>{listener.name} · {listenerEvent(listener)} · {listener.addedBy}</p>
@@ -96,7 +99,7 @@
       </div>
       <h3>Used by</h3>
       {#each usage as { voyage, id, label, turns } (id)}
-        <Button variant="ghost" onclick={() => onvoyage(navigator.id, id)}>
+        <Button variant="ghost" onclick={() => (label === 'Session' ? onsession : onvoyage)(navigator.id, id)}>
           {voyageTitle(voyage)} · {label} · Turns {turns.flatMap((t, i) => t.revision === number ? [i + 1] : []).join(', ')} <Icon name="chevronRight" />
         </Button>
       {:else}<p>No turns recorded for this revision.</p>{/each}

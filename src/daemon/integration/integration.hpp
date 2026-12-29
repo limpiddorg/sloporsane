@@ -29,6 +29,7 @@ struct IntegrationRequest {
     std::string requestId;
     std::string sessionId;
     std::string navigatorId;
+    bool navigatorSession = false;
     nlohmann::json navigatorCommand;
     std::string messageId, imageId;
     std::string direction = "latest";
@@ -127,6 +128,7 @@ struct IntegrationRequest {
     std::filesystem::path queuedLaunchWorkspace;
     bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
+    bool automatedVoyage = false; // Internal routing only, never parsed from the wire.
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -191,7 +193,11 @@ private:
         std::filesystem::path defaultKey;
     };
     struct NavigationMission { IntegrationRequest request; ProviderSelection selection; };
-    struct NavigationResult { std::string voyageId, text; std::optional<Message> objective; };
+    struct NavigationResult {
+        std::string destinationId, text;
+        std::optional<Message> objective;
+        std::string voyageId{}, parentId{};
+    };
     using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply, DesktopFrame, NavigationMission, NavigationResult>;
     bool dispatching = false;
     asio::awaitable<nlohmann::json> workspaceBrowser(const IntegrationRequest& request);
@@ -337,18 +343,19 @@ private:
     void shareVoyage(const std::string& workspace, const std::string& sessionId,
         const std::string& peerId, const std::string& text);
     void finishVoyage(const std::string& workspace, const std::string& sessionId);
-    std::string launchVoyage(const std::string& workspace, const std::string& navigatorId,
-        const std::string& sessionId, const std::string& source, const std::string& text);
+    void routeNavigatorEvent(const std::string& workspace, const std::string& navigatorId, nlohmann::json event);
+    nlohmann::json routeVoyage(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
     asio::awaitable<void> launchVoyageTurn();
     std::string voyageRequest;
+    std::string completedRouting;
     bool automaticVoyageTurn = false;
     std::string navigationParent;
     std::weak_ptr<IntegrationPeer> navigationSender;
     std::vector<NavigationResult> deferredReports;
-    nlohmann::json navigateVoyage(const std::string& workspace, const std::string& voyageId, const nlohmann::json& args);
     asio::awaitable<nlohmann::json> startNavigation(const NavigationMission& mission);
-    asio::awaitable<void> finishNavigation(std::string error);
+    asio::awaitable<void> recordNavigatorEvent(std::string action, std::string text = {});
     void deliverNavigationResult(NavigationResult result);
+    Message saveNavigationResult(Session& destination, NavigationResult& result);
     nlohmann::json receiveNavigationResult(NavigationResult result);
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
     Agent::FlowHandler flowHandler(const IntegrationRequest& request, const std::string& navigatorId);

@@ -1,6 +1,8 @@
 #include <daemon/session/session_journal.hpp>
 #include <daemon/session/session_history_view.hpp>
 #include <daemon/session/session.hpp>
+#include <daemon/session/session_registry.hpp>
+#include <daemon/navigators/navigator_store.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/io_context.hpp>
 #include <asio/use_future.hpp>
@@ -75,6 +77,41 @@ TEST_F(SessionJournalTest, MemoryModePersistsAcrossReopensAndDefaultsOffForExist
     SessionJournal restored(directory);
     EXPECT_EQ(restored.info()->memoryMode, MemoryMode::OFF);
     EXPECT_EQ(restored.count(), 1u);
+}
+
+TEST_F(SessionJournalTest, NavigatorRoutingJournalIsPrivateAndDeletionKeepsTheLogbook) {
+    SessionRegistry registry(directory / "sessions", [](const SessionInfo& info) {
+        return std::make_unique<Agent>(std::make_unique<UnusedProvider>(), info.model);
+    });
+    SessionInfo info;
+    info.workspace = directory;
+    info.title = "Trigger";
+    info.navigatorRouting = true;
+    auto session = registry.create(info);
+    const auto id = session->getInfo().id;
+    auto& store = registry.navigators();
+    const auto workspace = directory.string();
+    const auto owner = store.apply(workspace, {{"type", "navigator.save"}, {"name", "Reviewer"}, {"prompt", "Review"},
+        {"flowIds", Json::array()}, {"conavigatorIds", Json::array()}}, registry.flows());
+    store.bind(workspace, owner, id, info.title, info.title, "routing");
+    const auto event = store.log(workspace, owner, {{"source", "Routing"}, {"action", "Completed"},
+        {"text", "No action needed"}, {"routingId", id}});
+    EXPECT_TRUE(registry.list().empty());
+    EXPECT_THROW(registry.claimAttachment(id), std::invalid_argument);
+    asio::io_context io;
+    auto preview = asio::co_spawn(io, registry.previewAsync(id), asio::use_future);
+    io.run();
+    EXPECT_THROW(preview.get(), std::invalid_argument);
+    session.reset();
+    EXPECT_THROW(registry.lastUserMessage(id), std::invalid_argument);
+    EXPECT_THROW(registry.claimAttachment(id), std::invalid_argument);
+    registry.deleteSession(id);
+    EXPECT_FALSE(fs::exists(registry.storageDirectory() / id));
+    EXPECT_TRUE(store.kind(id).empty());
+    const auto log = store.logbook(workspace, owner);
+    ASSERT_EQ(log.size(), 1u);
+    EXPECT_EQ(log.front().at("id"), event);
+    EXPECT_EQ(log.front().at("routingId"), id);
 }
 
 TEST_F(SessionJournalTest, SkillActivityNameSurvivesLazyProjectionWithoutBodyReads) {

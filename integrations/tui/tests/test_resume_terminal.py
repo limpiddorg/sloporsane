@@ -44,6 +44,23 @@ class ResumeApp(App):
 
 
 class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
+    async def test_navigator_conversations_never_appear_in_resume_or_preview(self):
+        app = ResumeApp()
+        async with app.run_test() as pilot:
+            screen = app.screen
+            hidden = [dict(session("direct", 300, 10), voyage=True), dict(session("voyage", 200), voyage=True)]
+            screen.set_sessions([*hidden, session("ordinary", 100)])
+            await pilot.pause()
+            options = screen.query_one(OptionList)
+            self.assertEqual(options.option_count, 1)
+            self.assertEqual(screen.selected_id, "ordinary")
+            screen.update_sessions(hidden, {"voyage": {"working": True}})
+            await pilot.pause()
+            self.assertEqual(options.option_count, 0)
+            self.assertIsNone(screen.selected_id)
+            self.assertIn("No saved sessions", str(screen.query_one("#resume-status", Static).render()))
+            self.assertEqual(app.previews, ["ordinary"])
+
     async def test_live_status_and_catalog_preserve_the_selected_preview(self):
         app = ResumeApp()
         async with app.run_test(size=(80, 36)) as pilot:

@@ -686,62 +686,121 @@ on `sessions.changed`. Each successful `navigator.*` request returns
 `navigator.save` also returns the stable `navigatorId`. Use `request.failed`
 for conflicts and invalid references. Do not retry mutations automatically.
 
+Create a Navigator and use the returned ID in either first-message request:
+
 ```json
 {"type":"navigator.save","requestId":"n1","name":"Reviewer","prompt":"Review migrations","flowIds":[],"conavigatorIds":[]}
-{"type":"message.send","requestId":"m1","navigatorId":"<id>","text":"Check this migration"}
+{"type":"message.send","requestId":"m1","navigatorId":"<id>","navigatorSession":true,"text":"Coordinate the migration reviews"}
+{"type":"message.send","requestId":"m2","navigatorId":"<id>","text":"Check this migration"}
 ```
 
 Supply `navigatorId` only on the first message of a new persistent Discussion.
-The resulting `session.created` ID is the voyage ID. Attach, resume and send
-follow-up messages as for any other Discussion. A voyage's `turns` associate
-user message `anchor` values with immutable `revision` numbers. The Navigator's
-`revisions` include the saved role, links, listener configuration and historical
-flow definitions. These are inspection data, not permission grants or live jobs.
+With `navigatorSession: true` this starts a global Session with that Navigator.
+Without the flag it starts a voyage, preserving the original request format.
+The `session.created` ID identifies the new conversation. Attach by ID, resume
+and send follow-ups as for any other Discussion. In session listings both kinds
+carry `voyage: true`; exclude them from ordinary session lists.
 
-`navigator_navigate` starts or updates a separate Navigation session in the
-current voyage. `navigator_status` reads its status and recent text;
-`navigator_stop` cancels its work. The voyage in `navigator.state` retains
-`sessionId` and `running` for Discussion and exposes `navigationRunning`,
-`navigationTurns`, optional `navigationWaitingFor` and, after first dispatch,
-`navigationSessionId`. Attach to that ID for ordinary live history, subsessions,
-permission and question replies and `execution.cancel`. Send messages only to
-Discussion. The two journals share the voyage's notes and memory mode, not
-permission grants. Navigation is not listed or deleted separately. Its final
-text or outcome arrives as an assistant `harness.message_arrived` in Discussion
-after any active turn, or in the saved history when detached.
+Each entry in `state.navigators` separates `sessions` (global conversations)
+from `voyages` (work conversations). Both include `sessionId`, `title`, `source`,
+`updatedAt`, `running`, optional `waitingFor` and `turns` linking message `anchor`
+values to immutable `revision` numbers. Voyages also report `status`, optional
+`objective` and `sessionIds` (subscribed global Sessions). The Navigator's
+`revisions` retain its name, description (`prompt` on the wire), links, listeners
+and historical flow definitions. Inspecting them never grants permission or
+starts work.
+
+Each Navigator's `logbook` contains up to 50 entries, newest insertion first.
+Each entry has `id`, `at` (milliseconds since the Unix epoch), `source`, `action`
+and `text` (up to 8192 UTF-8 bytes), with optional `sessionId` (global Session),
+`voyageId`, `routingId`, `triggerId` and `parentId`. A `routingId` groups public
+records of a single decision. Do not use it to open a chat.
+
+For older entries send `navigator.list` with `navigatorId` and `before` set to
+that Navigator's oldest loaded entry **ID**, not its timestamp. The cursor is
+exclusive. `navigator.state` echoes `navigatorId` and `before` alongside `state`.
+Only that Navigator's `logbook` is replaced by the requested page in the reply;
+the rest of the catalog is current. An empty page means no older entries.
+
+Use the voyage's Discussion for execution, live history, subsessions, questions,
+permission replies and `execution.cancel`. Discussion, Navigation and explicit
+Co-Navigator exchanges share that context. No new Navigation worker is created.
+Preserve `navigationSessionId` and `navigationTurns` for historical workers;
+their journals are not separate voyages or sources of permission grants.
+
+These are model tools, not `navigator.*` client commands:
+
+- `navigator_list({})` lists this Navigator's other voyages with their activity.
+  `navigator_read({sessionId})` reads one such voyage's status, objective when
+  available and recent visible conversation text, never tool transcripts. A
+  Session or routing decision with memory enabled can also read its notes.
+- Sessions and routing decisions can call `navigator_start({title, text})` for
+  one independent objective, `navigator_update({sessionId, text})` to steer or
+  wake a voyage, or `navigator_skip({text})` to record a public reason for taking
+  no action. Start and update return `{sessionId, started, updated, queued}`;
+  acceptance is not completion. Start and update require nonblank strings of
+  at most 8192 bytes for `text` and, on start, `title`.
+- Only a Session can call `navigator_stop({sessionId})`. It requests cancellation
+  and returns `{sessionId, stopped}` without undoing completed work.
+- Only routing can call `navigator_notify({sessionId, text})`. It sends a report
+  to one of this Navigator's global Sessions without starting another turn.
+
+A Session can start and update voyages in Sane or Slop without a separate
+`flow` approval. The assignment uses the sending turn's mode, not a model-supplied
+mode. A new voyage inherits workspace, model settings and memory mode, not
+conversation history or grants. Normal permission checks apply inside the
+voyage. AI Check uses the original user request, not the generated assignment.
+
+An update can reach an attached or detached voyage. An idle voyage starts a
+turn. A busy one can accept steering only in the same mode and with the same
+automation status and, for human-led work, the same dispatching connection.
+Otherwise the update occupies the single pending slot for a fresh turn after
+successful completion. Reject updates during preparation, with pending input,
+or to idle voyages with pending recovery or redo.
+
+Results, cancellations, failures and requests for input return to subscribed
+Sessions as reports, never instructions or grants. As with `navigator_notify`,
+deliver via `harness.message_arrived` after any active turn or save to history
+when detached.
 
 `navigator.save.flowIds` lists linked user flows only. Owned flows are included
-automatically across the owner's voyages. `navigator.state.state.flows` and
-`flow.state.state.flows` mark them with `navigatorId`; absence means user-owned,
+automatically across the owner's Sessions and voyages. `navigator.state.state.flows`
+and `flow.state.state.flows` mark them with `navigatorId`; absence means user-owned,
 including pre-existing flows. Navigator catalog entries for owned flows also
 include `humanValidationCount` (enabled nodes, not a guarantee of routing).
 The saved revision's flow entries retain `navigatorId` outside `definition`.
 Editor saves cannot assign or change ownership. Export omits it; importing
 creates a user flow. The human editor can manage both kinds.
 
-All edits specify `navigatorId`. Supply the current `revision` when replacing
-the name, prompt and link lists with `navigator.save`, adding a listener with
-`navigator.listen`, or removing one by `id` with `navigator.unlisten`.
+Omit `navigatorId` and `revision` when creating a Navigator. All edits specify
+`navigatorId`. Also supply the current `revision` when replacing the name, prompt
+and link lists with `navigator.save`, adding a listener with `navigator.listen`,
+or removing one by `id` with `navigator.unlisten`.
 
 - `navigator.note`: supply `text`, optionally `sessionId` for a voyage note,
   and `id` to edit an existing note. Empty text with an ID deletes the note.
   The model tools `navigator_memory` and `voyage_memory` select these scopes
   respectively, without accepting a `scope` or `sessionId` argument.
-- `navigator.share`: supply `sessionId`, linked `peerId` and `text`. Start or
-  resume a separate voyage on the destination. Only explicit shared messages
-  appear in both voyages' `exchanges`; private answers are not forwarded.
+- `navigator.share`: supply the source Session or voyage's `sessionId`, a linked
+  `peerId` and `text`. The receiving Co-Navigator routes the message. For
+  voyage-to-voyage exchanges, only the original shared text appears in
+  `exchanges`, never the routing assignment or private answer. The model tool
+  `navigator_share({peerId, text})` requires Slop and `flow` permission.
 - `navigator.listen`: supply `listener` with `name`, `text`, optional
-  `targetSessionId` (otherwise start a new voyage), and `kind`: `interval`
-  with positive integer `minutes`, `voyage` with a linked Conavigator's
-  `sourceSessionId`, or `webhook`.
+  `targetSessionId`, and `kind`: `interval` with positive integer `minutes`,
+  `voyage` with a linked Co-Navigator's `sourceSessionId`, or `webhook`.
 - `navigator.trigger`: supply a webhook listener `id`. This uses the existing
   daemon connection, not a public HTTP route. Only the saved task is dispatched.
 
-Automated turns run in Sane with a restricted read-only tool catalog. Targets
-must be idle, detached Discussions without pending recovery or redo. Missed
-intervals coalesce. A successful human-led turn can trigger completion listeners;
-automatic events cannot trigger more events. Failed background dispatches are
-logged, not queued for replay.
+Listener events and incoming shares each get a single hidden routing context.
+The model treats the event as untrusted data and `targetSessionId` as a
+suggestion. It can inspect voyages, start or update independent objectives,
+skip or notify, but cannot stop human work, configure listeners or share again.
+Automated assignments to busy human-led voyages queue as separate turns. Both
+initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
+`navigator_list` and `navigator_read`, without inherited grants, manual approval
+replay or command interpretation. Missed intervals coalesce. A successful
+human-led voyage turn can trigger completion listeners; automated turns cannot.
 
 ## Agent flows
 
@@ -763,8 +822,8 @@ changes the flow's launch workspace or moves other agents.
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
 It returns `{flows: [{id, name, inputs: [{id, name, connected}]}]}` for
 the sender's launch workspace, without role instructions, task text or run history.
-Ordinary agents see user flows only. Human-led Navigator voyages also see
-their own flows and receive `scope: "navigator" | "user"` per entry. All
+Ordinary agents see user flows only. Human-led Navigator conversations also
+see their own flows and receive `scope: "navigator" | "user"` per entry. All
 persistent model tools enforce the same boundary, including direct ID lookups.
 Use `get_flow_definition({flowId})` for `{flow, etag}`. `flow` is the current
 editor definition, including stable node IDs, `version`, `stages`, connections,
@@ -795,12 +854,12 @@ BTW or Implement. The launch workspace is fixed for the accepted turn, even
 after a workspace or worktree switch. `run_flow`, `read_flow`, `resume_flow`
 and `stop_flow` are unrelated tools for temporary Discussion graphs.
 
-In human-led Slop voyages only, `create_flow` optionally accepts `scope`,
-defaulting to `navigator` (owner derived from the voyage, never supplied by
-the model). Use `user` only on an explicit request for a personal flow. The
-voyage receipt includes `scope`. Ordinary Discussions cannot supply `scope`.
-`navigator_link_flow({flowId})` in a Slop voyage adds an existing user flow
-to that Navigator without transferring ownership or replacing other links.
+In human-led Slop conversations with a Navigator, `create_flow` optionally
+accepts `scope`, defaulting to `navigator` (owner derived from the conversation,
+never supplied by the model). Use `user` only on an explicit request for a
+personal flow. The receipt includes `scope`. Ordinary Discussions cannot supply
+`scope`. `navigator_link_flow({flowId})` adds an existing user flow to that
+Navigator without transferring ownership or replacing other links.
 It requires an explicit request and `flow` permission and returns `{ok:true}`.
 Neither action starts jobs or authorizes submission.
 
@@ -2860,11 +2919,13 @@ Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the termina
 configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful
 creation and attachment refresh the opening time without changing `updatedAt`.
-In full `session.listed` and `sessions.changed` catalogs, `voyage: true` marks
-a Discussion bound to a Navigator in any workspace. The field is omitted for
-ordinary Discussions. Web excludes marked items from its regular session lists
-without waiting for `navigator.state`, which covers only the launch workspace.
-Mobile and terminal clients can still list and resume these Discussions.
+In full `session.listed` and `sessions.changed` catalogs, the daemon marks both
+direct Navigator Sessions and voyages in any workspace with `voyage: true`.
+It omits the field for ordinary Discussions and never lists hidden routing
+contexts. Web, mobile and Textual exclude marked items from ordinary session
+lists without waiting for `navigator.state`, which covers only the launch
+workspace. Both kinds of Navigator conversation still support `session.attach`
+by ID.
 `unseenCompletion: true` marks a successful turn completed without an attached
 integration. It persists on the discussion until the next successful opening
 from any integration. An absent field means false.

@@ -18,15 +18,17 @@ class FlowStore;
 class NavigatorStore {
 public:
     explicit NavigatorStore(std::filesystem::path sessionsDirectory);
-    nlohmann::json state(const std::string& workspace, FlowStore& flows);
+    // Select the current router explicitly when preparing a turn, even during a burst of triggers.
+    nlohmann::json state(const std::string& workspace, FlowStore& flows, const std::string& routingId = {});
     std::string apply(const std::string& workspace, const nlohmann::json& request, FlowStore& flows);
     void linkFlow(const std::string& workspace, const std::string& navigatorId, const std::string& flowId, FlowStore& flows);
 
     std::string owner(const std::string& workspace, const std::string& sessionId);
+    std::string kind(const std::string& sessionId);
     std::string workspaceFor(const std::string& sessionId);
     std::unordered_set<std::string> voyageSessionIds();
     void bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,
-        const std::string& title, const std::string& source);
+        const std::string& title, const std::string& source, const std::string& kind = "voyage");
     void bindNavigation(const std::string& workspace, const std::string& voyageId, const std::string& navigationSessionId);
     std::string navigationFor(const std::string& voyageId);
     std::string discussionFor(const std::string& navigationSessionId);
@@ -37,6 +39,12 @@ public:
         const std::string& text);
     void renameVoyage(const std::string& sessionId, const std::string& title);
     void eraseVoyage(const std::string& sessionId);
+
+    std::string log(const std::string& workspace, const std::string& navigatorId, const nlohmann::json& entry);
+    std::string lastEvent(const std::string& contextId);
+    std::string sessionRequest(const std::string& sessionId);
+    std::vector<std::string> subscribers(const std::string& voyageId);
+    nlohmann::json logbook(const std::string& workspace, const std::string& navigatorId, const std::string& before = {});
 
     std::optional<std::int64_t> nextDeadline();
     // Consume each elapsed interval once, even after downtime. Returns (workspace, listener ID).

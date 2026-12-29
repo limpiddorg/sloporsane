@@ -22,6 +22,10 @@ export interface Voyage {
   source: string;
   updatedAt: number;
   running: boolean;
+  waitingFor?: string;
+  sessionIds?: string[];
+  objective?: string;
+  status?: string;
   navigationSessionId?: string;
   navigationRunning?: boolean;
   navigationWaitingFor?: string;
@@ -42,6 +46,19 @@ export interface Revision {
   flows: { id: string; name: string; definition: unknown }[];
 }
 
+export interface LogbookEntry {
+  id: string;
+  at: number;
+  source: string;
+  action: string;
+  text: string;
+  sessionId?: string;
+  voyageId?: string;
+  routingId?: string;
+  triggerId?: string;
+  parentId?: string;
+}
+
 export interface Navigator {
   id: string;
   name: string;
@@ -52,6 +69,9 @@ export interface Navigator {
   listeners: Listener[];
   memories: Note[];
   voyages: Voyage[];
+  sessions: Voyage[];
+  logbook: LogbookEntry[];
+  logbookEnd?: boolean;
   revisions: Revision[];
 }
 
@@ -64,11 +84,13 @@ export interface PanelProps {
   state: NavigatorState;
   navigatorId: string;
   section: string;
+  logbookContext?: string;
   unreadVoyages: ReadonlySet<string>;
   waitingVoyages: ReadonlySet<string>;
   onselect: (navigatorId: string, section: string) => void;
   oncommand: (action: string, fields: Record<string, unknown>) => void;
   onvoyage: (navigatorId: string, sessionId?: string) => void;
+  onsession: (navigatorId: string, sessionId?: string) => void;
   onopenflow: (id: string) => void;
   onback?: () => void;
   onMenu?: () => void;
@@ -78,7 +100,29 @@ export interface PanelProps {
 }
 
 export function voyageTitle(voyage: Voyage) {
-  return voyage.title || voyage.sessionId;
+  return voyage.title || voyage.objective || voyage.sessionId;
+}
+
+export function sectionLabel(section: string) {
+  return section === 'conavigators' ? 'Co-Navigators' : section.charAt(0).toUpperCase() + section.slice(1);
+}
+
+export function timeLabel(at: number) {
+  return new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
+export function dayLabel(at: number) {
+  const day = new Date(at);
+  const today = new Date();
+  if (day.toDateString() === today.toDateString()) return 'Today';
+  today.setDate(today.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return 'Yesterday';
+  return day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+export function updatedLabel(at: number) {
+  const day = dayLabel(at);
+  return day === 'Today' ? timeLabel(at) : day;
 }
 
 export function listenerEvent(listener: Listener) {

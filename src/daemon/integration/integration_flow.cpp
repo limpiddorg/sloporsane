@@ -1,5 +1,6 @@
 #include "integration.hpp"
 #include "../flows/flow_store.hpp"
+#include "../navigators/navigator_store.hpp"
 #include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
 #include <iostream>
@@ -265,8 +266,26 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
                 return store.jobs(workspace, query->flowId, query->taskId, query->offset, query->limit);
             if (const auto* query = std::get_if<Agent::FlowJob>(&operation))
                 return store.job(workspace, query->flowId, query->runId, query->taskId);
+
+            // These operations have already committed. A Logbook failure must not
+            // turn a successful submission into a retry or disclose its request.
+            const auto logFlow = [&](const char* action, const std::string& flowId, const std::string& taskId = {}) {
+                if (navigatorId.empty()) return;
+                try {
+                    auto& navigators = registry.navigators();
+                    const auto& id = self->navigationParent.empty() ? self->session->getInfo().id : self->navigationParent;
+                    const bool direct = navigators.kind(id) == "session";
+                    navigators.log(workspace, navigatorId, {{"source", direct ? "Session" : "Voyage"}, {"action", action},
+                        {"text", taskId.empty() ? flowId : flowId + " (task " + taskId + ")"},
+                        {direct ? "sessionId" : "voyageId", id}, {"parentId", navigators.lastEvent(id)}});
+                    registry.publishSessionActivity(true);
+                } catch (const std::exception& error) {
+                    std::cerr << "[sosd] Could not log Navigator flow action: " << error.what() << '\n';
+                }
+            };
             if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
                 const auto receipt = self->submitFlowTask(workspace, *task, selection);
+                logFlow("Submitted flow task", task->flowId, receipt.taskId);
                 return {{"taskId", receipt.taskId}, {"flowId", task->flowId}, {"inputId", task->inputId},
                     {"taskNumber", receipt.taskNumber}, {"flowName", receipt.flowName}, {"inputName", receipt.inputName}};
             }
@@ -280,6 +299,7 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
                     throw std::logic_error("Navigator flow creation requires a Slop voyage");
                 const auto id = store.save(workspace, newFlowDefinition(*creation), journal,
                     creation->navigatorOwned ? navigatorId : std::string{});
+                logFlow("Created flow", id);
                 registry.publishFlows();
                 if (!navigatorId.empty()) return {{"flowId", id}, {"scope", creation->navigatorOwned ? "navigator" : "user"}};
                 return {{"flowId", id}};
@@ -287,6 +307,7 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
             if (const auto* edit = std::get_if<Agent::FlowEdit>(&operation)) {
                 const auto& id = edit->flowId;
                 store.edit(workspace, id, edit->etag, edit->patch, journal);
+                logFlow("Updated flow", id);
                 self->dispatchJobs(store.readyTriggeredJobs(workspace, id));
                 registry.publishFlows();
                 const auto saved = store.definition(workspace, id);
@@ -299,6 +320,7 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
             if (store.definition(workspace, id).at("etag").get<std::string>() != removal.etag)
                 throw std::invalid_argument("Flow changed. Read its definition again before requesting deletion.");
             store.deleteFlow(workspace, id, journal);
+            logFlow("Deleted flow", id);
             registry.publishFlows();
             return {{"flowId", id}, {"deleted", true}};
         });

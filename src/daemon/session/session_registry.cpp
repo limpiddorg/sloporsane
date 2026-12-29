@@ -762,7 +762,7 @@ std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
             try { journal.publishInfo(); } catch (const std::exception&) { /* Cache remains optional. */ }
         }
     }
-    std::erase_if(result, [](const auto& info) { return info.navigationWorker || !info.discussionId.empty(); });
+    std::erase_if(result, [](const auto& info) { return info.navigationWorker || info.navigatorRouting || !info.discussionId.empty(); });
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.updatedAt > b.updatedAt; });
     return result;
 }
@@ -820,6 +820,7 @@ std::chrono::milliseconds SessionRegistry::sendWait(const std::string& family,
 std::shared_ptr<SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
     const std::shared_ptr<Attachment>& current, const std::string& integrationKind) {
     const auto info = inspect(sessionId);
+    if (info.navigatorRouting) throw std::invalid_argument("Routing events are available only in the Navigator Logbook");
     requireWorkspaceAvailable(info.workspace);
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     std::erase_if(attachments, [](const auto& value) { return value.second.expired(); });
@@ -887,7 +888,9 @@ std::string SessionRegistry::lastUserMessage(const std::string& id, core::Cancel
     const auto path = directory / id;
     if (!fs::is_directory(path)) throw std::runtime_error("Session not found");
     SessionJournal journal(path, std::move(cancelled));
-    if (!journal.info() || journal.info()->id != id) throw std::runtime_error("Session id does not match its directory");
+    const auto info = journal.info();
+    if (!info || info->id != id) throw std::runtime_error("Session id does not match its directory");
+    if (info->navigatorRouting) throw std::invalid_argument("Routing events are available only in the Navigator Logbook");
     return journal.lastUserMessage();
 }
 
@@ -916,7 +919,11 @@ asio::awaitable<std::string> SessionRegistry::previewAsync(const std::string& id
     if (!validId(id)) throw std::invalid_argument("Invalid session id");
     if (loading.contains(id)) throw std::logic_error("Session is loading; retry shortly");
     if (const auto found = active.find(id); found != active.end())
-        if (const auto session = found->second.lock()) co_return session->lastUserMessage();
+        if (const auto session = found->second.lock()) {
+            if (session->getInfo().navigatorRouting)
+                throw std::invalid_argument("Routing events are available only in the Navigator Logbook");
+            co_return session->lastUserMessage();
+        }
     loading.insert(id);
     try {
         auto job = std::async(std::launch::async, [this, id, cancelled] { return lastUserMessage(id, cancelled); });

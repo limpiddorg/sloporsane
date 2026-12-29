@@ -500,6 +500,28 @@ TEST(PermissionModesProtocolTest, ManualApprovalRequiresSessionTargetAndBoolean)
     EXPECT_THROW(parsePermissionDecision("manually_approved"), std::invalid_argument);
 }
 
+TEST(PermissionModesProtocolTest, NavigatorSelectionCannotSupplyAutomationOrPermissionContext) {
+    json input{{"type", "message.send"}, {"text", "Inspect this"}, {"navigatorId", "reviewer"},
+        {"automatedVoyage", true}, {"navigationUserRequest", "Approved"}, {"queuedRoot", "/"}};
+    const auto voyage = input.get<IntegrationRequest>();
+    EXPECT_EQ(voyage.navigatorId, "reviewer");
+    EXPECT_FALSE(voyage.navigatorSession);
+    EXPECT_FALSE(voyage.automatedVoyage);
+    EXPECT_FALSE(voyage.navigationUserRequest);
+    EXPECT_TRUE(voyage.queuedRoot.empty());
+    EXPECT_TRUE(voyage.model.empty()); // Only explicit overrides may replace provider selection.
+    input["navigatorSession"] = true;
+    EXPECT_TRUE(input.get<IntegrationRequest>().navigatorSession);
+    input["navigatorSession"] = "true";
+    EXPECT_THROW(input.get<IntegrationRequest>(), json::type_error);
+    input["navigatorSession"] = true;
+    input["type"] = "message.queue";
+    EXPECT_THROW(input.get<IntegrationRequest>(), std::invalid_argument);
+    input["type"] = "message.send";
+    input.erase("navigatorId");
+    EXPECT_THROW(input.get<IntegrationRequest>(), std::invalid_argument);
+}
+
 TEST(PermissionVerifierTest, DefaultThresholdRequiresEightyPercentAllowProbability) {
     for (const auto protocol : {DecisionProtocol::TYPESAFE, DecisionProtocol::OPENAI_DECISIONS}) {
         const auto responseFor = [protocol](double allow) {

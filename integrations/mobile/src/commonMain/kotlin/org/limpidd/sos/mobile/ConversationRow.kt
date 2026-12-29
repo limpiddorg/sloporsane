@@ -59,8 +59,8 @@ private val searchSpaces = Regex("\\s+")
 
 internal fun splitTags(value: String) = value.lowercase().split(searchSpaces).filter(String::isNotBlank).toSet()
 
-internal class ConversationIndex(catalog: List<Record>) {
-    val sessions = catalog.distinctBy { it.str("id") }
+internal class ConversationIndex(val catalog: List<Record>) {
+    val sessions = catalog.filterNot { it.flag("voyage") }.distinctBy { it.str("id") }
     val pins = buildSet {
         for (session in sessions) if (session.flag("pinned")) add(session.str("id"))
     }

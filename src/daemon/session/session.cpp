@@ -105,6 +105,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.flowSwitch) json["flowSwitch"] = true;
     if (info.flowJob) json["flowJob"] = true;
     if (info.navigationWorker) json["navigationWorker"] = true;
+    if (info.navigatorRouting) json["navigatorRouting"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -139,6 +140,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.flowSwitch = json.value("flowSwitch", false);
     info.flowJob = json.value("flowJob", false);
     info.navigationWorker = json.value("navigationWorker", false);
+    info.navigatorRouting = json.value("navigatorRouting", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -196,18 +198,19 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
     state.discussionAgent->setFlowTools(std::move(handler), mode == ExecutionMode::SLOP);
 }
 
-void Session::setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated, std::string notes, bool navigation) {
+void Session::setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated, std::string notes, bool coordinator) {
     if (executing) throw std::logic_error("Cannot replace Navigator during execution");
     pendingNavigator.reset();
     const auto& history = journal->summaries();
     if (!handler || !state.info.discussionId.empty() || state.info.flowJob || state.info.flowSwitch ||
         (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
-    if (!automated) context.insert(0, navigation ? prompts::VOYAGE_NAVIGATION : prompts::VOYAGE_DISCUSSION);
+    context.insert(0, coordinator ? (automated ? prompts::NAVIGATOR_ROUTING : prompts::NAVIGATOR_DIRECT) : prompts::VOYAGE);
+    context.insert(0, prompts::NAVIGATOR);
     pendingNavigator.emplace(std::move(context), std::move(handler),
         [access = memoryAccess, automated] { return !automated && access->load() == MemoryMode::READ_WRITE; },
         false, automated, [access = memoryAccess, notes = std::move(notes)] {
             return access->load() == MemoryMode::OFF ? std::string{} : notes;
-        }, navigation);
+        }, coordinator);
 }
 
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
@@ -540,6 +543,27 @@ void Session::applyCompaction(CompactionResult result) {
     ensureAgent();
     saveCompaction(std::move(result.summary));
     state.discussionAgent->replaceConversation(std::move(result.conversation));
+}
+
+std::string Session::navigationAnswer(std::optional<Message>& objective) const {
+    // Only the final visible answer can leave this conversation. Legacy Navigation
+    // journals also return the published objective to their own Discussion.
+    const auto& summaries = journal->summaries();
+    auto read = journal->reader({}, false);
+    for (auto index = summaries.size(); index;) {
+        const auto& item = summaries[--index];
+        if (item.startsTurn()) break;
+        if (item.objectivePlan && state.info.navigationWorker && !objective) objective = read(index);
+        if (item.role != MessageRole::ASSISTANT || item.objectivePlan || item.compaction || item.recap) continue;
+        const auto message = read(index);
+        std::string text;
+        for (const auto& part : message.content) {
+            if (const auto* content = std::get_if<TextContent>(&part)) text += content->text;
+            else if (std::holds_alternative<ToolCallContent>(part)) return {};
+        }
+        return text;
+    }
+    return {};
 }
 
 Message Session::saveNavigationResult(const std::string& text, std::optional<Message> objective) {
@@ -930,10 +954,9 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
         "and planned code changes, not tool calls or a list of files; intermediate substeps may be incomplete. "
         "Use ask_choice only for an unavoidable choice between substantially different product directions. "
         "Revise the complete plan to reflect this conversation when regenerating it. The UI renders the plan; do not repeat it afterward.";
-    const bool pilot = navigator && navigator->discussion();
+    const bool pilot = navigator && (navigator->coordinator || navigator->automated);
     if (saneRequest && pilot) message.providerText =
-        "Ask Navigation to prepare a Sane Objective Plan for the concrete target discussed here, without editing files. "
-        "If the target is unclear, clarify it with the user first.";
+        "Identify the concrete implementation target with the user, then ask a voyage to prepare a Sane Objective Plan without editing files.";
     else if (saneRequest) message.providerText =
         "Sane Implementation request. Inspect the preceding conversation to identify a concrete implementation target. "
         "Do not implement or edit files. If there is no identifiable target, explain that clearly and do not call submit_objective_plan. "
@@ -1043,7 +1066,7 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     if (factory && permissionHandler && state.info.discussionId.empty() && !state.info.flowSwitch && !userId.empty()) {
         const auto& history = journal->summaries();
         const bool allowFlows = !flowTurn && (history.empty() || history.front().id != "flow_system_" + state.info.id);
-        const bool delegate = subsessionDepth && !(navigator && navigator->discussion());
+        const bool delegate = subsessionDepth && !(navigator && (navigator->coordinator || navigator->automated));
         subsessions = delegate ? std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
             permissionHandler, eventHandler, *state.discussionAgent, subsessionDepth, allowFlows) : nullptr;
         state.discussionAgent->setSubsessions(subsessions);

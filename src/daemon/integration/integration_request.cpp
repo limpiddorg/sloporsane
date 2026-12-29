@@ -121,10 +121,12 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.afterRequestId = json.value("afterRequestId", "");
         if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
     } else if (request.type == "message.send" || request.type == "message.queue") {
-        if (json.contains("navigatorId")) {
-            if (request.type != "message.send" || !json["navigatorId"].is_string() || json["navigatorId"].empty())
+        if (json.contains("navigatorId") || json.contains("navigatorSession")) {
+            if (request.type != "message.send" || !json.contains("navigatorId") || !json.at("navigatorId").is_string() ||
+                    json.at("navigatorId").get_ref<const std::string&>().empty())
                 throw std::invalid_argument("Invalid Navigator selection");
             request.navigatorId = json.at("navigatorId").get<std::string>();
+            request.navigatorSession = json.value("navigatorSession", false);
         }
         request.retractable = request.type == "message.send" && json.value("retractable", false);
         if (request.type == "message.queue") {
