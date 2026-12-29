@@ -12,6 +12,7 @@
 #include <openssl/rand.h>
 #include <algorithm>
 #include <iostream>
+#include <unordered_set>
 
 namespace {
 std::string newSteeringToken() {
@@ -843,10 +844,13 @@ asio::awaitable<void> Integration::stopExecution(bool drainBtw) {
 void Integration::saveSession() { if (session) session->save(); }
 nlohmann::json Integration::listSessions(const IntegrationPeer& destination) const {
     auto result = nlohmann::json::array();
-    // A damaged flow store must not prevent access to ordinary conversations.
+    // Damaged stores must not prevent access to ordinary conversations.
     const FlowStore* flows = nullptr;
     try { flows = &registry.flows(); }
     catch (const std::exception& error) { std::cerr << "[sosd] Could not identify flow sessions: " << error.what() << '\n'; }
+    std::unordered_set<std::string> voyages;
+    try { voyages = registry.navigators().voyageSessionIds(); }
+    catch (const std::exception& error) { std::cerr << "[sosd] Could not identify voyages: " << error.what() << '\n'; }
     for (const auto& info : registry.list()) {
         if (info.flowJob || (flows && flows->ownsSession(info.id))) continue;
         if (!flows) {
@@ -856,6 +860,7 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
             catch (const std::exception&) { continue; }
         }
         nlohmann::json item = info;
+        if (voyages.contains(info.id)) item["voyage"] = true;
         item.erase("terminalOpenings");
         for (const auto& opening : info.terminalOpenings)
             if (!destination.terminalSessionId.empty() && opening.terminalSessionId == destination.terminalSessionId)

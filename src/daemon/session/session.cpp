@@ -104,6 +104,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.ephemeral) json["ephemeral"] = true;
     if (info.flowSwitch) json["flowSwitch"] = true;
     if (info.flowJob) json["flowJob"] = true;
+    if (info.navigationWorker) json["navigationWorker"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -137,6 +138,7 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.ephemeral = json.value("ephemeral", false);
     info.flowSwitch = json.value("flowSwitch", false);
     info.flowJob = json.value("flowJob", false);
+    info.navigationWorker = json.value("navigationWorker", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);

@@ -784,7 +784,11 @@ class MobileUiTest {
             compose.onNodeWithText("Message in s5").assertIsDisplayed()
             menu.performClick()
             compose.onNodeWithText("Task 1").assertIsNotSelected()
-            compose.onNodeWithText("Renamed task").assertIsSelected()
+            // The compact list is rebuilt asynchronously, and the error banner can push s5 off screen.
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and hasAnyDescendant(hasText("Task 1")))
+            compose.waitUntil(5_000) { list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("s5") >= 0 }
+            list.performScrollToKey("s5")
+            compose.onNodeWithText("Renamed task").assertIsDisplayed().assertIsSelected()
         } finally { compose.runOnIdle { controller.close() } }
     }
 

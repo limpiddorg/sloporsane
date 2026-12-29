@@ -802,6 +802,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await draft.press('Enter')
         send = await self.next_request('message.send')
         self.assertEqual(send['navigatorId'], navigator['id'])
+        await expect(page.get_by_label('Generating title')).to_have_count(0)
         session = dict(id='b' * 32, title='Summer launch', mode='sane')
         record = dict(id='u', role='user', content=[dict(type='text', text=send['text'])])
         self.histories[session['id']] = session, [record]
@@ -812,6 +813,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('complementary', name='Voyage context')).to_have_count(0)
         await expect(page.get_by_role('tab', name='Discussion')).to_have_attribute('aria-selected', 'true')
         await page.get_by_role('button', name='Back to voyages').click()
+        await self.confirm_voyage_detach()
         await page.get_by_role('button', name='View memory').click()
         await page.get_by_role('button', name='Memory scope').click()
         await page.get_by_role('option', name=session['title']).click()
@@ -838,6 +840,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await draft.fill('Continue.')
         await draft.press('Enter')
         self.assertNotIn('navigatorId', await self.next_request('message.send'))
+
+    async def confirm_voyage_detach(self):
+        reset = await self.next_request('session.new')
+        await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=self.ready_info))
 
     async def open_saved_voyage(self):
         navigator = await self.create_navigator()
@@ -946,6 +952,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='navigator.state', state=self.navigator_state))
         menu = page.get_by_role('navigation', name='Navigators')
         await menu.get_by_role('button', name='Conavigators').click()
+        await self.confirm_voyage_detach()
         await page.get_by_role('button', name='Share message').click()
         dialog = page.get_by_role('dialog', name='Share message')
         await dialog.get_by_role('button', name='Source voyage').click()
@@ -961,6 +968,48 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Summer launch · Navigation · Turns 1').click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], execution['id'])
         await expect(page.get_by_role('tab', name='Navigation')).to_have_attribute('aria-selected', 'true')
+
+    async def test_voyage_alerts_stay_with_their_navigator_until_each_voyage_opens(self):
+        page = self.page
+        navigator = await self.create_navigator()
+        self.ready_info['session_pins'] = True
+        first = dict(id='b' * 32, title='Summer launch', voyage=True, pinned=True, unseenCompletion=True)
+        second = dict(id='c' * 32, title='Winter launch', unseenCompletion=True)  # Older daemon, no flag.
+        other = dict(id='d' * 32, title='Other workspace voyage', voyage=True, unseenCompletion=True)
+        sessions = [first, second, other, self.session]
+        for session in (first, second):
+            navigator['voyages'].append(dict(sessionId=session['id'], title=session['title'], source='You',
+                                              updatedAt=10, running=False, turns=[], memories=[], exchanges=[]))
+            self.histories[session['id']] = session, []
+        await self.emit(dict(type='navigator.state', state=self.navigator_state, info=self.ready_info))
+        await self.emit(dict(type='sessions.changed', sessions=sessions, activity={}))
+        sidebar = page.get_by_role('navigation', name='Navigators')
+        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await expect(sidebar.locator('.anchor')).to_have_count(2)
+        await expect(panel.locator('.anchor')).to_have_count(2)
+        await expect(page.locator('.recent-session-row .recent-session-title')).to_have_text([self.session['title']])
+        await page.locator('button.sessions-more').click()
+        await expect(page.get_by_role('dialog').locator('.recent-session-title')).to_have_text([self.session['title']])
+        await page.keyboard.press('Escape')
+        await sidebar.get_by_role('button', name='Voyages').click()
+        self.assertFalse(any(r['type'] == 'session.attach' for r in self.requests))
+        for index, session in enumerate((first, second)):
+            await panel.get_by_role('button', name=re.compile(session['title'])).click()
+            self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
+            await expect(page.get_by_role('button', name='Back to voyages')).to_be_visible()
+            del session['unseenCompletion']
+            await self.emit(dict(type='sessions.changed', sessions=sessions, activity={}))
+            await page.get_by_role('button', name='Back to voyages').click()
+            await self.confirm_voyage_detach()
+            await expect(panel.locator('.anchor')).to_have_count(1 - index)
+            await expect(sidebar.locator('.anchor')).to_have_count(2 if not index else 0)
+        await self.emit(dict(type='sessions.changed', activity={first['id']: dict(waitingFor='permission', working=True)}))
+        await expect(sidebar.get_by_role('img', name='Awaiting decision')).to_have_count(2)
+        await expect(panel.get_by_role('img', name='Awaiting decision')).to_have_count(1)
+        navigator['voyages'][1].update(navigationSessionId='e' * 32, navigationRunning=True, navigationWaitingFor='permission')
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(panel.get_by_role('img', name='Awaiting decision')).to_have_count(2)
+        await expect(panel.get_by_role('button', name=re.compile(second['title']))).to_contain_text('Waiting for you')
 
     async def test_sidebar_imports_only_legacy_pins_without_a_daemon_choice(self):
         page = self.page

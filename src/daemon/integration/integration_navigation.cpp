@@ -66,6 +66,7 @@ Json Integration::navigateVoyage(const std::string& workspace, const std::string
         if (worker.empty()) {
             SessionInfo info;
             info.title = "Navigation";
+            info.navigationWorker = true;
             info.workspace = parent.workspace;
             info.configurationWorkspace = parent.configurationWorkspace;
             info.mode = parent.mode;

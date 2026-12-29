@@ -917,8 +917,13 @@ REPLACE_ALL ["old value","new value"]
   Navigation and one Discussion with [name] per participating Conavigator. Only
   explicitly exchanged messages appear in these last tabs, with a separate link
   to the other voyage. Configure links, notes, history and listeners on the
-  Navigator, not in a voyage sidebar. Other clients can resume Discussion
-  without taking ownership of the role or its revision history.
+  Navigator, not in a voyage sidebar.
+- Web lists voyages under their Navigator, never in Sessions, pinned sessions,
+  More or Resume. Unread completions and requests for input appear on the voyage,
+  the Voyages section and its Navigator, without a popup. Browsing the list does
+  not mark any voyage read. Opening one clears only that voyage's unread marker.
+  Other clients can resume the underlying Discussion without taking ownership
+  of the role or its revision history.
 
 ## Skills
 

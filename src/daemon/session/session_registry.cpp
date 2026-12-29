@@ -736,9 +736,14 @@ asio::awaitable<std::vector<SessionInfo>> SessionRegistry::worktreeSessions(bool
 
 std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
     std::vector<SessionInfo> result;
-    auto store = navigatorStore;
-    if (!store && fs::exists(directory / "navigators.sqlite")) store = std::make_shared<NavigatorStore>(directory);
-    const auto hidden = store ? store->navigationSessionIds() : std::set<std::string>{};
+    std::set<std::string> hidden;
+    try {
+        auto store = navigatorStore;
+        if (!store && fs::exists(directory / "navigators.sqlite")) store = std::make_shared<NavigatorStore>(directory);
+        if (store) hidden = store->navigationSessionIds();
+    } catch (const std::exception& error) {
+        std::cerr << "[sosd] Using journal metadata to identify Navigation sessions: " << error.what() << '\n';
+    }
     for (const auto& entry : fs::directory_iterator(directory)) {
         const auto id = entry.path().filename().string();
         if (!validId(id) || hidden.contains(id) || !entry.is_directory()) continue;
@@ -757,7 +762,7 @@ std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
             try { journal.publishInfo(); } catch (const std::exception&) { /* Cache remains optional. */ }
         }
     }
-    std::erase_if(result, [](const auto& info) { return !info.discussionId.empty(); });
+    std::erase_if(result, [](const auto& info) { return info.navigationWorker || !info.discussionId.empty(); });
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.updatedAt > b.updatedAt; });
     return result;
 }

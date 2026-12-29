@@ -480,6 +480,13 @@ std::string NavigatorStore::workspaceFor(const std::string& sessionId) {
     return row.step() ? row.text(0) : std::string{};
 }
 
+std::unordered_set<std::string> NavigatorStore::voyageSessionIds() {
+    std::unordered_set<std::string> ids;
+    Statement rows(db, "SELECT session FROM voyages");
+    while (rows.step()) ids.insert(rows.text(0));
+    return ids;
+}
+
 void NavigatorStore::bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,
     const std::string& title, const std::string& source) {
     requireNavigator(db, workspace, navigatorId);
