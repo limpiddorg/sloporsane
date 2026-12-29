@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,7 @@ public:
 
     std::string owner(const std::string& workspace, const std::string& sessionId);
     std::string workspaceFor(const std::string& sessionId);
+    std::unordered_set<std::string> voyageSessionIds();
     void bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,
         const std::string& title, const std::string& source);
     void record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision);

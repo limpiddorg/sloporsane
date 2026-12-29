@@ -275,6 +275,9 @@
     selectFlow(null);
     navigatorId = id;
     navigatorSection = section;
+    // The daemon records a completion as unread only after the viewer has left.
+    // A reset releases the voyage without cancelling its turn or discarding its draft.
+    if (voyage && canSwitch && !readingFiles) void request('session.new');
     refreshNavigators();
   }
   function refreshNavigators() {
@@ -385,7 +388,12 @@
   const legacyPins = readPins();
   const attemptedImports = new Set<string>();
   let importingPin = $state(false);
-  const catalog = $derived(live.sessions);
+  // The daemon marks voyages across workspaces. Also recognize the local Navigator
+  // catalog when connected to an older daemon that does not send the flag.
+  const voyageIds = $derived(new Set(live.navigators.navigators.flatMap(nav => nav.voyages.map(v => v.sessionId))));
+  const catalog = $derived(live.sessions.filter(session => !session.voyage && !voyageIds.has(session.id)));
+  const unreadVoyages = $derived(new Set(live.sessions.filter(s => s.unseenCompletion && voyageIds.has(s.id)).map(s => s.id)));
+  const waitingVoyages = $derived(new Set([...voyageIds].filter(id => live.sessionActivity[id]?.waitingFor)));
   // Streaming the current reply must not re-sort the full session catalog.
   const supportsPins = $derived(live.info.session_pins);
   const pinnedSessions = $derived(supportsPins
@@ -433,7 +441,7 @@
     if (!compactIds.has(id)) displayedRows = displayedRows.filter(row => row.id !== id);
   }
   const showFlowList = $derived(live.info.agent_flows && !selecting && !hasSessionFilters);
-  const pendingTitle = $derived(!choice && !live.session && !!live.outgoing && !hasSessionFilters && !selecting);
+  const pendingTitle = $derived(!choice && !live.session && !newVoyageOwner && !!live.outgoing && !hasSessionFilters && !selecting);
   let tagsDialog: HTMLDialogElement;
   let tagInput: HTMLInputElement;
   let taggingId = $state('');
@@ -1629,7 +1637,7 @@
   </ConnectionDialog>
   {#if feature === 'mcps'}<McpsDialog {connection} initialAuth={live.mcpAuth} onclose={() => feature = ''} />
   {:else if feature === 'model' || feature === 'context'}<ModelsDialog {connection} info={live.info} editContext={feature === 'context'} onclose={() => feature = ''} />
-  {:else if feature === 'resume'}<ResumeDialog {connection} sessions={live.sessions} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
+  {:else if feature === 'resume'}<ResumeDialog {connection} sessions={catalog} workspace={live.info.workspace} {navigate} onclose={() => feature = ''} />
   {:else if feature === 'btw'}<BtwDialog {connection} {live} {sendTimer} {blockSend} bind:branchId={btwBranch} bind:drafts={btwDrafts} onclose={() => feature = ''} />{/if}
   {#if editingImage}
     {@const edit = editingImage}
@@ -1903,16 +1911,22 @@
           <nav class="navigator-list" aria-labelledby="navigators-heading">
             {#each live.navigators.navigators as item (item.id)}
               {@const current = selectedNavigator === item.id}
+              {@const unread = item.voyages.some(v => unreadVoyages.has(v.sessionId))}
+              {@const pending = item.voyages.some(v => waitingVoyages.has(v.sessionId))}
               <button type="button" class="recent-session" disabled={!canBrowse} aria-expanded={current} aria-current={current ? 'page' : undefined}
                 onclick={() => selectNavigator(item.id)}>
                 <Icon name="compass" /><span class="recent-session-title" title={item.name}>{item.name}</span>
+                <FlowSignals {unread} {pending} />
                 {#if current}<Icon name="chevronDown" size="sm" />{/if}
               </button>
               {#if current}
                 {#each navigatorSections as label}
                   {@const section = label.toLowerCase()}
                   <button type="button" class="recent-session navigator-section" disabled={!canBrowse}
-                    aria-current={section === selectedSection ? 'page' : undefined} onclick={() => selectNavigator(item.id, section)}>{label}</button>
+                    aria-current={section === selectedSection ? 'page' : undefined} onclick={() => selectNavigator(item.id, section)}>
+                    <span class="recent-session-title">{label}</span>
+                    {#if section === 'voyages'}<FlowSignals {unread} {pending} />{/if}
+                  </button>
                 {/each}
               {/if}
             {/each}
@@ -1957,6 +1971,7 @@
   <div class="native-workspace" bind:clientWidth={workspaceWidth}>
     {#snippet navigatorPanel(id: string, section: string, voyageId?: string)}
       <NavigatorPanel state={live.navigators} navigatorId={id} {section} {voyageId}
+        {unreadVoyages} {waitingVoyages}
         onselect={selectNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
         {canChooseSession} busy={!ready || readingFiles} error={error || live.error} />
     {/snippet}

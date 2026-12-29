@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CodeXml, MessageCircle, Radio, Search } from '@lucide/svelte';
   import Button from '../Button.svelte';
+  import FlowSignals from '../flows/FlowSignals.svelte';
   import Icon from '../ui/Icon.svelte';
   import Select from '../ui/Select.svelte';
   import NavigatorAction, { type Action } from './NavigatorAction.svelte';
@@ -10,7 +11,8 @@
   import VoyageRoute from './VoyageRoute.svelte';
   import { dateLabel, listenerEvent, voyageTitle, type Navigator, type PanelProps } from './types';
 
-  let { navigator, state: catalog, section, busy, canChooseSession, error, oncommand, onselect, onvoyage }: PanelProps & { navigator: Navigator } = $props();
+  let { navigator, state: catalog, section, busy, canChooseSession, error, unreadVoyages, waitingVoyages,
+    oncommand, onselect, onvoyage }: PanelProps & { navigator: Navigator } = $props();
   let action = $state.raw<Action>();
   let search = $state(false), query = $state('');
   let memoryScope = $state('');
@@ -116,8 +118,12 @@
   <div class="list">
     <div class="grid labels"><span>Voyage</span><span>Started by</span><span>Status</span><span>Updated</span></div>
     {#each voyages as voyage (voyage.sessionId)}
+      {@const unread = unreadVoyages.has(voyage.sessionId)}
       <button type="button" class="grid entry" disabled={!canChooseSession} onclick={() => onvoyage(navigator.id, voyage.sessionId)}>
-        <strong>{voyageTitle(voyage)}</strong>
+        <strong class="voyage-name" class:unread>
+          <span>{voyageTitle(voyage)}</span>
+          <FlowSignals {unread} pending={waitingVoyages.has(voyage.sessionId)} />
+        </strong>
         <span class="event">{#if voyage.source === 'You'}<MessageCircle size={16} />{:else}<Icon name="link" />{/if}{voyage.source}</span>
         <span class:accent={voyage.running}>{voyage.running ? 'Running' : 'Completed'}</span>
         <span>{dateLabel(voyage.updatedAt)}</span><Icon name="chevronRight" />
@@ -155,6 +161,8 @@
   .entry, summary { text-align: left; width: 100%; background: transparent; color: var(--color-text-secondary); cursor: pointer; padding-inline: 0; }
   .entry:hover:not(:disabled), summary:hover { background: var(--color-hover); }
   strong { font-weight: var(--font-weight-medium); color: var(--color-text-primary); font-size: var(--text-conversation); }
+  .voyage-name { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+  .voyage-name.unread { font-weight: var(--font-weight-semibold); }
   summary strong, small { display: block; }
   summary strong { margin-bottom: var(--space-3); }
   summary { min-height: 110px; }
