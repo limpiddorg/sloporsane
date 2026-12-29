@@ -1,6 +1,7 @@
 #include "daemon/legacy_flow_fixture.hpp"
 #include <daemon/session/session_registry.hpp>
 #include <daemon/flows/flow_store.hpp>
+#include <daemon/navigators/navigator_store.hpp>
 #include <daemon/session/subsessions.hpp>
 #include <daemon/permissions/permission_manager.hpp>
 #include <daemon/session/history_chunks.hpp>
@@ -2717,6 +2718,60 @@ asio::awaitable<void> configureNavigatorClient(ConnectionSocket& client, std::st
 json navigatorDraft() {
     return {{"type", "navigator.save"}, {"requestId", "create"}, {"name", "Reviewer"}, {"prompt", "Review database migrations"},
         {"flowIds", json::array()}, {"conavigatorIds", json::array()}};
+}
+
+TEST_F(SessionTest, SessionCatalogMarksStoredVoyagesAcrossWorkspacesBeforeNavigatorList) {
+    SessionRegistry writer(directory / "sessions", factory());
+    const auto ordinary = writer.create(info())->getInfo().id;
+    std::set<std::string> voyages;
+    for (const auto& workspace : {directory, configurationDirectory}) {
+        auto metadata = info();
+        metadata.workspace = workspace;
+        auto session = writer.create(metadata);
+        session->recordUnseenCompletion();
+        const auto id = session->getInfo().id;
+        const auto navigator = writer.navigators().apply(workspace.string(), navigatorDraft(), writer.flows());
+        writer.navigators().bind(workspace.string(), navigator, id, metadata.title, "You");
+        voyages.insert(id);
+    }
+    const auto checkCatalog = [&](const json& event) {
+        const auto& sessions = event.at("sessions");
+        EXPECT_EQ(sessions.size(), 3u);
+        std::set<std::string> marked;
+        for (const auto& item : sessions) {
+            if (item.at("id") == ordinary) {
+                EXPECT_FALSE(item.contains("voyage"));
+                continue;
+            }
+            EXPECT_EQ(item.at("voyage"), true);
+            EXPECT_EQ(item.at("unseenCompletion"), true);
+            marked.insert(item.at("id").get<std::string>());
+        }
+        EXPECT_EQ(marked, voyages);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send({{"type", "session.list"}, {"watch", true}});
+        checkCatalog(co_await discussionEvent(client, "session.listed"));
+        co_await client.send({{"type", "session.set_pinned"}, {"sessionId", ordinary}, {"pinned", true}});
+        co_await discussionEvent(client, "session.pinned");
+        checkCatalog(co_await discussionEvent(client, "sessions.changed"));
+        co_await client.send({{"type", "integration.close"}});
+    });
+}
+
+TEST_F(SessionTest, SessionCatalogRemainsAvailableWithUnreadableNavigatorStore) {
+    SessionRegistry writer(directory / "sessions", factory());
+    const auto id = writer.create(info())->getInfo().id;
+    fs::create_directory(directory / "sessions" / "navigators.sqlite");
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "session.list"}});
+        const auto listed = co_await discussionEvent(client, "session.listed");
+        EXPECT_EQ(listed.at("sessions").at(0).at("id"), id);
+        EXPECT_FALSE(listed.at("sessions").at(0).contains("voyage"));
+        co_await client.send({{"type", "integration.close"}});
+    });
 }
 
 TEST_F(SessionTest, NavigatorVoyageResumesTheDiscussionWithTheCurrentRoleAndKeepsEachTurnsRevision) {

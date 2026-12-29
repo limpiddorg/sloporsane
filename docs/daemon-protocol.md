@@ -2823,6 +2823,11 @@ Each item may include `terminalLastOpenedAt` (Unix milliseconds) for the termina
 configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful
 creation and attachment refresh the opening time without changing `updatedAt`.
+In full `session.listed` and `sessions.changed` catalogs, `voyage: true` marks
+a Discussion bound to a Navigator in any workspace. The field is omitted for
+ordinary Discussions. Web excludes marked items from its regular session lists
+without waiting for `navigator.state`, which covers only the launch workspace.
+Mobile and terminal clients can still list and resume these Discussions.
 `unseenCompletion: true` marks a successful turn completed without an attached
 integration. It persists on the discussion until the next successful opening
 from any integration. An absent field means false.
