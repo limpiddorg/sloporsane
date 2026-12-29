@@ -5930,6 +5930,8 @@ L'utilisateur dit 'c'est prêt'.'''
             if expanded:
                 await activity.locator('.activity-label').click()
                 await expect(activity.locator('.activity-tool')).to_have_count(2)
+            # Let the history follow the resized Activity before measuring the wait rows.
+            await expect(labels.last).to_be_in_viewport(ratio=1)
             drawer = await activity.bounding_box()
             first, second = [await line.bounding_box() for line in await labels.all()]
             self.assertAlmostEqual(first['x'], (await activity.locator('.activity-label').bounding_box())['x'], delta=1)
@@ -5937,6 +5939,7 @@ L'utilisateur dit 'c'est prêt'.'''
             self.assertGreater(second['y'], first['y'])
         await activity.locator('.activity-label').click()
         await expect(activity.locator('.activity-tool')).to_have_count(0)
+        await expect(labels.last).to_be_in_viewport(ratio=1)
         await self.emit(dict(type='harness.message_arrived', messages=[
             dict(id='moved', role='tool', content=[dict(type='tool_result', callId=str(i),
                  metadata=dict(background_job=f'job{i}')) for i in range(2)]),
