@@ -979,11 +979,14 @@ TEST_F(SessionJournalTest, SkillSquaresAreDistinctWithoutReadingBodiesOrSummarie
 TEST_F(SessionJournalTest, MemorySquaresAreDistinctWithoutReadingBodiesOrSummaries) {
     const std::vector<Message> history{text("user"),
         {"calls", MessageRole::ASSISTANT, {ToolCallContent{"r", "memory_read", {}}, ToolCallContent{"s", "memory_save", {}},
-            ToolCallContent{"u", "memory_update", {}}, ToolCallContent{"d", "memory_delete", {}}}},
+            ToolCallContent{"u", "memory_update", {}}, ToolCallContent{"d", "memory_delete", {}},
+            ToolCallContent{"n", "navigator_memory", {}}, ToolCallContent{"v", "voyage_memory", {}}}},
         {"result", MessageRole::TOOL, {ToolResultContent{"r", "details", false}}},
         text("mixed"),
         {"other", MessageRole::ASSISTANT, {ToolCallContent{"m", "memory_read", {}}, ToolCallContent{"f", "read", {}},
             ToolCallContent{"t", "memory_unknown", {}}}},
+        text("legacy"),
+        {"note", MessageRole::ASSISTANT, {ToolCallContent{"old", "navigator_note", {}}}},
         text("next")};
     SessionJournal(directory).append(history, 1);
     auto journal = std::make_shared<SessionJournal>(directory);
@@ -991,11 +994,15 @@ TEST_F(SessionJournalTest, MemorySquaresAreDistinctWithoutReadingBodiesOrSummari
     const auto page = service.page();
     const auto memory = page.record(1);
     const auto mixed = page.record(3);
-    EXPECT_EQ(memory["count"], 4);
+    EXPECT_EQ(memory["count"], 6);
     EXPECT_EQ(memory["kinds"], Json::array({"memory"}));
     EXPECT_EQ(mixed["kinds"], Json::array({"tools", "read", "memory"}));
     EXPECT_EQ(journal->summaryRowsRead(), 0);
     EXPECT_EQ(journal->bytesRead(), 0);
+
+    const auto legacy = page.record(5);
+    EXPECT_EQ(legacy["kinds"], Json::array({"tools"}));
+    EXPECT_EQ(service.activity("legacy/activity/0")["activities"][0]["toolName"], "navigator_note");
 
     SessionHistoryView reference;
     reference.update(history);

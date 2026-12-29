@@ -2739,7 +2739,7 @@ TEST_F(SessionTest, NavigatorKeepsDiscussionResponsiveAndRestoresSeparateNavigat
     std::promise<void> started, release;
     auto entered = started.get_future();
     provider->respond = [](const json&, std::size_t call) {
-        if (call == 1) return delegateCall("navigator_note", {{"scope", "voyage"}, {"text", "Check rollback order"}});
+        if (call == 1) return delegateCall("voyage_memory", {{"text", "Check rollback order"}});
         if (call == 2) return delegateCall("navigator_navigate", {{"text", "Inspect migration 42"}});
         return reply("chat_" + std::to_string(call), "Discussion reply");
     };
@@ -2748,8 +2748,7 @@ TEST_F(SessionTest, NavigatorKeepsDiscussionResponsiveAndRestoresSeparateNavigat
         started.set_value();
         EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
         auto response = reply("progress", "Internal inspection in progress");
-        response["output"].push_back(delegateCall("navigator_note",
-            {{"scope", "voyage"}, {"text", "Rollback uses index 12"}}).at("output").front());
+        response["output"].push_back(delegateCall("voyage_memory", {{"text", "Rollback uses index 12"}}).at("output").front());
         return response;
     };
     std::string discussionId, navigationId, reportId;

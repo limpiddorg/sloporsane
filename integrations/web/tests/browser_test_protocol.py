@@ -3605,9 +3605,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         legacy = dict(ordinary, id='legacy', activities=[dict(kind='tool', toolName='memory_read', activityIndex=0)])
         await self.send_history('legacy', self.session, [legacy])
         await expect(drawer.locator('.activity-dot')).to_have_attribute('data-kind', 'memory')
-        saved = dict(ordinary, id='saved', kinds=['memory'], count=4)
+        tools = ('memory_read', 'memory_save', 'memory_update', 'memory_delete', 'navigator_memory', 'voyage_memory')
+        saved = dict(ordinary, id='saved', kinds=['memory'], count=len(tools))
         await self.send_history('memory', self.session, [saved])
-        await expect(drawer).to_contain_text('4 steps')
+        await expect(drawer).to_contain_text('6 steps')
         dot = drawer.locator('.activity-dot[data-kind=memory]')
         await expect(dot).to_have_css('background-color', DEPTH)
         await expect(drawer.locator('.activity-dot')).to_have_count(1)
@@ -3615,9 +3616,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='provider.message_arrived', messages=[dict(id='live', role='assistant', content=[
             dict(type='tool_call', toolName=tool, callId=tool, arguments={}) for tool in ('grep', 'read', 'memory_read')])]))
         await expect(drawer.locator('.activity-dot')).to_have_count(3)
-        await drawer.get_by_role('button', name='Activity · 7 steps').click()
+        await drawer.get_by_role('button', name='Activity · 9 steps').click()
         request = await self.next_request('session.activities')
-        tools = ('memory_read', 'memory_save', 'memory_update', 'memory_delete')
         rows = [dict(kind='tool', toolName=tool, activityIndex=i, result=dict(isError=tool == 'memory_delete'))
                 for i, tool in enumerate(tools)]
         await self.send_history(request['requestId'], self.session, [dict(saved, activities=rows)], purpose='activities')

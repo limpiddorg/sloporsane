@@ -860,8 +860,9 @@ REPLACE_ALL ["old value","new value"]
   memory tools. Recheck access on each call, including after a workspace change
   or a mode change during a generation. Existing messages and tool results are
   not redacted when access is revoked.
-- Personal preferences and habits belong in `Global`. Conventions, decisions and
-  pitfalls belong in `Repository`. Use the active canonical shared Git directory,
+- Reserve `Global` for explicit global requests or preferences that clearly apply
+  across projects and agents. Repository conventions, decisions and pitfalls
+  belong in `Repository`. Use the active canonical shared Git directory,
   not the configuration workspace, remote URL or branch. Distinct clones do not
   share local entries. Outside Git use the canonical workspace folder. The
   isolated Implement checkout uses the conversation's source scope.
@@ -906,6 +907,10 @@ REPLACE_ALL ["old value","new value"]
   never replay an action or recover permissions from a revision.
 - Navigator notes span its voyages. Discussion and Navigation share voyage notes,
   but have independent histories, compaction boundaries and turn revisions.
+- With writable memory, default to `navigator_memory` for durable preferences
+  and workflows across this Navigator's voyages. Recurrence alone does not imply
+  global scope. Use `voyage_memory` for notes limited to the current voyage.
+  Both tools accept `text` and optional `id`; the tool fixes the scope.
   The Discussion memory mode controls model access to notes. A Navigator can
   consult recent conversation text from its own other voyages, not their tool
   transcripts or another Navigator's journal.
