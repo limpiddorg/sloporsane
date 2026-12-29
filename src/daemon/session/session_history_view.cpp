@@ -332,7 +332,8 @@ std::optional<SessionHistoryView::DesktopImage> SessionHistoryView::desktopImage
 }
 
 bool SessionHistoryView::isMemoryTool(const std::string& tool) {
-    return tool == "memory_read" || tool == "memory_save" || tool == "memory_update" || tool == "memory_delete";
+    return tool == "memory_read" || tool == "memory_save" || tool == "memory_update" || tool == "memory_delete" ||
+           tool == "navigator_memory" || tool == "voyage_memory";
 }
 
 std::optional<std::string> SessionHistoryView::skillScriptCommand(const std::string& tool, const nlohmann::json& arguments) {

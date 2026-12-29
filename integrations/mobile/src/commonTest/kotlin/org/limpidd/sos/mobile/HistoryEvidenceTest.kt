@@ -501,7 +501,8 @@ class HistoryEvidenceTest {
 
     @Test
     fun memoryActivityHasOneMarkerForLiveCallsAndCollapsedHistory() {
-        val names = listOf("memory_read", "memory_save", "memory_update", "memory_delete")
+        val names = listOf("memory_read", "memory_save", "memory_update", "memory_delete",
+            "navigator_memory", "voyage_memory")
         val live = obj("role" to "assistant", "content" to names.map {
             obj("type" to "tool_call", "toolName" to it, "callId" to it)
         })
@@ -514,7 +515,7 @@ class HistoryEvidenceTest {
         val legacy = obj("count" to names.size, "kinds" to listOf("tools"))
         assertEquals(setOf("memory"), activityKinds(legacy, row.items))
         assertEquals(setOf("tools", "memory"), activityKinds(legacy, row.items.take(1)))
-        val ordinary = listOf(obj("toolName" to "memory_list"), obj("toolName" to "read"))
+        val ordinary = listOf(obj("toolName" to "memory_list"), obj("toolName" to "navigator_note"), obj("toolName" to "read"))
         assertEquals(setOf("tools", "read"), activityKinds(emptyRecord, ordinary))
         assertEquals(setOf("tools", "read", "memory"), activityKinds(emptyRecord, ordinary + row.items))
     }
