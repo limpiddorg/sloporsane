@@ -469,6 +469,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await scroll.evaluate('node => node.scrollTop = (node.scrollHeight - node.clientHeight) / 2')
         await expect(scroll.get_by_text('Archive 249', exact=True)).to_be_in_viewport()
         middle = scroll.get_by_role('button', name='Pin session: Archive 249')
+        # A click retried during the dialog's entrance can scroll the pin to the viewport edge.
+        await expect(picker).to_have_css('transform', 'none')
         position = await scroll.evaluate('node => node.scrollTop')
         await middle.click()
         await self.confirm_pin(rows[249], False)
@@ -983,6 +985,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         navigator['voyages'].append(dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
                                          running=False, turns=[dict(anchor='u', revision=1)], memories=[], exchanges=[]))
         await self.emit(dict(type='session.created', requestId=send['requestId'], session=session, info=info))
+        await self.emit(dict(type='harness.message_arrived', sessionId=session['id'], messages=[record]))
         await self.emit(dict(type='execution.completed', sessionId=session['id']))
         await expect(page.get_by_role('tablist', name='Voyage tabs')).to_have_count(0)
         await expect(page.get_by_role('button', name='Activity', exact=True)).to_be_visible()
