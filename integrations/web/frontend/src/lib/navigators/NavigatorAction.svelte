@@ -2,7 +2,7 @@
   import type { Listener, Navigator, Note, PanelProps } from './types';
   export type Action = { type: 'note' | 'delete'; sessionId?: string; note?: Note }
     | { type: 'listen' } | { type: 'unlisten' | 'trigger'; listener: Listener }
-    | { type: 'share'; peerId: string; sessionId: string };
+    | { type: 'share'; peerId?: string; sessionId?: string };
 </script>
 
 <script lang="ts">
@@ -23,8 +23,11 @@
     unlisten: 'Remove listener?', trigger: 'Trigger webhook?', share: 'Share message',
   }[action.type]);
   const deleting = $derived(action.type === 'delete' || action.type === 'unlisten');
-  const peer = $derived(catalog.navigators.find(item => action.type === 'share' && item.id === action.peerId));
-  const sources = $derived(catalog.navigators.filter(item => navigator.conavigatorIds.includes(item.id))
+  let peerId = $state(untrack(() => action.type === 'share' ? action.peerId ?? '' : ''));
+  let voyageId = $state(untrack(() => action.type === 'share' ? action.sessionId ?? '' : ''));
+  const peers = $derived(catalog.navigators.filter(item => navigator.conavigatorIds.includes(item.id)));
+  const peer = $derived(peers.find(item => item.id === peerId));
+  const sources = $derived(peers
     .flatMap(item => item.voyages.map(v => ({ value: v.sessionId, label: `${item.name} / ${voyageTitle(v)}` }))));
   const targets = $derived([{ value: '', label: 'New voyage' }, ...navigator.voyages.map(v => ({ value: v.sessionId, label: `Resume ${voyageTitle(v)}` }))]);
   let kind = $state('interval');
@@ -37,6 +40,7 @@
   const valid = $derived.by(() => {
     if (deleting || action.type === 'trigger') return true;
     if (!text.trim()) return false;
+    if (action.type === 'share') return !!peer && navigator.voyages.some(v => v.sessionId === voyageId);
     if (action.type !== 'listen') return true;
     if (!name.trim()) return false;
     if (kind === 'interval') return Number.isInteger(minutes) && minutes > 0;
@@ -67,7 +71,7 @@
         break;
       case 'unlisten': oncommand('unlisten', { navigatorId, revision, id: action.listener.id }); break;
       case 'trigger': oncommand('trigger', { navigatorId, id: action.listener.id }); break;
-      case 'share': oncommand('share', { navigatorId, sessionId: action.sessionId, peerId: action.peerId, text }); break;
+      case 'share': oncommand('share', { navigatorId, sessionId: voyageId, peerId, text }); break;
     }
   }
 </script>
@@ -97,7 +101,13 @@
     <p>Run “{action.listener.name}” now? This will {action.listener.targetSessionId ? 'resume its voyage' : 'start a new voyage'}.</p>
     <p>{action.listener.text}</p>
   {:else if action.type === 'share'}
-    <p>Send to {peer?.name ?? action.peerId} in a separate voyage. Only this message is shared.</p>
+    {#if !action.sessionId}
+      <Select label="Source voyage" bind:value={voyageId} disabled={busy} options={[
+        { value: '', label: 'Choose a voyage' }, ...navigator.voyages.map(v => ({ value: v.sessionId, label: voyageTitle(v) }))]} />
+      <Select label="Conavigator" bind:value={peerId} disabled={busy} options={[
+        { value: '', label: 'Choose a Conavigator' }, ...peers.map(p => ({ value: p.id, label: p.name }))]} />
+    {/if}
+    <p>Send to {peer?.name ?? 'a Conavigator'} in a separate voyage. Only this message is shared.</p>
   {:else if action.type === 'note'}<p>{action.sessionId ? 'For this voyage only.' : `For all ${navigator.name} voyages.`} Never store secrets.</p>{/if}
   {#if !deleting && action.type !== 'trigger'}
     <label>{action.type === 'note' ? 'Note' : 'Message'}<textarea rows="5" bind:value={text} disabled={busy}></textarea></label>

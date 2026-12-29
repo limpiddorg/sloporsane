@@ -96,6 +96,7 @@ set(DAEMON_SESSION_SOURCES
     integration/integration_request.cpp
     integration/integration_memory.cpp
     integration/integration_navigator.cpp
+    integration/integration_navigation.cpp
     integration/integration_navigator_dispatch.cpp
     navigators/navigator_store.hpp
     navigators/navigator_store.cpp

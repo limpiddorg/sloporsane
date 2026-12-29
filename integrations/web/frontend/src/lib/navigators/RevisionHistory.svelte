@@ -5,16 +5,18 @@
   import { flowVersionLabel, type Flow } from '../flows/types';
   import { dateLabel, listenerEvent, voyageTitle, type Navigator, type PanelProps, type Revision } from './types';
 
-  let { navigator, onvoyage, turn }: {
-    navigator: Navigator; onvoyage: PanelProps['onvoyage']; turn?: { revision: number; title: string; number: number };
-  } = $props();
+  let { navigator, onvoyage }: { navigator: Navigator; onvoyage: PanelProps['onvoyage'] } = $props();
   let selected = $state<number>();
   let snapshot = $state<number>();
   let flowId = $state('');
   const revisions = $derived(navigator.revisions);
-  const number = $derived(turn?.revision ?? snapshot ?? selected ?? navigator.revision);
+  const number = $derived(snapshot ?? selected ?? navigator.revision);
   const revision = $derived(revisions.find(item => item.revision === number));
   const previous = $derived(revisions[revisions.findIndex(item => item.revision === number) - 1]);
+  const usage = $derived(navigator.voyages.flatMap(voyage => [
+    { voyage, label: 'Discussion', id: voyage.sessionId, turns: voyage.turns },
+    { voyage, label: 'Navigation', id: voyage.navigationSessionId, turns: voyage.navigationTurns ?? [] },
+  ]).filter(session => session.id && session.turns.some(turn => turn.revision === number)));
   const changes = $derived.by(() => {
     if (!revision) return [];
     const fields = { name: 'Name', prompt: 'Instructions', conavigatorIds: 'Conavigators', listeners: 'Listeners', flows: 'Flows' } as const;
@@ -37,12 +39,12 @@
 
 {#if !revision}
   <p>No saved revision available.</p>
-{:else if turn || snapshot !== undefined}
+{:else if snapshot !== undefined}
   <div class="row">
     <h1>Revision {revision.revision}</h1>
-    {#if !turn}<Button onclick={() => snapshot = undefined}><Icon name="chevronLeft" /> Back to history</Button>{/if}
+    <Button onclick={() => snapshot = undefined}><Icon name="chevronLeft" /> Back to history</Button>
   </div>
-  <p>{revision.name}{#if turn} / {turn.title} / Turn {turn.number}{/if}</p>
+  <p>{revision.name}</p>
   <div class="banner"><Icon name="lock" /> Read-only snapshot. Viewing it does not restore permissions or run a flow.</div>
   {#each revision.flows as saved (saved.id)}
     {@const definition = saved.definition}
@@ -93,9 +95,9 @@
         <Button onclick={() => open(revision)}><Icon name="resume" /> View revision {revision.revision}</Button>
       </div>
       <h3>Used by</h3>
-      {#each navigator.voyages.filter(v => v.turns.some(t => t.revision === number)) as voyage (voyage.sessionId)}
-        <Button variant="ghost" onclick={() => onvoyage(navigator.id, voyage.sessionId)}>
-          {voyageTitle(voyage)} · Turns {voyage.turns.flatMap((t, i) => t.revision === number ? [i + 1] : []).join(', ')} <Icon name="chevronRight" />
+      {#each usage as { voyage, id, label, turns } (id)}
+        <Button variant="ghost" onclick={() => onvoyage(navigator.id, id)}>
+          {voyageTitle(voyage)} · {label} · Turns {turns.flatMap((t, i) => t.revision === number ? [i + 1] : []).join(', ')} <Icon name="chevronRight" />
         </Button>
       {:else}<p>No turns recorded for this revision.</p>{/each}
     </div>

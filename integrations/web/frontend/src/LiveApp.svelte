@@ -45,6 +45,8 @@
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
   import NavigatorPanel from './lib/navigators/NavigatorPanel.svelte';
+  import ExchangeView from './lib/navigators/ExchangeView.svelte';
+  import type { Voyage } from './lib/navigators/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
@@ -202,12 +204,26 @@
   let navigatorId = $state<string | null>(null);
   let navigatorSection = $state('voyages');
   let flowReturnVoyage = $state<string>();
-  // Only an unsent voyage needs a local owner. Saved voyages follow their Discussion ID on every attachment.
+  // Both attached sessions identify the same voyage. Exchanges are local, read-only views.
   let newVoyageOwner = $state('');
   const navigatorSections = ['Voyages', 'Memory', 'Conavigators', 'Listeners', 'Flows', 'History'];
-  const voyageOwner = $derived(live.info.navigators && !live.info.implementation_view ? live.navigators.navigators.find(item =>
-    live.session ? item.voyages.some(voyage => voyage.sessionId === live.session?.id) : item.id === newVoyageOwner) : undefined);
-  const voyage = $derived(voyageOwner?.voyages.find(item => item.sessionId === live.session?.id));
+  const navigators = $derived(live.navigators.navigators);
+  const navigationIds = $derived(new Set(navigators.flatMap(item => item.voyages.flatMap(v => v.navigationSessionId ? [v.navigationSessionId] : []))));
+  function attachedVoyage(voyage: Voyage) {
+    const id = live.session?.id;
+    return !!id && (voyage.sessionId === id || voyage.navigationSessionId === id);
+  }
+  const voyageOwner = $derived(live.info.navigators && !live.info.implementation_view ? navigators.find(item =>
+    live.session ? item.voyages.some(attachedVoyage) : item.id === newVoyageOwner) : undefined);
+  const voyage = $derived(voyageOwner?.voyages.find(attachedVoyage));
+  const navigation = $derived(!!voyage?.navigationSessionId && voyage.navigationSessionId === live.session?.id);
+  let voyagePreview = $state('');
+  const exchanges = $derived(voyage?.exchanges.map(exchange => ({ exchange,
+    peer: navigators.find(item => item.id === exchange.navigatorId) })) ?? []);
+  const shared = $derived(exchanges.find(item => item.exchange.sessionId === voyagePreview));
+  const emptyNavigation = $derived(!!voyageOwner && voyagePreview === 'navigation');
+  const previewingVoyage = $derived(!!shared || emptyNavigation);
+  const voyageTab = $derived(shared?.exchange.sessionId ?? (navigation || emptyNavigation ? 'navigation' : 'discussion'));
   let initialAgentId = $state('');
   let initialEditing = $state(false);
   // Keep the parent panel (including its selected node or editor draft) mounted during a visit.
@@ -280,7 +296,7 @@
     selectFlow(null);
     navigatorId = id;
     navigatorSection = section;
-    flowReturnVoyage = section === 'flows' && voyageOwner?.id === id ? voyage?.sessionId : undefined;
+    flowReturnVoyage = section === 'flows' && voyageOwner?.id === id ? live.session?.id : undefined;
     // The daemon records a completion as unread only after the viewer has left.
     // A reset releases the voyage without cancelling its turn or discarding its draft.
     if (voyage && canSwitch && !readingFiles) void request('session.new');
@@ -308,6 +324,29 @@
       newVoyageOwner = id;
     }
   }
+  async function selectVoyageTab(value: string) {
+    if (value === voyageTab || !canChooseSession) return;
+    if (value !== 'discussion' && value !== 'navigation') {
+      voyagePreview = value;
+      return;
+    }
+    const id = value === 'discussion' ? voyage?.sessionId : voyage?.navigationSessionId;
+    if (!id || id === live.session?.id) {
+      voyagePreview = value === 'navigation' && !id ? 'navigation' : '';
+      return;
+    }
+    if (await navigate(id)) {
+      await tick();
+      document.getElementById(`workspace-tab-${value}`)?.focus();
+    }
+  }
+  // The first task can start while the empty Navigation tab is open.
+  $effect(() => {
+    if (inChat && emptyNavigation && voyage?.navigationSessionId && canChooseSession) {
+      voyagePreview = '';
+      void navigate(voyage.navigationSessionId);
+    }
+  });
   function openNavigatorFlow(id: string) {
     if (!canBrowse) return;
     if (!live.info.agent_flows || !live.flows.flows.some(flow => flow.id === id)) {
@@ -318,6 +357,7 @@
   }
   function selectFlow(id: string | null, agentId = '', edit = false) {
     choice = undefined;
+    voyagePreview = '';
     navigatorId = null;
     inboxParent = inboxVisit = undefined;
     if (flowId !== id) initialEditing = edit;
@@ -406,10 +446,12 @@
   let importingPin = $state(false);
   // The daemon marks voyages across workspaces. Also recognize the local Navigator
   // catalog when connected to an older daemon that does not send the flag.
-  const voyageIds = $derived(new Set(live.navigators.navigators.flatMap(nav => nav.voyages.map(v => v.sessionId))));
-  const catalog = $derived(live.sessions.filter(session => !session.voyage && !voyageIds.has(session.id)));
+  const voyages = $derived(navigators.flatMap(nav => nav.voyages));
+  const voyageIds = $derived(new Set(voyages.map(v => v.sessionId)));
+  const catalog = $derived(live.sessions.filter(session => !session.voyage && !voyageIds.has(session.id) && !navigationIds.has(session.id)));
   const unreadVoyages = $derived(new Set(live.sessions.filter(s => s.unseenCompletion && voyageIds.has(s.id)).map(s => s.id)));
-  const waitingVoyages = $derived(new Set([...voyageIds].filter(id => live.sessionActivity[id]?.waitingFor)));
+  const waitingVoyages = $derived(new Set(voyages.filter(v => v.navigationWaitingFor || live.sessionActivity[v.sessionId]?.waitingFor)
+    .map(v => v.sessionId)));
   // Streaming the current reply must not re-sort the full session catalog.
   const supportsPins = $derived(live.info.session_pins);
   const pinnedSessions = $derived(supportsPins
@@ -431,6 +473,16 @@
   const hasSessionFilters = $derived(tagFilter.length > 0);
   const activityById = $derived(live.sessionActivity);
   const working = $derived(!!live.outgoing || live.running || !!live.summary);
+  function voyageStatus(id?: string, running?: boolean, waitingFor?: string) {
+    const attached = id === live.session?.id;
+    const waiting = attached ? live.permission || live.question : waitingFor || (id && activityById[id]?.waitingFor);
+    if (waiting) return 'Waiting for you';
+    return (attached ? working : running) ? 'Running' : undefined;
+  }
+  const discussionStatus = $derived(voyageStatus(voyage?.sessionId, voyage?.running));
+  const navigationStatus = $derived(voyage?.navigationSessionId
+    ? voyageStatus(voyage.navigationSessionId, voyage.navigationRunning, voyage.navigationWaitingFor) : undefined);
+  const voyageActivity = $derived([discussionStatus, navigationStatus].includes('Waiting for you') ? 'Waiting for you' : navigationStatus || discussionStatus);
   const attachedId = $derived(live.info.discussion_id || live.session?.id);
   const currentSessionId = $derived(choice ? choice.id : inChat ? attachedId : null);
   const runningId = $derived(working ? attachedId : undefined);
@@ -607,7 +659,7 @@
     canReevaluate ? 'Re-evaluate Switch' : run?.awaitingDecision ? 'Send' : '');
   const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
     ? run.decisionText : undefined);
-  let home = $derived(!switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let home = $derived(!navigation && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitLabel = $derived(git?.path === workspace ? git?.label : '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -632,7 +684,7 @@
   const latestTurn = $derived(live.messages.filter(record => record.role === 'user' && !record.id.startsWith('steer_')).at(-1)?.id
     ?? live.messages[0]?.subsessions?.turn);
   const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
-    !switchingSession && inChat && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
+    !switchingSession && inChat && !previewingVoyage && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
     (!reading || activeReader?.turn === latestTurn) ? discussionId : '');
   const desktop = watchDesktop(connection, () => desktopSession ? {
     sessionId: desktopSession, ...(activeReader && { anchor: activeReader.turn, groupId: activeReader.item.id }),
@@ -659,7 +711,7 @@
   const context = $derived(contextUsage(live.info));
   const codexRemaining = $derived(live.info.provider === 'openai' && live.info.model?.trim()
     ? live.info.codex_remaining_percent : null);
-  let canNavigateTurn = $derived(ready && !working && !implementing && !!live.session && !readingFiles && !composer.queued &&
+  let canNavigateTurn = $derived(ready && !working && !implementing && !navigation && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   const waiting = $derived.by(() => {
     if (!live.running || !live.connected) return [];
@@ -675,13 +727,14 @@
   const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
   let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
-  let canSend = $derived(ready && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  let canSend = $derived(ready && !navigation && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
+    navigation ? [['PgUp/PgDn', 'Scroll'], ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
     run ? [['Tab', 'Focus'], ...(ready && canSendRun ?
       [['Enter', runAction], ['Shift+Enter', 'New line']] as KeyHint[] : []), ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
     [['PgUp/PgDn', 'Scroll'], ...(!frozenDiscussion && !archived && ready ?
@@ -834,6 +887,7 @@
     if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
     if (next.session?.id !== live.session?.id) {
+      voyagePreview = '';
       preview = []; previewPage = {}; previewLoaded = previewFailed = false;
       if (id && next.info.implementation_view) tab = 'implement';
     }
@@ -944,7 +998,7 @@
     });
     const recapTimer = setInterval(() => {
       if (idleSession !== (live.session?.id ?? '') || live.running) { idleSession = live.session?.id ?? ''; recapIdle.activity(); }
-      if (!live.session || !ready || working || implementing || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
+      if (!live.session || !ready || working || implementing || navigation || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
       if (!live.info.last_history_is_recap && recapIdle.due(performance.now())) {
         recapIdle.markRequested(); void request('session.recap');
       }
@@ -957,7 +1011,7 @@
     document.querySelector(`[data-btw-id="${CSS.escape(branch.id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
   $effect(() => {
-    if (queuedReady && composer.queued && ready && !working && !dispatching) untrack(() => void dispatchQueue());
+    if (queuedReady && composer.queued && ready && !navigation && !working && !dispatching) untrack(() => void dispatchQueue());
   });
   $effect(() => {
     if (ready && update.phase === 'completed' && update.current?.replace(/^v/, '') === __SOS_VERSION__.replace(/^v/, '')) untrack(() => {
@@ -1055,13 +1109,15 @@
     if (visit && inboxParent && state.connected && state.session?.id === visit.sessionId) inboxVisit = visit;
     else { navigatorId = flowId = null; inboxParent = inboxVisit = undefined; }
     if (state.session) mode = executionMode(state);
+    voyagePreview = '';
     tab = state.info.implementation_view ? 'implement' : 'discussion';
   }
   async function navigate(id: string | null, temporary = false, visit?: typeof inboxVisit) {
     if (!canChooseSession) return false;
     if (choice?.id === id && choice.temporary === temporary) { sidebarOpen = false; return false; }
     const source = composer;
-    const confirmDraft = !choice;
+    // The existing per-session draft map keeps Discussion input across voyage tab changes.
+    const confirmDraft = !choice && !(id && voyage && (id === voyage.navigationSessionId || id === voyage.sessionId));
     if (confirmDraft) {
       if (source.queued && !source.queued.queueId) restoreQueued();
       if ((source.text || source.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
@@ -1155,7 +1211,7 @@
       const draft = composer, text = draft.text, files = draft.attachments;
       if (!await modeChange || composer !== draft || draft.text !== text || draft.attachments !== files) return;
     }
-    if (readingFiles || frozenDiscussion || archived) return;
+    if (readingFiles || frozenDiscussion || archived || navigation || previewingVoyage) return;
     if (!ready && (run || !canChooseSession)) return;
     if (quickResume && !canQuickResume) return;
     const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
@@ -1498,7 +1554,7 @@
       if (!busy) selectMode(false);
       return;
     }
-    if (target.closest('.session-sidebar') && event.key === 'Enter') return;
+    if (previewingVoyage || (event.key === 'Enter' && target.closest('.session-sidebar, .voyage-tabs'))) return;
     if (filePreview && event.key === 'Escape' && document.fullscreenElement) return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
     if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
@@ -1991,15 +2047,12 @@
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
   <div class="native-workspace" bind:clientWidth={workspaceWidth}>
-    {#snippet navigatorPanel(id: string, section: string, voyageId?: string)}
-      <NavigatorPanel state={live.navigators} navigatorId={id} {section} {voyageId}
+    {#if !choice && navigatorPanelOpen && navigatorId !== null}
+      <NavigatorPanel state={live.navigators} {navigatorId} section={navigatorSection}
         {unreadVoyages} {waitingVoyages}
         onselect={selectNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
-        onopenflow={openNavigatorFlow} onback={flowReturnVoyage ? () => openVoyage(id, flowReturnVoyage) : undefined}
+        onopenflow={openNavigatorFlow} onback={flowReturnVoyage ? () => openVoyage(navigatorId!, flowReturnVoyage) : undefined}
         {canChooseSession} busy={!ready || readingFiles} error={error || live.error} />
-    {/snippet}
-    {#if !choice && navigatorPanelOpen && navigatorId !== null}
-      {@render navigatorPanel(navigatorId, navigatorSection)}
     {/if}
     {#if flowPanelOpen}
       <FlowPanel state={flowDashboard} {flowId} {initialAgentId} {initialEditing} inbox={inboxParent ? inbox : undefined} hidden={!!choice || !!inboxVisit} {connection}
@@ -2023,11 +2076,9 @@
         <h1 class="session-title">{choice ? choiceTitle : title}</h1>
       {:else if voyageHeader}
         <button type="button" class="recent-session voyage-crumb" aria-label="Back to voyages" onclick={() => selectNavigator(voyageHeader.id)}>
-          <Icon name="compass" /><strong class="recent-session-title">{voyageHeader.name}</strong><Icon name="chevronRight" size="sm" />Voyages
+          <Icon name="compass" /><strong class="recent-session-title">{voyageHeader.name}</strong><Icon name="chevronRight" size="sm" />
         </button>
-        <button type="button" class="recent-session voyage-revision" onclick={() => selectNavigator(voyageHeader.id, 'history')}>
-          <Icon name="resume" size="sm" />Revision {voyageHeader.revision}<Icon name="chevronDown" size="sm" />
-        </button>
+        <h1 class="session-title">{voyage?.title || title || 'New voyage'}</h1>
       {:else}
         <div class="session-title-row">
           {#if title && !runHeader}<h1 class="session-title" {title}>{title}</h1>{/if}
@@ -2049,6 +2100,21 @@
       <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} {canChooseSession} disabled={!ready} onOpen={openRun} onBack={backFromRun}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
     {/if}
+    {#if voyageHeader}
+      <header class="workspace-header voyage-tabs">
+        <TabBar id="workspace-tab" panelId="workspace-panel" label="Voyage tabs" value={voyageTab} disabled={!canChooseSession}
+          items={[{ id: 'discussion', label: 'Discussion', icon: 'review', status: discussionStatus },
+            { id: 'navigation', label: 'Navigation', icon: 'compass', status: navigationStatus },
+            ...exchanges.map(({ exchange, peer }) => ({ id: exchange.sessionId, label: `Discussion with ${peer?.name ?? exchange.navigatorId}`, icon: 'link' as const }))]}
+          onselect={selectVoyageTab} />
+        {#if voyageActivity}
+          <span class="voyage-status" class:awaiting={voyageActivity === 'Waiting for you'} role="status">{voyageActivity}</span>
+        {/if}
+        {#if navigation && !shared && working}
+          <Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" /> Stop</Button>
+        {/if}
+      </header>
+    {/if}
     {#if implementing && !child}<header class="workspace-header">
       <TabBar id="workspace-tab" panelId="workspace-panel" label="Workspace tabs" value={tab} disabled={!canBrowse}
         items={[{ id: 'discussion', label: 'Discussion' }, { id: 'implement', label: 'Implement' }]}
@@ -2060,9 +2126,21 @@
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
-    <div class="workspace-body" id="workspace-panel" role={implementing && !child ? 'tabpanel' : undefined} aria-labelledby={implementing && !child ? `workspace-tab-${tab}` : undefined}>
-      {#if inspecting || frozenDiscussion || archived || child}{@render recoveryPill()}{/if}
-      {#if frozenDiscussion && !previewLoaded}
+    {@const activeTab = voyageHeader ? voyageTab : implementing && !child ? tab : undefined}
+    <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab ? `workspace-tab-${activeTab}` : undefined}>
+      {#if inspecting || frozenDiscussion || archived || child || previewingVoyage}{@render recoveryPill()}{/if}
+      {#if voyageHeader && previewingVoyage}
+        <div class="discussion-column">
+          <ReadingPane viewKey={`voyage/${voyage?.sessionId}/${voyageTab}`} {positions} label={shared ? 'Shared messages' : 'Navigation'}>
+            {#if shared && voyage}
+              <ExchangeView navigator={voyageHeader} {voyage} {...shared} onvoyage={openVoyage} />
+            {:else}
+              <p class="secondary" role="status">No navigation yet. Ask {voyageHeader.name} to start a task in Discussion.</p>
+            {/if}
+          </ReadingPane>
+          {@render implementationStatus()}
+        </div>
+      {:else if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
             {#snippet actions()}<Button disabled={!canBrowse} onclick={discussion}>Retry</Button>{/snippet}
@@ -2078,18 +2156,6 @@
             fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reader.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
         {/each}
         <div class="discussion-column" class:empty-home={home} inert={!!child} style:display={child ? 'none' : undefined}>
-          {#if voyageHeader}
-            <header class="voyage-title">
-              <button type="button" class="icon-control" aria-label="Back to navigator" onclick={() => selectNavigator(voyageHeader.id)}><Icon name="chevronLeft" /></button>
-              <h1 class="session-title">{voyage?.title || title || 'New voyage'}</h1>
-              {#key live.session?.id}
-                <MemoryMode {connection} {ready} mode={live.info.memoryMode} onmanage={() => openSettings('memory')} />
-              {/key}
-              {#if working || live.permission || live.question}
-                <span class="voyage-status" class:awaiting={!!live.permission || !!live.question}>{live.permission || live.question ? 'Waiting for you' : 'Running'}</span>
-              {/if}
-            </header>
-          {/if}
           {#if home}<div class="home-intro"><img src={buoy} alt="" /></div>
           {:else}<ReadingPane bind:this={conversationReader} viewKey={`${live.session?.id ?? 'new'}/${tab}`} {positions}
             followLatest={!page.hasNewer && (!run?.validationContext || displayMessages.length > 0 || !!decisionText)}
@@ -2107,7 +2173,7 @@
              <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
                navigatorName={voyageOwner?.name}
                unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
-               info={live.info} {connection} threads={frozenDiscussion ? {} : live.threads} bind:expandedThreads
+               info={live.info} {connection} threads={frozenDiscussion || navigation ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
@@ -2116,13 +2182,13 @@
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} generating={generating && !switchJob} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
-               readonly={frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
-                turnActions={!run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+               readonly={navigation || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
+                turnActions={!navigation && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
-          {#if Object.keys(live.threads).length && !frozenDiscussion}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
+          {#if Object.keys(live.threads).length && !frozenDiscussion && !navigation}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
               <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
@@ -2205,7 +2271,7 @@
           {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
-              {#if !run}{@render pendingMessage()}{/if}
+              {#if !run && !navigation}{@render pendingMessage()}{/if}
               {#if working && !live.permission && !live.question && !generating && !compaction}<StatusBox inline={!live.summary && !live.retry && !waiting.length}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
@@ -2214,14 +2280,14 @@
               </StatusBox>{/if}</div>
               <div class="composer-input-region">
                {#if !child}{@render recoveryPill()}{/if}
-               <WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />
+               {#if !navigation}<WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />{/if}
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
                     <BashPrompt bind:this={bashPrompt} prompt={live.question} {connection} disabled={!ready} />
                     {#if run}{@render jobModel()}{/if}
                   {/key}
-                {:else}
+                {:else if !navigation}
                 <form class="chat-composer" onsubmit={event => { event.preventDefault(); void send(); }}>
                    <div class="composer-location">
                      {@render sendTimer()}
@@ -2317,15 +2383,13 @@
             <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
               compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
-              onAnnotate={!run && !child && fileKey ? annotatePreview : undefined}
+              onAnnotate={!navigation && !run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
-        {:else if voyageHeader && voyage}
-          {@render navigatorPanel(voyageHeader.id, 'voyages', voyage.sessionId)}
         {/if}
       {/if}
     </div>
-    {#if showKeyboardHelp}<KeyboardHelp items={help} />{/if}
+    {#if showKeyboardHelp && !previewingVoyage}<KeyboardHelp items={help} />{/if}
     {/if}
     {/if}
   </div>

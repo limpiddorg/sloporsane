@@ -896,8 +896,12 @@ REPLACE_ALL ["old value","new value"]
 
 - A Navigator has a stable identity, role, private notes, linked flows,
   Conavigators and listeners in its launch workspace. Every conversation with
-  one is a voyage, backed by a single persistent Discussion. Ordinary
-  subsessions and flow jobs retain their existing lifetimes and permissions.
+  one is a voyage. Its persistent Discussion remains available while its
+  separate Navigation session runs. Discussion answers the user and delegates
+  missions, updates and cancellation. Navigation proactively orchestrates work,
+  subsessions and flows under the normal mode and permission rules. Only the
+  final answer or outcome returns to Discussion, not execution logs or grants.
+  Automated listener turns remain restricted to read-only inspection.
 - Before orchestrating work and as useful subtasks emerge during execution,
   human-led Navigators check suitable flows, preferring their own or linked
   flows. Inspect actual paths, side effects and enabled human validations.
@@ -913,9 +917,11 @@ REPLACE_ALL ["old value","new value"]
 - Bind each turn to the configuration in effect when it starts. Apply edits on
   the next turn. Keep old flow definitions readable after changes or deletion;
   never replay an action or recover permissions from a revision.
-- In writable Discussion, default to `navigator_memory` for durable preferences
+- Navigator notes span its voyages. Discussion and Navigation share voyage notes,
+  but have independent histories, compaction boundaries and turn revisions.
+- With writable memory, default to `navigator_memory` for durable preferences
   and workflows across this Navigator's voyages. Recurrence alone does not imply
-  global scope. Use `voyage_memory` for notes limited to the current Discussion.
+  global scope. Use `voyage_memory` for notes limited to the current voyage.
   Both tools accept `text` and optional `id`; the tool fixes the scope.
   The Discussion memory mode controls model access to notes. A Navigator can
   consult recent conversation text from its own other voyages, not their tool
@@ -924,6 +930,11 @@ REPLACE_ALL ["old value","new value"]
   distinct voyages and contains only explicitly shared messages. Listeners
   belong to the Navigator, identify their author and can be removed by the user.
   Model-initiated sharing and listener creation require Slop and permission.
+- The web client manages Navigators. The voyage shows peer tabs: Discussion,
+  Navigation and one Discussion with [name] per participating Conavigator. Only
+  explicitly exchanged messages appear in these last tabs, with a separate link
+  to the other voyage. Configure links, notes, history and listeners on the
+  Navigator, not in a voyage sidebar.
 - Web lists voyages under their Navigator, never in Sessions, pinned sessions,
   More or Resume. Unread completions and requests for input appear on the voyage,
   the Voyages section and its Navigator, without a popup. Browsing the list does

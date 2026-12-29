@@ -32,7 +32,8 @@ public:
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
     // Consumed by the next Discussion turn only, never stored in SessionInfo or the journal.
-    void setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated = false, std::string notes = {});
+    void setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated = false, std::string notes = {},
+        bool navigation = false);
     void recordFlow(FlowChange change, const std::function<void()>& commit) {
         if (!turnFiles) throw std::logic_error("No active Discussion turn");
         turnFiles->recordFlow(std::move(change), commit);
@@ -88,6 +89,7 @@ public:
     }
     void applyCompaction(CompactionResult result);
     void saveRecap(const Message& recap);
+    Message saveNavigationResult(const std::string& text, std::optional<Message> objective);
     void setEventHandler(AgentEventHandler handler);
     void setSubsessionDepth(std::uint64_t depth) { subsessionDepth = depth; }
     struct SentTurn { std::int64_t id; std::string userId; };

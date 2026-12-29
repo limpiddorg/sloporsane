@@ -82,6 +82,9 @@ Json Integration::handleNavigator(const IntegrationRequest& request) {
         for (auto& voyage : nav.at("voyages")) {
             const auto id = voyage.at("sessionId").get<std::string>();
             voyage["running"] = activity.contains(id) && activity.at(id).value("working", false);
+            const auto worker = voyage.value("navigationSessionId", "");
+            voyage["navigationRunning"] = activity.contains(worker) && activity.at(worker).value("working", false);
+            if (activity.contains(worker)) voyage["navigationWaitingFor"] = activity.at(worker).value("waitingFor", "");
         }
     }
     reply["state"] = std::move(state);
@@ -90,18 +93,26 @@ Json Integration::handleNavigator(const IntegrationRequest& request) {
 
 int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
     auto& store = registry.navigators();
-    const auto sessionId = session->getInfo().id;
+    const auto current = session->getInfo().id;
+    navigationParent = store.discussionFor(current);
+    const auto& sessionId = navigationParent.empty() ? current : navigationParent;
     const auto id = store.owner(workspace, sessionId);
     const auto state = store.state(workspace, registry.flows());
     const auto& nav = byId(state.at("navigators"), "id", id);
     const auto& voyage = byId(nav.at("voyages"), "sessionId", sessionId);
     const auto& revisions = nav.at("revisions");
-    const auto& turns = voyage.at("turns");
+    const auto& turns = voyage.at(navigationParent.empty() ? "turns" : "navigationTurns");
     if (recovering && turns.empty()) throw std::logic_error("No saved Navigator revision");
     const int revision = recovering ? turns.back().at("revision") : nav.at("revision");
     const auto& config = revisions.at(revision - 1);
     Json context{{"name", config.at("name")}, {"role", config.at("prompt")}, {"revision", revision},
         {"navigatorId", id}, {"voyageId", sessionId}, {"conavigators", Json::array()}, {"flows", Json::array()}};
+    if (navigationParent.empty() && !automaticVoyageTurn) {
+        const auto worker = voyage.value("navigationSessionId", "");
+        auto target = worker.empty() ? nullptr : registry.familyExecution(worker, this);
+        context["navigationRunning"] = target && !target->workingSessionFamily().empty();
+        if (target) context["navigationWaitingFor"] = target->waitingFor();
+    }
     context["listeners"] = recent(config.at("listeners"), 10000);
     for (const auto& flow : config.at("flows")) {
         // Use the turn's saved revision, not a live definition that may have changed during recovery.
@@ -133,19 +144,19 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
             {"messages", recent(other.at("messages"), 4000)}});
     }
     context["sharedSessions"] = recent(shared, 12000);
-    session->setNavigator(context.dump(), [executor = io.get_executor(), owner = weak_from_this(), workspace, sessionId]
+    session->setNavigator(context.dump(), [executor = io.get_executor(), owner = weak_from_this(), workspace, sessionId, current]
         (const Json& args, const std::function<void()>& check) {
         // Serialize mutations with session and flow operations on the daemon owner thread.
-        std::packaged_task<Json()> task([owner, workspace, sessionId, args, check] {
+        std::packaged_task<Json()> task([owner, workspace, sessionId, current, args, check] {
             const auto self = owner.lock();
-            if (!self || self->closing || !self->session || self->session->getInfo().id != sessionId) throw core::Cancelled();
+            if (!self || self->closing || !self->session || self->session->getInfo().id != current) throw core::Cancelled();
             if (check) check();
             return self->navigatorAction(workspace, sessionId, args);
         });
         auto result = task.get_future();
         asio::post(executor, std::move(task));
         return result.get();
-    }, automaticVoyageTurn, "\n" + notes.dump());
+    }, automaticVoyageTurn, "\n" + notes.dump(), !navigationParent.empty());
     return revision;
 }
 
@@ -155,6 +166,18 @@ Json Integration::navigatorAction(const std::string& workspace, const std::strin
     const auto id = store.owner(workspace, sessionId);
     if (id.empty()) throw std::logic_error("Voyage no longer available");
     const auto action = args.at("action").get<std::string>();
+    if (action == "navigate" || action == "status" || action == "stop") {
+        if (automaticVoyageTurn || session->getInfo().id != sessionId)
+            throw std::logic_error("Only a voyage Discussion can control Navigation");
+        if (action != "status") return navigateVoyage(workspace, sessionId, args);
+        const auto worker = store.navigationFor(sessionId);
+        if (worker.empty()) return {{"running", false}, {"messages", Json::array()}};
+        const auto target = registry.familyExecution(worker, this);
+        auto status = previousVoyage(registry, worker);
+        status["running"] = target && !target->workingSessionFamily().empty();
+        if (target) status["waitingFor"] = target->waitingFor();
+        return status;
+    }
     if (action == "read") {
         const auto other = args.at("sessionId").get<std::string>();
         if (other == sessionId || store.owner(workspace, other) != id) throw std::invalid_argument("Unknown previous voyage");
