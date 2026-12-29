@@ -689,7 +689,15 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
     provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
         const bool voyage = fake->calls <= 2;
         EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), voyage);
-        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), fake->calls == 1);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), 0);
+        for (const auto* name : {"navigator_memory", "voyage_memory"}) {
+            EXPECT_EQ(std::ranges::count(tools, name, &ToolDefinition::id), fake->calls == 1);
+            const auto tool = std::ranges::find(tools, name, &ToolDefinition::id);
+            if (tool == tools.end()) continue;
+            EXPECT_EQ(tool->parameters.at("required"), json::array({"text"}));
+            EXPECT_FALSE(tool->parameters.at("properties").contains("scope"));
+        }
+        EXPECT_EQ(fake->received.dump().contains("Default to navigator_memory"), fake->calls == 1);
         EXPECT_EQ(std::ranges::count(tools, "navigator_share", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "navigator_listen", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "navigator_link_flow", &ToolDefinition::id), 0);
@@ -708,16 +716,24 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
         return toolBatch("voyage", {
             {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
             {"navigator_link_flow", {{"flowId", "existing"}}},
-            {"navigator_note", {{"scope", "voyage"}, {"text", "Review migrations"}}},
+            {"navigator_memory", {{"text", "Review mockups before coding"}}},
+            {"voyage_memory", {{"text", "Review migrations"}}},
+            {"voyage_memory", {{"scope", "navigator"}, {"text", "Wrong scope"}}},
+            {"navigator_memory", {{"text", ""}}},
+            {"navigator_memory", {{"id", "old"}, {"text", ""}}},
             {"navigator_read", {{"sessionId", "prior"}}},
-            {"navigator_note", {{"scope", "navigator"}, {"id", "old"}, {"text", ""}}}});
+            {"navigator_memory", {{"id", "old"}, {"text", "Blocked update"}}},
+            {"voyage_memory", {{"text", "Blocked write"}}}});
     };
     Agent agent(std::move(provider), "model");
     agent.setMemorySource([](const auto&) { return Agent::MemoryContext{"other-memory"}; });
     agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
     agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
     agent.run({}, false, {}, nullptr, navigator).get();
-    EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "voyage"}, {"text", "Review migrations"}},
+    EXPECT_EQ(requests, (std::vector<json>{
+        {{"action", "note"}, {"scope", "navigator"}, {"text", "Review mockups before coding"}},
+        {{"action", "note"}, {"scope", "voyage"}, {"text", "Review migrations"}},
+        {{"action", "note"}, {"scope", "navigator"}, {"id", "old"}, {"text", ""}},
         {{"action", "read"}, {"sessionId", "prior"}}}));
     EXPECT_FALSE(json(agent.getMessages()).dump().contains("private-role-revision"));
     agent.append({"user2", MessageRole::USER, {TextContent{"Next"}}});
@@ -743,7 +759,8 @@ TEST(AgentTest, AutomatedNavigatorCannotUseDiscussionToolsOrSharedMemory) {
         return toolBatch("event", {{"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
             {"navigator_link_flow", {{"flowId", "existing"}}},
             {"list_flows", json::object()},
-            {"navigator_note", {{"scope", "voyage"}, {"text", "Remember this"}}},
+            {"navigator_memory", {{"text", "Remember this"}}},
+            {"voyage_memory", {{"text", "Remember this"}}},
             {"navigator_read", {{"sessionId", "prior"}}}});
     };
     Agent agent(std::move(provider), "model");
@@ -767,8 +784,9 @@ TEST(AgentTest, NavigatorMutationsRequireValidArgumentsAndIndividualSlopPermissi
     auto provider = std::make_unique<FakeProvider>();
     const json interval{{"kind", "interval"}, {"name", "Follow up"}, {"minutes", 15}, {"text", "Check progress"}};
     provider->generateTools = [&, first = true](const auto& tools) mutable {
-        EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "navigator_link_flow", &ToolDefinition::id), 1);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_memory", &ToolDefinition::id), 0);
+        EXPECT_EQ(std::ranges::count(tools, "voyage_memory", &ToolDefinition::id), 0);
         if (!std::exchange(first, false)) return answer();
         return toolBatch("voyage", {
             {"navigator_read", {{"sessionId", "other"}, {"action", "share"}}},

@@ -713,6 +713,8 @@ the name, prompt and link lists with `navigator.save`, adding a listener with
 
 - `navigator.note`: supply `text`, optionally `sessionId` for a voyage note,
   and `id` to edit an existing note. Empty text with an ID deletes the note.
+  The model tools `navigator_memory` and `voyage_memory` select these scopes
+  respectively, without accepting a `scope` or `sessionId` argument.
 - `navigator.share`: supply `sessionId`, linked `peerId` and `text`. Start or
   resume a separate voyage on the destination. Only explicit shared messages
   appear in both voyages' `exchanges`; private answers are not forwarded.
