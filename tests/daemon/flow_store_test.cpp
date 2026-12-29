@@ -1266,6 +1266,69 @@ TEST_F(FlowStoreTest, HumanValidationRequiresAnAgentVerdictAndNeverReceivesTechn
     EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
 }
 
+TEST_F(FlowStoreTest, NavigatorOwnershipComesOnlyFromCreationAndNeverTravelsWithTheDefinition) {
+    FlowStore store(directory);
+    auto definition = flow({{agent("Build")}});
+    definition["navigatorId"] = "forged";
+    const auto userFlow = store.save(ROOT, definition);
+    const auto owned = store.save(ROOT, definition, {}, "navigator-a");
+    EXPECT_TRUE(store.navigatorId(ROOT, userFlow).empty());
+    EXPECT_EQ(store.navigatorId(ROOT, owned), "navigator-a");
+    EXPECT_THROW(store.navigatorId("/other", owned), std::invalid_argument);
+    EXPECT_THROW(store.navigatorId(ROOT, "missing"), std::invalid_argument);
+    for (const auto& state : {store.catalog(ROOT), store.list(ROOT)}) {
+        EXPECT_FALSE(state.at("flows").at(0).contains("navigatorId"));
+        EXPECT_EQ(state.at("flows").at(1).at("navigatorId"), "navigator-a");
+    }
+
+    definition.update({{"id", owned}, {"name", "Edited"}});
+    store.save(ROOT, definition, {}, "navigator-b");
+    EXPECT_FALSE(store.definition(ROOT, owned).at("flow").contains("navigatorId"));
+    const auto blueprint = store.exportBlueprint(ROOT, owned);
+    EXPECT_FALSE(flow_blueprint::decode(blueprint).contains("navigatorId"));
+    const auto copy = store.importBlueprint(ROOT, blueprint);
+    FlowStore reopened(directory);
+    EXPECT_EQ(reopened.navigatorId(ROOT, owned), "navigator-a");
+    EXPECT_TRUE(reopened.navigatorId(ROOT, copy).empty());
+}
+
+TEST_F(FlowStoreTest, NavigatorOwnershipSurvivesUndoAndRedoAcrossRestarts) {
+    FlowStore store(directory);
+    std::vector<FlowChange> changes;
+    const FlowStore::Journal journal = [&](FlowChange change, const auto& commit) {
+        changes.push_back(std::move(change));
+        commit();
+    };
+    const auto id = store.save(ROOT, flow({{agent("A")}}), journal, "navigator-a");
+    const auto etag = store.definition(ROOT, id).at("etag").get<std::string>();
+    store.edit(ROOT, id, etag, json::array({{{"op", "replace"}, {"path", "/name"}, {"value", "Renamed"}}}), journal);
+    ASSERT_EQ(changes.size(), 2u);
+    FlowStore reopened(directory);
+    reopened.navigate(ROOT, {changes[1]}, false, false);
+    EXPECT_EQ(reopened.navigatorId(ROOT, id), "navigator-a");
+    reopened.navigate(ROOT, {changes[0]}, false, false);
+    EXPECT_THROW(reopened.navigatorId(ROOT, id), std::invalid_argument);
+    reopened.navigate(ROOT, changes, true, false);
+    EXPECT_EQ(FlowStore(directory).navigatorId(ROOT, id), "navigator-a");
+}
+
+TEST_F(FlowStoreTest, ExistingSqliteFlowsRemainUserOwnedWhenAddingNavigatorOwnership) {
+    const auto id = FlowStore(directory).save(ROOT, flow({{agent("A")}}));
+    {
+        SessionDatabase db(directory / "flows.sqlite");
+        db.execute("ALTER TABLE flows DROP COLUMN navigatorId");
+    }
+    std::ofstream(directory / "flows.json") << json{{"schema", 10}};
+    FlowStore migrated(directory);
+    EXPECT_TRUE(migrated.navigatorId(ROOT, id).empty());
+    const auto owned = migrated.save(ROOT, flow({{agent("B")}}), {}, "navigator-b");
+    // Retry an interrupted marker update without losing the stored owner.
+    std::ofstream(directory / "flows.json") << json{{"schema", 10}};
+    FlowStore reopened(directory);
+    EXPECT_TRUE(reopened.navigatorId(ROOT, id).empty());
+    EXPECT_EQ(reopened.navigatorId(ROOT, owned), "navigator-b");
+}
+
 TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRevision) {
     FlowStore store(directory);
     const auto id = store.save(ROOT, graph({{agent("Build")}}));

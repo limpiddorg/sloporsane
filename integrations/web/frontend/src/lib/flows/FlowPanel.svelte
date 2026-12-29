@@ -16,8 +16,9 @@
   import TaskHistory from './TaskHistory.svelte';
   import { flowVersionLabel, isUnreadResult, jobTabs, needsDecision, runNumberLabel, runStatusLabel, runStatusTone, type Flow, type FlowBatch, type FlowRun, type FlowState, type FlowTask } from './types';
 
-  let { state: live, flowId, initialAgentId, inbox, hidden, ready, canChooseSession, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, initialEditing, inbox, hidden, ready, canChooseSession, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
+    initialEditing: boolean;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
     hidden: boolean; canChooseSession: boolean; onBack: () => void;
     ready: boolean; canDecide: (run: FlowRun) => boolean; onDecide: (run: FlowRun, approved: boolean) => void;
@@ -117,7 +118,7 @@
     return byTask;
   });
 
-  $effect.pre(() => { flowId; editing = adding = false; agentId = initialAgentId; request = ''; confirming = undefined; });
+  $effect.pre(() => { flowId; editing = initialEditing; adding = false; agentId = initialAgentId; request = ''; confirming = undefined; });
   $effect.pre(() => { flowId; selectedAgentId; jobTab = 'current'; });
   $effect.pre(() => { if (!activeTab) jobTab = 'current'; });
   $effect.pre(() => { flowId; selectedAgentId; jobTab; editing; expandedTask = ''; cancelSelection(); });

@@ -223,20 +223,39 @@ FlowSubmission Integration::submitFlowTask(const std::string& workspace, const A
     return receipt;
 }
 
-Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
+Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, const std::string& navigatorId) {
     // Neither the current viewer nor a workspace switch may retarget an accepted turn.
     const auto sender = request.remoteSource.lock();
     const auto launch = request.queuedLaunchWorkspace.empty() && sender ? sender->launchWorkspace : request.queuedLaunchWorkspace;
     if (launch.empty()) return {};
-    return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), selection = providerConnection.selection()]
+    return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), navigatorId,
+            selection = providerConnection.selection()]
         (Agent::FlowAction operation, const std::function<void()>& check) {
         // The worker waits for the daemon's decision, including any committed ID on cancellation.
-        std::packaged_task<nlohmann::json()> action([owner, workspace, selection, operation = std::move(operation), check]() -> nlohmann::json {
+        std::packaged_task<nlohmann::json()> action([owner, workspace, navigatorId, selection, operation = std::move(operation), check]() -> nlohmann::json {
             auto self = owner.lock();
             if (!self || self->closing) throw core::Cancelled();
             if (check) check();
             auto& registry = self->registry;
             auto& store = registry.flows();
+            // Scope every model operation, including direct IDs that bypass discovery. Human editors
+            // manage the whole workspace separately through the flow protocol.
+            if (std::holds_alternative<std::monostate>(operation)) {
+                auto result = store.catalog(workspace);
+                auto& flows = result.at("flows").get_ref<nlohmann::json::array_t&>();
+                std::erase_if(flows, [&](const auto& flow) {
+                    return flow.contains("navigatorId") && flow.at("navigatorId") != navigatorId;
+                });
+                if (!navigatorId.empty()) for (auto& flow : flows)
+                    flow["scope"] = flow.erase("navigatorId") ? "navigator" : "user";
+                return result;
+            }
+            std::visit([&](const auto& action) {
+                if constexpr (requires { action.flowId; }) {
+                    const auto id = store.navigatorId(workspace, action.flowId);
+                    if (!id.empty() && id != navigatorId) throw std::invalid_argument("Unknown flow");
+                }
+            }, operation);
             if (const auto* query = std::get_if<Agent::FlowDefinition>(&operation)) {
                 auto result = store.definition(workspace, query->flowId);
                 result["workspace"] = workspace;
@@ -246,7 +265,6 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
                 return store.jobs(workspace, query->flowId, query->taskId, query->offset, query->limit);
             if (const auto* query = std::get_if<Agent::FlowJob>(&operation))
                 return store.job(workspace, query->flowId, query->runId, query->taskId);
-            if (std::holds_alternative<std::monostate>(operation)) return store.catalog(workspace);
             if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
                 const auto receipt = self->submitFlowTask(workspace, *task, selection);
                 return {{"taskId", receipt.taskId}, {"flowId", task->flowId}, {"inputId", task->inputId},
@@ -257,8 +275,13 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request) {
                 self->session->recordFlow(std::move(change), commit);
             };
             if (const auto* creation = std::get_if<Agent::FlowCreation>(&operation)) {
-                const auto id = store.save(workspace, newFlowDefinition(*creation), journal);
+                if (creation->navigatorOwned && (navigatorId.empty() || self->automaticVoyageTurn ||
+                        self->session->getInfo().mode != ExecutionMode::SLOP))
+                    throw std::logic_error("Navigator flow creation requires a Slop voyage");
+                const auto id = store.save(workspace, newFlowDefinition(*creation), journal,
+                    creation->navigatorOwned ? navigatorId : std::string{});
                 registry.publishFlows();
+                if (!navigatorId.empty()) return {{"flowId", id}, {"scope", creation->navigatorOwned ? "navigator" : "user"}};
                 return {{"flowId", id}};
             }
             if (const auto* edit = std::get_if<Agent::FlowEdit>(&operation)) {

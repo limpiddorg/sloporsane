@@ -700,6 +700,13 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
         EXPECT_EQ(fake->received.dump().contains("Default to navigator_memory"), fake->calls == 1);
         EXPECT_EQ(std::ranges::count(tools, "navigator_share", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "navigator_listen", &ToolDefinition::id), 0);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_link_flow", &ToolDefinition::id), 0);
+        for (const auto* instruction : {"Before delegating", "list_flows", "get_flow_definition", "humanValidationEnabled:false",
+                "during your own work", "subtasks the user did not describe", "recurring work", "offer to link",
+                "side effects", "run_flow", "explicit user request", "submit_flow_task"})
+            EXPECT_EQ(std::ranges::count_if(fake->received, [&](const json& item) {
+                return item.value("role", "") == "system" && item.dump().contains(instruction);
+            }), voyage) << instruction;
         EXPECT_EQ(std::ranges::count_if(fake->received, [](const json& item) {
             return item.value("role", "") == "system" && item.dump().contains("private-role-revision");
         }), voyage);
@@ -708,6 +715,7 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
         if (fake->calls != 1) return answer();
         return toolBatch("voyage", {
             {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_link_flow", {{"flowId", "existing"}}},
             {"navigator_memory", {{"text", "Review mockups before coding"}}},
             {"voyage_memory", {{"text", "Review migrations"}}},
             {"voyage_memory", {{"scope", "navigator"}, {"text", "Wrong scope"}}},
@@ -745,14 +753,21 @@ TEST(AgentTest, AutomatedNavigatorCannotUseDiscussionToolsOrSharedMemory) {
         for (const auto& tool : tools)
             EXPECT_TRUE(tool.id == "navigator_read" || tool.id == "read" || tool.id == "glob" || tool.id == "grep");
         EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), 1);
+        EXPECT_FALSE(fake->received.dump().contains("Before delegating"));
         EXPECT_FALSE(fake->received.dump().contains("other-memory"));
         if (fake->calls != 1) return answer();
         return toolBatch("event", {{"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_link_flow", {{"flowId", "existing"}}},
+            {"list_flows", json::object()},
             {"navigator_memory", {{"text", "Remember this"}}},
             {"voyage_memory", {{"text", "Remember this"}}},
             {"navigator_read", {{"sessionId", "prior"}}}});
     };
     Agent agent(std::move(provider), "model");
+    agent.setFlowTools([](Agent::FlowAction, const auto&) {
+        ADD_FAILURE() << "Automated turn reached persistent flow handler";
+        return json::object();
+    }, true);
     agent.setMemorySource([](const auto&) { return Agent::MemoryContext{"other-memory"}; });
     agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
     std::vector<json> requests;
@@ -769,12 +784,16 @@ TEST(AgentTest, NavigatorMutationsRequireValidArgumentsAndIndividualSlopPermissi
     auto provider = std::make_unique<FakeProvider>();
     const json interval{{"kind", "interval"}, {"name", "Follow up"}, {"minutes", 15}, {"text", "Check progress"}};
     provider->generateTools = [&, first = true](const auto& tools) mutable {
+        EXPECT_EQ(std::ranges::count(tools, "navigator_link_flow", &ToolDefinition::id), 1);
         EXPECT_EQ(std::ranges::count(tools, "navigator_memory", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "voyage_memory", &ToolDefinition::id), 0);
         if (!std::exchange(first, false)) return answer();
         return toolBatch("voyage", {
             {"navigator_read", {{"sessionId", "other"}, {"action", "share"}}},
             {"navigator_listen", {{"listener", {{"kind", "webhook"}, {"name", "Test"}, {"text", "Hello"}}}}},
+            {"navigator_link_flow", {{"flowId", " "}}},
+            {"navigator_link_flow", {{"flowId", "existing"}, {"navigatorId", "another"}}},
+            {"navigator_link_flow", {{"flowId", "existing"}}},
             {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
             {"navigator_listen", {{"listener", interval}}}});
     };
@@ -795,8 +814,60 @@ TEST(AgentTest, NavigatorMutationsRequireValidArgumentsAndIndividualSlopPermissi
     }, [] { return false; }, true};
     agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
     agent.run({}, false, {}, nullptr, navigator).get();
-    EXPECT_EQ(prompts, (std::vector<std::string>{"navigator_share", "navigator_listen"}));
-    EXPECT_EQ(requests, (std::vector<json>{{{"action", "listen"}, {"listener", interval}}}));
+    EXPECT_EQ(prompts, (std::vector<std::string>{"navigator_link_flow", "navigator_share", "navigator_listen"}));
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "link_flow"}, {"flowId", "existing"}},
+        {{"action", "listen"}, {"listener", interval}}}));
+}
+
+TEST(AgentTest, OnlyHumanSlopVoyagesCanChooseFlowOwnershipAndDefaultToNavigator) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    const json flow = json::parse(R"({"name":"Review","inputs":[{"id":"in","name":"Task"}],"agents":[
+        {"id":"review","name":"Reviewer","mode":"sane","instructions":"Review the task","criterion":"No blockers",
+         "onSuccess":"Summarize","onFailure":"Report blockers","selection":{"provider":"openai","model":"model"},
+         "rules":[{"agentId":"in","event":"input"}]}]})");
+    auto scoped = [&](const char* scope) { auto args = flow; args["scope"] = scope; return args; };
+    provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
+        const bool voyage = fake->calls <= 2;
+        EXPECT_EQ(fake->received.dump().contains("Before delegating"), voyage);
+        EXPECT_EQ(std::ranges::count(tools, "navigator_link_flow", &ToolDefinition::id), voyage);
+        const auto create = std::ranges::find(tools, "create_flow", &ToolDefinition::id);
+        EXPECT_NE(create, tools.end());
+        if (create == tools.end()) return answer();
+        const auto& fields = create->parameters.at("properties");
+        EXPECT_EQ(fields.contains("scope"), voyage);
+        if (voyage) EXPECT_EQ(fields.at("scope").at("default"), "navigator");
+        if (fake->calls == 1) return toolBatch("voyage", {{"create_flow", flow}, {"create_flow", scoped("user")},
+            {"create_flow", scoped("navigator")}, {"create_flow", scoped("other")}});
+        if (fake->calls == 3) return toolBatch("ordinary", {{"create_flow", scoped("navigator")},
+            {"navigator_link_flow", {{"flowId", "existing"}}}, {"create_flow", flow}});
+        return answer();
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<bool> ownership;
+    agent.setFlowTools([&](Agent::FlowAction action, const auto&) {
+        ownership.push_back(std::get<Agent::FlowCreation>(action).navigatorOwned);
+        return json::object();
+    }, true);
+    std::vector<std::string> prompts;
+    agent.setPermissionHandler([&](const ToolPermissionRequest& request, const auto&) {
+        if (request.permission == "tool") return PermissionAnswer{};
+        EXPECT_EQ(request.permission, "flow");
+        EXPECT_EQ(request.toolName, "create_flow");
+        EXPECT_TRUE(request.always.empty());
+        prompts.push_back(request.patterns.at(0));
+        return PermissionAnswer{PermissionDecision::YES};
+    }, ".");
+    agent.append({"user", MessageRole::USER, {TextContent{"Create review flows"}}});
+    agent.run({}, false, {}, nullptr, Agent::Navigator{"role", {}, {}, true}).get();
+    EXPECT_EQ(ownership, (std::vector<bool>{true, false, true}));
+    agent.append({"user2", MessageRole::USER, {TextContent{"Create a flow"}}});
+    agent.run().get();
+    EXPECT_EQ(ownership, (std::vector<bool>{true, false, true, false}));
+    ASSERT_EQ(prompts.size(), 4u);
+    EXPECT_TRUE(prompts[0].contains("scope: navigator"));
+    EXPECT_TRUE(prompts[1].contains("scope: user"));
 }
 
 TEST(AgentTest, SwitchRequiresExactlyOneCompleteDecisionPerFrozenCondition) {

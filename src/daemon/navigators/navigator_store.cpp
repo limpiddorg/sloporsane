@@ -103,6 +103,7 @@ void requireVoyage(SessionDatabase& db, const std::string& navigator, const std:
 
 struct Link {
     std::string id, digest;
+    bool owned;
     bool operator==(const Link&) const = default;
 };
 
@@ -124,24 +125,69 @@ Config current(SessionDatabase& db, const std::string& id) {
     row.bind(1, id);
     if (!row.step()) throw std::invalid_argument("Unknown navigator");
     Config config{static_cast<int>(row.integer(0)), row.text(1), row.text(2), json::parse(row.text(3)).get<Strings>(), {}};
-    Statement links(db, "SELECT flow,digest FROM links WHERE navigator=? AND removed IS NULL ORDER BY position");
+    Statement links(db, "SELECT flow,digest,owned FROM links WHERE navigator=? AND removed IS NULL ORDER BY position");
     links.bind(1, id);
-    while (links.step()) config.links.push_back({links.text(0), links.text(1)});
+    while (links.step()) config.links.push_back({links.text(0), links.text(1), links.integer(2) != 0});
     return config;
+}
+
+struct FlowCatalog {
+    const std::string& workspace;
+    const FlowStore& flows;
+    json entries;
+    std::set<std::string> users;
+    std::map<std::string, std::vector<std::size_t>> owned;
+
+    FlowCatalog(const std::string& workspace, const FlowStore& flows)
+        : workspace(workspace), flows(flows), entries(flows.catalog(workspace).at("flows")) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            auto& flow = entries[i];
+            flow.erase("inputs");
+            if (flow.contains("navigatorId")) owned[flow.at("navigatorId").get<std::string>()].push_back(i);
+            else users.insert(flow.at("id").get<std::string>());
+        }
+    }
+
+    Strings linkedIds(const Config& config) const {
+        Strings ids;
+        for (const auto& link : config.links)
+            if (!link.owned && users.contains(link.id)) ids.push_back(link.id);
+        return ids;
+    }
+
+    std::vector<Link> snapshot(SessionDatabase& db, const std::string& navigator, const Strings& requested,
+        const std::vector<Link>& previous);
+};
+
+std::size_t humanValidationCount(const json& definition) {
+    std::size_t count = 0;
+    for (const auto& stage : definition.at("stages"))
+        for (const auto& node : stage)
+            if (node.value("humanValidation", false) && node.value("humanValidationEnabled", true)) ++count;
+    return count;
 }
 
 // FlowStore's etag covers the full definition, including live notification edits
 // that do not advance its execution version. Never snapshot jobs or run outputs.
-std::vector<Link> snapshot(SessionDatabase& db, const std::string& workspace, const Strings& requested,
-    const std::vector<Link>& previous, FlowStore& flows) {
+std::vector<Link> FlowCatalog::snapshot(SessionDatabase& db, const std::string& navigator, const Strings& requested,
+    const std::vector<Link>& previous) {
     std::vector<Link> links;
-    for (const auto& id : requested) {
+    auto add = [&](const std::string& id, bool isOwned) {
         const auto definition = flows.definition(workspace, id);
-        Link link{id, definition.at("etag").get<std::string>()};
+        Link link{id, definition.at("etag").get<std::string>(), isOwned};
         if (!std::ranges::contains(previous, link))
             execute(db, "INSERT INTO definitions(digest,body) VALUES(?,?) ON CONFLICT(digest) DO NOTHING",
                 link.digest, definition.at("flow").dump());
         links.push_back(std::move(link));
+        return isOwned ? humanValidationCount(definition.at("flow")) : 0;
+    };
+    for (const auto& id : requested) {
+        if (!users.contains(id)) throw std::invalid_argument("Choose an existing user flow to link");
+        add(id, false);
+    }
+    for (const auto index : owned[navigator]) {
+        auto& flow = entries[index];
+        flow["humanValidationCount"] = add(flow.at("id").get<std::string>(), true);
     }
     return links;
 }
@@ -163,8 +209,8 @@ void append(SessionDatabase& db, const std::string& id, const Config& previous, 
         if (i < previous.links.size())
             execute(db, "UPDATE links SET removed=? WHERE navigator=? AND position=? AND removed IS NULL", revision, id, i);
         if (i < config.links.size())
-            execute(db, "INSERT INTO links(navigator,added,position,flow,digest) VALUES(?,?,?,?,?)",
-                id, revision, i, config.links[i].id, config.links[i].digest);
+            execute(db, "INSERT INTO links(navigator,added,position,flow,digest,owned) VALUES(?,?,?,?,?,?)",
+                id, revision, i, config.links[i].id, config.links[i].digest, config.links[i].owned);
     }
 }
 
@@ -262,13 +308,14 @@ json history(SessionDatabase& db, const std::string& id) {
         if (const auto value = rows.text(4); !value.empty()) prompt = value;
         if (const auto value = rows.text(5); !value.empty()) peers = json::parse(value);
         auto flows = json::array();
-        Statement links(db, "SELECT flow,body FROM links JOIN definitions USING(digest) "
+        Statement links(db, "SELECT flow,body,owned FROM links JOIN definitions USING(digest) "
             "WHERE navigator=?1 AND added<=?2 AND (removed IS NULL OR removed>?2) ORDER BY position");
         links.bind(1, id);
         links.bind(2, revision);
         while (links.step()) {
             auto definition = json::parse(links.text(1));
             flows.push_back({{"id", links.text(0)}, {"name", definition.at("name")}, {"definition", std::move(definition)}});
+            if (links.integer(2)) flows.back()["navigatorId"] = id;
         }
         result.push_back({{"revision", revision}, {"at", rows.integer(1)}, {"summary", rows.text(2)},
             {"name", name}, {"prompt", prompt}, {"conavigatorIds", peers},
@@ -314,7 +361,7 @@ json voyages(SessionDatabase& db, const std::string& id) {
 NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(storage(sessionsDirectory)) {
     Transaction transaction(db);
     Statement version(db, "PRAGMA user_version");
-    if (!version.step() || version.integer(0) > 1) throw std::runtime_error("Unsupported navigator database format");
+    if (!version.step() || version.integer(0) > 2) throw std::runtime_error("Unsupported navigator database format");
     if (version.integer(0) == 0) db.execute(R"(
         CREATE TABLE navigators(id TEXT PRIMARY KEY NOT NULL DEFAULT(lower(hex(randomblob(16)))), workspace TEXT NOT NULL);
         CREATE INDEX by_workspace ON navigators(workspace);
@@ -350,18 +397,16 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
             receiver TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, text TEXT NOT NULL);
         CREATE INDEX sent ON messages(sender);
         CREATE INDEX received ON messages(receiver);
-        PRAGMA user_version=1;
+    )");
+    if (version.integer(0) < 2) db.execute(R"(
+        ALTER TABLE links ADD COLUMN owned INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version=2;
     )");
     transaction.commit();
 }
 
 json NavigatorStore::state(const std::string& workspace, FlowStore& flows) {
-    auto catalog = flows.catalog(workspace).at("flows");
-    std::set<std::string> available;
-    for (auto& flow : catalog) {
-        available.insert(flow.at("id").get<std::string>());
-        flow.erase("inputs");
-    }
+    FlowCatalog catalog(workspace, flows);
     auto navigators = json::array();
     Transaction transaction(db);
     Statement rows(db, "SELECT id FROM navigators WHERE workspace=? ORDER BY rowid");
@@ -369,14 +414,13 @@ json NavigatorStore::state(const std::string& workspace, FlowStore& flows) {
     while (rows.step()) {
         const auto id = rows.text(0);
         auto config = current(db, id);
-        Strings flowIds;
-        for (const auto& link : config.links) if (available.contains(link.id)) flowIds.push_back(link.id);
-        auto links = snapshot(db, workspace, flowIds, config.links, flows);
+        const auto flowIds = catalog.linkedIds(config);
+        auto links = catalog.snapshot(db, id, flowIds, config.links);
         if (links != config.links) {
             const bool removed = links.size() < config.links.size();
             auto next = config;
             next.links = std::move(links);
-            append(db, id, config, removed ? "Unlinked deleted flows" : "Updated linked flows", &next);
+            append(db, id, config, removed ? "Unlinked deleted flows" : "Updated flows", &next);
             ++config.revision;
         }
         auto revisions = history(db, id);
@@ -385,7 +429,7 @@ json NavigatorStore::state(const std::string& workspace, FlowStore& flows) {
             {"memories", memories(db, id, {})}, {"voyages", voyages(db, id)}, {"revisions", std::move(revisions)}});
     }
     transaction.commit();
-    return {{"navigators", std::move(navigators)}, {"flows", std::move(catalog)}};
+    return {{"navigators", std::move(navigators)}, {"flows", std::move(catalog.entries)}};
 }
 
 std::string NavigatorStore::apply(const std::string& workspace, const json& request, FlowStore& flows) {
@@ -424,7 +468,8 @@ std::string NavigatorStore::apply(const std::string& workspace, const json& requ
             if (peer == id) throw std::invalid_argument("A navigator cannot link to itself");
             requireNavigator(db, workspace, peer);
         }
-        next.links = snapshot(db, workspace, ids(request, "flowIds"), config.links, flows);
+        FlowCatalog catalog(workspace, flows);
+        next.links = catalog.snapshot(db, id, ids(request, "flowIds"), config.links);
         if (next != config) append(db, id, config, create ? "Created navigator" : "Updated navigator", &next);
         for (const auto& peer : config.peers) {
             if (std::ranges::contains(next.peers, peer)) continue;
@@ -445,6 +490,23 @@ std::string NavigatorStore::apply(const std::string& workspace, const json& requ
     }
     transaction.commit();
     return id;
+}
+
+void NavigatorStore::linkFlow(const std::string& workspace, const std::string& navigatorId,
+    const std::string& flowId, FlowStore& flows) {
+    Transaction transaction(db);
+    requireNavigator(db, workspace, navigatorId);
+    const auto config = current(db, navigatorId);
+    FlowCatalog catalog(workspace, flows);
+    auto ids = catalog.linkedIds(config);
+    if (!std::ranges::contains(ids, flowId)) {
+        if (ids.size() >= MAX_LINKS) throw std::invalid_argument("Too many linked flows");
+        ids.push_back(flowId);
+        auto next = config;
+        next.links = catalog.snapshot(db, navigatorId, ids, config.links);
+        append(db, navigatorId, config, "Linked user flow", &next);
+    }
+    transaction.commit();
 }
 
 std::string NavigatorStore::owner(const std::string& workspace, const std::string& sessionId) {

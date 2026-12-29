@@ -793,7 +793,7 @@ struct Batch {
 };
 
 struct Record {
-    std::string workspace;
+    std::string workspace, navigatorId;
     std::vector<Flow> revisions;
     std::vector<Task> tasks;
     std::deque<Run> runs;
@@ -917,6 +917,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pe
 // Include the counters and job columns stored separately from SQLite's JSON payloads.
 std::string undoSnapshot(const Record& record) {
     json data = record;
+    if (!record.navigatorId.empty()) data["navigatorId"] = record.navigatorId;
     data["runCounts"] = record.runCounts;
     data["lastCompletion"] = record.lastCompletion;
     for (std::size_t i = 0; i < record.runs.size(); ++i) {
@@ -1306,6 +1307,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
     definition["canDelete"] = canDelete();
+    if (!navigatorId.empty()) definition["navigatorId"] = navigatorId;
     std::vector<TaskStatus> statuses(tasks.size());
     const auto actions = runActions();
     for (std::size_t i = 0; i < runs.size(); ++i) {
@@ -1580,7 +1582,8 @@ void initialize(const std::filesystem::path& path, const auto& initial) {
                 CREATE TABLE metadata(sequence INTEGER NOT NULL, retention TEXT);
                 INSERT INTO metadata VALUES(0, NULL);
                 CREATE TABLE cleanup(id TEXT PRIMARY KEY);
-                CREATE TABLE flows(id TEXT PRIMARY KEY, workspace TEXT, counters TEXT, completion INTEGER);
+                CREATE TABLE flows(id TEXT PRIMARY KEY, workspace TEXT, counters TEXT, completion INTEGER,
+                    navigatorId TEXT NOT NULL DEFAULT '');
                 CREATE TABLE revisions(flow TEXT REFERENCES flows ON DELETE CASCADE, version INTEGER, data TEXT,
                     PRIMARY KEY(flow, version));
                 CREATE TABLE tasks(flow TEXT REFERENCES flows ON DELETE CASCADE, ordinal INTEGER, data TEXT,
@@ -1635,8 +1638,8 @@ void commitJob(const std::filesystem::path& path, Record& record, std::size_t in
 void saveRecord(SessionDatabase& db, const Record& record, const Record& before) {
     const auto& id = record.revisions.back().id;
     if (before.revisions.empty() || before.runCounts != record.runCounts || before.lastCompletion != record.lastCompletion)
-        execute(db, "INSERT INTO flows VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET counters=excluded.counters, completion=excluded.completion",
-            id, record.workspace, json(record.runCounts).dump(), record.lastCompletion);
+        execute(db, "INSERT INTO flows VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET counters=excluded.counters, completion=excluded.completion",
+            id, record.workspace, json(record.runCounts).dump(), record.lastCompletion, record.navigatorId);
     // Notification edits can also change the previously current revision.
     const auto revisions = before.revisions.size();
     if (revisions > record.revisions.size())
@@ -1703,13 +1706,14 @@ void FlowStore::State::load(SessionDatabase& db) {
     }
     Statement sessions(db, "SELECT id FROM sessions");
     while (sessions.step()) sessionIds.insert(sessions.text(0));
-    Statement flows(db, "SELECT id,workspace,counters,completion FROM flows ORDER BY rowid");
+    Statement flows(db, "SELECT id,workspace,counters,completion,navigatorId FROM flows ORDER BY rowid");
     while (flows.step()) {
         auto& record = records.emplace_back();
         const auto id = flows.text(0);
         record.workspace = flows.text(1);
         json::parse(flows.text(2)).get_to(record.runCounts);
         record.lastCompletion = flows.integer(3);
+        record.navigatorId = flows.text(4);
         Statement revisions(db, "SELECT data FROM revisions WHERE flow=? ORDER BY version");
         revisions.bind(1, id);
         while (revisions.step()) record.revisions.push_back(json::parse(revisions.text(0)).get<Flow>());
@@ -1744,18 +1748,23 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
     };
     const auto database = path.parent_path() / "flows.sqlite";
     auto data = readPrivateJson(path);
-    constexpr int DATABASE_SCHEMA = 10;
-    if (data.value("schema", 0) > DATABASE_SCHEMA) throw std::runtime_error("Unsupported flow store format");
+    constexpr int FIRST_SQLITE_SCHEMA = 10;
+    constexpr int DATABASE_SCHEMA = 11;
+    const auto markerSchema = data.value("schema", 0);
+    if (markerSchema > DATABASE_SCHEMA) throw std::runtime_error("Unsupported flow store format");
     const bool migrated = std::filesystem::exists(database);
-    const auto schema = migrated ? DATABASE_SCHEMA : data.value("schema", 0);
+    const auto schema = migrated ? DATABASE_SCHEMA : markerSchema;
     if (migrated) {
-        SessionDatabase db(database, true);
+        SessionDatabase db(database, markerSchema == DATABASE_SCHEMA);
+        // A crash can leave the SQLite migration committed before the marker is published.
+        if (markerSchema < DATABASE_SCHEMA && !Statement(db, "SELECT 1 FROM pragma_table_info('flows') WHERE name='navigatorId'").step())
+            db.execute("ALTER TABLE flows ADD COLUMN navigatorId TEXT NOT NULL DEFAULT ''");
         state->load(db);
     } else if (data.empty() && !std::filesystem::exists(path)) {
         initialize(database, *state);
         writePrivateJson(path, {{"schema", DATABASE_SCHEMA}});
         return;
-    } else if (schema == DATABASE_SCHEMA) throw std::runtime_error("Missing flow database");
+    } else if (schema >= FIRST_SQLITE_SCHEMA) throw std::runtime_error("Missing flow database");
     if (schema == 1) {
         for (auto& record : data.at("records"))
             for (auto& run : record.at("runs")) run["manual"] = false;
@@ -1813,7 +1822,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
     if (!migrated) initialize(database, recovered);
     // Older daemons must reject this store, never start with empty queues or
     // list its jobs as Discussions. Finish a previously interrupted migration.
-    if (data.value("schema", 0) != DATABASE_SCHEMA) writePrivateJson(path, {{"schema", DATABASE_SCHEMA}});
+    if (markerSchema != DATABASE_SCHEMA) writePrivateJson(path, {{"schema", DATABASE_SCHEMA}});
     if (migrated && changed) commit(std::move(recovered));
     else *state = std::move(recovered);
     try { recoverCleanup(); }
@@ -1909,8 +1918,13 @@ json FlowStore::catalog(const std::string& workspace) const {
             if (node.input) inputs.push_back({{"id", node.id}, {"name", node.name}, {"connected", connected.contains(node.id)}});
         if (inputs.empty()) inputs.push_back({{"id", DEFAULT_INPUT}, {"name", "Input"}, {"connected", true}});
         flows.push_back({{"id", flow.id}, {"name", flow.name}, {"inputs", std::move(inputs)}});
+        if (!record.navigatorId.empty()) flows.back()["navigatorId"] = record.navigatorId;
     }
     return {{"flows", std::move(flows)}};
+}
+
+std::string FlowStore::navigatorId(const std::string& workspace, const std::string& flowId) const {
+    return state->findFlow(workspace, flowId)->navigatorId;
 }
 
 std::string FlowStore::exportBlueprint(const std::string& workspace, const std::string& flowId) const {
@@ -2062,7 +2076,8 @@ json FlowStore::job(const std::string& workspace, const std::string& flowId, con
     return result;
 }
 
-std::string FlowStore::save(const std::string& workspace, const json& data, const Journal& journal) {
+std::string FlowStore::save(const std::string& workspace, const json& data,
+        const Journal& journal, std::string navigatorId) {
     auto flow = data.get<Flow>();
     validate(flow);
     flow.resolveModels();
@@ -2070,7 +2085,7 @@ std::string FlowStore::save(const std::string& workspace, const json& data, cons
     const bool creating = flow.id.empty();
     if (creating) {
         flow.id = next.id("flow-");
-        next.records.push_back({workspace, {flow}});
+        next.records.push_back({workspace, std::move(navigatorId), {flow}});
     } else {
         auto& record = *next.findFlow(workspace, flow.id);
         auto& current = record.revisions.back();
@@ -2250,11 +2265,13 @@ void FlowStore::navigate(const std::string& workspace, const std::vector<FlowCha
         }
         const auto data = json::parse(target);
         auto restored = data.get<Record>();
+        restored.navigatorId = data.value("navigatorId", "");
         data.at("runCounts").get_to(restored.runCounts);
         data.at("lastCompletion").get_to(restored.lastCompletion);
         if (restored.workspace != workspace || restored.revisions.empty() || restored.revisions.back().id != change.flowId)
             throw std::logic_error("Invalid flow undo snapshot");
         if (current != next.records.end()) {
+            if (restored.navigatorId != current->navigatorId) throw std::logic_error("Cannot change flow ownership");
             if (restored.runs.size() != current->runs.size() || restored.tasks.size() != current->tasks.size())
                 throw std::logic_error("Cannot undo a flow change that dispatched work");
         } else if (!restored.canDelete()) throw std::logic_error("Cannot restore active jobs");

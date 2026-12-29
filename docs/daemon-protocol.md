@@ -698,6 +698,15 @@ user message `anchor` values with immutable `revision` numbers. The Navigator's
 `revisions` include the saved role, links, listener configuration and historical
 flow definitions. These are inspection data, not permission grants or live jobs.
 
+`navigator.save.flowIds` lists linked user flows only. Owned flows are included
+automatically across the owner's voyages. `navigator.state.state.flows` and
+`flow.state.state.flows` mark them with `navigatorId`; absence means user-owned,
+including pre-existing flows. Navigator catalog entries for owned flows also
+include `humanValidationCount` (enabled nodes, not a guarantee of routing).
+The saved revision's flow entries retain `navigatorId` outside `definition`.
+Editor saves cannot assign or change ownership. Export omits it; importing
+creates a user flow. The human editor can manage both kinds.
+
 All edits specify `navigatorId`. Supply the current `revision` when replacing
 the name, prompt and link lists with `navigator.save`, adding a listener with
 `navigator.listen`, or removing one by `id` with `navigator.unlisten`.
@@ -742,6 +751,9 @@ changes the flow's launch workspace or moves other agents.
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
 It returns `{flows: [{id, name, inputs: [{id, name, connected}]}]}` for
 the sender's launch workspace, without role instructions, task text or run history.
+Ordinary agents see user flows only. Human-led Navigator voyages also see
+their own flows and receive `scope: "navigator" | "user"` per entry. All
+persistent model tools enforce the same boundary, including direct ID lookups.
 Use `get_flow_definition({flowId})` for `{flow, etag}`. `flow` is the current
 editor definition, including stable node IDs, `version`, `stages`, connections,
 notifications, triggers and explicit selections. Absent selections inherit as
@@ -770,6 +782,15 @@ policy. None of the persistent tools is installed in flow runs, subsessions,
 BTW or Implement. The launch workspace is fixed for the accepted turn, even
 after a workspace or worktree switch. `run_flow`, `read_flow`, `resume_flow`
 and `stop_flow` are unrelated tools for temporary Discussion graphs.
+
+In human-led Slop voyages only, `create_flow` optionally accepts `scope`,
+defaulting to `navigator` (owner derived from the voyage, never supplied by
+the model). Use `user` only on an explicit request for a personal flow. The
+voyage receipt includes `scope`. Ordinary Discussions cannot supply `scope`.
+`navigator_link_flow({flowId})` in a Slop voyage adds an existing user flow
+to that Navigator without transferring ownership or replacing other links.
+It requires an explicit request and `flow` permission and returns `{ok:true}`.
+Neither action starts jobs or authorizes submission.
 
 `create_flow` saves a new graph in the sender's launch workspace and returns
 `{flowId}`. It accepts no flow ID or workspace, never edits a flow and never
@@ -1435,8 +1456,10 @@ It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
 does not publish consumption or enqueue a job. On first open, schema 1 through
 9 `flows.json` stores migrate into private `flows.sqlite` (SQLite WAL, full
-synchronization and automatic page reclamation). A schema 10 marker replaces
-the JSON only after publishing the closed database; older daemons reject it.
+synchronization and automatic page reclamation). Schema 11 adds Navigator
+ownership to schema 10 SQLite stores, retaining user ownership for existing
+flows. Publish the schema 11 marker only after the database is ready; older
+daemons reject it.
 Back up the marker, database and session directories together with sosd stopped.
 Individual revisions, tasks, jobs and deliveries are separate rows; stable job
 slots, per-node counters and consumption flags survive removal of obsolete rows.
