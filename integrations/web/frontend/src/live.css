@@ -71,6 +71,7 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .navigator-list .ds-icon:first-child, .voyage-crumb .ds-icon:first-child { color: var(--color-info); }
 .navigator-list .recent-session { gap: var(--space-4); }
 .navigator-list .navigator-section { color: var(--color-text-secondary); padding-left: var(--space-9); position: relative; }
+.navigator-section .flow-signals { margin-inline-end: calc(var(--icon-sm) + var(--space-4)); }
 .navigator-list .recent-session[aria-current] { font-weight: var(--font-weight-semibold); }
 .navigator-list .navigator-section[aria-current] { color: var(--color-text-primary); background: transparent; }
 .navigator-section[aria-current]::before { content: ''; position: absolute; left: var(--space-5); height: 1.15em; border-left: 2px solid var(--color-info); }

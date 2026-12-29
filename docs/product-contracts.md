@@ -920,8 +920,12 @@ REPLACE_ALL ["old value","new value"]
   distinct voyages and contains only explicitly shared messages. Listeners
   belong to the Navigator, identify their author and can be removed by the user.
   Model-initiated sharing and listener creation require Slop and permission.
-- The web client manages Navigators. Other clients can resume the underlying
-  Discussion without taking ownership of the role or its revision history.
+- Web lists voyages under their Navigator, never in Sessions, pinned sessions,
+  More or Resume. Unread completions and requests for input appear on the voyage,
+  the Voyages section and its Navigator, without a popup. Browsing the list does
+  not mark any voyage read. Opening one clears only that voyage's unread marker.
+  Other clients can resume the underlying Discussion without taking ownership
+  of the role or its revision history.
 
 ## Skills
 

@@ -61,6 +61,8 @@ export interface PanelProps {
   navigatorId: string;
   section: string;
   voyageId?: string;
+  unreadVoyages: ReadonlySet<string>;
+  waitingVoyages: ReadonlySet<string>;
   onselect: (navigatorId: string, section: string) => void;
   oncommand: (action: string, fields: Record<string, unknown>) => void;
   onvoyage: (navigatorId: string, sessionId?: string) => void;
