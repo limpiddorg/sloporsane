@@ -402,7 +402,7 @@ internal fun FlowComposerHeading(run: FlowRun, action: String) {
 }
 
 @Composable
-internal fun FlowComposerStatus(run: FlowRun, state: MobileState, resume: Boolean, modifier: Modifier) {
+internal fun FlowComposerStatus(run: FlowRun, state: MobileState, resume: Boolean, workLabel: String?, modifier: Modifier) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -414,9 +414,10 @@ internal fun FlowComposerStatus(run: FlowRun, state: MobileState, resume: Boolea
         val status = when {
             resume -> "Same job"
             run.humanValidation && !state.busy -> "Message only"
-            else -> state.work.label
+            else -> workLabel
         }
-        Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = muted,
+        if (status == null) Spacer(Modifier.weight(1f))
+        else Text(status, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = muted,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (state.info.str("model").isNotBlank()) Box(Modifier.weight(1.3f), contentAlignment = Alignment.CenterEnd) {
             AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
@@ -425,7 +426,7 @@ internal fun FlowComposerStatus(run: FlowRun, state: MobileState, resume: Boolea
 }
 
 @Composable
-internal fun FlowRunStatus(run: FlowRun, state: MobileState, composer: Boolean, onCancel: () -> Unit) {
+internal fun FlowRunStatus(run: FlowRun, state: MobileState, composer: Boolean, workLabel: String?, onCancel: () -> Unit) {
     if (run.status == "error" && !run.switchNode) {
         Box(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).heightIn(max = 144.dp).verticalScrollCompat()) { Failure(run.output) }
     } else if (state.busy && state.permission.isEmpty() && state.question.isEmpty()) {
@@ -437,7 +438,8 @@ internal fun FlowRunStatus(run: FlowRun, state: MobileState, composer: Boolean, 
             if (run.switchNode) LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(18.dp))
             Box(Modifier.weight(1f).padding(start = if (run.switchNode) 8.dp else 0.dp)) {
                 if (state.retry.isNotEmpty()) RetryNotice(state.retry)
-                else Muted(if (run.switchNode && state.work == Work.RUNNING) "Evaluating conditions…" else state.work.label)
+                else if (run.switchNode && state.work == Work.RUNNING) Muted("Evaluating conditions…")
+                else if (workLabel != null) Muted(workLabel)
             }
             TextButton(onClick = onCancel, enabled = state.sessionReady && state.work != Work.CANCELLING) {
                 Text("Cancel execution")

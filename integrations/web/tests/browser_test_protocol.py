@@ -5753,6 +5753,100 @@ L'utilisateur dit 'c'est prêt'.'''
         await expect(self.page.get_by_label('Cancel execution')).to_be_enabled()
         self.assertFalse(any(item['type'] == 'message.send' for item in self.requests))
 
+    async def test_waits_follow_the_last_record_and_finish_independently(self):
+        page = self.page
+        history = page.get_by_role('region', name='Conversation history')
+        labels = page.locator('.wait-label')
+        cancel = page.get_by_role('button', name='Cancel execution')
+        await self.emit(dict(type='harness.message_arrived', info=dict(model='test-model'), messages=[
+            dict(id='earlier', role='assistant', content=[dict(type='text', text='Earlier messages.\n\n' * 40)]),
+            dict(id='user', role='user', metadata=dict(mode='sane'), content=[dict(type='text', text='Run both checks.')])]))
+        await expect(labels).to_have_count(0)
+        statuses = ['Running search tests', 'Checking the web build']
+        for index, status in enumerate(statuses):
+            call = dict(type='tool_call', toolName='wait', callId=str(index), arguments=dict(status=status))
+            await self.emit(dict(type='provider.message_arrived', messages=[
+                dict(id=f'wait-{index}', role='assistant', content=[call])]))
+            await expect(labels).to_have_text(statuses[:index + 1])
+            await expect(labels.last).to_be_in_viewport()
+        await expect(history.locator('.wait-label')).to_have_text(statuses)
+        await expect(page.locator('.composer-notices .status-box')).to_have_count(0)
+        await expect(history.locator('.live-activity .loading-buoy')).to_have_count(1)
+        await page.emulate_media(reduced_motion='reduce')
+        await expect(labels.first).to_have_css('animation-name', 'none')
+        activity = history.locator('.live-activity')
+        for expanded in (False, True):
+            if expanded:
+                await activity.locator('.activity-label').click()
+                await expect(activity.locator('.activity-tool')).to_have_count(2)
+            drawer = await activity.bounding_box()
+            first, second = [await line.bounding_box() for line in await labels.all()]
+            self.assertAlmostEqual(first['x'], (await activity.locator('.activity-label').bounding_box())['x'], delta=1)
+            self.assertGreaterEqual(first['y'], drawer['y'] + drawer['height'])
+            self.assertGreater(second['y'], first['y'])
+        await activity.locator('.activity-label').click()
+        await expect(activity.locator('.activity-tool')).to_have_count(0)
+        await self.emit(dict(type='harness.message_arrived', messages=[
+            dict(id='moved', role='tool', content=[dict(type='tool_result', callId=str(i),
+                 metadata=dict(background_job=f'job{i}')) for i in range(2)]),
+            dict(id='steer_1', role='user', content=[dict(type='text', text='Which finishes first?')])]))
+        await expect(history.get_by_text('Which finishes first?')).to_be_visible()
+        await expect(history.locator('[data-message-id="steer_1"] + div .wait-label')).to_have_text(statuses)
+        await expect(labels.last).to_be_in_viewport(ratio=1)
+        await expect(history.locator('.message-footer')).to_be_in_viewport(ratio=1)
+        await history.evaluate('node => node.scrollTop = 0')
+        await expect(labels.first).not_to_be_in_viewport()
+        await self.emit(dict(type='harness.message_arrived', messages=[dict(id='background_job1', role='system', content=[])]))
+        await expect(labels).to_have_text([statuses[0]])
+        await expect(labels.first).not_to_be_in_viewport()
+        await expect(cancel).to_be_in_viewport()
+        await cancel.click()
+        await page.get_by_role('dialog', name='Confirm action').get_by_role('button', name='Continue').click()
+        await self.next_request('execution.cancel')
+        await self.emit(dict(type='execution.cancelled', sessionId=self.session['id']))
+        await expect(page.locator('.wait-status')).to_have_count(0)
+
+    async def test_job_wait_keeps_cancel_without_a_fixed_status(self):
+        run = dict(id='run', agentName='Builder', sessionId=self.session['id'], parents=[], status='running')
+        state = dict(flows=[], tasks=[], runs=[run], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=dict(agent_flows=True)))
+        await self.emit(dict(type='provider.message_arrived', messages=[dict(id='wait', role='assistant', content=[
+            dict(type='tool_call', toolName='wait', callId='job', arguments=dict(status='Checking build'))])]))
+        cancel = self.page.get_by_role('button', name='Cancel execution')
+        await expect(self.page.locator('.reading-pane .wait-label')).to_have_text('Checking build')
+        await expect(cancel).to_be_enabled()
+        await self.emit(dict(type='message.accepted', info=dict(agent_flows=True, flow_message_queue=True)))
+        await expect(self.page.get_by_label('Job message', exact=True)).to_be_enabled()
+        await expect(cancel).to_be_enabled()
+        await expect(self.page.locator('.composer-notices .status-box')).to_have_count(0)
+
+    async def test_waits_only_appear_in_the_active_substep_or_validation(self):
+        calls = [dict(type='tool_call', toolName='wait', callId=key, arguments=dict(status=key)) for key in ('First', 'Second')]
+        part = dict(started=True, diffs=[], activity=[dict(id='calls', role='assistant', content=calls)])
+        self.implementation = dict(status='running', revision=1, work_step=0, work_substep=0,
+            plan=dict(steps=[dict(title='Build', objective='Check changes', substeps=[dict(title='Run tests')])]),
+            steps=[dict(whole=dict(complete=False), substeps=[part], validation=dict(started=False))])
+
+        async def update():
+            await self.emit(dict(type='implementation.updated', sessionId=self.session['id'],
+                info=dict(implementation_view=True, implementation_execution=True), implementation=self.implementation))
+
+        await update()
+        await self.page.get_by_role('tab', name='Implement', exact=True).click()
+        await expect(self.page.locator('.live-substep .wait-label')).to_have_text(['First', 'Second'])
+        await expect(self.page.get_by_role('button', name='Cancel', exact=True)).to_be_enabled()
+        part['activity'].append(dict(id='result', role='tool', content=[dict(type='tool_result', callId='Second', isError=True)]))
+        await update()
+        await expect(self.page.locator('.wait-label')).to_have_text(['First'])
+        self.implementation['work_substep'] = 1
+        self.implementation['steps'][0]['validation'] = part
+        await update()
+        await expect(self.page.locator('.technical-validation .wait-label')).to_have_text(['First'])
+        await expect(self.page.locator('.wait-label')).to_have_count(1)
+        self.implementation['status'] = 'interrupted'
+        await update()
+        await expect(self.page.locator('.wait-status')).to_have_count(0)
+
     async def test_steering_clears_pending_splits_activity_and_keeps_background_command_live(self):
         await self.check_background_completion(structured=True)
 

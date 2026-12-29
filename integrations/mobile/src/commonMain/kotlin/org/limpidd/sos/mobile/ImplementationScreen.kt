@@ -417,15 +417,20 @@ internal fun EvidenceActivity(item: Record, active: Boolean, state: MobileState,
     val rows = remember(item) { project(item.items("activity")) }
     val last = rows.lastOrNull()
     val working = active && state.retry.isEmpty()
+    val waits = remember(rows, active) { if (active) waitStatuses(rows) else emptyMap() }
+    val activeRow = if (last is ActivityRow) rows.activeActivity(waits.isNotEmpty()) else last
     val clock = if (working && state.sessionReady) state.implementationObservedAt?.minus(
         (state.implementation.long("active_duration_ms") ?: 0).milliseconds) else null
     Column {
         for ((index, row) in rows.withIndex()) key(row.key) {
             TimelineGap(rows.getOrNull(index - 1), row)
-            EvidenceRow(row, working && row === last, state, controller, state.compactionAttempt, clock)
+            EvidenceRow(row, working && row === activeRow, state, controller, state.compactionAttempt, clock, showWaits = false)
         }
+        for ((id, label) in waits) key(id) { WaitStatus(label, last?.mode.orEmpty()) }
     }
-    if (working && !last.showsProgress) EvidenceRow(ActivityRow("pending:activity"), true, state, controller, clock = clock)
+    if (working && waits.isEmpty() && !last.showsProgress) {
+        EvidenceRow(ActivityRow("pending:activity"), true, state, controller, clock = clock)
+    }
 }
 
 @Composable
@@ -604,12 +609,12 @@ private fun ReadReviewThread(thread: SideThread, state: MobileState, controller:
 
 @Composable
 private fun EvidenceRow(row: TimelineRow, active: Boolean, state: MobileState, controller: MobileController, attempt: String = "",
-                        clock: kotlin.time.TimeMark? = null) {
+                        clock: kotlin.time.TimeMark? = null, showWaits: Boolean = true) {
     when (row) {
         is MessageRow -> if (active && row.compactionStarted) CompactionDrawer(row.mode, attempt = attempt) else {
             MessageCard(row)
             if (active && row.checkpoint) ActivityCard(ActivityRow("pending:activity", mode = row.mode), state, controller, mutable = false, active = true)
         }
-        is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = active, turnStart = clock)
+        is ActivityRow -> ActivityCard(row, state, controller, mutable = false, active = active, turnStart = clock, showWaits = showWaits)
     }
 }

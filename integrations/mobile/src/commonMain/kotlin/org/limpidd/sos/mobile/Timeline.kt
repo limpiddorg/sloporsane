@@ -81,6 +81,10 @@ private val TimelineRow.drawer get() = when (this) {
 
 internal fun List<TimelineRow>.lastVisibleActivityIndex() = indexOfLast { it is ActivityRow && it.drawer }
 
+// Keep the anchor for steering, but don't show an empty Activity between the message and live waits.
+internal fun List<TimelineRow>.activeActivity(hasWaits: Boolean) =
+    (lastOrNull() as? ActivityRow)?.takeIf { !hasWaits || it.drawer }
+
 @Composable
 internal fun TimelineGap(previous: TimelineRow?, row: TimelineRow) {
     // The drawer headers already include their own vertical padding.
@@ -424,7 +428,7 @@ internal fun ImageEvidence(image: Record) {
 @Composable
 internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: MobileController, mutable: Boolean = true,
                           active: Boolean = false, details: (suspend (String, Int?) -> Record)? = null,
-                          turnStart: kotlin.time.TimeMark? = null) {
+                          turnStart: kotlin.time.TimeMark? = null, showWaits: Boolean = true) {
     val loader = details ?: if (mutable) controller::activity else null
     val detail = state.groupDetails[row.key]
     val group = detail ?: row.summary
@@ -458,14 +462,36 @@ internal fun ActivityCard(row: ActivityRow, state: MobileState, controller: Mobi
             }
             items.forEachIndexed { index, item -> key(item.str("callId"), index) { ToolItem(importedGroup, item, state, loader) } }
         }
-        if (active) remember(loaded) { waitStatus(loaded) }?.let { WaitStatus(it, row.mode) }
+        if (active && showWaits) {
+            val waits = remember(row, detail) { waitStatuses(listOf(row), details = state.groupDetails) }
+            for ((id, label) in waits) key(id) { WaitStatus(label, row.mode) }
+        }
     }
 }
 
-internal fun waitStatus(items: List<Record>): String? {
-    val wait = items.firstOrNull { it.str("toolName") == "wait" && it.obj("result").isEmpty() } ?: return null
-    return wait.obj("arguments").str("status").trim().split(Regex("\\s+")).take(5).joinToString(" ")
-        .trimEnd(' ', '.', '…').ifBlank { "Waiting for process completion" }
+internal fun waitStatuses(rows: List<TimelineRow>, shells: Map<String, LiveShell> = emptyMap(),
+                          details: Map<String, Record> = emptyMap()): Map<String, String> = buildMap {
+    // A cached group can predate a live result, or supply calls absent from a collapsed summary.
+    val completed = mutableSetOf<String>()
+    fun collect(items: List<Record>) {
+        for (item in items) {
+            val id = item.str("callId")
+            if (id.isBlank() || id in shells || id in completed) continue
+            if (item.obj("result").isNotEmpty()) {
+                remove(id)
+                completed.add(id)
+            } else if (item.str("toolName") == "wait") getOrPut(id) { item.waitLabel() }
+        }
+    }
+    for (index in (rows.indexOfLast { it.startsTurn } + 1) until rows.size) {
+        val row = rows[index] as? ActivityRow ?: continue
+        details[row.key]?.let { collect(it.items("activities")) }
+        collect(row.items)
+    }
+    // Restored-only calls predate the live command stream, which retains its launch order.
+    for ((id, shell) in shells) {
+        if (shell.waiting || shell.job.isNotEmpty() || shell.slow) put(id, shell.label.trimEnd(' ', '.', '…'))
+    }
 }
 
 @Composable
@@ -485,7 +511,7 @@ private fun Modifier.waitHighlight(): Modifier {
 }
 
 @Composable
-private fun WaitStatus(label: String, mode: String) {
+internal fun WaitStatus(label: String, mode: String) {
     val reduced = LocalReducedMotion.current
     var dots by remember(label, reduced) { mutableIntStateOf(if (reduced) 3 else 1) }
     if (!reduced) LaunchedEffect(label) {
@@ -499,15 +525,6 @@ private fun WaitStatus(label: String, mode: String) {
             if (dots < 3) addStyle(SpanStyle(color = Color.Transparent), dots, 3)
         }, Modifier.alignByBaseline().clearAndSetSemantics { }, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-internal fun ShellProgress(shells: Map<String, LiveShell>, mode: String, backgroundOnly: Boolean = false) {
-    for ((id, shell) in shells) {
-        if (shell.job.isNotEmpty() || (!backgroundOnly && shell.slow)) key(id) {
-            WaitStatus(shell.label.trimEnd(' ', '.', '…'), mode)
-        }
     }
 }
 

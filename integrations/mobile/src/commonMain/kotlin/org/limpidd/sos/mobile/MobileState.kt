@@ -206,7 +206,10 @@ internal data class RetractableSend(val requestId: String, val deadline: TimeMar
 // Only the addition belongs back in the draft if replacing a pending message fails.
 internal data class QueueEdit(val requestId: String, val addition: Draft? = null, val replacement: Draft? = null)
 
-internal data class LiveShell(val label: String, val job: String = "", val slow: Boolean = false)
+internal data class LiveShell(val label: String, val job: String = "", val slow: Boolean = false, val waiting: Boolean = false)
+
+internal fun Record.waitLabel() = obj("arguments").str("status").trim().split(Regex("\\s+")).take(5).joinToString(" ")
+    .trimEnd(' ', '.', '…').ifBlank { "Waiting for process completion" }
 
 internal fun Map<String, LiveShell>.withShellEvents(messages: List<Record>): Map<String, LiveShell> {
     val shells = toMutableMap()
@@ -224,13 +227,13 @@ internal fun Map<String, LiveShell>.withShellEvents(messages: List<Record>): Map
                     val args = part.obj("arguments")
                     val waiting = part.str("toolName") == "wait"
                     val command = args.str("mainCommand").trim().ifBlank { part.str("toolName") }
-                    val status = if (waiting) args.str("status").trimEnd('.') else ""
-                    shells[call] = LiveShell(status.ifBlank { "Running $command..." })
+                    shells[call] = LiveShell(if (waiting) part.waitLabel() else "Running $command...", waiting = waiting)
                 }
                 "tool_result" -> {
-                    val shell = shells.remove(call) ?: continue
+                    val shell = shells[call] ?: continue
                     val job = part.obj("metadata").str("background_job")
-                    if (job.isNotBlank()) shells[call] = shell.copy(job = job)
+                    // A provisional result changes the job ID, not the command's position.
+                    if (job.isNotBlank()) shells[call] = shell.copy(job = job) else shells.remove(call)
                 }
             }
         }
