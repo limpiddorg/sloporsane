@@ -446,6 +446,11 @@ void Integration::subscribe() {
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
     if (request.type == "flow.invalid") throw std::invalid_argument("Invalid flow request");
+    if (session && !request.navigationUserRequest && (request.type == "message.send" || request.type == "message.queue" ||
+            request.type == "message.unqueue" || request.type == "implementation.open" || request.type == "btw.send" ||
+            request.type == "memory.set") && !registry.voyageWorkspace(session->getInfo().id).empty() &&
+            !registry.navigators().discussionFor(session->getInfo().id).empty())
+        throw std::logic_error("Use Discussion to direct Navigation");
     if (session && session->getInfo().flowSwitch &&
             ((request.type == "message.send" && request.switchActivation.empty()) || request.type == "message.queue" || request.type == "session.undo" ||
              request.type == "session.redo" || request.type == "session.compact" || request.type == "session.recap" ||
@@ -590,6 +595,8 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             {"sessionId", request.sessionId}, {"pinned", pinned}};
     }
     if (request.type == "session.delete") {
+        if (!registry.voyageWorkspace(request.sessionId).empty() && !registry.navigators().discussionFor(request.sessionId).empty())
+            throw std::logic_error("Delete the parent discussion instead");
         if (request.stopRunning) {
             auto target = registry.familyExecution(request.sessionId, this);
             if (target && target->peers.empty()) {
@@ -756,7 +763,7 @@ asio::awaitable<nlohmann::json> Integration::selectPermissions(const Integration
     providers->savePermissionSettings(request.permissionMode, request.permissionConfidence,
         request.permissionModel, request.permissionKey);
     permissions->setPermissionMode(request.permissionMode,
-        providers->permissionVerifier(permissions->root().string(), session ? session->lastUserMessage() : ""),
+        providers->permissionVerifier(permissions->root().string(), session && navigationParent.empty() ? session->lastUserMessage() : ""),
         providers->permissionConfidence());
     co_return nlohmann::json{{"type", "permissions.selected"}, {"requestId", request.requestId},
         {"check_version", 1}, {"model_config", providers->permissionModelInfo()},
@@ -863,6 +870,7 @@ void Integration::detachSession() {
     if (family) registry.scheduleExpiry(family->getInfo());
     temporaryDraft = false;
     retraction.reset();
+    navigationParent.clear();
     queuedMessage.reset();
     replyWatch = {};
     steeringResume = {};
@@ -941,6 +949,7 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
         }
     }
     const bool preserve = session && (peers.size() > 1 || session->isExecuting() || !btwRuns.empty() ||
+        (!navigationParent.empty() && preparingCancellation) ||
         (implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running"));
     if (fresh && !preserve) co_return newSession(request, newConversationWorkspace());
     if (!remote && !permissions->isConfigured()) throw std::logic_error("Configure the integration workspace before attaching a session");
@@ -1028,17 +1037,23 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
         co_await startImplementationStep(true);
     } else {
         if (implementationRun && implementationRun->exists()) co_return;
+        const auto workspace = registry.voyageWorkspace(turn.sessionId);
+        const bool worker = !workspace.empty() && !registry.navigators().discussionFor(turn.sessionId).empty();
         if (providers) {
             providers->requireAuth(session->getInfo().provider);
             permissions->setPermissionMode(providers->permissionMode(),
-                providers->permissionVerifier(permissions->root().string(), session->lastUserMessage()), providers->permissionConfidence());
+                providers->permissionVerifier(permissions->root().string(), worker ? "" : session->lastUserMessage()), providers->permissionConfidence());
         }
         permissions->setManualActions(session->manualActions());
         if (!co_await session->prepareAgent(cancelled) || closing) co_return;
         turnRequestId = "recovery_" + turn.sessionId + "_" + std::to_string(session->messageCount());
         if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
-        if (const auto workspace = registry.voyageWorkspace(turn.sessionId); !workspace.empty())
-            prepareVoyage(workspace, true);
+        if (worker) {
+            IntegrationRequest restored;
+            restored.queuedLaunchWorkspace = workspace;
+            session->setFlowTools(flowHandler(restored), session->getInfo().mode);
+        }
+        if (!workspace.empty()) prepareVoyage(workspace, true);
         session->continueTurn();
     }
 }
@@ -1578,12 +1593,13 @@ void Integration::selectSender(const IntegrationRequest& request) {
     auto sender = request.remoteSource.lock();
     const auto mode = request.messageMode.value_or(sender ? sender->mode : session->getInfo().mode);
     selectedMode = mode;
-    if (sender && permissionOwner.lock() == sender) return;
+    if (!request.navigationUserRequest && sender && permissionOwner.lock() == sender) return;
     // Never let one connection inherit another's "always" grants or local root.
     // A daemon-queued follow-up can outlive its sender; use its captured root.
     const auto root = request.queuedRoot.empty() ? configurationRoot(sender) : request.queuedRoot;
     permissions->configure(root, mode, true);
-    permissionOwner = sender;
+    permissionOwner = request.navigationUserRequest ? nullptr : sender;
+    if (request.navigationUserRequest) navigationSender = sender;
     subscribe();
 }
 
@@ -1690,7 +1706,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         co_return cancelledReply(request, session->getInfo(), startedAt);
     applyCurrentSelection();
     if (providers) permissions->setPermissionMode(providers->permissionMode(),
-        providers->permissionVerifier(permissions->root().string(), request.text), providers->permissionConfidence());
+        providers->permissionVerifier(permissions->root().string(), request.navigationUserRequest ? *request.navigationUserRequest : request.text),
+        providers->permissionConfidence());
     permissions->setManualActions(session->manualActions());
     preparingCancellation = std::make_shared<std::atomic<bool>>(false);
     const auto mode = selectedMode.value_or(permissions->mode());
@@ -1907,7 +1924,8 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
         }
         error = result.is_object() ? result.value("error", "Pending message was not sent") : "Pending message was not sent";
     }
-    if (peers.empty()) registry.recoveredDrafts[next.sessionId] = {std::move(next.text), std::move(next.images), next.interpretCommands, error};
+    if (peers.empty() && !next.navigationUserRequest)
+        registry.recoveredDrafts[next.sessionId] = {std::move(next.text), std::move(next.images), next.interpretCommands, error};
     reply["queueError"] = error;
     queuedMessage.reset();
 }
@@ -1992,13 +2010,18 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
+        for (auto& report : deferredReports) events->push(std::move(report));
+        deferredReports.clear();
         if (!flowRunId.empty()) {
             turnRequestId.clear(); // A late queue must never start a normal chat after a flow verdict.
             const auto failure = session->getInfo().flowSwitch && !event.error.empty() ? event.error : "Agent execution interrupted";
             finishFlowTurn(turnCompleted && !closing ? "" : failure, event.type == AgentEventType::EXECUTION_CANCELLED);
         }
         if (retracting) co_return nullptr;
-        if (turnCompleted && !closing && !automaticVoyageTurn && flowRunId.empty() && !queuedMessage) {
+        if (!navigationParent.empty() && !closing) {
+            co_await finishNavigation(turnCompleted ? "" : event.type == AgentEventType::EXECUTION_CANCELLED ?
+                "Navigation stopped." : "Navigation failed. Open Navigation for details.");
+        } else if (turnCompleted && !closing && !automaticVoyageTurn && flowRunId.empty() && !queuedMessage) {
             try {
                 const auto& id = session->getInfo().id;
                 if (const auto workspace = registry.voyageWorkspace(id); !workspace.empty()) finishVoyage(workspace, id);
@@ -2013,6 +2036,8 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (selectedMode) permissions->setMode(*selectedMode);
         if (queuedMessage) {
             co_await finishQueuedMessage(reply, event.type == AgentEventType::EXECUTION_COMPLETED);
+            if (!navigationParent.empty() && event.type == AgentEventType::EXECUTION_COMPLETED && reply.contains("queueError"))
+                co_await finishNavigation("Navigation could not apply the update. Open Navigation for details.");
             if (reply.contains("queueError") && peers.empty() && event.type == AgentEventType::EXECUTION_COMPLETED)
                 (discussion ? discussion : session)->recordUnseenCompletion();
         }
@@ -2033,7 +2058,9 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     if (const auto* btw = std::get_if<BtwEvent>(&event)) co_return co_await recordBtwEvent(*btw);
     // Agent events must still be drained and persisted after disconnect.
     if (const auto* agent = std::get_if<AgentUpdate>(&event)) co_return co_await recordAgentEvent(*agent);
+    if (auto* report = std::get_if<NavigationResult>(&event)) co_return receiveNavigationResult(std::move(*report));
     if (closing) co_return nullptr;
+    if (auto* mission = std::get_if<NavigationMission>(&event)) co_return co_await startNavigation(*mission);
     if (auto* response = std::get_if<WorktreeReply>(&event)) {
         if (auto client = response->source.lock()) co_await sendTo(client, std::move(response->reply));
         co_return nullptr;

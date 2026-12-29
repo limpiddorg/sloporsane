@@ -47,6 +47,8 @@ public:
         bool slop = false;
         bool automated = false;
         std::function<std::string()> notes;
+        bool navigation = false;
+        bool discussion() const { return !automated && !navigation; }
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;

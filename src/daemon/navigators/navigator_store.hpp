@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +24,10 @@ public:
     std::string workspaceFor(const std::string& sessionId);
     void bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,
         const std::string& title, const std::string& source);
+    void bindNavigation(const std::string& workspace, const std::string& voyageId, const std::string& navigationSessionId);
+    std::string navigationFor(const std::string& voyageId);
+    std::string discussionFor(const std::string& navigationSessionId);
+    std::set<std::string> navigationSessionIds();
     void record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision);
     void retract(const std::string& sessionId, const std::string& anchor);
     void exchange(const std::string& workspace, const std::string& fromSessionId, const std::string& toSessionId,

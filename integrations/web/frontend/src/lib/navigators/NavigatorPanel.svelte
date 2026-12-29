@@ -4,19 +4,14 @@
   import Notice from '../Notice.svelte';
   import NavigatorPage from './NavigatorPage.svelte';
   import NavigatorSettings from './NavigatorSettings.svelte';
-  import VoyageContext from './VoyageContext.svelte';
   import type { PanelProps } from './types';
 
   let props: PanelProps = $props();
   const navigator = $derived(props.state.navigators.find(item => item.id === props.navigatorId));
-  const voyage = $derived(navigator?.voyages.find(item => item.sessionId === props.voyageId));
   const label = $derived(props.section.charAt(0).toUpperCase() + props.section.slice(1));
 </script>
 
-{#key JSON.stringify([props.navigatorId, props.section, props.voyageId])}
-  {#if props.voyageId}
-    {#if navigator && voyage}<VoyageContext {...props} {navigator} {voyage} />{/if}
-  {:else}
+{#key JSON.stringify([props.navigatorId, props.section])}
     <section class="navigator-panel" aria-label="Navigator">
       <header>
         {#if props.onMenu}<button class="icon-control menu" type="button" aria-label="Saved sessions" aria-controls="session-sidebar" onclick={props.onMenu}><Icon name="menu" /></button>{/if}
@@ -39,7 +34,6 @@
         {:else}<p role="status">{props.busy ? 'Loading Navigator…' : 'Navigator unavailable.'}</p>{/if}
       </div>
     </section>
-  {/if}
 {/key}
 
 <style>

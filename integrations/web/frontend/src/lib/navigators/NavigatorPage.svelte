@@ -87,7 +87,12 @@
 {:else if section === 'conavigators' || section === 'flows'}
   <NavigatorSettings {navigator} state={catalog} {section} {busy} {oncommand} {onselect} />
   {#if section === 'conavigators'}
-    <h2 class="shared">Shared sessions</h2>
+    <div class="row shared">
+      <h2>Shared sessions</h2>
+      {#if navigator.voyages.length && navigator.conavigatorIds.length}
+        <Button disabled={busy} onclick={() => action = { type: 'share' }}><Icon name="link" /> Share message</Button>
+      {/if}
+    </div>
     {#each exchanges as { voyage, exchange, peer }}
       <button type="button" class="row entry" onclick={() => shared = { sessionId: voyage.sessionId, peerSessionId: exchange.sessionId }}>
         <Icon name="link" /><strong>{peer?.name ?? exchange.navigatorId}</strong> {voyageTitle(voyage)} <Icon name="chevronRight" />
@@ -116,10 +121,11 @@
   <div class="list">
     <div class="grid labels"><span>Voyage</span><span>Started by</span><span>Status</span><span>Updated</span></div>
     {#each voyages as voyage (voyage.sessionId)}
+      {@const running = voyage.running || voyage.navigationRunning}
       <button type="button" class="grid entry" disabled={!canChooseSession} onclick={() => onvoyage(navigator.id, voyage.sessionId)}>
         <strong>{voyageTitle(voyage)}</strong>
         <span class="event">{#if voyage.source === 'You'}<MessageCircle size={16} />{:else}<Icon name="link" />{/if}{voyage.source}</span>
-        <span class:accent={voyage.running}>{voyage.running ? 'Running' : 'Completed'}</span>
+        <span class:accent={running} class:awaiting={!!voyage.navigationWaitingFor}>{voyage.navigationWaitingFor ? 'Waiting for you' : running ? 'Running' : 'Completed'}</span>
         <span>{dateLabel(voyage.updatedAt)}</span><Icon name="chevronRight" />
       </button>
     {:else}<p>{navigator.voyages.length ? 'No matching voyages.' : 'No voyages yet.'}</p>{/each}
@@ -141,6 +147,7 @@
   .link { background: transparent; padding: 0; border: 0; gap: var(--space-2); font-size: var(--text-body); min-height: var(--control-height); }
   .link:hover { text-decoration: underline; }
   .link, .accent { color: var(--color-info); }
+  .awaiting { color: var(--color-attention); }
   .meta .link { color: var(--color-text-secondary); }
   .row { flex-wrap: wrap; }
   .row h1, .row h2, .note span, .row.entry strong { flex: 1; }

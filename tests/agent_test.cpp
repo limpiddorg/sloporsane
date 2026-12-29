@@ -722,6 +722,95 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
     EXPECT_FALSE(fake->received.dump().contains("private-role-revision"));
 }
 
+TEST(AgentTest, VoyageDiscussionOnlyPilotsNavigationAndUsesMemoryInEitherMode) {
+    for (const bool slop : {false, true}) {
+        SCOPED_TRACE(slop);
+        int work = 0, memory = 0;
+        ToolRegistry tools;
+        for (const auto* id : {"read", "bash", "write", "create_subsession", "run_flow", "rerun_approved_action"})
+            tools.add(std::make_unique<CatalogTool>(id, work));
+        auto provider = std::make_unique<FakeProvider>();
+        provider->generateTools = [slop, first = true](const auto& definitions) mutable {
+            EXPECT_EQ(definitions.size(), slop ? 7u : 5u);
+            for (const auto* id : {"navigator_read", "navigator_navigate", "navigator_status", "navigator_stop", "memory_read"})
+                EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 1) << id;
+            for (const auto* id : {"navigator_share", "navigator_listen"})
+                EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), slop) << id;
+            if (!std::exchange(first, false)) return answer();
+            return toolBatch("pilot", {{"read", json::object()}, {"bash", json::object()}, {"write", json::object()},
+                {"run_flow", json::object()}, {"create_subsession", json::object()}, {"rerun_approved_action", json::object()},
+                {"memory_read", json::object()}, {"navigator_navigate", {{"text", " "}}}, {"navigator_navigate", {{"text", 1}}},
+                {"navigator_navigate", {{"text", "Review"}, {"mode", "slop"}}}, {"navigator_stop", {{"action", "share"}}},
+                {"navigator_status", {{"sessionId", "other"}}}, {"navigator_navigate", {{"text", "Review schema"}}},
+                {"navigator_navigate", {{"text", "Only migrations"}}}, {"navigator_status", json::object()},
+                {"navigator_stop", json::object()}});
+        };
+        Agent agent(std::move(provider), "model", std::move(tools));
+        agent.setSanePlanning(!slop);
+        agent.setToolSource([](auto) {
+            ADD_FAILURE() << "Voyage Discussion must not load dynamic tools";
+            return std::vector<std::unique_ptr<Tool>>{};
+        });
+        agent.setMemorySource([&](const auto&) {
+            Agent::MemoryContext context;
+            context.tools.push_back(std::make_unique<CatalogTool>("memory_read", memory));
+            return context;
+        });
+        agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+        std::vector<json> requests;
+        Agent::Navigator navigator{"role", [&](const json& args, const auto& check) {
+            check();
+            requests.push_back(args);
+            return json::object();
+        }, {}, slop};
+        agent.append({"user", MessageRole::USER, {TextContent{"Review schema"}}});
+        agent.run({}, false, {}, nullptr, navigator).get();
+        EXPECT_EQ(work, 0);
+        EXPECT_EQ(memory, 1);
+        EXPECT_EQ(requests, (std::vector<json>{{{"action", "navigate"}, {"text", "Review schema"}},
+            {{"action", "navigate"}, {"text", "Only migrations"}}, {{"action", "status"}}, {{"action", "stop"}}}));
+    }
+}
+
+TEST(AgentTest, VoyageNavigationWorksAndDelegatesButCannotPilotItself) {
+    int work = 0;
+    ToolRegistry tools;
+    for (const auto* id : {"write", "create_subsession", "run_flow"}) tools.add(std::make_unique<CatalogTool>(id, work));
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    provider->generateTools = [&](const auto& definitions) {
+        for (const auto* id : {"write", "create_subsession", "run_flow", "dynamic"})
+            EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 1) << id;
+        for (const auto* id : {"navigator_status", "navigator_stop", "navigator_navigate"})
+            EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 0) << id;
+        for (const auto* id : {"navigator_note", "navigator_read", "navigator_share", "navigator_listen"})
+            EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), fake->calls <= 2) << id;
+        if (fake->calls != 1) return answer();
+        return toolBatch("work", {{"write", json::object()}, {"create_subsession", json::object()}, {"run_flow", json::object()},
+            {"dynamic", json::object()}, {"navigator_navigate", {{"text", "Recurse"}}}, {"navigator_status", json::object()},
+            {"navigator_stop", json::object()}, {"navigator_note", {{"scope", "voyage"}, {"text", "Checked schema"}}}});
+    };
+    Agent agent(std::move(provider), "model", std::move(tools));
+    agent.setToolSource([&](auto) {
+        std::vector<std::unique_ptr<Tool>> dynamic;
+        dynamic.push_back(std::make_unique<CatalogTool>("dynamic", work));
+        return dynamic;
+    });
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<json> requests;
+    Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }, [] { return true; }, true};
+    navigator.navigation = true;
+    agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(work, 4);
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "voyage"}, {"text", "Checked schema"}}}));
+    agent.append({"ordinary", MessageRole::USER, {TextContent{"Hello"}}});
+    agent.run().get();
+}
+
 TEST(AgentTest, AutomatedNavigatorCannotUseDiscussionToolsOrSharedMemory) {
     auto provider = std::make_unique<FakeProvider>();
     auto* fake = provider.get();
@@ -732,6 +821,7 @@ TEST(AgentTest, AutomatedNavigatorCannotUseDiscussionToolsOrSharedMemory) {
         EXPECT_FALSE(fake->received.dump().contains("other-memory"));
         if (fake->calls != 1) return answer();
         return toolBatch("event", {{"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
+            {"navigator_navigate", {{"text", "Start work"}}}, {"navigator_status", json::object()}, {"navigator_stop", json::object()},
             {"navigator_note", {{"scope", "voyage"}, {"text", "Remember this"}}},
             {"navigator_read", {{"sessionId", "prior"}}}});
     };

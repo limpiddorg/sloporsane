@@ -22,6 +22,10 @@ export interface Voyage {
   source: string;
   updatedAt: number;
   running: boolean;
+  navigationSessionId?: string;
+  navigationRunning?: boolean;
+  navigationWaitingFor?: string;
+  navigationTurns?: Voyage['turns'];
   turns: { anchor: string; revision: number }[];
   memories: Note[];
   exchanges: Exchange[];
@@ -60,7 +64,6 @@ export interface PanelProps {
   state: NavigatorState;
   navigatorId: string;
   section: string;
-  voyageId?: string;
   onselect: (navigatorId: string, section: string) => void;
   oncommand: (action: string, fields: Record<string, unknown>) => void;
   onvoyage: (navigatorId: string, sessionId?: string) => void;

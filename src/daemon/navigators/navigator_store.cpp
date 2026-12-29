@@ -294,18 +294,22 @@ json exchanges(SessionDatabase& db, const std::string& session) {
 }
 
 json voyages(SessionDatabase& db, const std::string& id) {
-    Statement rows(db, "SELECT session,title,source,updated FROM voyages WHERE navigator=? ORDER BY updated DESC,rowid DESC");
+    Statement rows(db, "SELECT session,title,source,updated,navigation FROM voyages WHERE navigator=? ORDER BY updated DESC,rowid DESC");
     rows.bind(1, id);
     auto result = json::array();
     while (rows.step()) {
         const auto session = rows.text(0);
-        Statement anchors(db, "SELECT anchor,revision FROM turns WHERE session=? ORDER BY rowid");
+        json voyage{{"sessionId", session}, {"title", rows.text(1)}, {"source", rows.text(2)},
+            {"updatedAt", rows.integer(3)}, {"running", false}, {"turns", json::array()}, {"navigationTurns", json::array()},
+            {"memories", memories(db, id, session)}, {"exchanges", exchanges(db, session)}};
+        if (const auto navigation = rows.text(4); !navigation.empty()) voyage["navigationSessionId"] = navigation;
+        Statement anchors(db, "SELECT anchor,revision,navigation FROM turns WHERE session=? ORDER BY rowid");
         anchors.bind(1, session);
-        auto turns = json::array();
-        while (anchors.step()) turns.push_back({{"anchor", anchors.text(0)}, {"revision", anchors.integer(1)}});
-        result.push_back({{"sessionId", session}, {"title", rows.text(1)}, {"source", rows.text(2)},
-            {"updatedAt", rows.integer(3)}, {"running", false}, {"turns", std::move(turns)},
-            {"memories", memories(db, id, session)}, {"exchanges", exchanges(db, session)}});
+        while (anchors.step()) {
+            auto& turns = voyage[anchors.integer(2) ? "navigationTurns" : "turns"];
+            turns.push_back({{"anchor", anchors.text(0)}, {"revision", anchors.integer(1)}});
+        }
+        result.push_back(std::move(voyage));
     }
     return result;
 }
@@ -313,9 +317,13 @@ json voyages(SessionDatabase& db, const std::string& id) {
 
 NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(storage(sessionsDirectory)) {
     Transaction transaction(db);
-    Statement version(db, "PRAGMA user_version");
-    if (!version.step() || version.integer(0) > 1) throw std::runtime_error("Unsupported navigator database format");
-    if (version.integer(0) == 0) db.execute(R"(
+    std::int64_t version;
+    {
+        Statement query(db, "PRAGMA user_version");
+        if (!query.step() || query.integer(0) > 2) throw std::runtime_error("Unsupported navigator database format");
+        version = query.integer(0);
+    }
+    if (version == 0) db.execute(R"(
         CREATE TABLE navigators(id TEXT PRIMARY KEY NOT NULL DEFAULT(lower(hex(randomblob(16)))), workspace TEXT NOT NULL);
         CREATE INDEX by_workspace ON navigators(workspace);
         CREATE TABLE revisions(navigator TEXT NOT NULL REFERENCES navigators, revision INTEGER NOT NULL,
@@ -332,9 +340,6 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
         CREATE UNIQUE INDEX active_links ON links(navigator,position) WHERE removed IS NULL;
         CREATE TABLE voyages(session TEXT PRIMARY KEY NOT NULL, navigator TEXT NOT NULL REFERENCES navigators,
             title TEXT NOT NULL, source TEXT NOT NULL, updated INTEGER NOT NULL, UNIQUE(navigator,session));
-        CREATE TABLE turns(navigator TEXT NOT NULL, session TEXT NOT NULL, anchor TEXT NOT NULL, revision INTEGER NOT NULL,
-            PRIMARY KEY(session,anchor), FOREIGN KEY(navigator,session) REFERENCES voyages(navigator,session) ON DELETE CASCADE,
-            FOREIGN KEY(navigator,revision) REFERENCES revisions);
         CREATE TABLE memories(id TEXT PRIMARY KEY NOT NULL DEFAULT(lower(hex(randomblob(16)))),
             navigator TEXT NOT NULL REFERENCES navigators, session TEXT, text TEXT NOT NULL,
             FOREIGN KEY(navigator,session) REFERENCES voyages(navigator,session) ON DELETE CASCADE);
@@ -350,7 +355,22 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
             receiver TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, text TEXT NOT NULL);
         CREATE INDEX sent ON messages(sender);
         CREATE INDEX received ON messages(receiver);
-        PRAGMA user_version=1;
+    )");
+    // Both journals can use the same anchor. Keep the voyage foreign key and the original turn order.
+    if (version == 1) db.execute("ALTER TABLE turns RENAME TO discussion_turns");
+    if (version < 2) db.execute(R"(
+        ALTER TABLE voyages ADD COLUMN navigation TEXT;
+        CREATE UNIQUE INDEX navigation_sessions ON voyages(navigation) WHERE navigation IS NOT NULL;
+        CREATE TABLE turns(navigator TEXT NOT NULL, session TEXT NOT NULL, navigation INTEGER NOT NULL,
+            anchor TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(session,navigation,anchor),
+            FOREIGN KEY(navigator,session) REFERENCES voyages(navigator,session) ON DELETE CASCADE,
+            FOREIGN KEY(navigator,revision) REFERENCES revisions);
+        PRAGMA user_version=2;
+    )");
+    if (version == 1) db.execute(R"(
+        INSERT INTO turns(navigator,session,navigation,anchor,revision)
+            SELECT navigator,session,0,anchor,revision FROM discussion_turns ORDER BY rowid;
+        DROP TABLE discussion_turns;
     )");
     transaction.commit();
 }
@@ -455,7 +475,7 @@ std::string NavigatorStore::owner(const std::string& workspace, const std::strin
 }
 
 std::string NavigatorStore::workspaceFor(const std::string& sessionId) {
-    Statement row(db, "SELECT workspace FROM voyages JOIN navigators ON id=navigator WHERE session=?");
+    Statement row(db, "SELECT workspace FROM voyages JOIN navigators ON id=navigator WHERE session=?1 OR navigation=?1");
     row.bind(1, sessionId);
     return row.step() ? row.text(0) : std::string{};
 }
@@ -471,19 +491,52 @@ void NavigatorStore::bind(const std::string& workspace, const std::string& navig
         sessionId, navigatorId, title, source, nowMs());
 }
 
+void NavigatorStore::bindNavigation(const std::string& workspace, const std::string& voyageId,
+    const std::string& navigationSessionId) {
+    validate(navigationSessionId, "navigation session ID");
+    if (owner(workspace, voyageId).empty()) throw std::invalid_argument("Unknown voyage");
+    if (!navigationFor(voyageId).empty() || !workspaceFor(navigationSessionId).empty())
+        throw std::invalid_argument("Navigation already bound");
+    execute(db, "UPDATE voyages SET navigation=? WHERE session=?", navigationSessionId, voyageId);
+}
+
+std::string NavigatorStore::navigationFor(const std::string& voyageId) {
+    Statement row(db, "SELECT navigation FROM voyages WHERE session=?");
+    row.bind(1, voyageId);
+    return row.step() ? row.text(0) : std::string{};
+}
+
+std::string NavigatorStore::discussionFor(const std::string& navigationSessionId) {
+    Statement row(db, "SELECT session FROM voyages WHERE navigation=?");
+    row.bind(1, navigationSessionId);
+    return row.step() ? row.text(0) : std::string{};
+}
+
+std::set<std::string> NavigatorStore::navigationSessionIds() {
+    Statement rows(db, "SELECT navigation FROM voyages WHERE navigation IS NOT NULL");
+    std::set<std::string> result;
+    while (rows.step()) result.insert(rows.text(0));
+    return result;
+}
+
 void NavigatorStore::record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision) {
     validate(anchor, "turn anchor");
-    const auto id = owner(workspace, sessionId);
+    const auto discussion = discussionFor(sessionId);
+    const auto& voyage = discussion.empty() ? sessionId : discussion;
+    const auto id = owner(workspace, voyage);
     if (id.empty() || revision < 1 || revision > current(db, id).revision)
         throw std::invalid_argument("Unknown voyage or navigator revision");
     Transaction transaction(db);
-    execute(db, "INSERT INTO turns(navigator,session,anchor,revision) VALUES(?,?,?,?)", id, sessionId, anchor, revision);
-    execute(db, "UPDATE voyages SET updated=? WHERE session=?", nowMs(), sessionId);
+    execute(db, "INSERT INTO turns(navigator,session,navigation,anchor,revision) VALUES(?,?,?,?,?)",
+        id, voyage, !discussion.empty(), anchor, revision);
+    execute(db, "UPDATE voyages SET updated=? WHERE session=?", nowMs(), voyage);
     transaction.commit();
 }
 
 void NavigatorStore::retract(const std::string& sessionId, const std::string& anchor) {
-    execute(db, "DELETE FROM turns WHERE session=? AND anchor=?", sessionId, anchor);
+    const auto discussion = discussionFor(sessionId);
+    execute(db, "DELETE FROM turns WHERE session=? AND navigation=? AND anchor=?",
+        discussion.empty() ? sessionId : discussion, !discussion.empty(), anchor);
 }
 
 void NavigatorStore::exchange(const std::string& workspace, const std::string& fromSessionId,

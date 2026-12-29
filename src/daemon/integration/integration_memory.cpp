@@ -1,4 +1,5 @@
 #include "integration.hpp"
+#include "../navigators/navigator_store.hpp"
 #include "../transport/await_future.hpp"
 
 namespace {
@@ -25,7 +26,19 @@ asio::awaitable<nlohmann::json> Integration::handleMemory(const IntegrationReque
         const auto previous = providers ? providers->defaultMemoryMode() : draftMemoryMode;
         if (providers) providers->setDefaultMemoryMode(mode);
         try {
-            if (session) session->setMemoryMode(mode);
+            if (session) {
+                const auto& id = session->getInfo().id;
+                const auto worker = registry.voyageWorkspace(id).empty() ? std::string{} : registry.navigators().navigationFor(id);
+                // Detached journals inherit the mode on their next mission. Revoke
+                // an active worker's access immediately, including mid-generation.
+                const auto target = worker.empty() ? nullptr : registry.familyExecution(worker, this);
+                const auto before = session->getInfo().memoryMode;
+                session->setMemoryMode(mode);
+                if (target) {
+                    try { target->session->setMemoryMode(mode); }
+                    catch (...) { session->setMemoryMode(before); throw; }
+                }
+            }
         } catch (...) {
             if (providers) providers->setDefaultMemoryMode(previous);
             throw;

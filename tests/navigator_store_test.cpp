@@ -1,5 +1,6 @@
 #include <daemon/flows/flow_store.hpp>
 #include <daemon/navigators/navigator_store.hpp>
+#include <daemon/session/session_registry.hpp>
 #include <gtest/gtest.h>
 #include <cstdlib>
 
@@ -173,6 +174,119 @@ TEST_F(NavigatorStoreTest, RejectsInvalidAndCrossWorkspaceReferencesWithoutParti
     request["revision"] = 1;
     EXPECT_THROW(store.apply(OTHER, request, flows), std::invalid_argument);
     EXPECT_EQ(store.state(ROOT, flows), before);
+}
+
+TEST_F(NavigatorStoreTest, BindsOneNavigationPerVoyageAndKeepsTurnRevisionsSeparate) {
+    FlowStore flows(directory);
+    {
+        NavigatorStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        const auto foreign = store.apply(OTHER, save(), flows);
+        store.bind(ROOT, id, "voyage", "First", "You");
+        store.bind(OTHER, foreign, "other", "Second", "You");
+        EXPECT_TRUE(store.navigationFor("voyage").empty());
+        EXPECT_TRUE(store.discussionFor("voyage").empty());
+        EXPECT_FALSE(store.state(ROOT, flows).at("navigators").at(0).at("voyages").at(0).contains("navigationSessionId"));
+        EXPECT_THROW(store.bindNavigation(ROOT, "unknown", "navigation"), std::invalid_argument);
+        EXPECT_THROW(store.bindNavigation(ROOT, "other", "navigation"), std::invalid_argument);
+        EXPECT_THROW(store.bindNavigation(ROOT, "voyage", "other"), std::invalid_argument);
+        EXPECT_THROW(store.bindNavigation(ROOT, "voyage", "voyage"), std::invalid_argument);
+        EXPECT_THROW(store.bindNavigation(ROOT, "voyage", ""), std::invalid_argument);
+        store.bindNavigation(ROOT, "voyage", "navigation");
+        EXPECT_THROW(store.bindNavigation(ROOT, "voyage", "new"), std::invalid_argument);
+        EXPECT_THROW(store.bindNavigation(ROOT, "navigation", "new"), std::invalid_argument);
+        EXPECT_THROW(store.bindNavigation(OTHER, "other", "navigation"), std::invalid_argument);
+        EXPECT_THROW(store.bind(ROOT, id, "navigation", "Duplicate", "You"), std::invalid_argument);
+        EXPECT_EQ(store.owner(ROOT, "voyage"), id);
+        EXPECT_TRUE(store.owner(ROOT, "navigation").empty());
+        EXPECT_THROW(store.record(OTHER, "navigation", "turn", 1), std::invalid_argument);
+        EXPECT_THROW(store.record(ROOT, "navigation", "turn", 2), std::invalid_argument);
+        store.record(ROOT, "voyage", "turn", 1);
+        auto update = save("Updated");
+        update.update({{"navigatorId", id}, {"revision", 1}});
+        store.apply(ROOT, update, flows);
+        store.record(ROOT, "navigation", "turn", 2);
+        store.record(ROOT, "navigation", "retracted", 2);
+        store.retract("navigation", "retracted");
+    }
+    NavigatorStore restored(directory);
+    EXPECT_EQ(restored.navigationFor("voyage"), "navigation");
+    EXPECT_EQ(restored.discussionFor("navigation"), "voyage");
+    EXPECT_EQ(restored.workspaceFor("navigation"), ROOT);
+    const auto voyages = restored.state(ROOT, flows).at("navigators").at(0).at("voyages");
+    ASSERT_EQ(voyages.size(), 1u);
+    EXPECT_EQ(voyages.at(0).at("navigationSessionId"), "navigation");
+    EXPECT_EQ(voyages.at(0).at("turns"), json::parse(R"([{"anchor":"turn","revision":1}])"));
+    EXPECT_EQ(voyages.at(0).at("navigationTurns"), json::parse(R"([{"anchor":"turn","revision":2}])"));
+    restored.retract("navigation", "turn");
+    const auto after = restored.state(ROOT, flows).at("navigators").at(0).at("voyages").at(0);
+    EXPECT_TRUE(after.at("navigationTurns").empty());
+    EXPECT_EQ(after.at("turns"), voyages.at(0).at("turns"));
+}
+
+TEST_F(NavigatorStoreTest, MigratesExistingDiscussionTurnsInRecordedOrder) {
+    FlowStore flows(directory);
+    {
+        NavigatorStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "voyage", "First", "You");
+    }
+    SessionDatabase(directory / "navigators.sqlite").execute(R"(
+        DROP INDEX navigation_sessions;
+        ALTER TABLE voyages DROP COLUMN navigation;
+        DROP TABLE turns;
+        CREATE TABLE turns(navigator TEXT NOT NULL, session TEXT NOT NULL, anchor TEXT NOT NULL, revision INTEGER NOT NULL,
+            PRIMARY KEY(session,anchor), FOREIGN KEY(navigator,session) REFERENCES voyages(navigator,session) ON DELETE CASCADE,
+            FOREIGN KEY(navigator,revision) REFERENCES revisions);
+        INSERT INTO turns SELECT navigator,session,'z',1 FROM voyages;
+        INSERT INTO turns SELECT navigator,session,'a',1 FROM voyages;
+        PRAGMA user_version=1;
+    )");
+    NavigatorStore restored(directory);
+    restored.bindNavigation(ROOT, "voyage", "navigation");
+    restored.record(ROOT, "navigation", "z", 1);
+    const auto voyage = restored.state(ROOT, flows).at("navigators").at(0).at("voyages").at(0);
+    EXPECT_EQ(voyage.at("turns"), json::parse(R"([{"anchor":"z","revision":1},{"anchor":"a","revision":1}])"));
+    EXPECT_EQ(voyage.at("navigationTurns"), json::parse(R"([{"anchor":"z","revision":1}])"));
+}
+
+TEST_F(NavigatorStoreTest, NavigationCanAttachByIdButOnlyListsAndDeletesWithItsDiscussion) {
+    const std::string discussion(32, 'a'), navigation(32, 'b');
+    for (const auto& id : {discussion, navigation}) {
+        SessionInfo info;
+        info.id = id;
+        info.workspace = directory;
+        fs::create_directory(directory / id);
+        SessionJournal(directory / id).save({}, info);
+    }
+    {
+        SessionRegistry registry(directory, {});
+        auto& store = registry.navigators();
+        const auto id = store.apply(ROOT, save(), registry.flows());
+        store.bind(ROOT, id, discussion, "First", "You");
+        store.bindNavigation(ROOT, discussion, navigation);
+        store.record(ROOT, navigation, "turn", 1);
+    }
+    SessionRegistry registry(directory, {});
+    const auto listed = registry.list();
+    ASSERT_EQ(listed.size(), 1u);
+    EXPECT_EQ(listed.front().id, discussion);
+    EXPECT_EQ(registry.list(true).size(), 1u);
+    EXPECT_THROW(registry.deleteSession(navigation), std::logic_error);
+    auto attached = registry.claimAttachment(navigation);
+    EXPECT_THROW(registry.deleteSession(discussion), std::logic_error);
+    attached.reset();
+    auto active = registry.load(navigation);
+    EXPECT_THROW(registry.deleteSession(discussion), std::logic_error);
+    EXPECT_TRUE(fs::exists(directory / discussion));
+    EXPECT_EQ(registry.navigators().navigationFor(discussion), navigation);
+    active.reset();
+    registry.deleteSession(discussion);
+    EXPECT_FALSE(fs::exists(directory / discussion));
+    EXPECT_FALSE(fs::exists(directory / navigation));
+    EXPECT_TRUE(registry.navigators().discussionFor(navigation).empty());
+    EXPECT_TRUE(registry.navigators().navigationFor(discussion).empty());
+    EXPECT_TRUE(registry.navigators().state(ROOT, registry.flows()).at("navigators").at(0).at("voyages").empty());
 }
 
 TEST_F(NavigatorStoreTest, ScopesNotesAndProjectsOnlyExplicitExchangeMessagesOnBothSides) {

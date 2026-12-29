@@ -698,6 +698,18 @@ user message `anchor` values with immutable `revision` numbers. The Navigator's
 `revisions` include the saved role, links, listener configuration and historical
 flow definitions. These are inspection data, not permission grants or live jobs.
 
+`navigator_navigate` starts or updates a separate Navigation session in the
+current voyage. `navigator_status` reads its status and recent text;
+`navigator_stop` cancels its work. The voyage in `navigator.state` retains
+`sessionId` and `running` for Discussion and exposes `navigationRunning`,
+`navigationTurns`, optional `navigationWaitingFor` and, after first dispatch,
+`navigationSessionId`. Attach to that ID for ordinary live history, subsessions,
+permission and question replies and `execution.cancel`. Send messages only to
+Discussion. The two journals share the voyage's notes and memory mode, not
+permission grants. Navigation is not listed or deleted separately. Its final
+text or outcome arrives as an assistant `harness.message_arrived` in Discussion
+after any active turn, or in the saved history when detached.
+
 All edits specify `navigatorId`. Supply the current `revision` when replacing
 the name, prompt and link lists with `navigator.save`, adding a listener with
 `navigator.listen`, or removing one by `id` with `navigator.unlisten`.

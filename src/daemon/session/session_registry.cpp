@@ -566,39 +566,57 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
         scheduleExpiry(discussion);
         return {};
     }
-    if (!closeImplementation) requireWorkspaceAvailable(discussion.workspace);
-    if (!discussion.discussionId.empty()) throw std::logic_error("Delete the parent discussion instead");
+    const bool voyage = !voyageWorkspace(id).empty();
+    if (!discussion.discussionId.empty() || (voyage && !navigators().discussionFor(id).empty()))
+        throw std::logic_error("Delete the parent discussion instead");
     const auto protectedSession = [this](const SessionInfo& info) {
         return info.unseenCompletion || info.recovery || recoveredDrafts.contains(info.id);
     };
     if (automatic && (!discussion.ephemeral || protectedSession(discussion))) return {};
     // Validate the entire family before removing anything. Forks are independent discussions.
-    for (const auto& branch : discussion.implementationIds) {
-        if (automatic && loading.contains(branch)) {
-            scheduleExpiry(discussion);
-            return {};
+    std::vector<std::string> family, implementationsToClose;
+    const auto collect = [&](const SessionInfo& parent) {
+        if (!closeImplementation) requireWorkspaceAvailable(parent.workspace);
+        for (const auto& branch : parent.implementationIds) {
+            if (automatic && loading.contains(branch)) {
+                scheduleExpiry(discussion);
+                return false;
+            }
+            const auto info = closedSession(branch);
+            if (info.discussionId != parent.id) throw std::logic_error("Unrelated implementation");
+            if (automatic && protectedSession(info)) return false;
+            family.push_back(branch);
         }
-        const auto info = closedSession(branch);
-        if (info.discussionId != id) throw std::logic_error("Unrelated implementation");
-        if (automatic && protectedSession(info)) return {};
+        if (closeImplementation && !parent.activeImplementationId.empty()) {
+            const auto& activeId = parent.activeImplementationId;
+            if (closedSession(activeId).discussionId != parent.id) throw std::logic_error("Unrelated implementation");
+            implementationsToClose.push_back(activeId);
+        }
+        family.push_back(parent.id);
+        return true;
+    };
+    if (voyage) {
+        const auto navigation = navigators().navigationFor(id);
+        if (!navigation.empty()) {
+            const auto info = closedSession(navigation);
+            if (!info.discussionId.empty()) throw std::logic_error("Invalid navigation session");
+            if ((automatic && protectedSession(info)) || !collect(info)) return {};
+        }
     }
-    if (closeImplementation && !discussion.activeImplementationId.empty()) {
-        const auto& activeId = discussion.activeImplementationId;
-        if (closedSession(activeId).discussionId != id) throw std::logic_error("Unrelated implementation");
+    if (!collect(discussion)) return {};
+    for (const auto& activeId : implementationsToClose)
         if (fs::exists(directory / activeId / "worktree.sqlite")) ImplementationWorktree(directory / activeId).close();
-    }
-    for (const auto& branch : discussion.implementationIds) walkthrough::forget(directory, branch);
-    walkthrough::forget(directory, id);
-    for (const auto& branch : discussion.implementationIds) fs::remove_all(directory / branch);
-    fs::remove_all(directory / id);
-    if (!voyageWorkspace(id).empty()) {
+    for (const auto& member : family) walkthrough::forget(directory, member);
+    for (const auto& member : family) fs::remove_all(directory / member);
+    if (voyage) {
         navigators().eraseVoyage(id);
         scheduleNavigatorTimer();
     }
-    expiryTimers.erase(id);
+    for (const auto& member : family) {
+        expiryTimers.erase(member);
+        recoveredDrafts.erase(member);
+    }
     SessionJournal::invalidateCatalog();
-    recoveredDrafts.erase(id);
-    for (const auto& branch : discussion.implementationIds) recoveredDrafts.erase(branch);
     publishSessionActivity(true);
     return discussion;
 }
@@ -718,11 +736,15 @@ asio::awaitable<std::vector<SessionInfo>> SessionRegistry::worktreeSessions(bool
 
 std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
     std::vector<SessionInfo> result;
+    auto store = navigatorStore;
+    if (!store && fs::exists(directory / "navigators.sqlite")) store = std::make_shared<NavigatorStore>(directory);
+    const auto hidden = store ? store->navigationSessionIds() : std::set<std::string>{};
     for (const auto& entry : fs::directory_iterator(directory)) {
-        if (!entry.is_directory() || !validId(entry.path().filename().string())) continue;
+        const auto id = entry.path().filename().string();
+        if (!validId(id) || hidden.contains(id) || !entry.is_directory()) continue;
         // info.json is best-effort and can lag a committed workspace change.
         if (authoritative) {
-            result.push_back(inspect(entry.path().filename().string()));
+            result.push_back(inspect(id));
             continue;
         }
         try { result.push_back(readInfo(entry.path() / "info.json")); }
