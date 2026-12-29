@@ -1567,6 +1567,43 @@ class MobileUiTest {
     }
 
     @Test
+    fun discussionWaitsStackBelowActivityAndFollowNewMessages() {
+        fun wait(id: String, label: String) = obj("type" to "tool_call", "toolName" to "wait", "callId" to id,
+            "arguments" to obj("status" to label))
+        fun message(id: String) = obj("role" to "assistant", "id" to id, "content" to listOf(obj("type" to "text", "text" to id)))
+        val calls = obj("role" to "assistant", "id" to "calls", "content" to listOf(wait("ci", "Waiting for CI"), wait("build", "Checking build")))
+        val state = MobileState(Endpoints(), connected = true, session = obj("id" to "waits"), work = Work.RUNNING,
+            records = listOf(calls), liveShells = emptyMap<String, LiveShell>().withShellEvents(listOf(calls)))
+        showDiscussion(state)
+        val first = compose.onNodeWithText("Waiting for CI")
+        val second = compose.onNodeWithText("Checking build")
+        val activity = compose.onNodeWithText("Activity")
+        assertTrue(activity.getUnclippedBoundsInRoot().bottom <= first.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        assertTrue(first.getUnclippedBoundsInRoot().bottom <= second.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+        activity.performClick()
+        val tools = compose.onAllNodesWithText("wait · Pending", useUnmergedTree = true)
+        assertTrue(tools[1].getUnclippedBoundsInRoot().bottom <= first.getUnclippedBoundsInRoot().top)
+        val steer = obj("role" to "user", "id" to "steer_1", "content" to listOf(obj("type" to "text", "text" to "Continue")))
+        showDiscussion(state.copy(records = listOf(calls, steer)))
+        compose.onAllNodesWithText("Activity").assertCountEquals(1)
+        assertTrue(compose.onNodeWithText("Continue").getUnclippedBoundsInRoot().bottom <= first.getUnclippedBoundsInRoot().top)
+        val records = List(25) { message("Earlier $it") } + calls + message("Latest update")
+        showDiscussion(state.copy(records = records, liveShells = emptyMap()))
+        assertTrue(compose.onNodeWithText("Latest update").getUnclippedBoundsInRoot().bottom <= first.getUnclippedBoundsInRoot().top)
+        compose.onNodeWithText("Working…").assertDoesNotExist()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToIndex(0)
+        first.assertDoesNotExist()
+        second.assertDoesNotExist()
+        compose.onNodeWithContentDescription("Cancel execution").assertIsEnabled()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Jump to latest messages").performClick()
+        second.assertIsDisplayed()
+        showDiscussion(state.copy(work = Work.IDLE))
+        first.assertDoesNotExist()
+        second.assertDoesNotExist()
+    }
+
+    @Test
     fun subsessionReplacesTheComposerAndKeepsNavigationAndTheOpenDrawer() {
         val name = "Mobile rendering performance on long search result lists"
         val parent = obj("id" to "sub_1", "name" to "Rendering", "running" to true, "revision" to 1, "messages" to 1)

@@ -38,6 +38,9 @@ class HistoryEvidenceTest {
         assertEquals("Running gradle...", bash.label)
         assertEquals("Waiting for CI", active.getValue("ci").label)
         assertFalse(bash.slow)
+        assertEquals(listOf("ci"), waitStatuses(emptyList(), active).keys.toList())
+        val slow = active + ("build" to bash.copy(slow = true))
+        assertEquals(listOf("Running gradle", "Waiting for CI"), waitStatuses(emptyList(), slow).values.toList())
         val steer = textRecord("steer_1", "user", "Change direction")
         val results = obj("id" to "r", "role" to "tool", "content" to listOf(
             result("build", obj("background_job" to "job_1")), result("ci")))
@@ -355,18 +358,56 @@ class HistoryEvidenceTest {
     }
 
     @Test
-    fun waitStatusFollowsPendingToolsAndLeavesDotsToTheAnimation() {
+    fun waitStatusesFollowEachCallAndLeaveDotsToTheAnimation() {
         fun wait(id: String, status: String) = obj("type" to "tool_call", "toolName" to "wait", "callId" to id,
             "arguments" to obj("status" to status))
         val calls = obj("role" to "assistant", "content" to listOf(wait("a", " Waiting  for CI… "), wait("b", "Checking build...")))
-        fun result(id: String) = obj("role" to "tool", "content" to listOf(obj("type" to "tool_result", "callId" to id)))
+        fun result(id: String, meta: Record = emptyRecord) = obj("role" to "tool", "content" to listOf(
+            obj("type" to "tool_result", "callId" to id, "metadata" to meta)))
         val projection = TimelineProjection()
-        fun status(vararg records: Record) = waitStatus((projection.update(records.toList()).single() as ActivityRow).items)
-        assertEquals("Waiting for CI", status(calls))
-        assertEquals("Checking build", status(calls, result("a")))
-        assertNull(status(calls, result("a"), result("b")))
-        assertEquals("Waiting for process completion", waitStatus(listOf(wait("c", "..."))))
-        assertNull(waitStatus(listOf(obj("toolName" to "bash"))))
+        fun statuses(vararg records: Record): List<Pair<String, String>> {
+            val live = emptyMap<String, LiveShell>().withShellEvents(records.toList())
+            return waitStatuses(projection.update(records.toList()), live).toList()
+        }
+        val both = listOf("a" to "Waiting for CI", "b" to "Checking build")
+        assertTrue(statuses().isEmpty())
+        assertEquals(both, statuses(calls))
+        assertEquals(both, waitStatuses(project(listOf(calls))).toList())
+        val background = result("a", obj("background_job" to "job_1"))
+        assertEquals(both, statuses(calls, background))
+        val finished = result("b")
+        assertEquals(both.take(1), statuses(calls, background, finished))
+        val update = textRecord("progress", "assistant", "A new message")
+        assertEquals(both.take(1), statuses(calls, background, finished, update))
+        val stopped = textRecord("background_job_1", "system", "Stopped")
+        assertTrue(statuses(calls, background, finished, update, stopped).isEmpty())
+        assertTrue(statuses(calls, finished, result("a", obj("cancelled" to true)), update).isEmpty())
+        assertEquals(both.takeLast(1), statuses(calls, result("a", obj("timedOut" to true))))
+        assertEquals("Waiting for process completion", wait("c", "...").waitLabel())
+        assertTrue(waitStatuses(listOf(ActivityRow("group", items = listOf(obj("toolName" to "bash", "callId" to "c"))))).isEmpty())
+    }
+
+    @Test
+    fun restoredWaitsFollowSteeringAndMessagesUntilTheNextTurn() {
+        fun wait(id: String) = obj("toolName" to "wait", "callId" to id, "arguments" to obj("status" to id))
+        val group = obj("role" to "activity", "id" to "first", "activities" to listOf(wait("restored"), wait("live")))
+        val collapsed = obj("role" to "activity", "id" to "second", "count" to 1)
+        val details = mapOf("second" to obj("activities" to listOf(wait("loaded"))))
+        val records = listOf(textRecord("request", "user", "Go"), group, collapsed, textRecord("steer_1", "user", "Continue"))
+        val steered = project(records)
+        val restored = waitStatuses(steered, details = details)
+        assertEquals(listOf("restored", "live", "loaded"), restored.keys.toList())
+        assertNull(steered.activeActivity(restored.isNotEmpty()))
+        assertNotNull(steered.activeActivity(hasWaits = false))
+        assertNotNull(project(records.dropLast(1)).activeActivity(hasWaits = true))
+        val update = records + textRecord("progress", "assistant", "Update")
+        assertEquals(restored, waitStatuses(project(update), details = details))
+        val shells = mapOf("build" to LiveShell("Running gradle", slow = true), "live" to LiveShell("Waiting for CI", waiting = true))
+        assertEquals(listOf("restored", "loaded", "Running gradle", "Waiting for CI"),
+            waitStatuses(project(update), shells, details).values.toList())
+        val result = obj("role" to "tool", "content" to listOf(obj("type" to "tool_result", "callId" to "loaded")))
+        assertFalse("loaded" in waitStatuses(project(update + result), details = details))
+        assertTrue(waitStatuses(project(update + textRecord("next", "user", "New turn")), details = details).isEmpty())
     }
 
     @Test

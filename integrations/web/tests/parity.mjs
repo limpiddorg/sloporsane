@@ -15,7 +15,7 @@ const { highlightLines, highlightPatch } = await load('syntax');
 const { authorizationUrl } = await load('authorization');
 const { statistics, aggregateModelCalls } = await load('statistics');
 const { activityRows, activityEntries, visibleActivity, activityKinds, toolStatus, permissionSegments,
-  changeFiles, changePath, projectedEdit } = await load('activity');
+  changeFiles, changePath, projectedEdit, waitStatuses } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
 const { subsessionDrawers, subsessionItem, subsessionFlows } = await load('subsessionDrawers');
 
@@ -101,6 +101,21 @@ function activityRecord(id, content, model_call) {
   return { id, role: 'assistant', content, ...(model_call ? { model_call } : {}) };
 }
 const reasoningRecord = id => activityRecord(id, [{ type: 'reasoning', text: `Thinking ${id}` }]);
+
+test('waits combine restored calls and live jobs by call ID, not label', () => {
+  const wait = callId => ({ type: 'tool_call', toolName: 'wait', callId, arguments: { status: 'Checking build' } });
+  const records = [activityRecord('old', [wait('old')]), { id: 'turn', role: 'user', content: [] },
+    activityRecord('first', [wait('a')]), { id: 'steer_1', role: 'user', content: [] }, activityRecord('second', [wait('b')])];
+  const commands = [{ callId: 'fast', visible: false }, { callId: 'b', status: 'Checking build', visible: true }];
+  const ids = () => waitStatuses(records, commands).map(line => line.callId);
+  assert.deepEqual(ids(), ['a', 'b']);
+  records.push(activityRecord('moved', [{ type: 'tool_result', callId: 'b', metadata: { background_job: 'job' } }]));
+  assert.deepEqual(ids(), ['a', 'b']);
+  commands.pop();
+  assert.deepEqual(ids(), ['a']);
+  records.push(activityRecord('failed', [{ type: 'tool_result', callId: 'a', isError: true }]));
+  assert.deepEqual(ids(), []);
+});
 
 test('activity distinguishes process exits from failures and missing scores from zero', () => {
   assert.equal(toolStatus('bash').status, 'Pending');

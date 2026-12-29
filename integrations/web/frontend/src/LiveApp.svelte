@@ -32,7 +32,7 @@
   import type { TurnPreview } from './lib/turnFiles';
   import RetryStatus from './lib/RetryStatus.svelte';
   import StatusBox from './lib/StatusBox.svelte';
-  import WaitStatus from './lib/WaitStatus.svelte';
+  import { waitStatuses } from './lib/activity';
   import UpdateStatus from './lib/UpdateStatus.svelte';
   import { HostUpdates, RESUME_KEY, sidebarVersion, updating, type UpdateState } from './lib/updates';
   import { RecapIdle } from './lib/recap-idle';
@@ -713,20 +713,11 @@
     ? live.info.codex_remaining_percent : null);
   let canNavigateTurn = $derived(ready && !working && !implementing && !navigation && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
-  const waiting = $derived.by(() => {
-    if (!live.running || !live.connected) return [];
-    if (live.commands.length) return live.commands.filter(item => item.visible).map(item => item.status);
-    const implementation = live.implementation, step = implementation?.steps?.[implementation.work_step];
-    const records: RecordMessage[] = implementing && implementation?.status === 'running' ?
-      (step?.substeps?.[implementation.work_substep] ?? step?.validation)?.activity ?? [] : live.messages;
-    const parts = records.flatMap(record => record.content ?? []), completed = new Set(parts.filter(part => part.type === 'tool_result').map(part => part.callId));
-    return parts.filter(part => part.type === 'tool_call' && part.toolName === 'wait' && !completed.has(part.callId))
-      .map(item => item.arguments?.status || 'Waiting for external operation');
-  });
+  const waiting = $derived(live.running && live.connected && !inspecting ? waitStatuses(live.messages, live.commands) : []);
   const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && (live.connected || recoveringHere));
   const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
   let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
-    (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question && !waiting.length);
+    (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question);
   let canSend = $derived(ready && !navigation && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
@@ -2181,6 +2172,7 @@
                permissions={frozenDiscussion ? {} : live.activityPermissions}
               onbtw={id => { btwBranch = id; feature = 'btw'; }}
                groupAssistant bundleActivities={!frozenDiscussion} generating={generating && !switchJob} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
+               waiting={liveTail ? waiting : []}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
                readonly={navigation || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
                 turnActions={!navigation && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
@@ -2211,10 +2203,11 @@
               <div class="composer-notices" class:evaluating={switchJob && running}>
                 {@render status()}
                 {#if !switchJob && run.status === 'error'}<Notice tone="error" title={run.output} />
-                {:else if running && (!runAction || live.retry || waiting.length)}
+                {:else if running && waiting.length && !live.retry}
+                  {#if !runAction}<Button variant="ghost" disabled={!ready} onclick={cancel}>Cancel execution</Button>{/if}
+                {:else if running && (!runAction || live.retry)}
                   <StatusBox inline>
                     {#if live.retry}<RetryStatus retry={live.retry} />
-                    {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
                     {:else if switchJob}<LoadingBuoy />Evaluating conditions…
                     {:else}<AgentStatus active label="Working" />{/if}
                     {#snippet actions()}
@@ -2253,7 +2246,7 @@
                       bind:value={composer.text} disabled={draftDisabled} onkeydown={composerKey} />
                     <div class="chat-composer-toolbar">
                       <div class="composer-toolbar-start" role="status">
-                        {#if running}<LoadingBuoy />Working
+                        {#if running}{#if !waiting.length}<LoadingBuoy />Working{/if}
                         {:else if run.awaitingDecision}<AgentIcon icon="message-square" color="mist" />Message only
                         {:else}<Icon name="arrowRight" />Same job{/if}
                       </div>
@@ -2272,10 +2265,9 @@
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">{@render status()}
               {#if !run && !navigation}{@render pendingMessage()}{/if}
-              {#if working && !live.permission && !live.question && !generating && !compaction}<StatusBox inline={!live.summary && !live.retry && !waiting.length}>
+              {#if working && !live.permission && !live.question && !generating && !compaction && (live.summary || live.retry || !waiting.length)}<StatusBox inline={!live.summary && !live.retry}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
-                {:else if waiting.length}{#each waiting as status}<WaitStatus {status} />{/each}
                 {:else}<AgentStatus active label="Working" />{/if}
               </StatusBox>{/if}</div>
               <div class="composer-input-region">
@@ -2472,7 +2464,7 @@
 {/snippet}
 {#snippet implementationStatus()}
   <UpdateStatus state={update} onstart={() => { if (!composer.queued?.queueId) restoreQueued(); void updates.start(live.session?.id); }} onreload={reloadUpdate} />
-  {#if implementing && live.implementation && tab === 'implement' && (live.retry || waiting.length)}<StatusBox>{#if live.retry}<RetryStatus retry={live.retry} />{:else}{#each waiting as status}<WaitStatus {status} />{/each}{/if}</StatusBox>{/if}
+  {#if inspecting && live.retry}<StatusBox><RetryStatus retry={live.retry} /></StatusBox>{/if}
   {#if live.restoring && !live.recovery && !switchingSession}<StatusBox title="Restoring history">Waiting for the complete daemon snapshot…</StatusBox>
   {:else if live.navigating}<StatusBox title="Updating conversation">Waiting for the complete undo/redo snapshot…</StatusBox>{/if}
   {#if live.info.auto_plan_pending}<StatusBox title={live.info.auto_plan_running ? 'Generating implementation plan' : 'Auto plan paused'}>{live.info.auto_plan_error || 'Construction starts only after a finalized plan.'}

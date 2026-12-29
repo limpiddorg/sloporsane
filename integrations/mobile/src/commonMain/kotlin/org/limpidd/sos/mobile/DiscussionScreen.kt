@@ -150,7 +150,12 @@ internal fun DiscussionScreen(
     val runComposer = resumeRun != null || state.flowQueueActive || run?.awaitingDecision == true
     val drawers = rememberTurnDrawers(projected, state.latest)
     val markdown = remember(state.endpoint, state.sessionId) { MarkdownCache() }
-    val waiting = drawers.runningAfter(projected.lastOrNull()?.key)
+    val liveWaits = state.latest && state.connected && !state.archive && !state.restoring &&
+        (state.work == Work.RUNNING || state.work == Work.CANCELLING)
+    val waits = remember(liveWaits, projected, state.liveShells, state.groupDetails) {
+        if (liveWaits) waitStatuses(projected, state.liveShells, state.groupDetails) else emptyMap()
+    }
+    val waiting = waits.isNotEmpty() || drawers.runningAfter(projected.lastOrNull()?.key)
     val rows = remember(projected, generating, outgoing, state.mode, waiting, run?.switchNode) {
         if (run?.switchNode == true) return@remember projected
         if (outgoing == null && (!generating || waiting || projected.lastOrNull() is ActivityRow)) return@remember projected
@@ -161,6 +166,7 @@ internal fun DiscussionScreen(
             if (generating) add(ActivityRow("pending:activity", mode = lastOrNull()?.mode.orEmpty()))
         }
     }
+    val activeActivity = if (generating) rows.activeActivity(waits.isNotEmpty()) else null
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val draftFocused = remember { mutableStateOf(false) }
@@ -174,8 +180,7 @@ internal fun DiscussionScreen(
         }
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
-    val backgroundOnly = state.latest && (!generating || rows.lastOrNull() !is ActivityRow) && state.liveShells.values.any { it.job.isNotEmpty() }
-    val extras = if (state.uncertainSend || backgroundOnly) 1 else 0
+    val extras = waits.size + if (state.uncertainSend) 1 else 0
     val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.active, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
@@ -371,8 +376,8 @@ internal fun DiscussionScreen(
                                     }
                                 }
                             }
-                            ActivityCard(row, state, controller, mutable = !state.archive, active = index == rows.lastIndex && generating,
-                                details = controller::activity, turnStart = turnStart)
+                            ActivityCard(row, state, controller, mutable = !state.archive, active = row === activeActivity,
+                                details = controller::activity, turnStart = turnStart, showWaits = false)
                             val screenshots = remember(row) { row.desktopImages().toList() }
                             ImageStack(screenshots.size) { number ->
                                 val id = screenshots[number]
@@ -383,7 +388,6 @@ internal fun DiscussionScreen(
                                         open = { open(row.key, number, it) })
                                 }
                             }
-                            if (index == rows.lastIndex && generating) ShellProgress(state.liveShells, row.mode)
                         }
                     }
                     drawers.After(row) { reading.selection = it }
@@ -404,13 +408,15 @@ internal fun DiscussionScreen(
                 if (liveCompaction) item(key = "pending:compaction") {
                     CompactionDrawer(rows.lastOrNull()?.mode.orEmpty(), attempt = state.compactionAttempt)
                 }
-                if (extras != 0) item(key = "live-status") {
-                    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.uncertainSend) Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
-                        if (backgroundOnly) ShellProgress(state.liveShells, state.mode, backgroundOnly = true)
+                if (state.uncertainSend) item(key = "live-status") {
+                    Box(Modifier.padding(top = 12.dp)) {
+                        Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
                     }
                 }
                 if (parentDesktop != null) desktopRows(parentDesktop, state.mode, desktopModifier)
+                for ((id, label) in waits) item(key = "wait:$id") {
+                    WaitStatus(label, rows.lastOrNull()?.mode ?: state.mode)
+                }
                 // Scrolling to a message aligns its start, which can leave several screens below it.
                 if (state.latest) item(key = "history-end") { Spacer(Modifier.height(0.dp)) }
                 else item(key = "later") {
@@ -475,9 +481,10 @@ internal fun DiscussionScreen(
                 else if (run != null) {
                     val resume = resumeRun != null
                     val draft = currentDraft()
+                    val workLabel = state.work.label.takeUnless { waits.isNotEmpty() && state.work == Work.RUNNING }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ReplyWatchAnchor(state, controller, chatVisible, Modifier.padding(start = 6.dp))
-                        FlowRunStatus(run, state, runComposer) { showStop = true }
+                        FlowRunStatus(run, state, runComposer, workLabel) { showStop = true }
                     }
                     if (validation) {
                         state.flowError?.let { Failure(it) }
@@ -487,7 +494,7 @@ internal fun DiscussionScreen(
                             back = { onFlow(run.flowId) }, onInboxBack = onInboxBack)
                     }
                     if (runComposer) key(state.endpoint, run.id, resume) {
-                        FlowRunComposer(run, state, controller, resume, draft, draftFocused, onStop = { showStop = true }) {
+                        FlowRunComposer(run, state, controller, resume, workLabel, draft, draftFocused, onStop = { showStop = true }) {
                             when {
                                 validation -> controller.chatFlow(run)
                                 resume -> controller.resumeFlow(run)
@@ -732,7 +739,7 @@ private fun PendingBanner(draft: Draft, enabled: Boolean, recall: () -> Unit) {
 
 @Composable
 private fun FlowRunComposer(run: FlowRun, state: MobileState, controller: MobileController, resume: Boolean,
-                            draft: Draft, draftFocused: MutableState<Boolean>, onStop: () -> Unit, send: () -> Unit) {
+                            workLabel: String?, draft: Draft, draftFocused: MutableState<Boolean>, onStop: () -> Unit, send: () -> Unit) {
     val enabled = state.sessionReady && !state.restoring
     val focus = remember { FocusRequester() }
     var input by remember { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
@@ -772,7 +779,7 @@ private fun FlowRunComposer(run: FlowRun, state: MobileState, controller: Mobile
                 })
                 val showStop = state.busy && state.permission.isEmpty() && state.question.isEmpty()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    FlowComposerStatus(run, state, resume, Modifier.weight(1f))
+                    FlowComposerStatus(run, state, resume, workLabel, Modifier.weight(1f))
                     ComposerButtons(action, enabled && !state.sendingChange && canSend && waitSeconds == 0 &&
                         draft.text.isNotBlank() && draft.attachments.isEmpty(),
                         onSend = { if ((resume || run.humanValidation) && state.uncertainSend) confirm = true else send() },

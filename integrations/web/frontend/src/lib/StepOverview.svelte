@@ -6,6 +6,7 @@
   import Icon from './ui/Icon.svelte';
   import { loop } from './ui/motion';
   import { renderMarkdown } from './markdown';
+  import { waitStatuses } from './activity';
   import type { DaemonConnection, LiveState, Payload } from './daemon';
 
   let { built, definition, current, selected, archived, live, connection, constructionAction,
@@ -41,9 +42,12 @@
 </script>
 
 {#snippet activity(part: Payload | undefined, index: number)}
-  {#if part?.activity?.length}
-    <LiveConversation records={part.activity} {connection} sessionId={live.session?.id} readonly bundleActivities
-      permissions={archived ? {} : live.activityPermissions} animate={running && !preparing && current.work_substep === index} />
+  {@const active = running && !preparing && current.work_substep === index}
+  {@const records = part?.activity ?? []}
+  {@const waiting = active && live.connected && live.running ? waitStatuses(records, live.commands) : []}
+  {#if records.length || waiting.length}
+    <LiveConversation {records} {waiting} {connection} sessionId={live.session?.id} readonly bundleActivities
+      permissions={archived ? {} : live.activityPermissions} animate={active} />
   {/if}
 {/snippet}
 

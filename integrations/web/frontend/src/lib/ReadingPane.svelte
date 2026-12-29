@@ -110,8 +110,11 @@
   });
 </script>
 
+<!-- While following, let the resize observer pin the tail. Browser anchoring on a focused
+     Activity can otherwise look like a manual scroll when a message moves the wait lines. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (This labelled, focusable scroll region extends native wheel and keyboard scrolling across history windows.) -->
 <div class="reading-pane" bind:this={viewport} role="region" aria-label={label} aria-busy={loading} tabindex="0"
+  style:overflow-anchor={following ? 'none' : undefined}
   onscroll={() => remember(true)} onwheel={event => boundary(event.deltaY)} onkeydown={keydown}>
   <div class="reading-body" bind:this={body}>{@render children()}</div>
   {#if showJump && !following && followLatest}<div class="reading-jump"><Button onclick={jumpToLatest}>Jump to latest</Button></div>{/if}

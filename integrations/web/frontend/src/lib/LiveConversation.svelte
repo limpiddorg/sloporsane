@@ -20,9 +20,10 @@
   import LoadingBuoy from './ui/LoadingBuoy.svelte';
   import Icon from './ui/Icon.svelte';
   import RetryStatus from './RetryStatus.svelte';
+  import WaitStatus from './WaitStatus.svelte';
   import ModeGlyph from './ModeGlyph.svelte';
   import { statistics } from './statistics';
-  import { activityEntries, activityRows, type ActivitySource } from './activity';
+  import { activityEntries, activityRows, type ActivitySource, type WaitLine } from './activity';
   import { appear } from './ui/motion';
   import { renderMarkdown, textContent, workspacePath } from './markdown';
   import { recordKey, type DaemonConnection, type Payload, type RecordMessage, type SideThread, type UnseenReply } from './daemon';
@@ -31,9 +32,10 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    unseenReply, compaction = null, groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, flowWork, validationContext, decisionText, onresume }: {
+    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, flowWork, validationContext, decisionText, onresume }: {
     navigatorName?: string;
     unseenReply?: UnseenReply;
+    waiting?: WaitLine[];
     validationContext?: FlowRun['validationContext'];
     decisionText?: string;
     flowWork?: { run: FlowRun; inputs: FlowRun[]; sources?: FlowRun['conditionSources']; request: string };
@@ -197,7 +199,7 @@
     const liveFooter = generating && !rows.at(-1)?.footer;
     // Reserve the next inline drawer before its first entry, without a history source.
     const tail = rows[rows.length - 1];
-    if (generating && !activeId && !drawers.get(tail)?.running && !flows.get(tail)?.some(({ flow }) => flow.running)) {
+    if (generating && !waiting.length && !activeId && !drawers.get(tail)?.running && !flows.get(tail)?.some(({ flow }) => flow.running)) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
         turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
@@ -273,7 +275,7 @@
     {@const work = flowWork && !flowWork.run.validationContext && record.id === flowWork.run.anchor}
     {@const verdict = discussion.verdicts.get(record)}
     {@const subsessions = discussion.drawers.get(row)}
-    {@const active = generating && discussion.activeId === record.id}
+    {@const active = (generating && discussion.activeId === record.id) || (waiting.length > 0 && row === discussion.rows.at(-1))}
     {@const expansion = { open: expandedActivities.has(row.activityKey), onchange: (open: boolean) => {
       if (open) expandedActivities.add(row.activityKey); else expandedActivities.delete(row.activityKey);
     } }}
@@ -434,7 +436,13 @@
     <div class="conversation-record" class:turn-has-mode={!!discussion.mode} role="status">
       {@render compactionDrawer()}
     </div>
-  {:else if discussion.liveFooter && liveModel && !runSession}
+  {/if}
+  {#if waiting.length}
+    <div class="conversation-record" class:turn-has-mode={!!discussion.mode} class:flow-turn={runSession}>
+      {#each waiting as line (line.callId)}<WaitStatus status={line.status} />{/each}
+    </div>
+  {/if}
+  {#if !compaction && discussion.liveFooter && liveModel && !runSession}
     {@render messageFooter({ model: liveModel, reasoning: liveReasoning }, true)}
   {/if}
 </div>

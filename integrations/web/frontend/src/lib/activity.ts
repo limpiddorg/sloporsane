@@ -1,9 +1,27 @@
-import type { Payload, RecordMessage } from './daemon';
+import type { LiveState, Payload, RecordMessage } from './daemon';
 import { aggregateModelCalls } from './statistics';
 
 const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
 export const shellTools = ['bash', 'wait', 'bash_prompt'];
 export const memoryTools = new Set(['memory_read', 'memory_save', 'memory_update', 'memory_delete', 'navigator_memory', 'voyage_memory']);
+
+export interface WaitLine { callId: string; status: string }
+
+export function waitStatuses(records: RecordMessage[], commands: LiveState['commands']): WaitLine[] {
+  // Restored calls may predate the live command stream. A steering message stays in the same turn.
+  const pending = new Map<string, WaitLine>();
+  for (const record of records) {
+    if (record.role === 'user' && !record.id.startsWith('steer_')) pending.clear();
+    for (const { type, toolName, callId, arguments: args } of record.content ?? []) {
+      if (type === 'tool_call' && toolName === 'wait') {
+        pending.set(callId, { callId, status: args?.status || 'Waiting for external operation' });
+      } else if (type === 'tool_result') pending.delete(callId);
+    }
+  }
+  // Live commands keep their launch order, including slow Bash and jobs with provisional results.
+  for (const command of commands) pending.delete(command.callId);
+  return [...pending.values(), ...commands.filter(command => command.visible)];
+}
 
 export interface ActivitySource {
   record: RecordMessage;
