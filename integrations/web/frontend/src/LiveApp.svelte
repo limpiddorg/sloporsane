@@ -203,6 +203,7 @@
   let flowId = $state<string | null>(null);
   let navigatorId = $state<string | null>(null);
   let navigatorSection = $state('voyages');
+  let flowReturnVoyage = $state<string>();
   // Both attached sessions identify the same voyage. Exchanges are local, read-only views.
   let newVoyageOwner = $state('');
   const navigatorSections = ['Voyages', 'Memory', 'Conavigators', 'Listeners', 'Flows', 'History'];
@@ -224,6 +225,7 @@
   const previewingVoyage = $derived(!!shared || emptyNavigation);
   const voyageTab = $derived(shared?.exchange.sessionId ?? (navigation || emptyNavigation ? 'navigation' : 'discussion'));
   let initialAgentId = $state('');
+  let initialEditing = $state(false);
   // Keep the parent panel (including its selected node or editor draft) mounted during a visit.
   let inboxParent = $state.raw<{ sessionId: string | null; temporary: boolean }>();
   let inboxVisit = $state.raw<{ runId: string; sessionId: string }>();
@@ -252,6 +254,9 @@
     if (!working || !run || !needsDecision(run)) return state;
     return { ...state, runs: state.runs.map(item => item === run ? { ...item, status: 'running' as const } : item) };
   });
+  function flowOwner(flow: Flow) {
+    return live.navigators.navigators.find(item => item.id === flow.navigatorId)?.name ?? flow.navigatorId;
+  }
   const flowMenu = $derived(flowDashboard.flows.map(flow => {
     const runs = flowDashboard.runs.filter(run => run.flowId === flow.id);
     const running = runs.some(run => run.status === 'running');
@@ -291,6 +296,7 @@
     selectFlow(null);
     navigatorId = id;
     navigatorSection = section;
+    flowReturnVoyage = section === 'flows' && voyageOwner?.id === id ? live.session?.id : undefined;
     // The daemon records a completion as unread only after the viewer has left.
     // A reset releases the voyage without cancelling its turn or discarding its draft.
     if (voyage && canSwitch && !readingFiles) void request('session.new');
@@ -341,11 +347,20 @@
       void navigate(voyage.navigationSessionId);
     }
   });
-  function selectFlow(id: string | null, agentId = '') {
+  function openNavigatorFlow(id: string) {
+    if (!canBrowse) return;
+    if (!live.info.agent_flows || !live.flows.flows.some(flow => flow.id === id)) {
+      error = 'This flow is unavailable. Refresh to see the latest flows.';
+      return;
+    }
+    selectFlow(id, '', true);
+  }
+  function selectFlow(id: string | null, agentId = '', edit = false) {
     choice = undefined;
     voyagePreview = '';
     navigatorId = null;
     inboxParent = inboxVisit = undefined;
+    if (flowId !== id) initialEditing = edit;
     error = ''; flowId = id; initialAgentId = agentId; sidebarOpen = false;
   }
   function openInbox() {
@@ -370,6 +385,7 @@
     if (flowId && !live.flows.flows.some(flow => flow.id === flowId)) {
       flowId = live.flows.flows[0]?.id ?? null;
       initialAgentId = '';
+      initialEditing = false;
     }
   });
   function removalBlock(flow: Flow) {
@@ -1598,6 +1614,7 @@
   {/if}
   {#if removingFlow}
     <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
+      {#if removingFlow.navigatorId}<p>Navigator: {flowOwner(removingFlow)}</p>{/if}
       <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
       {#if !busy && removalBlock(removingFlow)}<p role="alert">{removalBlock(removingFlow)}</p>{/if}
       {#if error}<Notice title={error} tone="error" />{/if}
@@ -1947,7 +1964,12 @@
                   {:else}
                     <span class="session-signal"><Icon name="workflow" /></span>
                   {/if}
-                  <span class="recent-session-title" title={flow.name}>{flow.name}</span>
+                  <span class="recent-session-title" title={flow.name}>{flow.name}
+                    {#if flow.navigatorId}
+                      {@const owner = flowOwner(flow)}
+                      <small class="flow-owner" title={owner}>Navigator: {owner}</small>
+                    {/if}
+                  </span>
                 </button>
                 <button type="button" class="icon-control trash" aria-label="Delete flow" aria-haspopup="dialog"
                   title={blocked ? `${flow.name}: ${blocked}` : `Delete flow: ${flow.name}`} disabled={!ready || !!blocked}
@@ -2029,10 +2051,11 @@
       <NavigatorPanel state={live.navigators} {navigatorId} section={navigatorSection}
         {unreadVoyages} {waitingVoyages}
         onselect={selectNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
+        onopenflow={openNavigatorFlow} onback={flowReturnVoyage ? () => openVoyage(navigatorId!, flowReturnVoyage) : undefined}
         {canChooseSession} busy={!ready || readingFiles} error={error || live.error} />
     {/if}
     {#if flowPanelOpen}
-      <FlowPanel state={flowDashboard} {flowId} {initialAgentId} inbox={inboxParent ? inbox : undefined} hidden={!!choice || !!inboxVisit} {connection}
+      <FlowPanel state={flowDashboard} {flowId} {initialAgentId} {initialEditing} inbox={inboxParent ? inbox : undefined} hidden={!!choice || !!inboxVisit} {connection}
         {ready} {canChooseSession} {canDecide} onDecide={(item, approved) => decide(approved, item)}
         onExport={canShareFlows ? id => sharingFlowId = id : undefined}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}

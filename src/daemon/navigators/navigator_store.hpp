@@ -20,6 +20,7 @@ public:
     explicit NavigatorStore(std::filesystem::path sessionsDirectory);
     nlohmann::json state(const std::string& workspace, FlowStore& flows);
     std::string apply(const std::string& workspace, const nlohmann::json& request, FlowStore& flows);
+    void linkFlow(const std::string& workspace, const std::string& navigatorId, const std::string& flowId, FlowStore& flows);
 
     std::string owner(const std::string& workspace, const std::string& sessionId);
     std::string workspaceFor(const std::string& sessionId);

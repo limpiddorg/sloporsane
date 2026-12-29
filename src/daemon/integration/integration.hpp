@@ -351,7 +351,7 @@ private:
     void deliverNavigationResult(NavigationResult result);
     nlohmann::json receiveNavigationResult(NavigationResult result);
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
-    Agent::FlowHandler flowHandler(const IntegrationRequest& request);
+    Agent::FlowHandler flowHandler(const IntegrationRequest& request, const std::string& navigatorId);
     TurnFiles::NavigateFlows flowNavigation();
     FlowSubmission submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);

@@ -1043,7 +1043,8 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
     } else {
         if (implementationRun && implementationRun->exists()) co_return;
         const auto workspace = registry.voyageWorkspace(turn.sessionId);
-        const bool worker = !workspace.empty() && !registry.navigators().discussionFor(turn.sessionId).empty();
+        const auto parent = workspace.empty() ? std::string{} : registry.navigators().discussionFor(turn.sessionId);
+        const bool worker = !parent.empty();
         if (providers) {
             providers->requireAuth(session->getInfo().provider);
             permissions->setPermissionMode(providers->permissionMode(),
@@ -1056,7 +1057,7 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
         if (worker) {
             IntegrationRequest restored;
             restored.queuedLaunchWorkspace = workspace;
-            session->setFlowTools(flowHandler(restored), session->getInfo().mode);
+            session->setFlowTools(flowHandler(restored, registry.navigators().owner(workspace, parent)), session->getInfo().mode);
         }
         if (!workspace.empty()) prepareVoyage(workspace, true);
         session->continueTurn();
@@ -1720,7 +1721,14 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
-    session->setFlowTools(flowHandler(request), mode);
+    std::string navigatorId;
+    if (!voyageWorkspace.empty()) {
+        auto& store = registry.navigators();
+        const auto& current = session->getInfo().id;
+        const auto parent = store.discussionFor(current);
+        navigatorId = store.owner(voyageWorkspace, parent.empty() ? current : parent);
+    }
+    session->setFlowTools(flowHandler(request, navigatorId), mode);
     if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
     retraction.reset();
     const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&

@@ -902,6 +902,18 @@ REPLACE_ALL ["old value","new value"]
   subsessions and flows under the normal mode and permission rules. Only the
   final answer or outcome returns to Discussion, not execution logs or grants.
   Automated listener turns remain restricted to read-only inspection.
+- Before orchestrating work and as useful subtasks emerge during execution,
+  human-led Navigators check suitable flows, preferring their own or linked
+  flows. Inspect actual paths, side effects and enabled human validations.
+  Propose reusable flows for recurring processes, including work noticed by
+  the Navigator itself. Prefer one-off flows for meaningful dependencies within
+  a turn, subsessions for independent work and direct execution for small tasks.
+- Persistent creation defaults to the current Navigator across its voyages.
+  Ordinary Discussions create only user flows. Human-led Slop voyages may
+  explicitly create or link user flows without transferring ownership. Never
+  expose another Navigator's flows through model tools. Creation, linking and
+  submission each require explicit user direction and normal flow permissions.
+  Show owned flows separately from linkable user flows in Navigator settings.
 - Bind each turn to the configuration in effect when it starts. Apply edits on
   the next turn. Keep old flow definitions readable after changes or deletion;
   never replay an action or recover permissions from a revision.

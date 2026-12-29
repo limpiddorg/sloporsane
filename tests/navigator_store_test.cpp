@@ -138,6 +138,126 @@ TEST_F(NavigatorStoreTest, StoresOnlyChangedFieldsAndFlowPositions) {
     EXPECT_EQ(counts.integer(4), 2);
 }
 
+TEST_F(NavigatorStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeAfterDeletion) {
+    FlowStore flows(directory);
+    const auto user = flows.save(ROOT, flow());
+    auto create = save();
+    create["flowIds"] = {user};
+    auto definition = flow();
+    definition.update({{"name", "Private audit"}, {"graph", true}});
+    auto& nodes = definition["stages"][0];
+    auto gate = nodes[0];
+    gate.update({{"id", "gate"}, {"humanValidation", true}, {"policy", "any"},
+        {"instructions", ""}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
+        {"rules", {{{"agentId", "audit"}, {"event", "success"}, {"count", 1}, {"match", ""}, {"required", false}}}}});
+    nodes.push_back(gate);
+    gate.update({{"id", "disabled"}, {"humanValidationEnabled", false}});
+    nodes.push_back(gate);
+    std::string id;
+    json original;
+    {
+        NavigatorStore store(directory);
+        id = store.apply(ROOT, create, flows);
+        const auto peer = store.apply(ROOT, save("Peer"), flows);
+        const auto owned = flows.save(ROOT, definition, {}, id);
+        const auto state = store.state(ROOT, flows);
+        const auto& catalog = state.at("flows");
+        ASSERT_EQ(catalog.size(), 2u);
+        EXPECT_FALSE(catalog[0].contains("navigatorId"));
+        EXPECT_FALSE(catalog[0].contains("humanValidationCount"));
+        EXPECT_EQ(catalog[1].at("navigatorId"), id);
+        EXPECT_EQ(catalog[1].at("humanValidationCount"), 1);
+        const auto& owner = state.at("navigators")[0];
+        EXPECT_EQ(owner.at("flowIds"), json::array({user}));
+        EXPECT_EQ(owner.at("revision"), 2);
+        EXPECT_EQ(owner.at("revisions")[0].at("flows").size(), 1u);
+        original = owner.at("revisions").back().at("flows");
+        ASSERT_EQ(original.size(), 2u);
+        EXPECT_FALSE(original[0].contains("navigatorId"));
+        EXPECT_EQ(original[1].at("navigatorId"), id);
+        EXPECT_EQ(original[1].at("definition"), flows.definition(ROOT, owned).at("flow"));
+        EXPECT_TRUE(state.at("navigators")[1].at("revisions").back().at("flows").empty());
+
+        auto edit = create;
+        edit.update({{"navigatorId", id}, {"revision", 2}});
+        store.apply(ROOT, edit, flows);
+        edit["flowIds"] = {owned};
+        EXPECT_THROW(store.apply(ROOT, edit, flows), std::invalid_argument);
+        edit.update({{"navigatorId", peer}, {"revision", 1}});
+        EXPECT_THROW(store.apply(ROOT, edit, flows), std::invalid_argument);
+        EXPECT_THROW(store.linkFlow(ROOT, id, owned, flows), std::invalid_argument);
+        EXPECT_THROW(store.linkFlow(ROOT, peer, owned, flows), std::invalid_argument);
+        EXPECT_EQ(store.state(ROOT, flows), state);
+
+        definition["id"] = owned;
+        nodes[1]["humanValidationEnabled"] = false;
+        flows.save(ROOT, definition);
+        const auto changed = store.state(ROOT, flows);
+        EXPECT_EQ(changed.at("flows")[1].at("humanValidationCount"), 0);
+        EXPECT_EQ(changed.at("navigators")[0].at("revision"), 3);
+        flows.deleteFlow(ROOT, owned);
+    }
+    const auto owner = NavigatorStore(directory).state(ROOT, flows).at("navigators")[0];
+    EXPECT_EQ(owner.at("flowIds"), json::array({user}));
+    const auto& revisions = owner.at("revisions");
+    ASSERT_EQ(revisions.size(), 4u);
+    EXPECT_EQ(revisions[1].at("flows"), original);
+    EXPECT_EQ(revisions[2].at("flows")[1].at("navigatorId"), id);
+    EXPECT_EQ(revisions[3].at("flows"), revisions[0].at("flows"));
+}
+
+void restoreVersionTwoSchema(const fs::path& directory) {
+    SessionDatabase(directory / "navigators.sqlite").execute(R"(
+        DROP INDEX navigation_sessions;
+        ALTER TABLE voyages DROP COLUMN navigation;
+        ALTER TABLE turns RENAME TO journal_turns;
+        CREATE TABLE turns(navigator TEXT NOT NULL, session TEXT NOT NULL, anchor TEXT NOT NULL, revision INTEGER NOT NULL,
+            PRIMARY KEY(session,anchor), FOREIGN KEY(navigator,session) REFERENCES voyages(navigator,session) ON DELETE CASCADE,
+            FOREIGN KEY(navigator,revision) REFERENCES revisions);
+        INSERT INTO turns SELECT navigator,session,anchor,revision FROM journal_turns ORDER BY rowid;
+        DROP TABLE journal_turns;
+        PRAGMA user_version=2;
+    )");
+}
+
+TEST_F(NavigatorStoreTest, LinksUserFlowsOnceWithoutReplacingSettingsOrOlderLinks) {
+    FlowStore flows(directory);
+    const auto first = flows.save(ROOT, flow());
+    const auto second = flows.save(ROOT, flow());
+    const auto foreign = flows.save(OTHER, flow());
+    std::string id, peer;
+    auto create = save("Reviewer");
+    {
+        NavigatorStore store(directory);
+        peer = store.apply(ROOT, save("Peer"), flows);
+        create.update({{"flowIds", {second}}, {"conavigatorIds", {peer}}, {"prompt", "Review tests"}});
+        id = store.apply(ROOT, create, flows);
+    }
+    // Version 1 had no scope column. Its links remain user links.
+    restoreVersionTwoSchema(directory);
+    SessionDatabase(directory / "navigators.sqlite").execute("ALTER TABLE links DROP COLUMN owned; PRAGMA user_version=1;");
+    NavigatorStore store(directory);
+    const auto owned = flows.save(ROOT, flow(), {}, id);
+    store.linkFlow(ROOT, id, first, flows);
+    store.linkFlow(ROOT, id, first, flows);
+    EXPECT_THROW(store.linkFlow(OTHER, id, foreign, flows), std::invalid_argument);
+    EXPECT_THROW(store.linkFlow(ROOT, id, foreign, flows), std::invalid_argument);
+    create.update({{"navigatorId", id}, {"revision", 1}});
+    EXPECT_THROW(store.apply(ROOT, create, flows), std::invalid_argument);
+    const auto nav = store.state(ROOT, flows).at("navigators")[1];
+    EXPECT_EQ(nav.at("revision"), 2);
+    EXPECT_EQ(nav.at("name"), "Reviewer");
+    EXPECT_EQ(nav.at("prompt"), "Review tests");
+    EXPECT_EQ(nav.at("conavigatorIds"), json::array({peer}));
+    EXPECT_EQ(nav.at("flowIds"), json::array({second, first}));
+    const auto& links = nav.at("revisions").back().at("flows");
+    ASSERT_EQ(links.size(), 3u);
+    EXPECT_EQ(links[0].at("id"), second);
+    EXPECT_EQ(links[1].at("id"), first);
+    EXPECT_EQ(links[2].at("id"), owned);
+    EXPECT_EQ(links[2].at("navigatorId"), id);
+}
+
 TEST_F(NavigatorStoreTest, RejectsInvalidAndCrossWorkspaceReferencesWithoutPartialWrites) {
     FlowStore flows(directory);
     NavigatorStore store(directory);
@@ -224,30 +344,56 @@ TEST_F(NavigatorStoreTest, BindsOneNavigationPerVoyageAndKeepsTurnRevisionsSepar
     EXPECT_EQ(after.at("turns"), voyages.at(0).at("turns"));
 }
 
-TEST_F(NavigatorStoreTest, MigratesExistingDiscussionTurnsInRecordedOrder) {
+TEST_F(NavigatorStoreTest, MigratesVersionOneDiscussionTurnsInRecordedOrder) {
     FlowStore flows(directory);
+    const auto user = flows.save(ROOT, flow());
     {
         NavigatorStore store(directory);
-        const auto id = store.apply(ROOT, save(), flows);
+        auto create = save();
+        create["flowIds"] = {user};
+        const auto id = store.apply(ROOT, create, flows);
         store.bind(ROOT, id, "voyage", "First", "You");
+        store.record(ROOT, "voyage", "z", 1);
+        store.record(ROOT, "voyage", "a", 1);
     }
+    restoreVersionTwoSchema(directory);
     SessionDatabase(directory / "navigators.sqlite").execute(R"(
-        DROP INDEX navigation_sessions;
-        ALTER TABLE voyages DROP COLUMN navigation;
-        DROP TABLE turns;
-        CREATE TABLE turns(navigator TEXT NOT NULL, session TEXT NOT NULL, anchor TEXT NOT NULL, revision INTEGER NOT NULL,
-            PRIMARY KEY(session,anchor), FOREIGN KEY(navigator,session) REFERENCES voyages(navigator,session) ON DELETE CASCADE,
-            FOREIGN KEY(navigator,revision) REFERENCES revisions);
-        INSERT INTO turns SELECT navigator,session,'z',1 FROM voyages;
-        INSERT INTO turns SELECT navigator,session,'a',1 FROM voyages;
+        ALTER TABLE links DROP COLUMN owned;
         PRAGMA user_version=1;
     )");
     NavigatorStore restored(directory);
     restored.bindNavigation(ROOT, "voyage", "navigation");
     restored.record(ROOT, "navigation", "z", 1);
-    const auto voyage = restored.state(ROOT, flows).at("navigators").at(0).at("voyages").at(0);
+    const auto navigator = restored.state(ROOT, flows).at("navigators").at(0);
+    EXPECT_EQ(navigator.at("flowIds"), json::array({user}));
+    EXPECT_EQ(navigator.at("revision"), 1);
+    const auto& voyage = navigator.at("voyages").at(0);
     EXPECT_EQ(voyage.at("turns"), json::parse(R"([{"anchor":"z","revision":1},{"anchor":"a","revision":1}])"));
     EXPECT_EQ(voyage.at("navigationTurns"), json::parse(R"([{"anchor":"z","revision":1}])"));
+}
+
+TEST_F(NavigatorStoreTest, MigratesVersionTwoWithoutChangingFlowOwnershipOrTurnRevisions) {
+    FlowStore flows(directory);
+    json revisions;
+    {
+        NavigatorStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "voyage", "First", "You");
+        flows.save(ROOT, flow(), {}, id);
+        revisions = store.state(ROOT, flows).at("navigators").at(0).at("revisions");
+        ASSERT_EQ(revisions.at(1).at("flows").at(0).at("navigatorId"), id);
+        store.record(ROOT, "voyage", "turn", 2);
+    }
+    restoreVersionTwoSchema(directory);
+    NavigatorStore restored(directory);
+    restored.bindNavigation(ROOT, "voyage", "navigation");
+    restored.record(ROOT, "navigation", "turn", 2);
+    const auto navigator = restored.state(ROOT, flows).at("navigators").at(0);
+    EXPECT_EQ(navigator.at("revisions"), revisions);
+    EXPECT_TRUE(navigator.at("flowIds").empty());
+    const auto& voyage = navigator.at("voyages").at(0);
+    EXPECT_EQ(voyage.at("turns"), json::parse(R"([{"anchor":"turn","revision":2}])"));
+    EXPECT_EQ(voyage.at("navigationTurns"), voyage.at("turns"));
 }
 
 TEST_F(NavigatorStoreTest, NavigationCanAttachByIdButOnlyListsAndDeletesWithItsDiscussion) {

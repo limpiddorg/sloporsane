@@ -114,8 +114,15 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
         if (target) context["navigationWaitingFor"] = target->waitingFor();
     }
     context["listeners"] = recent(config.at("listeners"), 10000);
-    for (const auto& flow : config.at("flows"))
-        context["flows"].push_back({{"id", flow.at("id")}, {"name", flow.at("name")}});
+    for (const auto& flow : config.at("flows")) {
+        // Use the turn's saved revision, not a live definition that may have changed during recovery.
+        auto inputs = Json::array();
+        for (const auto& stage : flow.at("definition").at("stages")) for (const auto& node : stage)
+            if (node.value("input", false)) inputs.push_back({{"id", node.at("id")}, {"name", node.at("name")}});
+        if (inputs.empty()) inputs.push_back({{"id", "input"}, {"name", "Input"}});
+        context["flows"].push_back({{"id", flow.at("id")}, {"name", flow.at("name")},
+            {"scope", flow.contains("navigatorId") ? "navigator" : "user"}, {"inputs", std::move(inputs)}});
+    }
     for (const auto& other : state.at("navigators")) {
         const auto& peers = config.at("conavigatorIds");
         if (std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
@@ -184,6 +191,8 @@ Json Integration::navigatorAction(const std::string& workspace, const std::strin
         store.apply(workspace, note, registry.flows());
     } else if (session->getInfo().mode != ExecutionMode::SLOP || automaticVoyageTurn) {
         throw std::logic_error("Navigator delegation requires a Slop Discussion");
+    } else if (action == "link_flow") {
+        store.linkFlow(workspace, id, args.at("flowId"), registry.flows());
     } else if (action == "share") {
         shareVoyage(workspace, sessionId, args.at("peerId"), args.at("text"));
     } else if (action == "listen") {

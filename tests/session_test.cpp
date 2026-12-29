@@ -2922,6 +2922,97 @@ TEST_F(SessionTest, NavigatorReusesNavigationAndDeliversResultsWhileViewingTheWo
     EXPECT_TRUE(worker->inputs.back().dump().contains("Next mission"));
 }
 
+TEST_F(SessionTest, NavigatorDiscussionLinksUserFlowsAndNavigationCreatesPrivateFlows) {
+    auto worker = std::make_shared<ProviderState>();
+    const auto workspace = directory.string();
+    const auto personal = FlowStore(directory / "sessions").save(workspace, buildFlow("User build"));
+    std::string owned;
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("navigator_link_flow", {{"flowId", personal}});
+        if (call == 2) return delegateCall("navigator_navigate", {{"text", "Create your delivery flow and check available flows"}});
+        return reply("started", "Linked your build and started Navigation");
+    };
+    worker->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("create_flow", json::parse(R"({
+            "name":"Delivery", "inputs":[{"id":"brief","name":"Feature"}], "agents":[
+                {"id":"review","name":"Review","mode":"sane","instructions":"Review the feature",
+                 "criterion":"Ready","onSuccess":"Share review","onFailure":"Report blockers",
+                 "selection":{"provider":"openai","model":"gpt-5.4"},"rules":[{"agentId":"brief","event":"input"}]},
+                {"id":"gate","name":"Approve","humanValidation":true,"rules":[{"agentId":"review","event":"success"}]}]})"));
+        if (call == 2) {
+            const auto result = json::parse(input.back().at("output").get<std::string>());
+            EXPECT_EQ(result.at("scope"), "navigator");
+            owned = result.at("flowId");
+            return delegateCall("list_flows", json::object());
+        }
+        const auto flows = json::parse(input.back().at("output").get<std::string>()).at("flows");
+        EXPECT_EQ(flows.size(), 2u);
+        EXPECT_EQ(flows.at(0).at("scope"), "user");
+        EXPECT_EQ(flows.at(0).at("id"), personal);
+        EXPECT_EQ(flows.at(1).at("scope"), "navigator");
+        EXPECT_EQ(flows.at(1).at("id"), owned);
+        return reply("listed", "Both flows");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, workspace);
+        co_await client.send(navigatorDraft());
+        const auto id = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "slop"},
+            {"navigatorId", id}, {"text", "Create your delivery flow and link my build"}});
+        auto permission = co_await discussionEvent(client, "permission.requested");
+        EXPECT_EQ(permission.at("tool"), "navigator_link_flow");
+        EXPECT_EQ(permission.at("permission"), "flow");
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "yes"}});
+        co_await discussionEvent(client, "execution.completed");
+
+        co_await client.send({{"type", "navigator.list"}});
+        const auto listed = co_await discussionEvent(client, "navigator.state");
+        const auto& voyage = listed.at("state").at("navigators").at(0).at("voyages").at(0);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", voyage.at("navigationSessionId")}});
+        const auto attached = co_await discussionEvent(client, "session.attached");
+        permission = attached.at("live").at("permission");
+        if (permission.is_null()) permission = co_await discussionEvent(client, "permission.requested");
+        EXPECT_EQ(permission.at("tool"), "create_flow");
+        EXPECT_EQ(permission.at("permission"), "flow");
+        co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "yes"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.list"}});
+        const auto state = (co_await discussionEvent(client, "navigator.state")).at("state");
+        EXPECT_EQ(state.at("flows").at(1).at("navigatorId"), id);
+        EXPECT_EQ(state.at("flows").at(1).at("humanValidationCount"), 1);
+        EXPECT_EQ(state.at("navigators").at(0).at("flowIds"), json::array({personal}));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider, worker));
+    ASSERT_FALSE(owned.empty());
+    ASSERT_EQ(worker->inputs.size(), 3u);
+    for (const auto* name : {"list_flows", "create_flow", "submit_flow_task", "run_flow"}) {
+        EXPECT_EQ(std::ranges::count(worker->toolNames, name), 1) << name;
+        EXPECT_EQ(std::ranges::count(provider->toolNames, name), 0) << name;
+    }
+
+    provider = std::make_shared<ProviderState>();
+    provider->contextLimit = 100000;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("list_flows", json::object());
+        if (call == 2) {
+            const auto flows = json::parse(input.back().at("output").get<std::string>()).at("flows");
+            EXPECT_EQ(flows.size(), 1u);
+            EXPECT_EQ(flows.at(0).at("id"), personal);
+            return delegateCall("get_flow_definition", {{"flowId", owned}});
+        }
+        EXPECT_FALSE(input.back().dump().contains("Delivery"));
+        EXPECT_TRUE(input.back().dump().contains("Unknown flow"));
+        return reply("done", "User flow only");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, workspace);
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"text", "Check my flows"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    EXPECT_EQ(provider->inputs.size(), 3u);
+}
+
 TEST_F(SessionTest, SessionCatalogMarksStoredVoyagesAcrossWorkspacesBeforeNavigatorList) {
     SessionRegistry writer(directory / "sessions", factory());
     const auto ordinary = writer.create(info())->getInfo().id;

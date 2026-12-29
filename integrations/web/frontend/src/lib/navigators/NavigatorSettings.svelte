@@ -5,12 +5,15 @@
   import Icon from '../ui/Icon.svelte';
   import type { Navigator, PanelProps } from './types';
 
-  let { navigator, state: catalog, section, busy, oncommand, onselect }: Pick<PanelProps, 'state' | 'section' | 'busy' | 'oncommand' | 'onselect'> & {
+  let { navigator, state: catalog, section, busy, oncommand, onselect, onopenflow, onback }:
+    Pick<PanelProps, 'state' | 'section' | 'busy' | 'oncommand' | 'onselect' | 'onopenflow' | 'onback'> & {
     navigator?: Navigator;
   } = $props();
   const flows = $derived(section === 'flows');
   const links = $derived(flows || section === 'conavigators');
-  const available = $derived(flows ? catalog.flows : catalog.navigators.filter(item => item.id !== navigator?.id));
+  const owned = $derived(catalog.flows.filter(flow => flow.navigatorId === navigator?.id));
+  const available = $derived(flows ? catalog.flows.filter(flow => !flow.navigatorId)
+    : catalog.navigators.filter(item => item.id !== navigator?.id));
   const original = $derived((flows ? navigator?.flowIds : navigator?.conavigatorIds) ?? []);
   const missing = $derived(original.filter(id => !available.some(item => item.id === id)));
   let name = $state(untrack(() => navigator?.name ?? ''));
@@ -39,8 +42,32 @@
 
 <form onsubmit={event => { event.preventDefault(); save(); }}>
   {#if links}
-    <h1>{flows ? 'Flows' : 'Conavigators'}</h1>
-    <p>Choose which {flows ? 'flows' : 'Navigators'} to link to {navigator?.name}.</p>
+    {#if flows}
+      <div class="heading">
+        <h1>Flows</h1>
+        {#if onback}
+          <button type="button" class="link" disabled={busy} onclick={onback}>Back to voyage <Icon name="chevronRight" size="sm" /></button>
+        {/if}
+      </div>
+      <h2>Owned by this Navigator</h2>
+      <p>Available in every voyage of this Navigator, separate from your own flows.</p>
+      {#each owned as flow (flow.id)}
+        <div class="item owned">
+          <Icon name="workflow" /><strong>{flow.name}</strong>
+          {#if flow.humanValidationCount !== undefined}
+            <span>{flow.humanValidationCount} human validation{flow.humanValidationCount === 1 ? '' : 's'}</span>
+          {/if}
+          <button type="button" class="link" disabled={busy} onclick={() => onopenflow(flow.id)}>Open flow <Icon name="chevronRight" size="sm" /></button>
+        </div>
+      {:else}
+        <p>This Navigator doesn’t own any flows yet.</p>
+      {/each}
+      <h2>Your flows</h2>
+      <p>Link a flow without changing who owns it.</p>
+    {:else}
+      <h1>Conavigators</h1>
+      <p>Choose which Navigators to link to {navigator?.name}.</p>
+    {/if}
     {#each available as item (item.id)}
       <label class="item"><input type="checkbox" bind:group={ids} value={item.id} disabled={busy} />
         <Icon name={flows ? 'workflow' : 'link'} /><strong>{item.name}</strong><span>{item.id}</span></label>
@@ -71,7 +98,23 @@
   p, .item span { color: var(--color-text-secondary); }
   [role='alert'] { color: var(--color-attention); }
   textarea { resize: vertical; }
-  .item { display: flex; align-items: center; gap: var(--space-4); cursor: pointer; border-bottom: 1px solid var(--border-default); padding-block: var(--space-5); }
-  .item span { margin-left: auto; font-size: var(--text-control); }
+  .heading, .link, .item { display: flex; align-items: center; gap: var(--space-4); }
+  .heading { justify-content: space-between; flex-wrap: wrap; }
+  h2 { margin-top: var(--space-6); font-size: var(--text-prose-section); }
+  .link { background: transparent; padding: 0; border: 0; gap: var(--space-2); color: var(--color-info); min-height: var(--control-height); }
+  .link:hover { text-decoration: underline; }
+  .item { border-bottom: 1px solid var(--border-default); padding-block: var(--space-5); }
+  label.item { cursor: pointer; }
+  p + .item { border-top: 1px solid var(--border-default); }
+  .item + .item { margin-top: calc(-1 * var(--space-5)); }
+  .item strong { flex: 1; }
+  .item span { font-size: var(--text-control); }
+  .owned > :global(.ds-icon) { color: var(--color-info); }
+  .owned .link { margin-left: var(--space-9); }
+  @container (max-width: 520px) {
+    .owned { display: grid; grid-template-columns: auto 1fr auto; gap: var(--space-2); }
+    .owned span { grid-row: 2; grid-column: 2 / -1; }
+    .owned .link { margin-left: 0; }
+  }
   .controls { justify-content: flex-end; }
 </style>
