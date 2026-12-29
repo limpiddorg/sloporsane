@@ -53,7 +53,7 @@ export interface Navigator {
 
 export interface NavigatorState {
   navigators: Navigator[];
-  flows: { id: string; name: string }[];
+  flows: { id: string; name: string; navigatorId?: string; humanValidationCount?: number }[];
 }
 
 export interface PanelProps {
@@ -64,6 +64,8 @@ export interface PanelProps {
   onselect: (navigatorId: string, section: string) => void;
   oncommand: (action: string, fields: Record<string, unknown>) => void;
   onvoyage: (navigatorId: string, sessionId?: string) => void;
+  onopenflow: (id: string) => void;
+  onback?: () => void;
   onMenu?: () => void;
   error?: string;
   busy?: boolean;

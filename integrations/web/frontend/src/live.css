@@ -65,6 +65,7 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .flow-heading .recents-heading { display: flex; align-items: center; gap: var(--space-2); flex: 1; padding: var(--space-2) var(--control-padding-x); }
 .flow-heading:has(.control + .control) .control { padding-inline: var(--space-2); font-size: var(--text-description); }
 .flow-heading:has(.control + .control) .recents-heading:has(.flow-signals) { padding-inline: 0; }
+.flow-owner { display: block; color: var(--color-text-secondary); font-size: var(--text-description); overflow: hidden; text-overflow: ellipsis; }
 .navigator-heading { border-top: 1px solid var(--border-subtle); padding-top: var(--space-3); }
 .sidebar-sessions .navigator-list { flex: none; overflow: visible; border-bottom: 1px solid var(--border-subtle); padding-bottom: var(--space-3); }
 .navigator-list .ds-icon:first-child, .voyage-crumb .ds-icon:first-child { color: var(--color-info); }

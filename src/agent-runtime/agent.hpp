@@ -30,7 +30,7 @@ public:
     using WorkspaceHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
     void setWorkspaceHandler(WorkspaceHandler handler);
     struct FlowTask { std::string flowId, inputId, request; };
-    struct FlowCreation { std::string name; nlohmann::json inputs, agents; };
+    struct FlowCreation { std::string name; nlohmann::json inputs, agents; bool navigatorOwned = false; };
     struct FlowDefinition { std::string flowId; };
     struct FlowJobs { std::string flowId, taskId; std::size_t offset = 0, limit = 20; };
     struct FlowJob { std::string flowId, runId, taskId; };
@@ -133,6 +133,7 @@ private:
     std::size_t measuredMessages = 0;
     ContextPreparation prepareContext;
     ToolSource toolSource;
+    FlowHandler createFlow;
     MemorySource memorySource;
     std::function<void()> finishToolTurn;
     std::shared_ptr<Subsessions> subsessions;

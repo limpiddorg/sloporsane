@@ -738,6 +738,65 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                              state=self.navigator_state))
         return navigator
 
+    async def test_voyage_flows_separate_ownership_from_links_and_open_the_owned_editor(self):
+        page = self.page
+        navigator = await self.create_navigator()
+        navigator['voyages'].append(dict(sessionId=self.session['id'], title='Launch', source='You', updatedAt=10,
+                                         running=False, turns=[], memories=[], exchanges=[]))
+        info = dict(self.ready_info, agent_flows=True)
+        await self.emit(dict(type='execution.completed', sessionId=self.session['id']))
+        await self.emit(dict(type='navigator.state', state=self.navigator_state, info=info))
+        await page.get_by_text('Launch', exact=True).click()
+        rail = page.get_by_role('complementary', name='Voyage context')
+        await expect(rail.get_by_text('0 flows')).to_be_visible()
+        await expect(rail.get_by_text('No flows owned or linked yet.')).to_be_visible()
+
+        personal = dict(id='flow-1', name='Feature shipping')
+        owned = dict(id='flow-2', name='Feature delivery', navigatorId=navigator['id'])
+        other = dict(id='flow-3', name='Another flow', navigatorId='nav_08')
+        node = dict(id='build', name='Build', mode='slop', rules=[], instructions='Code', criterion='Done',
+                    onSuccess='Ready', onFailure='Blocked')
+        state = dict(flows=[dict(flow, stages=[[node]]) for flow in (personal, owned, other)], runs=[], tasks=[], queues=[])
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        self.navigator_state['flows'] = [personal, dict(owned, humanValidationCount=2), dict(other, humanValidationCount=1)]
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(rail.get_by_text('1 flow', exact=True)).to_be_visible()
+        await expect(rail.get_by_text('Feature delivery · Owned')).to_be_visible()
+        manage = rail.get_by_role('button', name='Manage flows')
+        await manage.click()
+        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await expect(panel.get_by_role('heading', name='Owned by this Navigator')).to_be_visible()
+        await expect(panel.get_by_text('2 human validations')).to_be_visible()
+        await expect(panel.get_by_text('Another flow')).to_have_count(0)
+        await expect(panel.get_by_role('checkbox')).to_have_count(1)
+        await panel.get_by_role('checkbox', name='Feature shipping').check()
+        await panel.get_by_role('button', name='Save changes').click()
+        request = await self.next_request('navigator.save')
+        self.assertEqual(request['flowIds'], [personal['id']])
+        navigator.update(flowIds=request['flowIds'], revision=2)
+        await self.emit(dict(type='navigator.state', requestId=request['requestId'], navigatorId=navigator['id'],
+                             state=self.navigator_state))
+        await page.get_by_text('Launch', exact=True).click()
+        await expect(rail.get_by_text('2 flows')).to_be_visible()
+        await expect(rail.get_by_text('Feature shipping · Linked')).to_be_visible()
+        await manage.click()
+        await expect(panel.get_by_role('checkbox')).to_be_checked()
+        await panel.get_by_role('button', name='Back to voyage').click()
+        await manage.click()
+        await panel.get_by_role('button', name='Open flow').click()
+        name = page.get_by_label('Flow name', exact=True)
+        await expect(name).to_have_value(owned['name'])
+        await name.fill('Unsaved edit')
+        await page.get_by_role('button', name='Flow Inbox', exact=True).click()
+        await page.get_by_role('button', name='Back to flow').click()
+        await expect(name).to_have_value('Unsaved edit')
+        listing = page.get_by_role('navigation', name='Flows', exact=True)
+        await expect(listing.get_by_role('button', name='Feature delivery Navigator: Marketing')).to_be_visible()
+        await expect(listing.get_by_role('button', name='Another flow Navigator: nav_08')).to_be_visible()
+        await listing.get_by_role('button', name='Feature shipping', exact=True).click()
+        await expect(page.get_by_role('button', name='Edit flow')).to_be_visible()
+        self.assertFalse(any(r['type'] in ('flow.submit', 'flow.save', 'session.attach') for r in self.requests))
+
     async def test_navigator_history_preserves_removed_listeners(self):
         page = self.page
         navigator = await self.create_navigator()

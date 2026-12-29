@@ -10,7 +10,7 @@
   import VoyageRoute from './VoyageRoute.svelte';
   import { dateLabel, listenerEvent, voyageTitle, type Navigator, type PanelProps } from './types';
 
-  let { navigator, state: catalog, section, busy, canChooseSession, error, oncommand, onselect, onvoyage }: PanelProps & { navigator: Navigator } = $props();
+  let { navigator, state: catalog, section, busy, canChooseSession, error, oncommand, onselect, onvoyage, onopenflow, onback }: PanelProps & { navigator: Navigator } = $props();
   let action = $state.raw<Action>();
   let search = $state(false), query = $state('');
   let memoryScope = $state('');
@@ -85,7 +85,7 @@
       onshare={() => action = { type: 'share', peerId: detail!.exchange.navigatorId, sessionId: detail!.voyage.sessionId }} />
   </div>
 {:else if section === 'conavigators' || section === 'flows'}
-  <NavigatorSettings {navigator} state={catalog} {section} {busy} {oncommand} {onselect} />
+  <NavigatorSettings {navigator} state={catalog} {section} {busy} {oncommand} {onselect} {onopenflow} {onback} />
   {#if section === 'conavigators'}
     <h2 class="shared">Shared sessions</h2>
     {#each exchanges as { voyage, exchange, peer }}

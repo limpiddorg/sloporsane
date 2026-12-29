@@ -2719,6 +2719,74 @@ json navigatorDraft() {
         {"flowIds", json::array()}, {"conavigatorIds", json::array()}};
 }
 
+TEST_F(SessionTest, NavigatorCreatesForItselfAndLinksUserFlowsWithoutExposingItsOwnToDiscussions) {
+    provider->contextLimit = 100000;
+    const auto workspace = directory.string();
+    const auto personal = FlowStore(directory / "sessions").save(workspace, buildFlow("User build"));
+    std::string owned;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("create_flow", json::parse(R"({
+            "name":"Delivery", "inputs":[{"id":"brief","name":"Feature"}], "agents":[
+                {"id":"review","name":"Review","mode":"sane","instructions":"Review the feature",
+                 "criterion":"Ready","onSuccess":"Share review","onFailure":"Report blockers",
+                 "selection":{"provider":"openai","model":"gpt-5.4"},"rules":[{"agentId":"brief","event":"input"}]},
+                {"id":"gate","name":"Approve","humanValidation":true,"rules":[{"agentId":"review","event":"success"}]}]})"));
+        if (call == 2) {
+            const auto result = json::parse(input.back().at("output").get<std::string>());
+            EXPECT_EQ(result.at("scope"), "navigator");
+            owned = result.at("flowId");
+            return delegateCall("navigator_link_flow", {{"flowId", personal}});
+        }
+        if (call == 3) return reply("saved", "Created and linked");
+        if (call == 4 || call == 6) return delegateCall("list_flows", json::object());
+        if (call == 5 || call == 7) {
+            const auto flows = json::parse(input.back().at("output").get<std::string>()).at("flows");
+            EXPECT_EQ(flows.size(), call == 5 ? 2u : 1u);
+            EXPECT_EQ(flows.at(0).at("id"), personal);
+            if (call == 5) {
+                EXPECT_EQ(flows.at(0).at("scope"), "user");
+                EXPECT_EQ(flows.at(1).at("scope"), "navigator");
+                EXPECT_EQ(flows.at(1).at("id"), owned);
+                return reply("listed", "Both flows");
+            }
+            return delegateCall("get_flow_definition", {{"flowId", owned}});
+        }
+        EXPECT_FALSE(input.back().dump().contains("Delivery"));
+        EXPECT_TRUE(input.back().dump().contains("Unknown flow"));
+        return reply("done", "User flow only");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, workspace);
+        co_await client.send(navigatorDraft());
+        const auto id = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"mode", "slop"},
+            {"navigatorId", id}, {"text", "Create your delivery flow and link my build"}});
+        for (const auto* tool : {"create_flow", "navigator_link_flow"}) {
+            const auto permission = co_await discussionEvent(client, "permission.requested");
+            EXPECT_EQ(permission.at("tool"), tool);
+            EXPECT_EQ(permission.at("permission"), "flow");
+            co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "yes"}});
+        }
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.list"}});
+        const auto state = (co_await discussionEvent(client, "navigator.state")).at("state");
+        EXPECT_EQ(state.at("flows").at(1).at("navigatorId"), id);
+        EXPECT_EQ(state.at("flows").at(1).at("humanValidationCount"), 1);
+        EXPECT_EQ(state.at("navigators").at(0).at("flowIds"), json::array({personal}));
+        co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Check available flows"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_FALSE(owned.empty());
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, workspace);
+        co_await client.send({{"type", "message.send"}, {"workspace", workspace}, {"text", "Check my flows"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    EXPECT_EQ(provider->inputs.size(), 8u);
+}
+
 TEST_F(SessionTest, NavigatorVoyageResumesTheDiscussionWithTheCurrentRoleAndKeepsEachTurnsRevision) {
     provider->contextLimit = 100000;
     std::string navigatorId, sessionId;

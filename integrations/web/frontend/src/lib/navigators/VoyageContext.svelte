@@ -14,6 +14,8 @@
   let linkedSession = $state('');
   const exchange = $derived(voyage.exchanges.find(item => item.sessionId === linkedSession));
   const peers = $derived(new Map(catalog.navigators.map(item => [item.id, item])));
+  const flows = $derived(catalog.flows.filter(flow => flow.navigatorId
+    ? flow.navigatorId === navigator.id : navigator.flowIds.includes(flow.id)));
   const notes = $derived([...navigator.memories, ...voyage.memories]);
   const listeners = $derived(navigator.listeners.filter(listener => listener.targetSessionId === voyage.sessionId || listener.sourceSessionId === voyage.sessionId));
   function share(peerId: string) {
@@ -28,6 +30,15 @@
     <h2>Voyage context
       <button type="button" class="icon-control" aria-label="Refresh voyage context" disabled={busy} onclick={() => oncommand('list', {})}><Icon name="refresh" size="sm" /></button>
     </h2>
+    <section>
+      <h3><Icon name="workflow" /> Flows <small>{flows.length} flow{flows.length === 1 ? '' : 's'}</small></h3>
+      {#each flows as flow (flow.id)}
+        <p>{flow.name} · {flow.navigatorId ? 'Owned' : 'Linked'}</p>
+      {:else}
+        <p>No flows owned or linked yet.</p>
+      {/each}
+      <button type="button" class="link" onclick={() => select('flows')}>Manage flows <Icon name="chevronRight" size="sm" /></button>
+    </section>
     <section>
       <h3><Icon name="book" /> Memory <small>{notes.length} note{notes.length === 1 ? '' : 's'}</small></h3>
       {#each notes as note}<p>{note.text}</p>{/each}

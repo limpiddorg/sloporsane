@@ -1698,7 +1698,9 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
-    session->setFlowTools(flowHandler(request), mode);
+    const auto navigatorId = voyageWorkspace.empty() ? std::string{} :
+        registry.navigators().owner(voyageWorkspace, session->getInfo().id);
+    session->setFlowTools(flowHandler(request, navigatorId), mode);
     if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
     retraction.reset();
     const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&

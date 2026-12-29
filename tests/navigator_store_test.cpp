@@ -137,6 +137,111 @@ TEST_F(NavigatorStoreTest, StoresOnlyChangedFieldsAndFlowPositions) {
     EXPECT_EQ(counts.integer(4), 2);
 }
 
+TEST_F(NavigatorStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeAfterDeletion) {
+    FlowStore flows(directory);
+    const auto user = flows.save(ROOT, flow());
+    auto create = save();
+    create["flowIds"] = {user};
+    auto definition = flow();
+    definition.update({{"name", "Private audit"}, {"graph", true}});
+    auto& nodes = definition["stages"][0];
+    auto gate = nodes[0];
+    gate.update({{"id", "gate"}, {"humanValidation", true}, {"policy", "any"},
+        {"instructions", ""}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
+        {"rules", {{{"agentId", "audit"}, {"event", "success"}, {"count", 1}, {"match", ""}, {"required", false}}}}});
+    nodes.push_back(gate);
+    gate.update({{"id", "disabled"}, {"humanValidationEnabled", false}});
+    nodes.push_back(gate);
+    std::string id;
+    json original;
+    {
+        NavigatorStore store(directory);
+        id = store.apply(ROOT, create, flows);
+        const auto peer = store.apply(ROOT, save("Peer"), flows);
+        const auto owned = flows.save(ROOT, definition, {}, id);
+        const auto state = store.state(ROOT, flows);
+        const auto& catalog = state.at("flows");
+        ASSERT_EQ(catalog.size(), 2u);
+        EXPECT_FALSE(catalog[0].contains("navigatorId"));
+        EXPECT_FALSE(catalog[0].contains("humanValidationCount"));
+        EXPECT_EQ(catalog[1].at("navigatorId"), id);
+        EXPECT_EQ(catalog[1].at("humanValidationCount"), 1);
+        const auto& owner = state.at("navigators")[0];
+        EXPECT_EQ(owner.at("flowIds"), json::array({user}));
+        EXPECT_EQ(owner.at("revision"), 2);
+        EXPECT_EQ(owner.at("revisions")[0].at("flows").size(), 1u);
+        original = owner.at("revisions").back().at("flows");
+        ASSERT_EQ(original.size(), 2u);
+        EXPECT_FALSE(original[0].contains("navigatorId"));
+        EXPECT_EQ(original[1].at("navigatorId"), id);
+        EXPECT_EQ(original[1].at("definition"), flows.definition(ROOT, owned).at("flow"));
+        EXPECT_TRUE(state.at("navigators")[1].at("revisions").back().at("flows").empty());
+
+        auto edit = create;
+        edit.update({{"navigatorId", id}, {"revision", 2}});
+        store.apply(ROOT, edit, flows);
+        edit["flowIds"] = {owned};
+        EXPECT_THROW(store.apply(ROOT, edit, flows), std::invalid_argument);
+        edit.update({{"navigatorId", peer}, {"revision", 1}});
+        EXPECT_THROW(store.apply(ROOT, edit, flows), std::invalid_argument);
+        EXPECT_THROW(store.linkFlow(ROOT, id, owned, flows), std::invalid_argument);
+        EXPECT_THROW(store.linkFlow(ROOT, peer, owned, flows), std::invalid_argument);
+        EXPECT_EQ(store.state(ROOT, flows), state);
+
+        definition["id"] = owned;
+        nodes[1]["humanValidationEnabled"] = false;
+        flows.save(ROOT, definition);
+        const auto changed = store.state(ROOT, flows);
+        EXPECT_EQ(changed.at("flows")[1].at("humanValidationCount"), 0);
+        EXPECT_EQ(changed.at("navigators")[0].at("revision"), 3);
+        flows.deleteFlow(ROOT, owned);
+    }
+    const auto owner = NavigatorStore(directory).state(ROOT, flows).at("navigators")[0];
+    EXPECT_EQ(owner.at("flowIds"), json::array({user}));
+    const auto& revisions = owner.at("revisions");
+    ASSERT_EQ(revisions.size(), 4u);
+    EXPECT_EQ(revisions[1].at("flows"), original);
+    EXPECT_EQ(revisions[2].at("flows")[1].at("navigatorId"), id);
+    EXPECT_EQ(revisions[3].at("flows"), revisions[0].at("flows"));
+}
+
+TEST_F(NavigatorStoreTest, LinksUserFlowsOnceWithoutReplacingSettingsOrOlderLinks) {
+    FlowStore flows(directory);
+    const auto first = flows.save(ROOT, flow());
+    const auto second = flows.save(ROOT, flow());
+    const auto foreign = flows.save(OTHER, flow());
+    std::string id, peer;
+    auto create = save("Reviewer");
+    {
+        NavigatorStore store(directory);
+        peer = store.apply(ROOT, save("Peer"), flows);
+        create.update({{"flowIds", {second}}, {"conavigatorIds", {peer}}, {"prompt", "Review tests"}});
+        id = store.apply(ROOT, create, flows);
+    }
+    // Version 1 had no scope column. Its links remain user links.
+    SessionDatabase(directory / "navigators.sqlite").execute("ALTER TABLE links DROP COLUMN owned; PRAGMA user_version=1;");
+    NavigatorStore store(directory);
+    const auto owned = flows.save(ROOT, flow(), {}, id);
+    store.linkFlow(ROOT, id, first, flows);
+    store.linkFlow(ROOT, id, first, flows);
+    EXPECT_THROW(store.linkFlow(OTHER, id, foreign, flows), std::invalid_argument);
+    EXPECT_THROW(store.linkFlow(ROOT, id, foreign, flows), std::invalid_argument);
+    create.update({{"navigatorId", id}, {"revision", 1}});
+    EXPECT_THROW(store.apply(ROOT, create, flows), std::invalid_argument);
+    const auto nav = store.state(ROOT, flows).at("navigators")[1];
+    EXPECT_EQ(nav.at("revision"), 2);
+    EXPECT_EQ(nav.at("name"), "Reviewer");
+    EXPECT_EQ(nav.at("prompt"), "Review tests");
+    EXPECT_EQ(nav.at("conavigatorIds"), json::array({peer}));
+    EXPECT_EQ(nav.at("flowIds"), json::array({second, first}));
+    const auto& links = nav.at("revisions").back().at("flows");
+    ASSERT_EQ(links.size(), 3u);
+    EXPECT_EQ(links[0].at("id"), second);
+    EXPECT_EQ(links[1].at("id"), first);
+    EXPECT_EQ(links[2].at("id"), owned);
+    EXPECT_EQ(links[2].at("navigatorId"), id);
+}
+
 TEST_F(NavigatorStoreTest, RejectsInvalidAndCrossWorkspaceReferencesWithoutPartialWrites) {
     FlowStore flows(directory);
     NavigatorStore store(directory);

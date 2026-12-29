@@ -897,6 +897,18 @@ REPLACE_ALL ["old value","new value"]
   Conavigators and listeners in its launch workspace. Every conversation with
   one is a voyage, backed by a single persistent Discussion. Ordinary
   subsessions and flow jobs retain their existing lifetimes and permissions.
+- Before orchestrating work and as useful subtasks emerge during execution,
+  human-led Navigators check suitable flows, preferring their own or linked
+  flows. Inspect actual paths, side effects and enabled human validations.
+  Propose reusable flows for recurring processes, including work noticed by
+  the Navigator itself. Prefer one-off flows for meaningful dependencies within
+  a turn, subsessions for independent work and direct execution for small tasks.
+- Persistent creation defaults to the current Navigator across its voyages.
+  Ordinary Discussions create only user flows. Human-led Slop voyages may
+  explicitly create or link user flows without transferring ownership. Never
+  expose another Navigator's flows through model tools. Creation, linking and
+  submission each require explicit user direction and normal flow permissions.
+  Show owned flows separately from linkable user flows in Navigator settings.
 - Bind each turn to the configuration in effect when it starts. Apply edits on
   the next turn. Keep old flow definitions readable after changes or deletion;
   never replay an action or recover permissions from a revision.
