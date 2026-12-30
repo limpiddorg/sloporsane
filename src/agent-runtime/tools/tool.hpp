@@ -68,6 +68,8 @@ struct ToolContext {
     std::string callId;
     // Only the principal Discussion worker may yield an authorized shell process.
     class BashJob* bashJob = nullptr;
+    // Hard canonical boundary, independent of the working directory and any external grants.
+    std::optional<std::filesystem::path> inspectionRoot;
 };
 
 class Tool {

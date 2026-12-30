@@ -198,7 +198,8 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
     state.discussionAgent->setFlowTools(std::move(handler), mode == ExecutionMode::SLOP);
 }
 
-void Session::setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated, std::string notes, bool coordinator) {
+void Session::setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated, std::string notes,
+        bool coordinator, std::filesystem::path launchWorkspace) {
     if (executing) throw std::logic_error("Cannot replace Navigator during execution");
     pendingNavigator.reset();
     const auto& history = journal->summaries();
@@ -210,7 +211,7 @@ void Session::setNavigator(std::string context, Agent::NavigatorHandler handler,
         [access = memoryAccess, automated] { return !automated && access->load() == MemoryMode::READ_WRITE; },
         false, automated, [access = memoryAccess, notes = std::move(notes)] {
             return access->load() == MemoryMode::OFF ? std::string{} : notes;
-        }, coordinator);
+        }, coordinator, std::move(launchWorkspace));
 }
 
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {

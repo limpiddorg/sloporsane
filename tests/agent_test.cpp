@@ -1,5 +1,6 @@
 #include <agent-runtime/agent.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
+#include <agent-runtime/core/ripgrep.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
 #include <agent-runtime/tools/fs/read.hpp>
 
@@ -741,25 +742,29 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
     EXPECT_FALSE(fake->received.dump().contains("private-role-revision"));
 }
 
-TEST(AgentTest, DirectNavigatorCanCoordinateSeveralVoyagesButCannotUseWorkspaceOrVoyageMemory) {
+TEST(AgentTest, DirectNavigatorCanInspectLocallyAndCoordinateButCannotExecuteOrUseVoyageMemory) {
     for (const bool slop : {false, true}) {
         SCOPED_TRACE(slop);
         int work = 0, memory = 0;
         ToolRegistry tools;
-        for (const auto* id : {"read", "bash", "write", "create_subsession", "run_flow", "rerun_approved_action"})
+        for (const auto* id : {"read", "grep", "glob", "bash", "wait", "write", "edit", "create_subsession", "run_flow", "rerun_approved_action"})
             tools.add(std::make_unique<CatalogTool>(id, work));
         auto provider = std::make_unique<FakeProvider>();
         provider->generateTools = [slop, first = true](const auto& definitions) mutable {
-            for (const auto* id : {"read", "bash", "write", "run_flow", "create_subsession", "rerun_approved_action",
-                    "voyage_memory", "navigator_notify", "navigator_listen", "navigator_navigate"})
+            for (const auto* id : {"bash", "wait", "write", "edit", "git_diff", "webfetch", "workspace", "worktree", "skill",
+                    "run_flow", "create_subsession", "rerun_approved_action", "voyage_memory", "navigator_notify", "navigator_listen", "navigator_navigate"})
                 EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 0) << id;
-            for (const auto* id : {"navigator_read", "navigator_list", "navigator_start", "navigator_update", "navigator_stop",
+            const bool canSearch = !core::installedRipgrep().empty();
+            for (const auto* id : {"grep", "glob"})
+                EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), canSearch) << id;
+            for (const auto* id : {"read", "navigator_read", "navigator_list", "navigator_start", "navigator_update", "navigator_stop",
                     "navigator_skip", "memory_read", "navigator_memory", "list_flows", "get_flow_definition"})
                 EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 1) << id;
             for (const auto* id : {"navigator_share", "navigator_link_flow", "create_flow", "submit_flow_task"})
                 EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), slop) << id;
             if (!std::exchange(first, false)) return answer();
-            return toolBatch("pilot", {{"read", json::object()}, {"bash", json::object()}, {"write", json::object()},
+            return toolBatch("pilot", {{"read", {{"filePath", "."}}}, {"read", {{"filePath", "."}}}, {"read", {{"filePath", ".."}}},
+                {"bash", {{"command", "pwd"}, {"mainCommand", "pwd"}}}, {"write", {{"filePath", "blocked"}, {"content", "no"}}},
                 {"run_flow", json::object()}, {"create_subsession", json::object()}, {"rerun_approved_action", json::object()},
                 {"memory_read", json::object()}, {"voyage_memory", {{"text", "Wrong scope"}}},
                 {"navigator_start", {{"title", "Schema"}, {"text", " "}}}, {"navigator_update", {{"sessionId", "a"}, {"text", 1}}},
@@ -770,7 +775,13 @@ TEST(AgentTest, DirectNavigatorCanCoordinateSeveralVoyagesButCannotUseWorkspaceO
                 {"navigator_update", {{"sessionId", "a"}, {"text", "Only migrations"}}}, {"navigator_list", json::object()},
                 {"navigator_stop", {{"sessionId", "b"}}}, {"navigator_memory", {{"text", "Prefer concise reports"}}}});
         };
-        Agent agent(std::move(provider), "model", std::move(tools));
+        const auto cwd = std::filesystem::current_path();
+        Agent agent(std::move(provider), "model", std::move(tools), {cwd, cwd});
+        agent.setPermissionHandler([reads = 0](const ToolPermissionRequest& request, const auto&) mutable {
+            EXPECT_NE(request.permission, "external_directory");
+            if (request.permission == "read" && ++reads == 2) throw std::runtime_error("Read disabled");
+            return PermissionAnswer{};
+        }, cwd.parent_path()); // A broader connection grant cannot widen the Navigator's workspace.
         agent.setSanePlanning(!slop);
         agent.setFlowTools([](Agent::FlowAction, const auto&) { return json::object(); }, slop);
         agent.setToolSource([](auto) {
@@ -790,8 +801,18 @@ TEST(AgentTest, DirectNavigatorCanCoordinateSeveralVoyagesButCannotUseWorkspaceO
             return json::object();
         }, [] { return true; }, slop};
         navigator.coordinator = true;
+        navigator.launchWorkspace = cwd;
         agent.append({"user", MessageRole::USER, {TextContent{"Review schema"}}});
         agent.run({}, false, {}, nullptr, navigator).get();
+        std::vector<bool> errors;
+        for (const auto& message : agent.getMessages())
+            if (message.role == MessageRole::TOOL) errors.push_back(std::get<ToolResultContent>(message.content.front()).isError);
+        ASSERT_GE(errors.size(), 5u);
+        EXPECT_FALSE(errors[0]) << "Local read";
+        EXPECT_TRUE(errors[1]) << "Same local read after permission refusal";
+        EXPECT_TRUE(errors[2]) << "Parent directory read despite a broader connection grant";
+        EXPECT_TRUE(errors[3]) << "Forged bash call";
+        EXPECT_TRUE(errors[4]) << "Forged write call";
         EXPECT_EQ(work, 0);
         EXPECT_EQ(memory, 1);
         EXPECT_EQ(requests, (std::vector<json>{

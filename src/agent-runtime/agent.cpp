@@ -1132,7 +1132,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 const bool automated = voyage && voyage->automated;
                 const bool coordinator = voyage && voyage->coordinator;
                 const bool restricted = evaluating || automated || coordinator;
-                auto isolated = evaluating || (automated && !coordinator) ? inspectionTools(evaluating) : ToolRegistry{};
+                const bool routing = coordinator && automated;
+                auto isolated = restricted && !routing ? inspectionTools(evaluating) : ToolRegistry{};
                 auto& activeTools = restricted ? isolated : tools;
                 auto* children = restricted ? nullptr : subsessions.get();
                 if (flowHandler && !evaluating && !automated) {
@@ -1444,6 +1445,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             }
                             auto context = toolContext;
                             context.callId = call.callId;
+                            if (coordinator && !automated) context.inspectionRoot = voyage->launchWorkspace.empty()
+                                ? context.permissionRoot.value_or(context.directory) : voyage->launchWorkspace;
                             const auto previousCheck = context.checkCancelled;
                             context.checkCancelled = [checkCancelled, previousCheck] {
                                 checkCancelled();

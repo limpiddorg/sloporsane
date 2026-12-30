@@ -730,6 +730,11 @@ their journals are not separate voyages or sources of permission grants.
 
 These are model tools, not `navigator.*` client commands:
 
+- In a human-led Session, `read`, `glob` and `grep` support brief factual checks
+  in the Navigator's launch workspace only. Normal permissions apply in Sane and
+  Slop. External access is not available. Calls and results use the Session's
+  ordinary Discussion Activity, without creating a voyage or flow. Hidden routing
+  decisions cannot use these tools.
 - `navigator_list({})` lists this Navigator's other voyages with their activity.
   `navigator_read({sessionId})` reads one such voyage's status, objective when
   available and recent visible conversation text, never tool transcripts. A

@@ -19,6 +19,7 @@
 #include <agent-runtime/tools/fs/read.hpp>
 #include <agent-runtime/tools/common/bash.hpp>
 #include <agent-runtime/core/process.hpp>
+#include <agent-runtime/core/ripgrep.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/experimental/awaitable_operators.hpp>
 #include <asio/local/connect_pair.hpp>
@@ -2780,6 +2781,56 @@ TEST_F(SessionTest, NavigatorDirectSessionsKeepIndependentHistoriesAndShareOnlyT
     EXPECT_FALSE(provider->inputs.back().dump().contains("First private topic"));
 }
 
+TEST_F(SessionTest, NavigatorSessionChecksWorkspaceFilesWithoutCreatingAVoyageOrFollowingExternalLinks) {
+    fs::create_directory(directory / "migrations");
+    std::ofstream(directory / "migrations/42.sql") << "CREATE TABLE invoices;\n";
+    std::ofstream(configurationDirectory / "private.sql") << "CREATE TABLE outside_only;\n";
+    fs::create_directory_symlink(configurationDirectory, directory / "external");
+    const std::vector<std::pair<std::string, json>> calls{
+        {"glob", {{"pattern", "*.sql"}, {"path", "migrations"}}},
+        {"grep", {{"pattern", "CREATE TABLE"}, {"path", "migrations"}}},
+        {"read", {{"filePath", "migrations/42.sql"}}},
+        {"read", {{"filePath", "external/private.sql"}}},
+        {"grep", {{"pattern", "CREATE TABLE"}, {"path", configurationDirectory.string()}}},
+        {"glob", {{"pattern", "*.sql"}, {"path", "external"}}}};
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call > calls.size()) return reply("checked", "migrations/42.sql:1 creates invoices");
+        const auto& [name, args] = calls.at(call - 1);
+        auto result = submitImplementation(args, call);
+        result["output"][0]["name"] = name;
+        return result;
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        const auto id = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        co_await client.send({{"type", "message.send"}, {"navigatorId", id}, {"navigatorSession", true},
+            {"mode", "slop"}, {"text", "Which migration creates invoices?"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.list"}});
+        const auto nav = (co_await discussionEvent(client, "navigator.state")).at("state").at("navigators").at(0);
+        EXPECT_EQ(nav.at("sessions").size(), 1u);
+        EXPECT_TRUE(nav.at("voyages").empty());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider));
+    ASSERT_EQ(provider->inputs.size(), calls.size() + 1);
+    const auto prompt = provider->inputs.front().dump();
+    EXPECT_TRUE(prompt.contains("use read, glob or grep here"));
+    EXPECT_TRUE(prompt.contains("Do not start or update a voyage"));
+    const bool canSearch = !core::installedRipgrep().empty();
+    if (canSearch) {
+        EXPECT_TRUE(provider->inputs[1].back().at("output").get<std::string>().contains("42.sql"));
+        EXPECT_TRUE(provider->inputs[2].back().at("output").get<std::string>().contains("CREATE TABLE invoices"));
+    }
+    EXPECT_TRUE(provider->inputs[3].back().at("output").get<std::string>().contains("CREATE TABLE invoices"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("outside_only"));
+    SessionRegistry restored(directory / "sessions", factory());
+    std::vector<bool> errors;
+    for (const auto& message : restored.load(provider->sessionId)->getMessages())
+        if (message.role == MessageRole::TOOL) errors.push_back(std::get<ToolResultContent>(message.content.front()).isError);
+    EXPECT_EQ(errors, (std::vector<bool>{!canSearch, !canSearch, false, true, true, true}));
+}
+
 TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnlyTheirReports) {
     auto rollback = std::make_shared<ProviderState>();
     auto schema = std::make_shared<ProviderState>();
@@ -2856,7 +2907,9 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnly
     EXPECT_TRUE(mission.contains("Inspect migration 42"));
     EXPECT_TRUE(mission.contains("Check rollback order"));
     EXPECT_FALSE(mission.contains("Private discussion request"));
-    for (const auto* name : {"read", "create_subsession", "run_flow"}) {
+    EXPECT_EQ(std::ranges::count(rollback->toolNames, "read"), 1);
+    EXPECT_EQ(std::ranges::count(provider->toolNames, "read"), 1);
+    for (const auto* name : {"create_subsession", "run_flow"}) {
         EXPECT_EQ(std::ranges::count(rollback->toolNames, name), 1) << name;
         EXPECT_EQ(std::ranges::count(provider->toolNames, name), 0) << name;
     }

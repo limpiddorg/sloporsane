@@ -900,12 +900,18 @@ REPLACE_ALL ["old value","new value"]
   in parallel and receives their results and blockers. Each conversation keeps
   its own history and compaction boundary. Permissions never travel with a task
   or a report.
-- A Session answers the user and coordinates work, without direct workspace
-  tools, subsessions or one-off flows. Check existing voyages first. Start one
-  per independent objective, with enough context and verification criteria to
-  work without the Session's history. In both Sane and Slop, a Session can start,
-  update or stop its Navigator's voyages. Human-led assignments use the sending
-  turn's mode and normal tool permissions. Cancellation does not undo changes.
+- In Sane and Slop, a Session answers brief factual code questions directly
+  using `read`, `glob` or `grep` within the Navigator's launch workspace only,
+  under normal permissions. Cite relevant files and lines. Do not use a voyage
+  or flow for these checks. If blocked, report the limitation without delegating
+  automatically.
+- Use voyages for independent work, including large reviews. A Session has no
+  other workspace tools, subsessions or one-off flows. Check existing voyages
+  first. Give each independent objective its own voyage with enough context and
+  verification criteria to work without the Session's history. In both Sane and
+  Slop, a Session can start, update or stop its Navigator's voyages. Human-led
+  assignments use the sending turn's mode and normal tool permissions.
+  Cancellation does not undo changes.
 - Within a voyage, Discussion with the user, Navigation (execution) and explicit
   Co-Navigator exchanges share one context. Work happens in the conversation,
   under its normal mode and permission rules, not in a second Navigation worker.

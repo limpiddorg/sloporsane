@@ -48,6 +48,7 @@ public:
         bool automated = false;
         std::function<std::string()> notes;
         bool coordinator = false; // Direct conversation or automated routing, never a voyage.
+        std::filesystem::path launchWorkspace;
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
