@@ -196,7 +196,6 @@ private:
     struct NavigationResult {
         std::string destinationId, text;
         std::optional<Message> objective;
-        std::string voyageId{}, parentId{};
     };
     using Event = std::variant<IntegrationRequest, AgentUpdate, PermissionEvent, QuestionEvent, BtwEvent, Disconnected, SessionsChanged, WorkspaceChanged, Ping, CodexQuotaReady, McpRestored, ImplementationNext, WorkspaceRequest, Reattach, WorktreeReply, DesktopFrame, NavigationMission, NavigationResult>;
     bool dispatching = false;

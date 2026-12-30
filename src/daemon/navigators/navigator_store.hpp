@@ -44,7 +44,6 @@ public:
     std::string log(const std::string& workspace, const std::string& navigatorId, const nlohmann::json& entry);
     std::string lastEvent(const std::string& contextId);
     std::string sessionRequest(const std::string& sessionId);
-    std::vector<std::string> subscribers(const std::string& voyageId);
     nlohmann::json logbook(const std::string& workspace, const std::string& navigatorId, const std::string& before = {});
 
     std::optional<std::int64_t> nextDeadline();

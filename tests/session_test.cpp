@@ -1491,9 +1491,11 @@ TEST(ReplyPushTest, InvalidMetadataLeavesChatUsable) {
     }
 }
 
-asio::awaitable<json> discussionEvent(ConnectionSocket& client, std::string type) {
+asio::awaitable<json> discussionEvent(ConnectionSocket& client, std::string type, std::vector<json>* received = nullptr) {
     for (;;) {
         auto event = co_await receiveEvent(client);
+        if (received && event.contains("messages"))
+            for (const auto& message : event.at("messages")) received->push_back(message);
         if (event.at("type") == type) co_return event;
         if (event.at("type") == "request.failed" || event.at("type") == "execution.failed" ||
             event.at("type") == "execution.cancelled" || event.at("type") == "permission.requested")
@@ -2936,13 +2938,32 @@ TEST_F(SessionTest, NavigatorSessionChecksWorkspaceFilesWithoutCreatingAVoyageOr
     EXPECT_EQ(errors, (std::vector<bool>{!canSearch, !canSearch, false, true, true, true}));
 }
 
-TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnlyTheirReports) {
+// A detached voyage can finish before or after the Session's own completion.
+// Wait for its actual state while retaining interleaved chat messages for assertions.
+asio::awaitable<json> awaitVoyage(ConnectionSocket& client, std::vector<json>& received,
+        std::string title, std::string status, std::size_t turns = 1) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    for (;;) {
+        co_await client.send({{"type", "navigator.list"}});
+        const auto listed = co_await discussionEvent(client, "navigator.state", &received);
+        const auto& navigator = listed.at("state").at("navigators").at(0);
+        for (const auto& voyage : navigator.at("voyages"))
+            if (voyage.at("title") == title && voyage.at("status") == status && voyage.at("turns").size() == turns)
+                co_return navigator;
+        if (std::chrono::steady_clock::now() >= deadline)
+            throw std::runtime_error("Expected " + title + " to be " + status + ": " + navigator.at("voyages").dump());
+        asio::steady_timer timer(co_await asio::this_coro::executor, std::chrono::milliseconds(10));
+        co_await timer.async_wait(asio::use_awaitable);
+    }
+}
+
+TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndReadsResultsOnlyOnRequest) {
     auto rollback = std::make_shared<ProviderState>();
     auto schema = std::make_shared<ProviderState>();
     auto create = voyageFactory(provider, {{"Rollback", rollback}, {"Schema", schema}});
     std::promise<void> started, release;
     auto entered = started.get_future();
-    provider->respond = [](const json&, std::size_t call) {
+    provider->respond = [&](const json&, std::size_t call) {
         if (call == 1) return delegateCall("navigator_memory", {{"text", "Check rollback order"}});
         if (call == 2) return delegateCall("navigator_start", {{"title", "Rollback"}, {"text", "Inspect migration 42"}});
         if (call == 3) {
@@ -2951,18 +2972,24 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnly
             next["output"][0].update({{"id", "fc_schema"}, {"call_id", "schema"}});
             return next;
         }
+        if (call == 5) return reply("direct", "Voyage Rollback (discussion)\n\nAn unrelated Session reply");
+        if (call == 6) return delegateCall("navigator_read", {{"sessionId", rollback->sessionId}});
         return reply("chat_" + std::to_string(call), "Session reply");
     };
-    schema->responseText = "Column types verified";
+    schema->respond = [](const json&, std::size_t call) {
+        if (call > 1) throw std::runtime_error("Private schema failure");
+        return reply("schema", "Column types verified");
+    };
     rollback->respond = [&started, ready = release.get_future().share()](const json&, std::size_t call) {
-        if (call > 1) return reply("report_" + std::to_string(call), "Rollback order verified");
+        if (call > 1) return reply("report_" + std::to_string(call), call == 2 ? "Rollback order verified" : "Private follow-up");
         started.set_value();
         EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
         auto response = reply("progress", "Internal inspection in progress");
         response["output"].push_back(delegateCall("voyage_memory", {{"text", "Rollback uses index 12"}}).at("output").front());
         return response;
     };
-    std::string discussionId, reportId;
+    std::string discussionId;
+    std::vector<json> received;
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureNavigatorClient(client, directory.string());
         co_await client.send({{"type", "memory.set"}, {"memoryMode", "read_write"}});
@@ -2971,16 +2998,14 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnly
         const auto created = co_await discussionEvent(client, "navigator.state");
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "sane"}, {"model", "gpt-5.4"},
             {"navigatorId", created.at("navigatorId")}, {"navigatorSession", true}, {"text", "Private discussion request"}});
-        discussionId = (co_await discussionEvent(client, "session.created")).at("session").at("id");
-        co_await discussionEvent(client, "execution.completed");
-        const auto first = co_await discussionEvent(client, "harness.message_arrived");
-        EXPECT_TRUE(first.at("messages").dump().contains("Column types verified"));
+        discussionId = (co_await discussionEvent(client, "session.created", &received)).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed", &received);
         co_await awaitFuture(entered);
+        co_await awaitVoyage(client, received, "Schema", "completed");
         co_await client.send({{"type", "message.send"}, {"text", "An unrelated question"}});
-        co_await discussionEvent(client, "execution.completed");
+        co_await discussionEvent(client, "execution.completed", &received);
         co_await client.send({{"type", "navigator.list"}});
-        const auto listed = co_await discussionEvent(client, "navigator.state");
-        const auto& navigator = listed.at("state").at("navigators").at(0);
+        const auto navigator = (co_await discussionEvent(client, "navigator.state", &received)).at("state").at("navigators").at(0);
         EXPECT_EQ(navigator.at("sessions").size(), 1u);
         EXPECT_EQ(navigator.at("sessions").at(0).at("sessionId"), discussionId);
         EXPECT_EQ(navigator.at("sessions").at(0).at("running"), false);
@@ -2992,18 +3017,22 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnly
             EXPECT_TRUE(voyage.at("navigationTurns").empty());
         }
         release.set_value();
-        const auto result = co_await discussionEvent(client, "harness.message_arrived");
-        EXPECT_EQ(result.at("sessionId"), discussionId);
-        EXPECT_EQ(result.at("messages").size(), 1u);
-        const auto& report = result.at("messages").at(0);
-        reportId = report.at("id");
-        EXPECT_TRUE(reportId.starts_with("navigation_result_"));
-        EXPECT_EQ(report.at("role"), "assistant");
-        EXPECT_EQ(report.at("content").size(), 1u);
-        EXPECT_TRUE(report.at("content").at(0).at("text").get<std::string>().contains("Rollback order verified"));
+        const auto finished = co_await awaitVoyage(client, received, "Rollback", "completed");
+        EXPECT_EQ(finished.at("sessions"), navigator.at("sessions"));
+        co_await client.send({{"type", "session.list"}});
+        const auto catalog = (co_await discussionEvent(client, "session.listed", &received)).at("sessions");
+        EXPECT_EQ(catalog.size(), 3u);
+        for (const auto& item : catalog)
+            EXPECT_EQ(item.value("unseenCompletion", false), item.at("id") != discussionId);
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
-    ASSERT_FALSE(reportId.empty());
+    ASSERT_EQ(provider->inputs.size(), 5u);
+    const auto live = json(received).dump();
+    EXPECT_TRUE(live.contains("An unrelated Session reply"));
+    EXPECT_FALSE(live.contains("navigation_result_"));
+    EXPECT_FALSE(live.contains("Column types verified"));
+    EXPECT_FALSE(live.contains("Rollback order verified"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Column types verified"));
     ASSERT_EQ(rollback->inputs.size(), 2u);
     ASSERT_EQ(schema->inputs.size(), 1u);
     EXPECT_NE(schema->sessionId, rollback->sessionId);
@@ -3028,11 +3057,11 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnly
         const auto& nav = listed.at("state").at("navigators").at(0);
         EXPECT_EQ(nav.at("sessions").at(0).at("turns").size(), 2u);
         const auto& logbook = nav.at("logbook");
-        EXPECT_EQ(logbook.front().at("action"), "Delivered to Session");
-        EXPECT_EQ(logbook.front().at("sessionId"), discussionId);
-        EXPECT_EQ(logbook.front().at("parentId"), logbook.at(1).at("id"));
-        EXPECT_EQ(logbook.at(1).at("action"), "Completed");
+        EXPECT_EQ(logbook.front().at("action"), "Completed");
         EXPECT_EQ(logbook.front().at("voyageId"), rollback->sessionId);
+        EXPECT_FALSE(logbook.dump().contains("Delivered to Session"));
+        EXPECT_FALSE(logbook.dump().contains("Rollback order verified"));
+        EXPECT_FALSE(logbook.dump().contains("Column types verified"));
         EXPECT_EQ(std::ranges::count_if(logbook, [&](const json& entry) {
             return entry.at("action") == "Created voyage" && entry.at("sessionId") == discussionId &&
                 entry.at("parentId") == logbook.back().at("id");
@@ -3046,23 +3075,52 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndRestoresOnly
         EXPECT_TRUE(history.contains("Internal inspection in progress"));
         EXPECT_TRUE(history.contains("Rollback order verified"));
         EXPECT_FALSE(history.contains("An unrelated question"));
+        EXPECT_FALSE(history.contains("Column types verified"));
         co_await client.send({{"type", "message.send"}, {"text", "Continue directly"}});
         co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", schema->sessionId}});
+        const auto other = (co_await discussionEvent(client, "session.attached")).at("messages").dump();
+        EXPECT_TRUE(other.contains("Column types verified"));
+        EXPECT_FALSE(other.contains("Rollback order verified"));
+        EXPECT_FALSE(other.contains("Private follow-up"));
+        co_await client.send({{"type", "message.send"}, {"text", "Check schema again"}});
+        const auto failure = co_await discussionEvent(client, "execution.failed");
+        EXPECT_TRUE(failure.at("error").get<std::string>().contains("Private schema failure"));
+        co_await client.send({{"type", "navigator.list"}});
+        const auto updated = (co_await discussionEvent(client, "navigator.state")).at("state").at("navigators").at(0);
+        EXPECT_EQ(updated.at("logbook").front().at("action"), "Failed");
+        EXPECT_FALSE(updated.at("logbook").dump().contains("Private schema failure"));
+        EXPECT_FALSE(updated.at("logbook").dump().contains("Private follow-up"));
         co_await client.send({{"type", "session.attach"}, {"sessionId", discussionId}});
         const auto discussion = co_await discussionEvent(client, "session.attached");
-        const auto& messages = discussion.at("messages");
-        EXPECT_EQ(std::ranges::count_if(messages, [&](const json& message) { return message.at("id") == reportId; }), 1);
-        EXPECT_FALSE(messages.dump().contains("Internal inspection in progress"));
-        co_await client.send({{"type", "message.send"}, {"text", "What did you learn?"}});
+        const auto messages = discussion.at("messages").dump();
+        EXPECT_TRUE(messages.contains("Voyage Rollback (discussion)"));
+        EXPECT_FALSE(messages.contains("navigation_result_"));
+        EXPECT_FALSE(messages.contains("Rollback order verified"));
+        EXPECT_FALSE(messages.contains("Column types verified"));
+        EXPECT_FALSE(messages.contains("Private follow-up"));
+        EXPECT_FALSE(messages.contains("Private schema failure"));
+        co_await client.send({{"type", "message.send"}, {"text", "Read the rollback voyage"}});
         co_await discussionEvent(client, "execution.completed");
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
-    ASSERT_EQ(provider->inputs.size(), 6u);
-    const auto resumed = provider->inputs.back().dump();
-    EXPECT_TRUE(resumed.contains("Rollback order verified"));
-    EXPECT_TRUE(resumed.contains("Column types verified"));
+    ASSERT_EQ(schema->inputs.size(), 2u);
+    EXPECT_FALSE(schema->inputs.back().dump().contains("Rollback order verified"));
+    EXPECT_FALSE(schema->inputs.back().dump().contains("Private follow-up"));
+    ASSERT_EQ(provider->inputs.size(), 7u);
+    const auto resumed = provider->inputs[5].dump();
+    EXPECT_TRUE(resumed.contains("An unrelated Session reply"));
+    EXPECT_FALSE(resumed.contains("Rollback order verified"));
+    EXPECT_FALSE(resumed.contains("Column types verified"));
+    EXPECT_FALSE(resumed.contains("Private follow-up"));
+    EXPECT_FALSE(resumed.contains("Private schema failure"));
     EXPECT_FALSE(resumed.contains("Rollback uses index 12"));
     EXPECT_FALSE(resumed.contains("Internal inspection in progress"));
+    const auto read = json::parse(provider->inputs.back().back().at("output").get<std::string>());
+    EXPECT_EQ(read.at("sessionId"), rollback->sessionId);
+    EXPECT_TRUE(read.at("messages").dump().contains("Rollback order verified"));
+    EXPECT_TRUE(read.at("messages").dump().contains("Private follow-up"));
+    EXPECT_FALSE(read.dump().contains("Column types verified"));
 }
 
 TEST_F(SessionTest, NavigatorSessionCanCheckAndStopASlopVoyageWithoutCancellingItself) {
@@ -3070,6 +3128,7 @@ TEST_F(SessionTest, NavigatorSessionCanCheckAndStopASlopVoyageWithoutCancellingI
     worker->waitForCancellation = true;
     auto entered = worker->entered.get_future();
     std::string voyage;
+    std::vector<json> received;
     provider->respond = [&](const json& input, std::size_t call) {
         if (call == 1) return delegateCall("navigator_start", {{"title", "Migration"}, {"text", "Prepare migration"}});
         if (call == 2) voyage = json::parse(input.back().at("output").get<std::string>()).at("sessionId");
@@ -3083,14 +3142,17 @@ TEST_F(SessionTest, NavigatorSessionCanCheckAndStopASlopVoyageWithoutCancellingI
         const auto created = co_await discussionEvent(client, "navigator.state");
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "slop"},
             {"navigatorId", created.at("navigatorId")}, {"navigatorSession", true}, {"text", "Start work"}});
-        co_await discussionEvent(client, "execution.completed");
+        co_await discussionEvent(client, "execution.completed", &received);
         co_await awaitFuture(entered);
         co_await client.send({{"type", "message.send"}, {"text", "Check progress and stop"}});
-        co_await discussionEvent(client, "execution.completed");
-        const auto stopped = co_await discussionEvent(client, "harness.message_arrived");
-        EXPECT_TRUE(stopped.at("messages").dump().contains("cancelled"));
+        co_await discussionEvent(client, "execution.completed", &received);
+        const auto stopped = co_await awaitVoyage(client, received, "Migration", "stopped");
+        EXPECT_EQ(stopped.at("voyages").at(0).at("running"), false);
+        EXPECT_EQ(stopped.at("sessions").at(0).at("turns").size(), 2u);
+        EXPECT_FALSE(stopped.at("logbook").dump().contains("Delivered to Session"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider, {{"Migration", worker}}));
+    EXPECT_FALSE(json(received).dump().contains("navigation_result_"));
     ASSERT_EQ(provider->inputs.size(), 5u);
     for (const auto* name : {"navigator_start", "navigator_list", "navigator_stop"})
         EXPECT_EQ(std::ranges::count(provider->toolNames, name), 1) << name;
@@ -3103,18 +3165,92 @@ TEST_F(SessionTest, NavigatorSessionCanCheckAndStopASlopVoyageWithoutCancellingI
     EXPECT_EQ(json::parse(provider->inputs[4].back().at("output").get<std::string>()).at("stopped"), true);
 }
 
-TEST_F(SessionTest, NavigatorSessionWakesAnExistingVoyageAndReceivesBlockedPermissionAndDetachedResult) {
+TEST_F(SessionTest, NavigatorSessionSteersOnceAndReadingTheReplyDoesNotSubscribeToLaterAnswers) {
     auto worker = std::make_shared<ProviderState>();
+    std::promise<void> started, release;
+    auto entered = started.get_future();
+    worker->respond = [&started, ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call == 1) {
+            started.set_value();
+            EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+            // Steering is consumed between a tool result and the next generation.
+            return delegateCall("navigator_list", json::object());
+        }
+        return reply("answer_" + std::to_string(call), call == 2 ? "Steered answer" : "Private later answer");
+    };
     std::string voyage;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("navigator_start", {{"title", "Migration"}, {"text", "Inspect migration"}});
+        if (call == 2) voyage = json::parse(input.back().at("output").get<std::string>()).at("sessionId");
+        if (call == 3) return delegateCall("navigator_update", {{"sessionId", voyage}, {"text", "Include foreign keys"}});
+        if (call == 5) return delegateCall("navigator_read", {{"sessionId", voyage}});
+        return reply("chat_" + std::to_string(call), "Acknowledged");
+    };
+    std::vector<json> received;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        const auto created = co_await discussionEvent(client, "navigator.state");
+        co_await client.send({{"type", "message.send"}, {"navigatorId", created.at("navigatorId")},
+            {"navigatorSession", true}, {"mode", "sane"}, {"text", "Start work"}});
+        const auto discussion = (co_await discussionEvent(client, "session.created", &received)).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed", &received);
+        co_await awaitFuture(entered);
+        co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Expand the review"}});
+        co_await discussionEvent(client, "execution.completed", &received);
+        release.set_value();
+        co_await awaitVoyage(client, received, "Migration", "completed");
+        EXPECT_FALSE(json(received).dump().contains("Steered answer"));
+        co_await client.send({{"type", "message.send"}, {"text", "Read the migration review"}});
+        co_await discussionEvent(client, "execution.completed", &received);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", voyage}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "message.send"}, {"text", "Continue the review privately"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", discussion}});
+        co_await discussionEvent(client, "session.attached", &received);
+        co_await client.send({{"type", "message.send"}, {"text", "An unrelated question"}});
+        co_await discussionEvent(client, "execution.completed", &received);
+        const auto state = co_await awaitVoyage(client, received, "Migration", "completed", 2);
+        EXPECT_EQ(state.at("sessions").at(0).at("turns").size(), 4u);
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider, {{"Migration", worker}}));
+    ASSERT_EQ(worker->inputs.size(), 3u);
+    EXPECT_TRUE(worker->inputs[1].dump().contains("Include foreign keys"));
+    const auto history = SessionJournal(directory / "sessions" / voyage).readAll();
+    EXPECT_EQ(std::ranges::count_if(history, [](const Message& message) { return message.id.starts_with("steer_"); }), 1);
+    EXPECT_TRUE(json(history).dump().contains("Private later answer"));
+    ASSERT_EQ(provider->inputs.size(), 7u);
+    const auto update = json::parse(provider->inputs[3].back().at("output").get<std::string>());
+    EXPECT_EQ(update.at("updated"), true);
+    EXPECT_EQ(update.at("started"), false);
+    EXPECT_EQ(update.at("queued"), false);
+    EXPECT_FALSE(provider->inputs[4].dump().contains("Steered answer"));
+    EXPECT_TRUE(provider->inputs[5].back().at("output").get<std::string>().contains("Steered answer"));
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Private later answer"));
+    EXPECT_FALSE(json(received).dump().contains("Private later answer"));
+    EXPECT_FALSE(json(received).dump().contains("navigation_result_"));
+}
+
+TEST_F(SessionTest, NavigatorSessionQueuesAndWakesAVoyageWithoutReceivingItsPermissionRequestOrReplies) {
+    auto worker = std::make_shared<ProviderState>();
+    std::string voyage, discussion;
+    std::vector<json> received;
     provider->respond = [&](const json& input, std::size_t call) {
         if (call == 1) return delegateCall("navigator_start", {{"title", "Migration"}, {"text", "First mission"}});
         if (call == 2) voyage = json::parse(input.back().at("output").get<std::string>()).at("sessionId");
         if (call == 3) return delegateCall("navigator_update", {{"sessionId", voyage}, {"text", "Next mission"}});
+        if (call == 5) {
+            auto next = delegateCall("navigator_update", {{"sessionId", voyage}, {"text", "Final mission"}});
+            next["id"] = "dispatch_final";
+            next["output"][0].update({{"id", "fc_final"}, {"call_id", "final"}});
+            return next;
+        }
         return reply("chat_" + std::to_string(call), "Started");
     };
     worker->respond = [](const json&, std::size_t call) {
         if (call == 1) return delegateCall("write", {{"filePath", "migration.txt"}, {"content", "approved"}});
-        return reply("report_" + std::to_string(call), call == 2 ? "First result" : "Second result");
+        return reply("report_" + std::to_string(call), call == 2 ? "First result" : call == 3 ? "Queued result" : "Final result");
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureNavigatorClient(client, directory.string());
@@ -3122,36 +3258,60 @@ TEST_F(SessionTest, NavigatorSessionWakesAnExistingVoyageAndReceivesBlockedPermi
         const auto created = co_await discussionEvent(client, "navigator.state");
         co_await client.send({{"type", "message.send"}, {"workspace", directory.string()},
             {"navigatorId", created.at("navigatorId")}, {"navigatorSession", true}, {"mode", "slop"}, {"text", "Start the first task"}});
-        const auto discussion = (co_await discussionEvent(client, "session.created")).at("session").at("id");
-        co_await discussionEvent(client, "execution.completed");
-        const auto blocked = co_await discussionEvent(client, "harness.message_arrived");
-        EXPECT_TRUE(blocked.at("messages").dump().contains("permission"));
+        discussion = (co_await discussionEvent(client, "session.created", &received)).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed", &received);
+        const auto blocked = co_await awaitVoyage(client, received, "Migration", "waiting");
+        EXPECT_EQ(blocked.at("voyages").at(0).at("waitingFor"), "permission");
+        EXPECT_FALSE(blocked.at("sessions").at(0).contains("waitingFor"));
+        EXPECT_EQ(std::ranges::count_if(blocked.at("logbook"), [&](const json& entry) {
+            return entry.at("action") == "Waiting for input" && entry.at("voyageId") == voyage && entry.at("text") == "";
+        }), 1);
+        // A mode change requires a fresh turn rather than steering the blocked one.
+        co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Queue a read-only check"}});
+        co_await discussionEvent(client, "execution.completed", &received);
         EXPECT_FALSE(fs::exists(directory / "migration.txt"));
         co_await client.send({{"type", "session.attach"}, {"sessionId", voyage}});
         const auto attached = co_await discussionEvent(client, "session.attached");
+        EXPECT_EQ(attached.at("live").at("queued").at("text"), "Next mission");
         const auto& permission = attached.at("live").at("permission");
         EXPECT_EQ(permission.at("tool"), "write");
         co_await client.send({{"type", "permission.reply"}, {"permissionId", permission.at("permissionId")}, {"decision", "yes"}});
+        const auto finished = co_await discussionEvent(client, "execution.completed");
+        if (!finished.contains("continued")) { ADD_FAILURE() << finished.dump(); co_return; }
         co_await discussionEvent(client, "execution.completed");
         EXPECT_TRUE(fs::exists(directory / "migration.txt"));
         co_await client.send({{"type", "session.attach"}, {"sessionId", discussion}});
         const auto restored = co_await discussionEvent(client, "session.attached");
-        EXPECT_TRUE(restored.at("messages").dump().contains("First result"));
-        co_await client.send({{"type", "message.send"}, {"text", "Now the next task"}});
-        co_await discussionEvent(client, "execution.completed");
-        const auto report = co_await discussionEvent(client, "harness.message_arrived");
-        EXPECT_TRUE(report.at("messages").dump().contains("Second result"));
-        co_await client.send({{"type", "navigator.list"}});
-        const auto updated = co_await discussionEvent(client, "navigator.state");
-        const auto& voyages = updated.at("state").at("navigators").at(0).at("voyages");
-        EXPECT_EQ(voyages.size(), 1u);
-        EXPECT_EQ(voyages.at(0).at("sessionId"), voyage);
-        EXPECT_EQ(voyages.at(0).at("turns").size(), 2u);
+        EXPECT_FALSE(restored.at("messages").dump().contains("navigation_result_"));
+        EXPECT_FALSE(restored.at("messages").dump().contains("First result"));
+        EXPECT_FALSE(restored.at("messages").dump().contains("Queued result"));
+        co_await client.send({{"type", "message.send"}, {"text", "Start the final check"}});
+        co_await discussionEvent(client, "execution.completed", &received);
+        const auto updated = co_await awaitVoyage(client, received, "Migration", "completed", 3);
+        EXPECT_EQ(updated.at("voyages").size(), 1u);
+        EXPECT_EQ(updated.at("voyages").at(0).at("sessionId"), voyage);
+        EXPECT_EQ(updated.at("sessions").at(0).at("turns").size(), 3u);
+        EXPECT_FALSE(updated.at("logbook").dump().contains("Delivered to Session"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider, {{"Migration", worker}}));
-    ASSERT_EQ(worker->inputs.size(), 3u);
-    EXPECT_TRUE(worker->inputs.back().dump().contains("First result"));
-    EXPECT_TRUE(worker->inputs.back().dump().contains("Next mission"));
+    ASSERT_EQ(worker->inputs.size(), 4u);
+    EXPECT_TRUE(worker->inputs[2].dump().contains("First result"));
+    EXPECT_TRUE(worker->inputs[2].dump().contains("Next mission"));
+    EXPECT_TRUE(worker->inputs.back().dump().contains("Queued result"));
+    EXPECT_TRUE(worker->inputs.back().dump().contains("Final mission"));
+    ASSERT_EQ(provider->inputs.size(), 6u);
+    EXPECT_EQ(json::parse(provider->inputs[3].back().at("output").get<std::string>()).at("queued"), true);
+    EXPECT_EQ(json::parse(provider->inputs[5].back().at("output").get<std::string>()).at("started"), true);
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto history = json(restored.load(discussion)->getMessages()).dump();
+    const auto live = json(received).dump();
+    const auto inputs = json(provider->inputs).dump();
+    for (const auto* text : {"navigation_result_", "First result", "Queued result", "Final result"}) {
+        EXPECT_FALSE(live.contains(text)) << text;
+        EXPECT_FALSE(history.contains(text)) << text;
+        EXPECT_FALSE(inputs.contains(text)) << text;
+    }
+    EXPECT_TRUE(json(restored.load(voyage)->getMessages()).dump().contains("Final result"));
 }
 
 TEST_F(SessionTest, NavigatorVoyageLinksUserFlowsAndCreatesPrivateFlowsInOneDiscussion) {
@@ -3485,6 +3645,37 @@ TEST_F(SessionTest, NavigatorReadsEarlierConversationButNotItsPrivateNotes) {
     EXPECT_FALSE(provider->inputs[1].dump().contains("migration number 42"));
     EXPECT_TRUE(provider->inputs.back().dump().contains("migration number 42"));
     EXPECT_FALSE(provider->inputs.back().dump().contains("Private note"));
+}
+
+TEST_F(SessionTest, NavigatorRoutingCanStillNotifyASessionWithoutStartingATurn) {
+    auto route = std::make_shared<ProviderState>();
+    std::string discussion;
+    route->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("navigator_notify", {{"sessionId", discussion}, {"text", "Maintenance window changed"}});
+        return reply("routed", "Notice sent");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        const auto id = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        co_await client.send({{"type", "message.send"}, {"navigatorId", id}, {"navigatorSession", true}, {"text", "Schedule"}});
+        discussion = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 1},
+            {"listener", {{"kind", "webhook"}, {"name", "Schedule change"}, {"text", "Notify the user"}}}});
+        const auto saved = co_await discussionEvent(client, "navigator.state");
+        const auto& listener = saved.at("state").at("navigators").at(0).at("listeners").at(0);
+        co_await client.send({{"type", "navigator.trigger"}, {"navigatorId", id}, {"id", listener.at("id")}});
+        const auto report = co_await discussionEvent(client, "harness.message_arrived");
+        EXPECT_EQ(report.at("sessionId"), discussion);
+        EXPECT_TRUE(report.at("messages").dump().contains("Maintenance window changed"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider, {{"Schedule change", route}}));
+    EXPECT_EQ(provider->inputs.size(), 1u);
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto history = json(restored.load(discussion)->getMessages()).dump();
+    EXPECT_TRUE(history.contains("Maintenance window changed"));
+    EXPECT_FALSE(history.contains("Notice sent"));
 }
 
 TEST_F(SessionTest, NavigatorCanDeclineATriggerWithoutLeavingAConversation) {
