@@ -20,8 +20,10 @@ ToolResult GlobTool::execute(const nlohmann::json& arguments, const ToolContext&
     const auto params = arguments.get<GlobArguments>();
     const auto path = fs_tools::resolve(context, params.path.value_or(context.directory.string()));
     if (!std::filesystem::is_directory(path)) throw std::invalid_argument("glob path must be a directory: " + path.string());
-    fs_tools::checkExternal(context, path, true);
+    const auto root = std::filesystem::canonical(path);
+    fs_tools::checkExternal(context, root, true);
     context.ask({"glob", {params.pattern}, {"*"}, {{"pattern", params.pattern}, {"path", path.string()}}});
+    if (std::filesystem::canonical(path) != root) throw std::runtime_error("Search path changed. Run glob again.");
     std::vector<std::string> files;
     const auto result = core::runProcess(ripgrep, {"--no-config", "--files", "--glob=" + params.pattern,
         "--glob=!**/.git/**", "."}, path, context.checkCancelled, [&](const std::string& line) {

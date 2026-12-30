@@ -188,7 +188,7 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
         auto result = task.get_future();
         asio::post(executor, std::move(task));
         return result.get();
-    }, automaticVoyageTurn, "\n" + notes.dump(), kind != "voyage");
+    }, automaticVoyageTurn, "\n" + notes.dump(), kind != "voyage", workspace);
     return revision;
 }
 
