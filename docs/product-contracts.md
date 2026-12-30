@@ -96,6 +96,11 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   that direct child and its descendants without cancelling siblings or the
   parent. Confirm after cleanup, without publishing an extra child report.
   Preserve changes and history so the parent can follow up using the same ID.
+- In Discussion, after a batch of only successful `create_subsession` or
+  `send_message_to_subsession` calls, wait without another model call if no
+  input or result is ready. Resume as replies arrive, not just when the last
+  child finishes. The parent may wait silently between replies. Once all
+  reports and tool results are in, it must give a final answer.
 - Deliver one report between generations when the child turn completes. Keep
   its text and compact Activity summaries in order, as in `read_subsession`.
   Activity IDs are stable within the child across follow-ups and restarts.
@@ -308,9 +313,10 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   a native monitor for an external operation, use bounded polling with explicit
   success/failure conditions. Stopping a local watcher does not cancel the remote
   operation. Default `wait` timeout: one hour.
-- Pending input can leave `wait` running immediately, or `bash` after ten seconds
-  of execution. Animate slow Bash as `Running <mainCommand>...` without changing
-  the call or history. Neither time nor intermediate output alone wakes the model.
+- Eligible Pending input or a ready subsession report can leave `wait` running
+  immediately, or `bash` after ten seconds of actual process time. Animate slow
+  Bash as `Running <mainCommand>...` without changing the call or history.
+  Neither time nor intermediate output alone wakes the model.
   Keep the original process, timeout and cancellation. Give the model the job
   ID for `stop_background_job(id)`, which stops just that local process group.
   Until its definitive result arrives, allow only independent local reads and

@@ -929,6 +929,7 @@ void Agent::setSubsessions(std::shared_ptr<Subsessions> sessions) {
     if (subsessions) for (auto& tool : subsessions->tools()) tools.remove(tool->getDefinition().id);
     subsessions = std::move(sessions);
     if (subsessions) for (auto& tool : subsessions->tools()) tools.add(std::move(tool));
+    updateBackgroundJobTool();
 }
 
 void Agent::setDiscussionInput(std::function<bool()> pending, std::function<std::vector<Message>()> take,
@@ -936,11 +937,15 @@ void Agent::setDiscussionInput(std::function<bool()> pending, std::function<std:
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Cannot replace discussion input while running");
     if (bool(pending) != bool(take)) throw std::invalid_argument("Discussion input requires both callbacks");
-    tools.remove("stop_background_job");
-    if (pending) tools.add(std::make_unique<StopBackgroundJobTool>());
     discussionPending = std::move(pending);
     takeDiscussionInput = std::move(take);
     this->graceUntil = graceUntil;
+    updateBackgroundJobTool();
+}
+
+void Agent::updateBackgroundJobTool() {
+    tools.remove("stop_background_job");
+    if (discussionPending || subsessions) tools.add(std::make_unique<StopBackgroundJobTool>());
 }
 
 void Agent::setFileMutationHandler(FileMutationHandler handler) {
@@ -1190,8 +1195,12 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 bool loadModelInfo = true;
                 bool waiting = false;
                 bool canSteer = false;
+                bool receivedReport = false;
+                bool requestedSummary = false;
                 BackgroundResult background;
-                BashJob shell([this] { return discussionPending(); }, [&](const std::string& callId) {
+                BashJob shell([&] {
+                    return (discussionPending && discussionPending()) || (children && children->reportsReady());
+                }, [&](const std::string& callId) {
                     AgentEvent event{AgentEventType::COMMAND_SLOW};
                     event.slowCallId = callId;
                     notify(std::move(event));
@@ -1210,35 +1219,41 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     notify({AgentEventType::HARNESS_MESSAGE_ARRIVED, {std::move(message)}, {}});
                     waiting = false;
                 };
-                const auto deliverPending = [&] {
-                    if (!canSteer || !discussionPending()) return false;
-                    waitForGrace();
-                    auto input = takeDiscussionInput(); // May have been replaced or recalled during grace.
-                    if (input.empty()) return false;
-                    canSteer = false;
-                    for (auto& message : input) {
-                        message.elapsedMs = generationMetadata().durationMs;
-                        deliver(std::move(message));
+                // Consume each input only on the agent worker, outside tool batches and
+                // generation. A blocking child receive must never mask another wake source.
+                const auto deliverInputs = [&] {
+                    checkCancelled();
+                    const auto before = conversation.getMessages().size();
+                    if (children) {
+                        const bool block = waiting && !discussionPending && !shell.pending();
+                        for (auto& reply : children->receive(block, checkCancelled)) {
+                            receivedReport = true;
+                            deliver(std::move(reply));
+                        }
                     }
-                    return true;
+                    if (shell.ready()) {
+                        auto outcome = shell.finish();
+                        Message report{"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{std::move(outcome.output)}}};
+                        background.metadata = std::move(outcome.metadata);
+                        background.isError = outcome.isError;
+                        report.backgroundResult = std::move(background);
+                        report.elapsedMs = generationMetadata().durationMs;
+                        deliver(std::move(report));
+                    }
+                    if (canSteer && discussionPending()) {
+                        waitForGrace();
+                        auto input = takeDiscussionInput(); // May have been replaced or recalled during grace.
+                        if (!input.empty()) canSteer = false;
+                        for (auto& message : input) {
+                            message.elapsedMs = generationMetadata().durationMs;
+                            deliver(std::move(message));
+                        }
+                    }
+                    return conversation.getMessages().size() != before;
                 };
                 for (;;) {
-                    // A no-tool response can await work without another inference. Wake on
-                    // any completed job, child report or user input, never process output.
                     do {
-                        checkCancelled();
-                        if (!evaluating && children) for (auto& reply : children->receive(waiting && !discussionPending, checkCancelled))
-                            deliver(std::move(reply));
-                        if (shell.ready()) {
-                            auto outcome = shell.finish();
-                            Message report{"background_" + shell.id(), MessageRole::SYSTEM, {TextContent{std::move(outcome.output)}}};
-                            background.metadata = std::move(outcome.metadata);
-                            background.isError = outcome.isError;
-                            report.backgroundResult = std::move(background);
-                            report.elapsedMs = generationMetadata().durationMs;
-                            deliver(std::move(report));
-                        }
-                        deliverPending();
+                        deliverInputs();
                         if (waiting) std::this_thread::sleep_for(20ms);
                     } while (waiting);
                     if (!evaluating) refreshProjectContext();
@@ -1352,9 +1367,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     auto response = generateWithRetry([&] {
                         // Resolve memory at the last boundary, including retries after a mode change.
                         refreshMemory();
-                        // A report may have woken us before input arrived. Recheck after slow
-                        // preparation and retry delays, including the new input in the budget.
-                        if (deliverPending()) {
+                        // Reports and steering may arrive during preparation or retry delays.
+                        // Budget them together and recheck after any further compaction.
+                        while (deliverInputs()) {
                             prepareRequest();
                             refreshMemory(); // Compaction can replace the conversation.
                         }
@@ -1368,6 +1383,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         std::chrono::steady_clock::now() - modelStarted).count();
                     std::vector<ToolCallContent> calls;
                     std::string responseId;
+                    bool missingSummary = false;
                     AgentEvent arrived{AgentEventType::PROVIDER_MESSAGE_ARRIVED};
                     {
                         std::lock_guard responseLock(mutex);
@@ -1387,7 +1403,13 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         if (evaluating && calls.empty() && !arrived.flowResult)
                             throw std::runtime_error("Switch requires exactly one boolean decision and a nonblank reason for each condition.");
                         waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (children && children->canWait()));
-                        if (calls.empty() && !waiting) {
+                        if (calls.empty() && !waiting && !flowTurn && receivedReport) {
+                            missingSummary = std::ranges::none_of(message.content, [](const auto& part) {
+                                const auto* text = std::get_if<TextContent>(&part);
+                                return text && text->text.find_first_not_of(" \t\r\n\v\f") != std::string::npos;
+                            });
+                        }
+                        if (calls.empty() && !waiting && !missingSummary) {
                             finalMetadata = generationMetadata();
                             auto metadata = *finalMetadata;
                             if (arrived.flowResult && !evaluating) metadata.flowSuccess = arrived.flowResult->success;
@@ -1405,6 +1427,14 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     }
                     notify(std::move(arrived));
                     if (waiting) continue;
+                    if (missingSummary) {
+                        checkCancelled();
+                        if (requestedSummary) throw std::runtime_error("No final answer after subsession reports, even after a reminder.");
+                        requestedSummary = true;
+                        deliver({"subsession_summary_" + responseId, MessageRole::SYSTEM, {TextContent{
+                            "The last response was empty. Provide a nonempty final answer summarizing the results for this turn."}}});
+                        continue;
+                    }
                     if (calls.empty()) {
                         // A verdict closes the turn, not a pause for another generation.
                         // Drain children outside the conversation lock; BashJob drains on scope exit.
@@ -1417,6 +1447,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     }
 
                     bool stepSubmitted = false;
+                    bool delegationOnly = children && !flowTurn;
                     // Execute in order, outside the conversation lock: status queries remain available.
                     for (const auto& call : calls) {
                         if (call.toolName == "view_image") requireImageSupport(modelInfo.imageInput);
@@ -1502,7 +1533,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                 context.ask({"tool", {}, {}, nlohmann::json::object()});
                             }
                             const auto& tool = activeTools.get(call.toolName);
-                            if (discussionPending && (typeid(tool) == typeid(StopBackgroundJobTool) ||
+                            if ((discussionPending || children) && (typeid(tool) == typeid(StopBackgroundJobTool) ||
                                     typeid(tool) == typeid(BashTool) || typeid(tool) == typeid(WaitTool)))
                                 context.bashJob = &shell;
                             started = true;
@@ -1510,9 +1541,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             // Only one process can be outstanding; a targeted stop has its own call ID.
                             if (context.bashJob && output.metadata.contains("background_job") && output.metadata.at("background_job") == shell.id())
                                 background = {call.callId, call.toolName, call.arguments};
-                            // If queued input was withdrawn before this batch closes,
-                            // do not infer just because the shell yielded.
-                            if (context.bashJob && shell.pending()) waiting = true;
+                            // A provisional shell result alone cannot wake us after a recall.
+                            // Other results in the batch still need a generation, including errors.
+                            if (calls.size() == 1 && context.bashJob && shell.pending()) waiting = true;
                             result.output = output.output;
                             result.attachments = output.attachments;
                             result.metadata = output.metadata;
@@ -1539,6 +1570,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         Message message{"tool_" + responseId + "_" + call.callId, MessageRole::TOOL, {std::move(result)}};
                         message.images = std::move(images);
                         auto& storedResult = std::get<ToolResultContent>(message.content.front());
+                        delegationOnly = delegationOnly && !storedResult.isError && activeTools.isBuiltin(call.toolName) &&
+                            (call.toolName == "create_subsession" || call.toolName == "send_message_to_subsession");
                         stepSubmitted |= implementationExecution && call.toolName == "complete_implementation_step" &&
                             !storedResult.isError && storedResult.metadata.contains("implementation_completion");
                         if (stepSubmitted && !finalMetadata) {
@@ -1566,6 +1599,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         checkCancelled();
                         break;
                     }
+                    if (delegationOnly && children->canWait()) waiting = true;
                 }
             } catch (const Cancelled&) {
                 if (subsessions) subsessions->stop();
