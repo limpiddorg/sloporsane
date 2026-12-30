@@ -26,10 +26,12 @@
       </header>
       <div class="page">
         {#if props.error}<Notice tone="error" title={props.error} />{/if}
+        {#if navigator?.deleted}<p class="secondary">Deleted Navigator · Read-only</p>{/if}
         {#if props.section === 'create' || (navigator && props.section === 'profile')}
           <NavigatorSettings {...props} {navigator} />
         {:else if navigator}
           <NavigatorPage {...props} {navigator} />
+        {:else if !props.navigatorId}<p role="status">No active Navigators.</p>
         {:else}<p role="status">{props.busy ? 'Loading Navigator…' : 'Navigator unavailable.'}</p>{/if}
       </div>
     </section>

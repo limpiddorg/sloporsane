@@ -14,7 +14,7 @@
   import { dateLabel, updatedLabel, voyageTitle, type Navigator, type PanelProps, type Voyage } from './types';
 
   let { navigator, state: catalog, section, busy, canChooseSession, error, unreadVoyages, waitingVoyages,
-    logbookContext, oncommand, onselect, onvoyage, onsession, onopenflow, onback }: PanelProps & { navigator: Navigator } = $props();
+    logbookContext, oncommand, onselect, onedit, onvoyage, onsession, onopenflow, onback }: PanelProps & { navigator: Navigator } = $props();
   let action = $state.raw<Action>();
   let search = $state(false), query = $state('');
   let memoryScope = $state(untrack(() => section === 'memory' ? logbookContext ?? '' : ''));
@@ -49,7 +49,9 @@
   <NavigatorLogbook {navigator} {onvoyage} {onsession} {onselect} {oncommand} {busy} {canChooseSession} {logbookContext} />
 {:else if section === 'memory'}
   <div class="row"><h1>Memory</h1>
-    <Button variant="primary" disabled={!memory || busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined }}><Icon name="plus" /> Add note</Button>
+    {#if !navigator.deleted}
+      <Button variant="primary" disabled={!memory || busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined }}><Icon name="plus" /> Add note</Button>
+    {/if}
   </div>
   <p>Keep notes for {navigator.name} or a single voyage. Each conversation’s Memory setting controls the Navigator’s access.</p>
   <div class="list">
@@ -57,8 +59,10 @@
     {#each memory?.memories ?? [] as note (note.id)}
       <div class="row note">
         <span class="plain-message">{note.text}</span>
-        <button type="button" class="icon-control" aria-label="Edit note" disabled={busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined, note }}><Icon name="pencil" /></button>
-        <button type="button" class="icon-control trash" aria-label="Delete note" disabled={busy} onclick={() => action = { type: 'delete', sessionId: memoryScope || undefined, note }}><Icon name="trash" /></button>
+        {#if !navigator.deleted}
+          <button type="button" class="icon-control" aria-label="Edit note" disabled={busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined, note }}><Icon name="pencil" /></button>
+          <button type="button" class="icon-control trash" aria-label="Delete note" disabled={busy} onclick={() => action = { type: 'delete', sessionId: memoryScope || undefined, note }}><Icon name="trash" /></button>
+        {/if}
       </div>
     {:else}<p>{memory ? 'No notes yet.' : 'Voyage unavailable.'}</p>{/each}
   </div>
@@ -73,7 +77,7 @@
   {#if section === 'conavigators'}
     <div class="row shared">
       <h2>Shared sessions</h2>
-      {#if navigator.voyages.length && navigator.conavigatorIds.length}
+      {#if !navigator.deleted && navigator.voyages.length && catalog.navigators.some(peer => !peer.deleted && navigator.conavigatorIds.includes(peer.id))}
         <Button disabled={busy} onclick={() => action = { type: 'share' }}><Icon name="link" /> Share message</Button>
       {/if}
     </div>
@@ -81,13 +85,15 @@
       <button type="button" class="row entry" onclick={() => shared = { sessionId: voyage.sessionId, peerSessionId: exchange.sessionId }}>
         <Icon name="link" /><strong>{peer?.name ?? exchange.navigatorId}</strong> {voyageTitle(voyage)} <Icon name="chevronRight" />
       </button>
-    {:else}<p>Share a message from a voyage to start an exchange.</p>{/each}
+    {:else}<p>No shared messages yet.</p>{/each}
   {/if}
 {:else}
   <div class="hero">
     <div>
       <div class="controls"><h1>{navigator.name}</h1>
-        <button type="button" class="icon-control" aria-label="Edit Navigator" title="Edit Navigator" onclick={() => select('profile')}><Icon name="pencil" /></button>
+        {#if !navigator.deleted}
+          <button type="button" class="icon-control" aria-label="Edit Navigator" title="Edit Navigator" disabled={busy} onclick={() => onedit(navigator)}><Icon name="pencil" /></button>
+        {/if}
       </div>
       <p class="prompt">{navigator.prompt}</p>
       <div class="controls meta">Navigator / {navigator.id} {@render link('View memory', 'memory')}</div>
@@ -100,7 +106,9 @@
     <button class="icon-control" type="button" aria-label={search ? 'Close search' : 'Search voyages'} onclick={() => search = !search}>
       {#if search}<Icon name="close" />{:else}<Search size={16} />{/if}
     </button>
-    <Button variant="primary" disabled={!canChooseSession} onclick={() => onvoyage(navigator.id)}><Icon name="plus" /> New voyage</Button>
+    {#if !navigator.deleted}
+      <Button variant="primary" disabled={!canChooseSession} onclick={() => onvoyage(navigator.id)}><Icon name="plus" /> New voyage</Button>
+    {/if}
   </div>
   <div class="list">
     <div class="grid labels"><span>Voyage</span><span>Origin</span><span>Status</span><span>Updated</span></div>
@@ -127,7 +135,9 @@
   </div>
 {/if}
 
-{#if action}<NavigatorAction {action} {navigator} state={catalog} {busy} {error} {oncommand} onclose={() => action = undefined} />{/if}
+{#if action && !navigator.deleted}
+  <NavigatorAction {action} {navigator} state={catalog} {busy} {error} {oncommand} onclose={() => action = undefined} />
+{/if}
 
 <style>
   .row, .hero, .event, .link { display: flex; align-items: center; gap: var(--space-4); }

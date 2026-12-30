@@ -206,8 +206,127 @@ TEST_F(NavigatorStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScope
     EXPECT_EQ(revisions[3].at("flows"), revisions[0].at("flows"));
 }
 
+TEST_F(NavigatorStoreTest, DeletionKeepsHistoryAndFlowsReadableAfterRestartAndBlocksMutations) {
+    std::string id, owned, user;
+    auto create = save();
+    json before;
+    {
+        NavigatorStore store(directory);
+        FlowStore flows(directory, {}, [&](const std::string& owner) { return store.isDeleted(owner); });
+        user = flows.save(ROOT, flow());
+        create["flowIds"] = {user};
+        id = store.apply(ROOT, create, flows);
+        owned = flows.save(ROOT, flow(), {}, id);
+        store.bind(ROOT, id, "s", "Global", "You", "session");
+        store.bind(ROOT, id, "v", "Voyage", "You");
+        store.record(ROOT, "v", "turn", 1);
+        store.apply(ROOT, {{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Remember"}}, flows);
+        store.log(ROOT, id, {{"source", "Session"}, {"action", "Created voyage"}, {"text", "Check tests"},
+            {"sessionId", "s"}, {"voyageId", "v"}});
+        before = store.state(ROOT, flows);
+        ASSERT_EQ(before.at("navigators")[0].at("revision"), 2);
+        EXPECT_FALSE(before.at("navigators")[0].contains("deleted"));
+    }
+    SessionDatabase(directory / "navigators.sqlite").execute("ALTER TABLE navigators DROP COLUMN deleted; PRAGMA user_version=4;");
+    json remove{{"type", "navigator.delete"}, {"navigatorId", id}};
+    {
+        NavigatorStore store(directory);
+        FlowStore flows(directory, {}, [&](const std::string& owner) { return store.isDeleted(owner); });
+        EXPECT_FALSE(store.isDeleted(id));
+        EXPECT_THROW(store.apply(ROOT, remove, flows), std::invalid_argument);
+        remove["revision"] = 1;
+        EXPECT_THROW(store.apply(ROOT, remove, flows), std::invalid_argument);
+        remove["revision"] = 2;
+        EXPECT_THROW(store.apply(OTHER, remove, flows), std::invalid_argument);
+        EXPECT_EQ(store.state(ROOT, flows), before);
+        EXPECT_EQ(store.apply(ROOT, remove, flows), id);
+    }
+    NavigatorStore restored(directory);
+    FlowStore flows(directory, {}, [&](const std::string& owner) { return restored.isDeleted(owner); });
+    EXPECT_TRUE(restored.isDeleted(id));
+    EXPECT_EQ(restored.owner(ROOT, "v"), id);
+    EXPECT_EQ(restored.owner(ROOT, "s"), id);
+    EXPECT_EQ(flows.navigatorId(ROOT, owned), id);
+    const auto after = restored.state(ROOT, flows);
+    ASSERT_EQ(after.at("flows").size(), 1u);
+    EXPECT_EQ(after.at("flows").at(0).at("id"), user);
+    const auto& archived = after.at("navigators").at(0);
+    const auto& original = before.at("navigators").at(0);
+    EXPECT_EQ(archived.at("deleted"), true);
+    EXPECT_EQ(archived.at("revision"), 3);
+    for (const auto* key : {"id", "name", "prompt", "flowIds", "sessions", "voyages", "memories", "logbook"})
+        EXPECT_EQ(archived.at(key), original.at(key)) << key;
+    auto revisions = archived.at("revisions");
+    ASSERT_EQ(revisions.size(), 3u);
+    EXPECT_EQ(revisions.back().at("flows"), original.at("revisions").back().at("flows"));
+    revisions.erase(revisions.end() - 1);
+    EXPECT_EQ(revisions, original.at("revisions"));
+    remove["revision"] = 3;
+    EXPECT_THROW(restored.apply(ROOT, remove, flows), std::invalid_argument);
+    create.update({{"navigatorId", id}, {"revision", 3}});
+    EXPECT_THROW(restored.apply(ROOT, create, flows), std::invalid_argument);
+    EXPECT_THROW(restored.apply(ROOT, {{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Edit"}}, flows), std::invalid_argument);
+    EXPECT_THROW(restored.bind(ROOT, id, "new", "New", "You"), std::invalid_argument);
+    EXPECT_THROW(restored.bindNavigation(ROOT, "v", "worker"), std::invalid_argument);
+    EXPECT_THROW(restored.record(ROOT, "v", "new", 2), std::invalid_argument);
+    EXPECT_THROW(restored.linkFlow(ROOT, id, user, flows), std::invalid_argument);
+    auto edit = flow();
+    edit.update({{"id", user}, {"name", "Revised"}});
+    flows.save(ROOT, edit);
+    EXPECT_EQ(restored.state(ROOT, flows).at("navigators").at(0), archived);
+    flows.deleteFlow(ROOT, user);
+    EXPECT_EQ(restored.state(ROOT, flows).at("navigators").at(0), archived);
+}
+
+TEST_F(NavigatorStoreTest, DeletionDisablesTriggersAndUnlinksIncomingPeersWithoutLosingExchanges) {
+    NavigatorStore store(directory);
+    FlowStore flows(directory, {}, [&](const std::string& owner) { return store.isDeleted(owner); });
+    const auto peer = store.apply(ROOT, save("Peer"), flows);
+    auto create = save();
+    create["conavigatorIds"] = {peer};
+    const auto id = store.apply(ROOT, create, flows);
+    store.bind(ROOT, id, "v", "Voyage", "You");
+    store.bind(ROOT, peer, "p", "Other", "You");
+    auto link = save("Peer");
+    link.update({{"navigatorId", peer}, {"revision", 1}, {"conavigatorIds", {id}}});
+    store.apply(ROOT, link, flows);
+    store.exchange(ROOT, "p", "v", "Question");
+    store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", peer}, {"revision", 2},
+        {"listener", {{"kind", "voyage"}, {"sourceSessionId", "v"}, {"name", "After"}, {"text", "Review"}}}}, flows);
+    store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", peer}, {"revision", 3},
+        {"listener", {{"kind", "webhook"}, {"name", "Other hook"}, {"text", "Other work"}}}}, flows);
+    store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 1},
+        {"listener", {{"kind", "interval"}, {"minutes", 1}, {"name", "Timer"}, {"text", "Review"}}}}, flows);
+    store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 2},
+        {"listener", {{"kind", "webhook"}, {"name", "Hook"}, {"text", "Review"}}}}, flows);
+    const auto deadline = store.nextDeadline().value();
+    const auto before = store.state(ROOT, flows).at("navigators");
+    store.apply(ROOT, {{"type", "navigator.delete"}, {"navigatorId", id}, {"revision", 3}}, flows);
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_TRUE(store.due(deadline).empty());
+    const auto after = store.state(ROOT, flows).at("navigators");
+    ASSERT_EQ(after.size(), 2u);
+    EXPECT_FALSE(after[0].contains("deleted"));
+    EXPECT_EQ(after[0].at("revision"), 5);
+    EXPECT_EQ(after[0].at("listeners"), json::array({before[0].at("listeners").at(1)}));
+    EXPECT_TRUE(after[1].at("listeners").empty());
+    for (const auto i : {0, 1}) {
+        EXPECT_TRUE(after[i].at("conavigatorIds").empty());
+        EXPECT_EQ(after[i].at("voyages"), before[i].at("voyages"));
+        EXPECT_EQ(after[i].at("revisions").at(before[i].at("revisions").size() - 1), before[i].at("revisions").back());
+    }
+    EXPECT_THROW(store.exchange(ROOT, "v", "p", "Message"), std::invalid_argument);
+    EXPECT_THROW(store.exchange(ROOT, "p", "v", "Message"), std::invalid_argument);
+    link["revision"] = 4;
+    EXPECT_THROW(store.apply(ROOT, link, flows), std::invalid_argument);
+    link["revision"] = 5;
+    EXPECT_THROW(store.apply(ROOT, link, flows), std::invalid_argument);
+    EXPECT_EQ(store.state(ROOT, flows).at("navigators"), after);
+}
+
 void restoreVersionThreeSchema(const fs::path& directory) {
     SessionDatabase(directory / "navigators.sqlite").execute(R"(
+        ALTER TABLE navigators DROP COLUMN deleted;
         DROP TABLE logbook;
         DROP TABLE subscriptions;
         DROP INDEX conversation_order;

@@ -2,6 +2,7 @@
 #include "../walkthrough/walkthrough.hpp"
 #include "agent_worktree.hpp"
 #include "implementation_worktree.hpp"
+#include "../flows/flow_store.hpp"
 #include "../integration/integration.hpp"
 #include "../navigators/navigator_store.hpp"
 #include "../prompts.hpp"
@@ -22,6 +23,22 @@ NavigatorStore& SessionRegistry::navigators() {
 std::string SessionRegistry::voyageWorkspace(const std::string& sessionId) {
     if (!navigatorStore && !std::filesystem::exists(directory / "navigators.sqlite")) return {};
     return navigators().workspaceFor(sessionId);
+}
+
+std::string SessionRegistry::navigatorOwner(const SessionInfo& info) {
+    const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
+    // An ordinary message on a completed job has no run ID to check through flow.resume.
+    if (info.flowJob) return flows().sessionNavigatorId(family);
+    const auto workspace = voyageWorkspace(family);
+    if (workspace.empty()) return {};
+    const auto parent = navigators().discussionFor(family);
+    return navigators().owner(workspace, parent.empty() ? family : parent);
+}
+
+void SessionRegistry::requireNavigatorWritable(const SessionInfo& info) {
+    const auto owner = navigatorOwner(info);
+    if (!owner.empty() && navigators().isDeleted(owner))
+        throw std::logic_error("This Navigator has been deleted. Its conversations are read-only.");
 }
 
 namespace {
@@ -493,12 +510,16 @@ std::shared_ptr<Session> SessionRegistry::editableSession(const std::string& id,
         (!current || current->getInfo().id != id)))
         throw std::logic_error("Session is open elsewhere or busy");
     // Edit the live object even when detached so the next checkpoint keeps the changes.
-    if (auto live = active.contains(id) ? active.at(id).lock() : nullptr) return live;
+    if (auto live = active.contains(id) ? active.at(id).lock() : nullptr) {
+        requireNavigatorWritable(live->getInfo());
+        return live;
+    }
     // Avoid resume: editing metadata requires neither a workspace nor recovery of pending calls.
     if (!fs::is_regular_file(path / "session.sqlite")) throw std::runtime_error("Session not found");
     auto journal = std::make_shared<SessionJournal>(path);
     const auto info = journal->info();
     if (!info || info->id != id) throw std::runtime_error("Session metadata not found");
+    requireNavigatorWritable(*info);
     return std::make_shared<Session>(*info, path, factory, std::move(journal));
 }
 
@@ -569,6 +590,7 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
     const bool voyage = !voyageWorkspace(id).empty();
     if (!discussion.discussionId.empty() || (voyage && !navigators().discussionFor(id).empty()))
         throw std::logic_error("Delete the parent discussion instead");
+    if (voyage) requireNavigatorWritable(discussion);
     const auto protectedSession = [this](const SessionInfo& info) {
         return info.unseenCompletion || info.recovery || recoveredDrafts.contains(info.id);
     };

@@ -36,7 +36,9 @@
           if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); event.currentTarget.closest('dialog')?.close(); }
         }} />
     </label>
-    <Button variant="primary" disabled={!canChooseSession} onclick={() => choose()}><Icon name="plus" /> New</Button>
+    {#if !navigator.deleted}
+      <Button variant="primary" disabled={!canChooseSession} onclick={() => choose()}><Icon name="plus" /> New</Button>
+    {/if}
   </div>
   <div class="results">
     {#each results as session (session.sessionId)}

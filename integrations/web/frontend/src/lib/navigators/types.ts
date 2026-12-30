@@ -61,6 +61,7 @@ export interface LogbookEntry {
 
 export interface Navigator {
   id: string;
+  deleted?: boolean;
   name: string;
   prompt: string;
   revision: number;
@@ -88,6 +89,7 @@ export interface PanelProps {
   unreadVoyages: ReadonlySet<string>;
   waitingVoyages: ReadonlySet<string>;
   onselect: (navigatorId: string, section: string) => void;
+  onedit: (navigator: Navigator) => void;
   oncommand: (action: string, fields: Record<string, unknown>) => void;
   onvoyage: (navigatorId: string, sessionId?: string) => void;
   onsession: (navigatorId: string, sessionId?: string) => void;

@@ -27,6 +27,19 @@ std::string newSteeringToken() {
     return token;
 }
 
+bool writesConversation(const IntegrationRequest& request) {
+    const auto& type = request.type;
+    if (type.starts_with("implementation."))
+        return type != "implementation.view" && type != "implementation.history" && type != "implementation.state" &&
+            type != "implementation.version" && type != "implementation.diff" && type != "implementation.directory";
+    return type == "message.send" || type == "message.queue" || type == "message.unqueue" || type == "message.retract" ||
+        type == "btw.send" || type == "session.undo" || type == "session.redo" || type == "session.fork" ||
+        type == "session.compact" || type == "session.recap" || type == "changes.explain" ||
+        type == "permission.manual" || type == "memory.set" || type == "model.select" ||
+        type == "reasoning.next" || type == "reasoning.set" || type == "workspace.switch" ||
+        type == "worktree.switch" || type == "worktree.create";
+}
+
 const char* eventName(AgentEventType type) {
     switch (type) {
         case AgentEventType::PROVIDER_MESSAGE_ARRIVED: return "provider.message_arrived";
@@ -448,6 +461,7 @@ void Integration::subscribe() {
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
     if (request.type == "flow.invalid") throw std::invalid_argument("Invalid flow request");
+    if (session && writesConversation(request)) registry.requireNavigatorWritable(session->getInfo());
     if (session && (request.type == "message.send" || request.type == "message.queue" ||
             request.type == "message.unqueue" || request.type == "implementation.open" || request.type == "btw.send" ||
             request.type == "memory.set") && !registry.voyageWorkspace(session->getInfo().id).empty()) {
@@ -1047,6 +1061,7 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
     // Reserve both journals before yielding to the listeners. This only loads
     // metadata and interrupted calls; agent preparation stays asynchronous.
     session = registry.load(turn.sessionId);
+    registry.requireNavigatorWritable(session->getInfo());
     if (!session->getInfo().discussionId.empty()) discussion = registry.load(session->getInfo().discussionId);
     co_await prepareAttachment(turn.sessionId, true, cancelled);
     if (closing || session->getInfo().id != turn.sessionId || viewingArchive) co_return;
@@ -1635,13 +1650,16 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     const auto launch = !request.queuedLaunchWorkspace.empty() ? request.queuedLaunchWorkspace :
         peer ? peer->launchWorkspace : request.queuedRoot;
     std::string voyageWorkspace;
+    struct Reset { std::string& id; ~Reset() { id.clear(); } } reset{preparingNavigatorId};
     if (!request.navigatorId.empty()) {
         if (session || temporaryDraft || launch.empty() || !peer || request.saneRequest || request.implementationRequest)
             throw std::invalid_argument("Start a Navigator conversation in a new, persistent Discussion");
         voyageWorkspace = launch.string();
         const auto catalog = registry.navigators().state(voyageWorkspace, registry.flows());
-        if (std::ranges::none_of(catalog.at("navigators"), [&](const auto& nav) { return nav.at("id") == request.navigatorId; }))
-            throw std::invalid_argument("Unknown Navigator in this workspace");
+        if (std::ranges::none_of(catalog.at("navigators"), [&](const auto& nav) {
+                return nav.at("id") == request.navigatorId && !nav.value("deleted", false);
+            })) throw std::invalid_argument("Unknown Navigator in this workspace");
+        preparingNavigatorId = request.navigatorId;
     } else if (session && session->getInfo().discussionId.empty() && flowRunId.empty()) {
         voyageWorkspace = registry.voyageWorkspace(session->getInfo().id);
         if (!voyageWorkspace.empty() && launch != voyageWorkspace)

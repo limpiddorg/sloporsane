@@ -48,8 +48,9 @@
   import ExchangeView from './lib/navigators/ExchangeView.svelte';
   import NavigatorSections from './lib/navigators/NavigatorSections.svelte';
   import NavigatorPicker from './lib/navigators/NavigatorPicker.svelte';
+  import NavigatorRowDialog from './lib/navigators/NavigatorRowDialog.svelte';
   import { Sailboat } from '@lucide/svelte';
-  import { voyageTitle, type Voyage } from './lib/navigators/types';
+  import { voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
@@ -211,6 +212,10 @@
   let navigatorFocus = $state<string>();
   let sessionPicker = $state('');
   const navigators = $derived(live.navigators.navigators);
+  const activeNavigators = $derived(navigators.filter(item => !item.deleted));
+  const deletedNavigators = $derived(navigators.filter(item => item.deleted));
+  let showDeleted = $state(false);
+  let navigatorChange = $state.raw<{ navigator: Navigator; deleting: boolean }>();
   const pickerOwner = $derived(navigators.find(item => item.id === sessionPicker));
   function attachedVoyage(voyage: Voyage) {
     const id = live.session?.id;
@@ -222,6 +227,8 @@
   const navigatorSession = $derived(!!globalSession || !!newConversation?.navigatorSession);
   const voyage = $derived(voyageOwner?.voyages.find(attachedVoyage));
   const navigation = $derived(!!voyage?.navigationSessionId && voyage.navigationSessionId === live.session?.id);
+  const deletedNavigator = $derived(!!voyageOwner?.deleted);
+  const readOnlyVoyage = $derived(navigation || deletedNavigator);
   let voyagePane = $state<'activity' | 'peers'>();
   let conversationView = $state<LiveConversation>();
   function showVoyagePane(value: 'activity' | 'peers' | undefined) {
@@ -342,8 +349,28 @@
       navigatorSection = 'voyages';
     }
   }
+  function changeNavigator(navigator: Navigator, deleting = false) {
+    navigatorChange = { navigator, deleting };
+  }
+  async function confirmNavigatorChange(fields: Record<string, unknown>) {
+    const { navigator, deleting } = navigatorChange!;
+    const result = await request(deleting ? 'navigator.delete' : 'navigator.save', fields);
+    if (result?.type !== 'navigator.state') {
+      const failure = error || 'The Navigator change was not confirmed.';
+      error = '';
+      connection.clearError();
+      refreshNavigators();
+      return failure;
+    }
+    if (deleting && navigatorId === navigator.id) {
+      navigatorId = activeNavigators[0]?.id ?? '';
+      navigatorSection = 'voyages';
+      navigatorFocus = flowReturnVoyage = undefined;
+    }
+    batchNotice = deleting ? `“${navigator.name}” removed from active Navigators.` : 'Changes saved.';
+  }
   async function openVoyage(id: string, sessionId?: string, asSession = false) {
-    if (!canChooseSession) return;
+    if (!canChooseSession || (!sessionId && !activeNavigators.some(item => item.id === id))) return;
     sessionPicker = '';
     if (sessionId && sessionId === live.session?.id && !switchingSession && !live.restoring) {
       selectFlow(null);
@@ -676,7 +703,7 @@
     canReevaluate ? 'Re-evaluate Switch' : run?.awaitingDecision ? 'Send' : '');
   const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
     ? run.decisionText : undefined);
-  let home = $derived(!voyage && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let home = $derived(!deletedNavigator && !voyage && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitLabel = $derived(git?.path === workspace ? git?.label : '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -693,7 +720,7 @@
     return () => { active = false; };
   });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
-    !live.session.frozen && !implementing && !archived && !live.info.active_implementation_id ? live.fileKey : undefined);
+    !live.session.frozen && !implementing && !archived && !deletedNavigator && !live.info.active_implementation_id ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -729,18 +756,19 @@
   const context = $derived(contextUsage(live.info));
   const codexRemaining = $derived(live.info.provider === 'openai' && live.info.model?.trim()
     ? live.info.codex_remaining_percent : null);
-  let canNavigateTurn = $derived(ready && !working && !implementing && !navigation && !!live.session && !readingFiles && !composer.queued &&
+  let canNavigateTurn = $derived(ready && !working && !implementing && !readOnlyVoyage && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   const waiting = $derived(live.running && live.connected && !inspecting ? waitStatuses(live.messages, live.commands) : []);
   const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && (live.connected || recoveringHere));
   const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
   let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question);
-  let canSend = $derived(ready && !navigation && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  let canSend = $derived(ready && !readOnlyVoyage && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let help = $derived<KeyHint[]>(live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
+    deletedNavigator ? [['PgUp/PgDn', 'Scroll']] :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
     navigation ? [['PgUp/PgDn', 'Scroll'], ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
@@ -1007,7 +1035,7 @@
     });
     const recapTimer = setInterval(() => {
       if (idleSession !== (live.session?.id ?? '') || live.running) { idleSession = live.session?.id ?? ''; recapIdle.activity(); }
-      if (!live.session || !ready || working || implementing || navigation || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
+      if (!live.session || !ready || working || implementing || readOnlyVoyage || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
       if (!live.info.last_history_is_recap && recapIdle.due(performance.now())) {
         recapIdle.markRequested(); void request('session.recap');
       }
@@ -1020,7 +1048,7 @@
     document.querySelector(`[data-btw-id="${CSS.escape(branch.id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
   $effect(() => {
-    if (queuedReady && composer.queued && ready && !navigation && !working && !dispatching) untrack(() => void dispatchQueue());
+    if (queuedReady && composer.queued && ready && !readOnlyVoyage && !working && !dispatching) untrack(() => void dispatchQueue());
   });
   $effect(() => {
     if (ready && update.phase === 'completed' && update.current?.replace(/^v/, '') === __SOS_VERSION__.replace(/^v/, '')) untrack(() => {
@@ -1220,7 +1248,7 @@
       const draft = composer, text = draft.text, files = draft.attachments;
       if (!await modeChange || composer !== draft || draft.text !== text || draft.attachments !== files) return;
     }
-    if (readingFiles || frozenDiscussion || archived || navigation) return;
+    if (readingFiles || frozenDiscussion || archived || readOnlyVoyage) return;
     if (!ready && (run || !canChooseSession)) return;
     if (quickResume && !canQuickResume) return;
     const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
@@ -1286,6 +1314,7 @@
       const refreshed = await request('session.history', { sessionId: live.session?.id, direction: 'latest' });
       if (!refreshed || source !== composer) return false;
     }
+    if (readOnlyVoyage) return false;
     const result = await request('message.send', { ...message, mode: implementing ? 'sane' : mode,
       ...(!live.session && newConversation),
       ...(retractable ? { retractable: true } : {}), ...(command.skills ? { skills: command.skills } : {}) });
@@ -1385,7 +1414,7 @@
     try {
       const [image] = await readAttachments([file], [], 'image');
       if (edit !== editingImage || composer !== edit.draft || (edit.previewKey && edit.previewKey !== fileKey) ||
-          draftDisabled || !inChat || run || child || archived || frozenDiscussion || inspecting || switchingSession)
+          draftDisabled || !inChat || run || child || archived || readOnlyVoyage || frozenDiscussion || inspecting || switchingSession)
         return 'The original conversation is unavailable. Reopen the image to try again.';
       composer.attachments = annotatedDraft(composer.text, composer.attachments, image, edit, strokes, edit.target);
       editingImage = undefined;
@@ -1577,6 +1606,7 @@
     }
     if (voyagePane && event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); voyagePane = undefined; return; }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
+    if (deletedNavigator && !['PageUp', 'PageDown'].includes(event.key)) return;
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
       return;
@@ -1996,26 +2026,44 @@
           <button type="button" class="icon-control" disabled={!canBrowse} title="New navigator" aria-label="New navigator"
             onclick={() => selectNavigator('', 'create')}><Icon name="plus" /></button>
         </div>
-        {#if live.navigators.navigators.length}
-          <nav class="navigator-list" aria-labelledby="navigators-heading">
-            {#each live.navigators.navigators as item (item.id)}
-              {@const current = selectedNavigator === item.id}
-              {@const conversations = [...item.voyages, ...(item.sessions ?? [])]}
-              {@const unread = conversations.some(v => unreadVoyages.has(v.sessionId))}
-              {@const pending = conversations.some(v => waitingVoyages.has(v.sessionId))}
+        {#snippet navigatorRows(items: Navigator[])}
+          {#each items as item (item.id)}
+            {@const current = selectedNavigator === item.id}
+            {@const conversations = [...item.voyages, ...(item.sessions ?? [])]}
+            {@const unread = conversations.some(v => unreadVoyages.has(v.sessionId))}
+            {@const pending = conversations.some(v => waitingVoyages.has(v.sessionId))}
+            <div class="navigator-row">
               <button type="button" class="recent-session" disabled={!canBrowse} aria-expanded={current} aria-current={current ? 'page' : undefined}
                 onclick={() => selectNavigator(item.id)}>
                 <Icon name="compass" /><span class="recent-session-title" title={item.name}>{item.name}</span>
                 <FlowSignals {unread} {pending} />
                 <Icon name={current ? 'chevronDown' : 'chevronRight'} size="sm" />
               </button>
-              {#if current}
-                <NavigatorSections navigator={item} sessionId={globalSession?.sessionId} section={selectedSection}
-                  {canBrowse} {canChooseSession} {unreadVoyages} {waitingVoyages}
-                  onselect={selectNavigator} onsession={openNavigatorSession} />
+              {#if !item.deleted}
+                <IconMenu class="more-navigator" label={`More actions: ${item.name}`} title="More actions" align="end"
+                  disabled={!ready || readingFiles} items={[
+                    { label: 'Edit', icon: 'pencil', onselect: () => changeNavigator(item) },
+                    { label: 'Delete', icon: 'trash', danger: true, onselect: () => changeNavigator(item, true) },
+                  ]}><Icon name="more" /></IconMenu>
               {/if}
-            {/each}
-          </nav>
+            </div>
+            {#if current}
+              <NavigatorSections navigator={item} sessionId={globalSession?.sessionId} section={selectedSection}
+                {canBrowse} {canChooseSession} {unreadVoyages} {waitingVoyages}
+                onselect={selectNavigator} onsession={openNavigatorSession} />
+            {/if}
+          {/each}
+        {/snippet}
+        {#if activeNavigators.length}
+          <nav class="navigator-list" aria-labelledby="navigators-heading">{@render navigatorRows(activeNavigators)}</nav>
+        {/if}
+        {#if deletedNavigators.length}
+          <button type="button" class="recent-session deleted-navigators" aria-expanded={showDeleted} onclick={() => showDeleted = !showDeleted}>
+            <span class="recent-session-title">Deleted</span><Icon name={showDeleted ? 'chevronDown' : 'chevronRight'} size="sm" />
+          </button>
+          {#if showDeleted}
+            <nav class="navigator-list" aria-label="Deleted Navigators">{@render navigatorRows(deletedNavigators)}</nav>
+          {/if}
         {/if}
       {/if}
       {#if sessionLists.pinned.length}
@@ -2053,6 +2101,13 @@
     </div>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
+  {#if navigatorChange}
+    <NavigatorRowDialog {...navigatorChange} current={navigators.find(item => item.id === navigatorChange?.navigator.id)}
+      ready={ready && !readingFiles} onconfirm={confirmNavigatorChange} onclose={() => {
+        navigatorChange = undefined;
+        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.more-navigator, .deleted-navigators')?.focus();
+      }} />
+  {/if}
   {#if pickerOwner}
     <NavigatorPicker navigator={pickerOwner} {canChooseSession} {unreadVoyages} {waitingVoyages}
       onsession={openNavigatorSession} onclose={() => sessionPicker = ''} />
@@ -2061,7 +2116,7 @@
     {#if !choice && navigatorPanelOpen && navigatorId !== null}
       <NavigatorPanel state={live.navigators} {navigatorId} section={navigatorSection}
         {unreadVoyages} {waitingVoyages} onsession={openNavigatorSession} logbookContext={navigatorFocus}
-        onselect={selectNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
+        onselect={selectNavigator} onedit={changeNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
         onopenflow={openNavigatorFlow} onback={navigatorSection === 'create' ? () => selectFlow(null)
           : flowReturnVoyage ? () => openVoyage(navigatorId!, flowReturnVoyage) : undefined}
         {canChooseSession} busy={!ready || readingFiles} error={error || live.error} />
@@ -2096,7 +2151,7 @@
             <strong class="recent-session-title">{globalSession?.title || title || 'New session'}</strong><Icon name="chevronDown" size="sm" />
           </button>
         {:else}<h1 class="session-title">{voyage?.title || title || 'New voyage'}</h1>{/if}
-        {#if !navigation}{@render memorySelector()}{/if}
+        {#if !readOnlyVoyage}{@render memorySelector()}{/if}
         {#if voyage || globalSession}
           <button type="button" class="voyage-link logbook-link" onclick={() => selectNavigator(voyageHeader.id, 'logbook', voyage?.sessionId ?? globalSession?.sessionId)}>
             View in Logbook <Icon name="chevronRight" size="sm" />
@@ -2126,7 +2181,7 @@
             <Icon name="chevronLeft" size="sm" />Back to voyage
           </Button>
           <strong>Navigation history</strong>
-          {#if working}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
+          {#if working && !deletedNavigator}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
         {:else}
           {@const status = voyageStatus(voyage)}
           {#if status}
@@ -2162,7 +2217,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     {@const activeTab = implementing && !child ? tab : undefined}
     <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab ? `workspace-tab-${activeTab}` : undefined}>
-      {#if inspecting || frozenDiscussion || archived || child}{@render recoveryPill()}{/if}
+      {#if inspecting || frozenDiscussion || archived || child || deletedNavigator}{@render recoveryPill()}{/if}
       {#if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
@@ -2219,7 +2274,7 @@
              <LiveConversation bind:this={conversationView} {separateActivity} records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
                navigatorName={voyageOwner?.name}
                unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
-               info={live.info} {connection} threads={frozenDiscussion || navigation ? {} : live.threads} bind:expandedThreads
+               info={live.info} {connection} threads={frozenDiscussion || readOnlyVoyage ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
@@ -2229,9 +2284,9 @@
                groupAssistant bundleActivities={!frozenDiscussion} generating={generating && !switchJob} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
                waiting={liveTail ? waiting : []}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
-               readonly={navigation || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
-                turnActions={!navigation && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
-                retract={!implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
+               readonly={readOnlyVoyage || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
+                turnActions={!readOnlyVoyage && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+                retract={!readOnlyVoyage && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
              {#if voyageHeader && globalSession && !page.hasNewer}
                {#each linkedVoyages as linked (linked.sessionId)}
@@ -2247,7 +2302,7 @@
              {/if}
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
-          {#if Object.keys(live.threads).length && !frozenDiscussion && !navigation}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
+          {#if Object.keys(live.threads).length && !frozenDiscussion && !readOnlyVoyage}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
               <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
@@ -2264,7 +2319,9 @@
               </button>
             {/if}
           {/snippet}
-          {#if run && live.question?.type !== 'bash_prompt.requested'}
+          {#if deletedNavigator}
+            <p class="secondary">Deleted Navigator · Read-only</p>
+          {:else if run && live.question?.type !== 'bash_prompt.requested'}
             {@const running = working && !live.permission && !live.question}
             <div class="composer-host chat-composer-host run-host">
               <div class="composer-notices" class:evaluating={switchJob && running}>
@@ -2460,7 +2517,7 @@
                 {:else}<p class="secondary">No shared messages yet.</p>{/each}
               </section>
               <button type="button" class="voyage-link" onclick={() => selectNavigator(voyageHeader.id, 'conavigators')}>
-                Manage Co-Navigators <Icon name="chevronRight" size="sm" />
+                {deletedNavigator ? 'View' : 'Manage'} Co-Navigators <Icon name="chevronRight" size="sm" />
               </button>
               <p class="secondary"><Icon name="lock" /> Only shared messages are visible to Co-Navigators.</p>
             {:else}
@@ -2472,7 +2529,7 @@
                   Navigation history {status ? `· ${status}` : ''} <Icon name="chevronRight" size="sm" />
                 </button>
               {/if}
-              {@render attention()}
+              {#if !deletedNavigator}{@render attention()}{/if}
               {@render activityView?.()}
             {/if}
           </aside>

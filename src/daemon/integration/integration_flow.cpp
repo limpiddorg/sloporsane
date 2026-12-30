@@ -55,7 +55,8 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
 
 FlowStore& SessionRegistry::flows() {
     if (!flowStore) {
-        auto store = std::make_shared<FlowStore>(directory);
+        auto store = std::make_shared<FlowStore>(directory, FlowStore::Clock{},
+            [this](const std::string& id) { return navigators().isDeleted(id); });
         store->initializeRetention(*this);
         flowStore = std::move(store);
     }

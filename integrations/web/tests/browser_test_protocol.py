@@ -741,6 +741,97 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                              state=self.navigator_state))
         return navigator
 
+    async def test_navigator_row_edit_preserves_links_and_cancel_discards_changes(self):
+        page = self.page
+        navigator = await self.create_navigator()
+        self.navigator_state['navigators'].append(dict(navigator, id='peer', name='Design'))
+        self.navigator_state['flows'] = [dict(id='launch', name='Launch')]
+        navigator.update(revision=2, flowIds=['launch'], conavigatorIds=['peer'])
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        sidebar = page.get_by_role('navigation', name='Navigators', exact=True)
+        await expect(sidebar.get_by_role('button', name='More actions: Design')).to_be_visible()
+        more = sidebar.get_by_role('button', name='More actions: Marketing')
+        await more.click()
+        await expect(page.get_by_role('menuitem')).to_have_text(['Edit', 'Delete'])
+        edit = page.get_by_role('menuitem', name='Edit')
+        await edit.click()
+        dialog = page.get_by_role('dialog', name='Edit Navigator')
+        await expect(dialog.get_by_role('textbox')).to_have_count(2)
+        await expect(dialog.get_by_role('checkbox')).to_have_count(0)
+        name = dialog.get_by_label('Name', exact=True)
+        mission = dialog.get_by_label('Main mission', exact=True)
+        await expect(name).to_have_value('Marketing')
+        await expect(mission).to_have_value('Prepare campaigns.')
+        await name.fill('Discard')
+        await dialog.get_by_role('button', name='Cancel').click()
+        await expect(dialog).to_have_count(0)
+        self.assertFalse(any(r['type'] == 'navigator.save' and 'navigatorId' in r for r in self.requests))
+
+        await more.click()
+        await edit.click()
+        await expect(name).to_have_value('Marketing')
+        await name.fill('Outreach')
+        await mission.fill('Plan the summer launch.')
+        await dialog.get_by_role('button', name='Save changes').click()
+        save = await self.next_request('navigator.save')
+        self.assertEqual(save, dict(type='navigator.save', requestId=save['requestId'], navigatorId=navigator['id'],
+                                    revision=2, name='Outreach', prompt='Plan the summer launch.',
+                                    flowIds=['launch'], conavigatorIds=['peer']))
+        navigator.update(name=save['name'], prompt=save['prompt'], revision=3)
+        await self.emit(dict(type='navigator.state', requestId=save['requestId'], navigatorId=navigator['id'],
+                             state=self.navigator_state))
+        await expect(dialog).to_have_count(0)
+        await expect(sidebar.get_by_role('button', name='Outreach', exact=True)).to_be_visible()
+
+    async def test_navigator_row_delete_requires_confirmation_and_keeps_history(self):
+        page = self.page
+        navigator = await self.create_navigator()
+        more = page.get_by_role('button', name='More actions: Marketing')
+        await more.click()
+        delete = page.get_by_role('menuitem', name='Delete')
+        await delete.click()
+        dialog = page.get_by_role('dialog', name='Delete “Marketing”?')
+        await expect(dialog).to_contain_text('Voyages, history and all other linked data will be kept.')
+        cancel = dialog.get_by_role('button', name='Cancel')
+        await expect(cancel).to_be_focused()
+        navigator.update(revision=2, prompt='Prepare campaigns and review results.')
+        navigator['revisions'].append(dict(navigator['revisions'][0], revision=2, prompt=navigator['prompt'], summary='Updated'))
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        trash = dialog.get_by_role('button', name='Delete Navigator: Marketing')
+        await expect(trash).to_be_disabled()
+        await expect(dialog.get_by_role('alert')).to_contain_text('revision changed')
+        await cancel.click()
+        await expect(dialog).to_have_count(0)
+        self.assertFalse(any(r['type'] == 'navigator.delete' for r in self.requests))
+
+        await more.click()
+        await delete.click()
+        await expect(trash).to_have_text('')
+        await expect(trash.locator('svg')).to_be_visible()
+        await trash.click()
+        request = await self.next_request('navigator.delete')
+        self.assertEqual(request, dict(type='navigator.delete', requestId=request['requestId'],
+                                       navigatorId=navigator['id'], revision=navigator['revision']))
+        await expect(trash).to_be_disabled()
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Navigator is busy'))
+        await expect(dialog.get_by_role('alert')).to_have_text('Navigator is busy')
+        self.assertEqual([r for r in self.requests if r['type'] == 'navigator.delete'], [request])
+        await trash.click()
+        retry = await self.next_request('navigator.delete')
+        navigator['deleted'] = True
+        await self.emit(dict(type='navigator.state', requestId=retry['requestId'], state=self.navigator_state))
+        await expect(dialog).to_have_count(0)
+        await expect(page.get_by_role('navigation', name='Navigators', exact=True)).to_have_count(0)
+        await page.get_by_role('button', name='Deleted', exact=True).click()
+        deleted = page.get_by_role('navigation', name='Deleted Navigators')
+        await deleted.get_by_role('button', name='Marketing', exact=True).click()
+        await expect(more).to_have_count(0)
+        await expect(page.get_by_role('button', name='New voyage')).to_have_count(0)
+        await deleted.get_by_role('button', name='Profile').click()
+        await page.get_by_role('button', name='Review revision history').click()
+        await page.get_by_role('button', name='View revision 1').click()
+        await expect(page.get_by_text('Prepare campaigns.', exact=True)).to_be_visible()
+
     async def test_voyage_flows_separate_ownership_from_links_and_open_the_owned_editor(self):
         page = self.page
         navigator, voyage = await self.open_saved_voyage()
@@ -801,7 +892,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         page = self.page
         navigator = await self.create_navigator()
         menu = page.get_by_role('navigation', name='Navigators')
-        await expect(menu.get_by_role('button')).to_have_text([
+        await expect(menu.get_by_role('button').filter(has_text=re.compile(r'\S'))).to_have_text([
             'Marketing', 'Voyages', 'Sessions', 'Triggers', 'Profile', 'Memory', 'Co-Navigators', 'Flows', 'Logbook'])
         listener = dict(kind='interval', minutes=15, name='Campaign check', text='Review pending campaigns.',
                         id='timer', addedBy='You')
@@ -1006,7 +1097,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         reset = await self.next_request('session.new')
         await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=info))
         await expect(draft).to_have_attribute('placeholder', 'What would you like to build?')
-        await page.get_by_role('navigation', name='Navigators').get_by_role('button', name='Marketing').click()
+        await page.get_by_role('navigation', name='Navigators').get_by_role('button', name='Marketing', exact=True).click()
         await page.get_by_text('Summer launch', exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
         await expect(page.get_by_text('Plan the launch.', exact=True)).to_be_visible()
