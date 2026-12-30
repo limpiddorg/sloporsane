@@ -89,7 +89,13 @@ class MobileDaemonTest {
                     controller.editDraft("Exercise blocked parent")
                     controller.submit()
                     val initial = await("blocked parent") { state ->
-                        state.permission.str("tool") == "write" && state.records.any { it.text() == "Waiting for Writer." }
+                        if (!state.busy || state.permission.str("tool") != "write") return@await false
+                        val rows = project(state.records)
+                        val child = subsessionGroups(rows).values.singleOrNull()?.items("items")?.singleOrNull()
+                        child != null && child.str("name") == "Writer" && child.flag("running") &&
+                            rows.filterIsInstance<ActivityRow>().any { row ->
+                                row.items.any { it.str("toolName") == "create_subsession" && "result" in it }
+                            }
                     }
                     reconnectAndReopen(initial)
                     assertEquals(initial.permission.str("permissionId"), current().permission.str("permissionId"))

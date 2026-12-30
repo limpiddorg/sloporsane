@@ -85,10 +85,8 @@ class ModelFixture:
             if reason == 'stop':
                 response['content'] = json.dumps({'success': result[0], 'output': result[1]})
         elif 'Exercise blocked parent' in content:
-            if not last_call:
-                tool('create_subsession', {'name': 'Writer', 'message': 'Write the blocked fixture'})
-            else:
-                response['content'] = 'Waiting for Writer.'
+            assert not last_call, 'The parent must wait for steering without another model call.'
+            tool('create_subsession', {'name': 'Writer', 'message': 'Write the blocked fixture'})
         elif 'Write the blocked fixture' in content:
             tool('write', {'filePath': 'blocked.txt', 'content': 'Do not approve.'})
         elif 'Stop the blocked writer' in content and not last_call:
