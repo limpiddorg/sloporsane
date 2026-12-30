@@ -33,42 +33,33 @@ asio::awaitable<void> Integration::recordNavigatorEvent(std::string action, std:
         const auto kind = store.kind(id);
         const bool message = action == "Received message";
         std::optional<Message> objective;
-        if (action == "Completed") {
+        // A voyage's lifecycle is public, but its replies and requests for input stay in its Discussion.
+        if (kind == "voyage" && !message) {
+            text.clear();
+        } else if (action == "Completed") {
             text = session->navigationAnswer(objective);
             if (text.empty()) text = "Execution completed.";
         }
-        std::vector<std::string> destinations;
-        std::string parent;
         if (!navigationParent.empty()) {
-            // Legacy workers can finish an interrupted turn, but no new voyage starts one.
+            // Only interrupted legacy workers return a result to their own Discussion.
             if (message || action == "Waiting for input") co_return;
-            destinations.push_back(navigationParent);
-        } else {
-            const auto source = kind == "session" ? "Session" : kind == "routing" ? "Routing" : "Voyage";
-            Json entry{{"source", message ? "You" : source}, {"action", action}, {"text", text}, {kind + "Id", id}};
-            if (!message) entry["parentId"] = kind == "session" ? store.sessionRequest(id) : store.lastEvent(id);
-            parent = store.log(workspace, store.owner(workspace, id), entry);
-            if (session->getInfo().navigatorRouting && kind == "routing" &&
-                    (action == "Completed" || action == "Cancelled" || action == "Failed"))
-                completedRouting = id;
-            if (message || kind != "voyage") co_return;
-            destinations = store.subscribers(id);
-            text = "Voyage " + session->getInfo().title + " (" + id + ")\n\n" + text;
-        }
-        for (const auto& destination : destinations) {
-            try {
-                // A tab switch may have reserved a journal but not yet installed its mailbox.
-                asio::steady_timer timer(io);
-                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
-                while (registry.isLoading(destination) && std::chrono::steady_clock::now() < deadline && !closing) {
-                    timer.expires_after(std::chrono::milliseconds(5));
-                    co_await timer.async_wait(asio::use_awaitable);
-                }
-                deliverNavigationResult({destination, text, std::move(objective), id, parent});
-            } catch (const std::exception& failure) {
-                std::cerr << "[sosd] Could not return voyage result: " << failure.what() << '\n';
+            // A tab switch may have reserved a journal but not yet installed its mailbox.
+            asio::steady_timer timer(io);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+            while (registry.isLoading(navigationParent) && std::chrono::steady_clock::now() < deadline && !closing) {
+                timer.expires_after(std::chrono::milliseconds(5));
+                co_await timer.async_wait(asio::use_awaitable);
             }
+            deliverNavigationResult({navigationParent, std::move(text), std::move(objective)});
+            co_return;
         }
+        const auto source = kind == "session" ? "Session" : kind == "routing" ? "Routing" : "Voyage";
+        Json entry{{"source", message ? "You" : source}, {"action", action}, {"text", text}, {kind + "Id", id}};
+        if (!message) entry["parentId"] = kind == "session" ? store.sessionRequest(id) : store.lastEvent(id);
+        store.log(workspace, store.owner(workspace, id), entry);
+        if (session->getInfo().navigatorRouting && kind == "routing" &&
+                (action == "Completed" || action == "Cancelled" || action == "Failed"))
+            completedRouting = id;
     } catch (const std::exception& failure) {
         std::cerr << "[sosd] Could not record Navigator event: " << failure.what() << '\n';
     }
@@ -87,21 +78,7 @@ void Integration::deliverNavigationResult(NavigationResult result) {
 
 Message Integration::saveNavigationResult(Session& destination, NavigationResult& result) {
     registry.requireNavigatorWritable(destination.getInfo());
-    auto report = destination.saveNavigationResult(result.text, std::move(result.objective));
-    // Record a receipt only after the actual append, including deferred deliveries.
-    // The parent already contains the message. Do not copy it into the Logbook twice.
-    if (!result.parentId.empty()) {
-        try {
-            auto& store = registry.navigators();
-            const auto workspace = store.workspaceFor(result.destinationId);
-            store.log(workspace, store.owner(workspace, result.destinationId), {{"source", "Voyage"},
-                {"action", "Delivered to Session"}, {"text", ""}, {"sessionId", result.destinationId},
-                {"voyageId", result.voyageId}, {"parentId", result.parentId}});
-        } catch (const std::exception& error) {
-            std::cerr << "[sosd] Could not record voyage delivery: " << error.what() << '\n';
-        }
-    }
-    return report;
+    return destination.saveNavigationResult(result.text, std::move(result.objective));
 }
 
 Json Integration::receiveNavigationResult(NavigationResult result) {

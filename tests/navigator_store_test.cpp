@@ -580,7 +580,7 @@ TEST_F(NavigatorStoreTest, MigratesExistingVoyagesAndKeepsSeparateSessionAndRout
     }
 }
 
-TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsSubscribersBeyondTheLatestPage) {
+TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsLinkedSessionsBeyondTheLatestPage) {
     FlowStore flows(directory);
     std::string id, first, linked, latest;
     json event{{"source", "You"}, {"action", "Received message"}, {"text", "Review"}, {"sessionId", "s"}, {"voyageId", ""}};
@@ -633,15 +633,14 @@ TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsSubscribersBeyondTheLate
     event.update({{"id", linked}, {"at", oldest[2].at("at")}});
     EXPECT_EQ(oldest[2], event);
     EXPECT_TRUE(restored.logbook(ROOT, id, first).empty());
-    EXPECT_EQ(restored.subscribers("v"), (std::vector<std::string>{"other", "s"}));
     restored.eraseVoyage("s");
-    EXPECT_EQ(restored.subscribers("v"), (std::vector<std::string>{"other"}));
+    EXPECT_EQ(restored.state(ROOT, flows).at("navigators")[0].at("voyages")[0].at("sessionIds"), json::array({"other"}));
     restored.eraseVoyage("v");
-    EXPECT_TRUE(restored.subscribers("v").empty());
+    EXPECT_TRUE(restored.state(ROOT, flows).at("navigators")[0].at("voyages").empty());
     EXPECT_EQ(restored.logbook(ROOT, id, next.back().at("id")), oldest);
 }
 
-TEST_F(NavigatorStoreTest, NormalizesVoyageOutcomesAndRefreshesSubscriberActivityWithBoundedExcerpts) {
+TEST_F(NavigatorStoreTest, NormalizesVoyageOutcomesWithoutRefreshingLinkedSessionActivity) {
     FlowStore flows(directory);
     NavigatorStore store(directory);
     const auto id = store.apply(ROOT, save(), flows);
@@ -651,20 +650,22 @@ TEST_F(NavigatorStoreTest, NormalizesVoyageOutcomesAndRefreshesSubscriberActivit
     const auto longText = prefix + "€ continued";
     store.log(ROOT, id, {{"source", "Session"}, {"action", "Created voyage"}, {"sessionId", "s"},
         {"voyageId", "v"}, {"text", longText}});
-    const std::vector<std::pair<std::string, std::string>> outcomes{{"Waiting for you", "waiting"},
+    const std::vector<std::pair<std::string, std::string>> outcomes{{"Waiting for input", "waiting"}, {"Waiting for you", "waiting"},
         {"Cancelled", "stopped"}, {"Failed", "failed"}, {"Stopped", "stopped"}, {"cOmPlEtEd", "completed"}};
     for (const auto& [action, expected] : outcomes) {
         // Make a missed activity update observable even when two writes occur in the same millisecond.
         SessionDatabase(directory / "navigators.sqlite").execute("UPDATE voyages SET updated=0");
-        store.log(ROOT, id, {{"source", "Voyage"}, {"action", action}, {"voyageId", "v"}, {"text", longText}});
+        store.log(ROOT, id, {{"source", "Voyage"}, {"action", action}, {"voyageId", "v"}, {"text", ""}});
         const auto nav = store.state(ROOT, flows).at("navigators")[0];
         const auto& voyage = nav.at("voyages").at(0);
         const auto& result = nav.at("logbook").at(0);
         EXPECT_EQ(voyage.at("status"), expected);
         EXPECT_EQ(voyage.at("objective"), prefix + "...");
-        EXPECT_EQ(result.at("text"), prefix + "...");
+        EXPECT_EQ(result.at("text"), "");
+        EXPECT_EQ(result.at("voyageId"), "v");
+        EXPECT_GT(result.at("at").get<std::int64_t>(), 0);
         EXPECT_EQ(voyage.at("updatedAt"), result.at("at"));
-        EXPECT_EQ(nav.at("sessions")[0].at("updatedAt"), result.at("at"));
+        EXPECT_EQ(nav.at("sessions")[0].at("updatedAt"), 0);
     }
 }
 

@@ -903,9 +903,12 @@ REPLACE_ALL ["old value","new value"]
 - A Navigator has a stable identity in its launch workspace. A **Session** is
   a direct conversation with that Navigator, not tied to one voyage. A **voyage**
   is an independent work conversation. A Session can coordinate several voyages
-  in parallel and receives their results and blockers. Each conversation keeps
-  its own history and compaction boundary. Permissions never travel with a task
-  or a report.
+  in parallel. Each conversation keeps its own history and compaction boundary.
+  Permissions never travel with a task or a report.
+- Keep replies, questions, permission requests, failures and cancellations in
+  the voyage. Never automatically relay them to a Session or another voyage,
+  add them to its chat, history or model context, or wake it. Preserve existing
+  history and links between conversations.
 - In Sane and Slop, a Session answers brief factual code questions directly
   using `read`, `glob` or `grep` within the Navigator's launch workspace only,
   under normal permissions. Cite relevant files and lines. Do not use a voyage
@@ -915,9 +918,11 @@ REPLACE_ALL ["old value","new value"]
   other workspace tools, subsessions or one-off flows. Check existing voyages
   first. Give each independent objective its own voyage with enough context and
   verification criteria to work without the Session's history. In both Sane and
-  Slop, a Session can start, update or stop its Navigator's voyages. Human-led
-  assignments use the sending turn's mode and normal tool permissions.
-  Cancellation does not undo changes.
+  Slop, a Session can start, update, explicitly read or stop its Navigator's
+  voyages. Acknowledge dispatch without waiting for a report. Use `navigator_read`
+  when the user's request calls for details, never to poll or trigger a follow-up
+  loop. Human-led assignments use the sending turn's mode and normal tool
+  permissions. Cancellation does not undo changes.
 - Within a voyage, Discussion with the user, Navigation (execution) and explicit
   Co-Navigator exchanges share one context. Work happens in the conversation,
   under its normal mode and permission rules, not in a second Navigation worker.
@@ -963,6 +968,8 @@ REPLACE_ALL ["old value","new value"]
   configuration controls.
   Group **Memory**, **Co-Navigators** and **Flows** under **Profile**. The Logbook
   traces public events, routing decisions and outcomes across conversations.
+  For voyage lifecycle events, show status and a link to the voyage, not excerpts
+  of answers or questions. Keep explicit user messages and exchanges intact.
   Filter by source or conversation and follow links to Sessions and voyages
   without exposing the hidden routing transcript.
 - On web, each active Navigator row has a separate **…** menu with **Edit** and
@@ -982,6 +989,7 @@ REPLACE_ALL ["old value","new value"]
   Show at most one shortcut in the web sidebar or mobile Navigator overview,
   for the most recently active Session only if its last activity was at most
   ten minutes ago. Older Sessions remain accessible through the selector.
+  Voyage activity does not refresh a linked Session's last activity.
 - Keep both kinds of conversation under their Navigator, never in ordinary
   Sessions, pinned sessions, More or Resume. Unread completions and requests for
   input appear on the voyage, the Voyages section and its Navigator, without a

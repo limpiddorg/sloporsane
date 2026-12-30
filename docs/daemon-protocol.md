@@ -705,16 +705,20 @@ Each entry in `state.navigators` separates `sessions` (global conversations)
 from `voyages` (work conversations). Both include `sessionId`, `title`, `source`,
 `updatedAt`, `running`, optional `waitingFor` and `turns` linking message `anchor`
 values to immutable `revision` numbers. Voyages also report `status`, optional
-`objective` and `sessionIds` (subscribed global Sessions). The Navigator's
-`revisions` retain its name, description (`prompt` on the wire), links, listeners
-and historical flow definitions. Inspecting them never grants permission or
-starts work.
+`objective` and `sessionIds` (associated global Sessions). These links support
+navigation, not message subscriptions. Voyage activity updates the voyage's
+status and recency, not a linked Session's `updatedAt`. The Navigator's `revisions`
+retain its name, description (`prompt` on the wire), links, listeners and
+historical flow definitions. Inspecting them never grants permission or starts work.
 
 Each Navigator's `logbook` contains up to 50 entries, newest insertion first.
 Each entry has `id`, `at` (milliseconds since the Unix epoch), `source`, `action`
 and `text` (up to 8192 UTF-8 bytes), with optional `sessionId` (global Session),
 `voyageId`, `routingId`, `triggerId` and `parentId`. A `routingId` groups public
 records of a single decision. Do not use it to open a chat.
+Voyage lifecycle entries record status and `voyageId` without answer, question
+or error excerpts. Keep explicit user messages, assignments and exchanges as
+separate events. Preserve past entries and associations.
 
 For older entries send `navigator.list` with `navigatorId` and `before` set to
 that Navigator's oldest loaded entry **ID**, not its timestamp. The cursor is
@@ -749,6 +753,8 @@ These are model tools, not `navigator.*` client commands:
   and returns `{sessionId, stopped}` without undoing completed work.
 - Only routing can call `navigator_notify({sessionId, text})`. It sends a report
   to one of this Navigator's global Sessions without starting another turn.
+  Deliver this explicit notification via `harness.message_arrived` after any
+  active turn or save it to history when detached. It grants no permissions.
 
 A Session can start and update voyages in Sane or Slop without a separate
 `flow` approval. The assignment uses the sending turn's mode, not a model-supplied
@@ -763,10 +769,14 @@ Otherwise the update occupies the single pending slot for a fresh turn after
 successful completion. Reject updates during preparation, with pending input,
 or to idle voyages with pending recovery or redo.
 
-Results, cancellations, failures and requests for input return to subscribed
-Sessions as reports, never instructions or grants. As with `navigator_notify`,
-deliver via `harness.message_arrived` after any active turn or save to history
-when detached.
+Starting or updating a voyage does not subscribe the caller to its output.
+Replies, input and permission requests, cancellations and failures stay in the
+voyage. They never automatically send `harness.message_arrived` to a Session
+or another voyage, enter its history or model context, or wake it, even on
+resume. Clients use the catalog for status and open the voyage for details.
+Models can explicitly call `navigator_read` as needed, never poll or start a
+feedback loop. Configured listeners and historical Navigation workers follow
+their separate delivery rules.
 
 `navigator.save.flowIds` lists linked user flows only. Owned flows are included
 automatically across the owner's Sessions and voyages. `navigator.state.state.flows`

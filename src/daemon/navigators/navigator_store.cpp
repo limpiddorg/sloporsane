@@ -397,7 +397,7 @@ json exchanges(SessionDatabase& db, const std::string& session) {
 }
 
 json conversations(SessionDatabase& db, const std::string& id, const std::string& kind, const std::string& routingId = {}) {
-    // The first event and current subscribers are indexed independently of the visible Logbook page.
+    // The first event and linked Sessions are indexed independently of the visible Logbook page.
     const bool specificRouter = kind == "routing" && !routingId.empty();
     const char* query = R"(
         SELECT v.session,v.title,v.source,v.updated,v.navigation,v.status,
@@ -800,15 +800,12 @@ std::string NavigatorStore::log(const std::string& workspace, const std::string&
     if (!insert.step()) throw std::runtime_error("Cannot append to Logbook");
     const auto id = insert.text(0);
     insert.step();
-    // Commit the live projection with the event. Delivery and status must not depend on Logbook pagination.
+    // Associations are catalog metadata, not activity in the linked Sessions.
     if (!session.empty() && !voyage.empty())
         execute(db, "INSERT INTO subscriptions(voyage,session) VALUES(?,?) ON CONFLICT DO NOTHING", voyage, session);
     const auto status = lifecycleStatus(action);
     execute(db, "UPDATE voyages SET updated=?, status=coalesce(nullif(?,''),status) WHERE session IN (?,?,?)",
         at, status, session, voyage, routing);
-    if (!voyage.empty() && !status.empty())
-        execute(db, "UPDATE voyages SET updated=? WHERE session IN (SELECT session FROM subscriptions WHERE voyage=?)",
-            at, voyage);
     transaction.commit();
     return id;
 }
@@ -829,14 +826,6 @@ std::string NavigatorStore::sessionRequest(const std::string& sessionId) {
     Statement row(db, "SELECT id FROM logbook WHERE session=? AND action='Received message' ORDER BY seq DESC LIMIT 1");
     row.bind(1, sessionId);
     return row.step() ? row.text(0) : std::string{};
-}
-
-Strings NavigatorStore::subscribers(const std::string& voyageId) {
-    Statement rows(db, "SELECT session FROM subscriptions WHERE voyage=? ORDER BY session");
-    rows.bind(1, voyageId);
-    Strings result;
-    while (rows.step()) result.push_back(rows.text(0));
-    return result;
 }
 
 json NavigatorStore::logbook(const std::string& workspace, const std::string& navigatorId, const std::string& before) {
