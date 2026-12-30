@@ -33,6 +33,7 @@
 #include <fstream>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <thread>
 #include <set>
 #include <sys/stat.h>
@@ -279,8 +280,11 @@ protected:
         std::string flowPrompt = {}) {
         asio::io_context io;
         auto queue = std::make_shared<AsyncQueue<AgentEvent>>(io.get_executor());
-        session.setEventHandler([queue, executor = io.get_executor()](AgentEvent event) {
-            asio::post(executor, [queue, event = std::move(event)]() mutable { queue->push(std::move(event)); });
+        // Subsessions retain a copy of the handler, but the queue's timer must not outlive io.
+        session.setEventHandler([weak = std::weak_ptr{queue}, executor = io.get_executor()](AgentEvent event) {
+            if (auto target = weak.lock()) {
+                asio::post(executor, [target, event = std::move(event)]() mutable { target->push(std::move(event)); });
+            }
         });
         auto completed = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
             for (;;) {
@@ -299,6 +303,7 @@ protected:
         io.run();
         completed.get();
         session.setEventHandler({});
+        EXPECT_EQ(queue.use_count(), 1);
     }
 
     void healthExchange(std::function<asio::awaitable<void>(ConnectionSocket&)> interact,
