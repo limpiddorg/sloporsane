@@ -83,6 +83,24 @@ std::string noteAction(const Json& note) {
 }
 }
 
+void Integration::requireNavigatorIdle(const std::string& navigatorId) const {
+    if (navigatorId.empty()) throw std::invalid_argument("Missing Navigator ID");
+    // The visible catalog omits hidden routing contexts. Check the live mailboxes,
+    // including detached work, while still on the same thread as the deletion.
+    for (const auto& context : registry.workspaceClients()) {
+        if (context->preparingNavigatorId == navigatorId)
+            throw std::logic_error("Wait for this Navigator to finish preparing a conversation before deleting it.");
+        if (!context->session) continue;
+        const auto& info = context->session->getInfo();
+        const bool busy = !context->workingSessionFamily().empty() || (context.get() != this && context->dispatching) ||
+            (context->implementationRun && context->runSessionId == info.id && context->implementationRun->status == "running");
+        if (busy && registry.navigatorOwner(info) == navigatorId)
+            throw std::logic_error("Wait for this Navigator's work to finish before deleting it.");
+    }
+    if (registry.flows().hasActiveNavigatorRuns(navigatorId))
+        throw std::logic_error("Finish this Navigator's active flow jobs before deleting it.");
+}
+
 Json Integration::handleNavigator(const IntegrationRequest& request) {
     if (!peer || peer->launchWorkspace.empty()) throw std::logic_error("Configure a workspace before using Navigators");
     const auto workspace = peer->launchWorkspace.string();
@@ -99,8 +117,10 @@ Json Integration::handleNavigator(const IntegrationRequest& request) {
         if (id.empty() || input.at("navigatorId") != id) throw std::invalid_argument("Invalid source voyage");
         shareVoyage(workspace, sessionId, input.at("peerId"), input.at("text"));
     } else if (request.type != "navigator.list") {
+        if (request.type == "navigator.delete") requireNavigatorIdle(input.at("navigatorId"));
         const auto id = store.apply(workspace, input, registry.flows());
         if (request.type == "navigator.save") reply["navigatorId"] = id;
+        if (request.type == "navigator.delete") registry.publishFlows();
         if (request.type == "navigator.note") {
             const auto target = input.value("sessionId", "");
             store.log(workspace, id, {{"source", "You"}, {"action", noteAction(input)}, {"voyageId", target},
@@ -140,6 +160,7 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
     const auto id = store.owner(workspace, sessionId);
     const auto state = store.state(workspace, registry.flows(), routing ? sessionId : std::string{});
     const auto& nav = byId(state.at("navigators"), "id", id);
+    if (nav.value("deleted", false)) throw std::logic_error("This Navigator has been deleted");
     const auto& voyage = byId(nav.at(routing ? "routing" : kind == "session" ? "sessions" : "voyages"), "sessionId", sessionId);
     const auto& revisions = nav.at("revisions");
     const auto& turns = voyage.at(navigationParent.empty() ? "turns" : "navigationTurns");
@@ -162,7 +183,7 @@ int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
     }
     for (const auto& other : state.at("navigators")) {
         const auto& peers = config.at("conavigatorIds");
-        if (std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
+        if (!other.value("deleted", false) && std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
             context["conavigators"].push_back({{"id", other.at("id")}, {"name", other.at("name")}});
     }
     Json notes{{"navigatorNotes", recent(nav.at("memories"), 8000)}};

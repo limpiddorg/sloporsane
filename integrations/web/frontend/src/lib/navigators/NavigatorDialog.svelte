@@ -3,19 +3,21 @@
   import { modal } from '../ui/overlays';
   import Icon from '../ui/Icon.svelte';
 
-  let { title, onclose, children, wide = false }: {
-    title: string; onclose: () => void; children: Snippet; wide?: boolean;
+  let { title, onclose, children, wide = false, busy = false, describedBy }: {
+    title: string; onclose: () => void; children: Snippet; wide?: boolean; busy?: boolean; describedBy?: string;
   } = $props();
   let dialog: HTMLDialogElement;
+  export function close() { dialog.close(); }
   onMount(() => {
     dialog.showModal();
-    dialog.querySelector<HTMLInputElement>('input[type=search]')?.focus();
+    dialog.querySelector<HTMLElement>('input, [data-initial-focus]')?.focus();
   });
 </script>
 
-<dialog bind:this={dialog} use:modal class="ds-modal" class:wide aria-label={title} {onclose}
+<dialog bind:this={dialog} use:modal class="ds-modal" class:wide aria-label={title} aria-describedby={describedBy} {onclose}
+  oncancel={event => { if (busy) event.preventDefault(); }}
   onpointerdown={event => {
-    if (event.target !== dialog) return;
+    if (busy || event.target !== dialog) return;
     const box = dialog.getBoundingClientRect();
     if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) {
       event.preventDefault();
@@ -24,7 +26,7 @@
   }}>
   <header>
     <h2>{title}</h2>
-    <button class="icon-control" type="button" aria-label="Close" onclick={() => dialog.close()}><Icon name="close" /></button>
+    <button class="icon-control" type="button" aria-label="Close" disabled={busy} onclick={close}><Icon name="close" /></button>
   </header>
   {@render children()}
 </dialog>

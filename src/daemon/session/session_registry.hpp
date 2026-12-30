@@ -39,6 +39,8 @@ public:
     FlowStore& flows();
     NavigatorStore& navigators();
     std::string voyageWorkspace(const std::string& sessionId);
+    std::string navigatorOwner(const SessionInfo& info);
+    void requireNavigatorWritable(const SessionInfo& info);
     void startNavigatorTimers(asio::io_context& io, std::function<void()> dispatch);
     void scheduleNavigatorTimer();
     FlowPushSubscriptions flowPushes;

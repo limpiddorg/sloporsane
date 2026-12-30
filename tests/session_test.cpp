@@ -3204,6 +3204,61 @@ TEST_F(SessionTest, NavigatorVoyageResumesTheDiscussionWithTheCurrentRoleAndKeep
     EXPECT_EQ(turns, json::array({{{"anchor", anchors[0]}, {"revision", 1}}, {{"anchor", anchors[1]}, {"revision", 2}}}));
 }
 
+TEST_F(SessionTest, NavigatorDeletionWaitsForWorkAndLeavesReadOnlyConversationsAfterRestart) {
+    std::promise<void> release;
+    provider->contextLimit = 100000;
+    provider->respond = [ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call == 1) EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        return reply("done_" + std::to_string(call), "Review finished");
+    };
+    std::string id, direct, voyage;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send(navigatorDraft());
+        id = (co_await discussionEvent(client, "navigator.state")).at("navigatorId");
+        co_await client.send({{"type", "message.send"}, {"navigatorId", id}, {"navigatorSession", true}, {"text", "Discuss"}});
+        direct = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        const json remove{{"type", "navigator.delete"}, {"requestId", "remove"}, {"navigatorId", id}, {"revision", 1}};
+        co_await client.send(remove);
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "remove");
+        release.set_value();
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "session.new"}});
+        co_await discussionEvent(client, "session.reset");
+        co_await client.send({{"type", "message.send"}, {"navigatorId", id}, {"text", "Inspect"}});
+        voyage = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send(remove);
+        const auto removed = co_await discussionEvent(client, "navigator.state");
+        EXPECT_EQ(removed.at("requestId"), "remove");
+        const auto& nav = removed.at("state").at("navigators").at(0);
+        EXPECT_EQ(nav.at("deleted"), true);
+        EXPECT_EQ(nav.at("sessions").at(0).at("sessionId"), direct);
+        EXPECT_EQ(nav.at("voyages").at(0).at("sessionId"), voyage);
+        co_await client.send({{"type", "message.send"}, {"text", "Still attached"}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureNavigatorClient(client, directory.string());
+        co_await client.send({{"type", "message.send"}, {"navigatorId", id}, {"text", "Another voyage"}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "session.delete"}, {"sessionId", voyage}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        for (const auto& sessionId : {direct, voyage}) {
+            co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+            const auto history = co_await discussionEvent(client, "session.attached");
+            EXPECT_TRUE(history.at("messages").dump().contains("Review finished"));
+            co_await client.send({{"type", "message.send"}, {"text", "Continue"}});
+            EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+            co_await client.send({{"type", "session.undo"}});
+            EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    EXPECT_EQ(provider->inputs.size(), 2u);
+}
+
 TEST_F(SessionTest, NavigatorRejectsConflictingEditsAndVoyagesOutsideTheLaunchWorkspace) {
     std::string navigatorId;
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
@@ -3338,6 +3393,8 @@ TEST_F(SessionTest, NavigatorTriggerRoutesInOneHiddenContextBeforeStartingReadOn
         EXPECT_TRUE((co_await discussionEvent(client, "session.listed")).at("sessions").empty());
         co_await client.send({{"type", "session.attach"}, {"requestId", "hidden"}, {"sessionId", routingId}});
         EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "hidden");
+        co_await client.send({{"type", "navigator.delete"}, {"requestId", "busy"}, {"navigatorId", id}, {"revision", 2}});
+        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
         release.set_value();
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, voyageFactory(provider, {{"Signup", route}}));

@@ -1,6 +1,8 @@
 #include "legacy_flow_fixture.hpp"
 #include <daemon/flows/flow_blueprint.hpp>
 #include <daemon/flows/flow_store.hpp>
+#include <daemon/navigators/navigator_store.hpp>
+#include <daemon/session/session_registry.hpp>
 #include <daemon/snapshots/turn_snapshot.hpp>
 #include <gtest/gtest.h>
 #include <cstdint>
@@ -1290,6 +1292,116 @@ TEST_F(FlowStoreTest, NavigatorOwnershipComesOnlyFromCreationAndNeverTravelsWith
     FlowStore reopened(directory);
     EXPECT_EQ(reopened.navigatorId(ROOT, owned), "navigator-a");
     EXPECT_TRUE(reopened.navigatorId(ROOT, copy).empty());
+}
+
+TEST_F(FlowStoreTest, NavigatorBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheOwner) {
+    FlowStore store(directory);
+    const auto owned = store.save(ROOT, validationGraph(false), {}, "navigator-a");
+    const auto user = store.save(ROOT, flow({{agent("Build")}}));
+    store.submit(ROOT, owned, "Check");
+    EXPECT_TRUE(store.hasActiveNavigatorRuns("navigator-a"));
+    EXPECT_FALSE(store.hasActiveNavigatorRuns("navigator-b"));
+    const auto source = store.ready(ROOT).at(0);
+    store.start(source.runId, "source");
+    EXPECT_TRUE(store.hasActiveNavigatorRuns("navigator-a"));
+    store.finish(source.runId, true, "OK");
+    const auto human = store.ready(ROOT).at(0);
+    store.start(human.runId, "validator");
+    EXPECT_TRUE(store.hasActiveNavigatorRuns("navigator-a"));
+    store.decide(ROOT, human.runId, "validator", true, "");
+    complete(store, store.ready(ROOT).at(0));
+    store.submit(ROOT, user, "Build");
+    EXPECT_FALSE(store.hasActiveNavigatorRuns("navigator-a"));
+}
+
+TEST_F(FlowStoreTest, DeletedNavigatorKeepsHistoryButCannotSubmitTriggerOrFireTimersAfterRestart) {
+    bool deleted = false;
+    const auto isDeleted = [&](const std::string& id) { return deleted && id == "navigator-a"; };
+    const auto clock = [&] { return now; };
+    FlowStore store(directory, clock, isDeleted);
+    const auto owned = store.save(ROOT, timedBatch(), {}, "navigator-a");
+    const auto user = store.save(ROOT, timedBatch());
+    store.submit(ROOT, owned, "Check");
+    const auto source = store.ready(ROOT).at(0);
+    complete(store, source);
+    ASSERT_FALSE(store.hasActiveNavigatorRuns("navigator-a"));
+    ASSERT_EQ(store.nextDeadline(), now + 5'000);
+    const auto before = store.list(ROOT);
+    ASSERT_TRUE(before.at("batches").at(0).at("canTrigger"));
+
+    deleted = true;
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_FALSE(store.list(ROOT).at("batches").at(0).at("canTrigger"));
+    EXPECT_THROW(store.submit(ROOT, owned, "Again"), std::logic_error);
+    EXPECT_THROW(store.trigger(ROOT, owned, "Join", {source.runId}), std::logic_error);
+    now += 5'000;
+    FlowStore reopened(directory, clock, isDeleted);
+    EXPECT_FALSE(reopened.nextDeadline());
+    reopened.expireTimers();
+    EXPECT_TRUE(reopened.readyTriggeredJobs().empty());
+    const auto after = reopened.list(ROOT);
+    for (const auto* key : {"flows", "tasks", "runs", "queues"}) EXPECT_EQ(after.at(key), before.at(key));
+
+    reopened.submit(ROOT, user, "Build");
+    complete(reopened, reopened.ready(ROOT).at(0));
+    now += 5'000;
+    reopened.expireTimers();
+    const auto jobs = reopened.readyTriggeredJobs();
+    ASSERT_EQ(jobs.size(), 1u);
+    EXPECT_EQ(jobs.front().flowId, user);
+}
+
+TEST_F(FlowStoreTest, DeletedNavigatorCannotStartAQueuedJobOrResumeAFailedOne) {
+    bool deleted = false;
+    FlowStore store(directory, {}, [&](const std::string&) { return deleted; });
+    const auto owned = store.save(ROOT, flow({{agent("Build")}}), {}, "navigator-a");
+    store.submit(ROOT, owned, "First");
+    const auto failed = store.ready(ROOT).at(0);
+    store.start(failed.runId, "failed");
+    store.setAnchor(failed.runId, "request");
+    store.finish(failed.runId, false, "Missing input");
+    ASSERT_TRUE(store.list(ROOT).at("runs").at(0).at("canResume"));
+    store.submit(ROOT, owned, "Second");
+    const auto queued = store.ready(ROOT).at(0);
+    // Simulate a stale launch even though normal deletion rejects queued work.
+    deleted = true;
+    EXPECT_TRUE(store.ready(ROOT).empty());
+    EXPECT_THROW(store.start(queued.runId, "stale"), std::logic_error);
+    EXPECT_FALSE(store.list(ROOT).at("runs").at(0).at("canResume"));
+    EXPECT_THROW(store.resume(ROOT, failed.runId, "failed"), std::logic_error);
+}
+
+TEST_F(FlowStoreTest, CompletedJobConversationKeepsItsNavigatorGuardAfterRestart) {
+    SessionInfo job, linked;
+    job.flowJob = linked.flowJob = true;
+    std::string owner;
+    {
+        SessionRegistry registry(directory, {});
+        auto& store = registry.flows();
+        const auto user = store.save(ROOT, flow({{agent("Build")}}));
+        owner = registry.navigators().apply(ROOT, {{"type", "navigator.save"}, {"name", "Reviewer"},
+            {"prompt", "Review builds"}, {"flowIds", {user}}, {"conavigatorIds", json::array()}}, store);
+        const auto owned = store.save(ROOT, flow({{agent("Review")}}), {}, owner);
+        store.submit(ROOT, owned, "Check");
+        store.submit(ROOT, user, "Build");
+        for (const auto& run : store.ready(ROOT)) {
+            auto& info = run.flowId == owned ? job : linked;
+            info.id = "session-" + run.runId;
+            complete(store, run);
+        }
+        ASSERT_FALSE(job.id.empty());
+        ASSERT_FALSE(linked.id.empty());
+        EXPECT_FALSE(store.hasActiveNavigatorRuns(owner));
+        EXPECT_EQ(registry.navigatorOwner(job), owner);
+        EXPECT_NO_THROW(registry.requireNavigatorWritable(job));
+        registry.navigators().apply(ROOT, {{"type", "navigator.delete"}, {"navigatorId", owner}, {"revision", 1}}, store);
+        EXPECT_THROW(registry.requireNavigatorWritable(job), std::logic_error);
+    }
+    SessionRegistry restored(directory, {});
+    EXPECT_EQ(restored.navigatorOwner(job), owner);
+    EXPECT_THROW(restored.requireNavigatorWritable(job), std::logic_error);
+    EXPECT_TRUE(restored.navigatorOwner(linked).empty());
+    EXPECT_NO_THROW(restored.requireNavigatorWritable(linked));
 }
 
 TEST_F(FlowStoreTest, NavigatorOwnershipSurvivesUndoAndRedoAcrossRestarts) {

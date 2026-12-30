@@ -336,6 +336,8 @@ private:
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
     nlohmann::json handleNavigator(const IntegrationRequest& request);
+    void requireNavigatorIdle(const std::string& navigatorId) const;
+    std::string preparingNavigatorId; // First message, before a session exists.
     nlohmann::json navigatorAction(const std::string& workspace, const std::string& sessionId,
         const nlohmann::json& args);
     int prepareVoyage(const std::string& workspace, bool recovering = false);

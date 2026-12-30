@@ -108,11 +108,12 @@ Strings ids(const json& input, const std::string& key) {
     return result;
 }
 
-void requireNavigator(SessionDatabase& db, const std::string& workspace, const std::string& id) {
-    Statement query(db, "SELECT 1 FROM navigators WHERE workspace=? AND id=?");
+void requireNavigator(SessionDatabase& db, const std::string& workspace, const std::string& id, bool allowDeleted = false) {
+    Statement query(db, "SELECT deleted FROM navigators WHERE workspace=? AND id=?");
     query.bind(1, workspace);
     query.bind(2, id);
     if (!query.step()) throw std::invalid_argument("Unknown navigator");
+    if (!allowDeleted && query.integer(0)) throw std::invalid_argument("Navigator has been deleted");
 }
 
 void requireBinding(SessionDatabase& db, const std::string& navigator, const std::string& session, const std::string& kind) {
@@ -178,10 +179,10 @@ struct FlowCatalog {
         }
     }
 
-    Strings linkedIds(const Config& config) const {
+    Strings linkedIds(const Config& config, bool includeMissing = false) const {
         Strings ids;
         for (const auto& link : config.links)
-            if (!link.owned && users.contains(link.id)) ids.push_back(link.id);
+            if (!link.owned && (includeMissing || users.contains(link.id))) ids.push_back(link.id);
         return ids;
     }
 
@@ -241,6 +242,31 @@ void append(SessionDatabase& db, const std::string& id, const Config& previous, 
         if (i < config.links.size())
             execute(db, "INSERT INTO links(navigator,added,position,flow,digest,owned) VALUES(?,?,?,?,?,?)",
                 id, revision, i, config.links[i].id, config.links[i].digest, config.links[i].owned);
+    }
+}
+
+void removePeerListeners(SessionDatabase& db, const std::string& id, int revision, const std::string& peer) {
+    execute(db, "UPDATE listeners SET removed=? WHERE navigator=? AND removed IS NULL "
+        "AND source IN (SELECT session FROM voyages WHERE navigator=?)", revision, id, peer);
+}
+
+void deleteNavigator(SessionDatabase& db, const std::string& workspace, const std::string& id, const Config& config) {
+    auto next = config;
+    next.peers.clear();
+    append(db, id, config, "Deleted navigator", &next);
+    execute(db, "UPDATE navigators SET deleted=1 WHERE id=?", id);
+    execute(db, "UPDATE listeners SET removed=?,deadline=NULL WHERE navigator=? AND removed IS NULL", config.revision + 1, id);
+
+    // Links are directional. Advance each affected peer's revision so a stale save cannot restore the link.
+    Statement peers(db, "SELECT id FROM navigators WHERE workspace=? AND deleted=0");
+    peers.bind(1, workspace);
+    while (peers.step()) {
+        const auto peer = peers.text(0);
+        const auto previous = current(db, peer);
+        auto updated = previous;
+        if (!std::erase(updated.peers, id)) continue;
+        append(db, peer, previous, "Unlinked deleted conavigator", &updated);
+        removePeerListeners(db, peer, previous.revision + 1, id);
     }
 }
 
@@ -421,7 +447,7 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
     std::int64_t version;
     {
         Statement query(db, "PRAGMA user_version");
-        if (!query.step() || query.integer(0) > 4) throw std::runtime_error("Unsupported navigator database format");
+        if (!query.step() || query.integer(0) > 5) throw std::runtime_error("Unsupported navigator database format");
         version = query.integer(0);
     }
     if (version == 0) db.execute(R"(
@@ -490,7 +516,10 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
         CREATE TABLE subscriptions(voyage TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
             session TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, PRIMARY KEY(voyage,session));
         CREATE INDEX by_subscriber ON subscriptions(session);
-        PRAGMA user_version=4;
+    )");
+    if (version < 5) db.execute(R"(
+        ALTER TABLE navigators ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version=5;
     )");
     transaction.commit();
 }
@@ -499,19 +528,23 @@ json NavigatorStore::state(const std::string& workspace, FlowStore& flows, const
     FlowCatalog catalog(workspace, flows);
     auto navigators = json::array();
     Transaction transaction(db);
-    Statement rows(db, "SELECT id FROM navigators WHERE workspace=? ORDER BY rowid");
+    Statement rows(db, "SELECT id,deleted FROM navigators WHERE workspace=? ORDER BY rowid");
     rows.bind(1, workspace);
     while (rows.step()) {
         const auto id = rows.text(0);
+        const bool deleted = rows.integer(1) != 0;
         auto config = current(db, id);
-        const auto flowIds = catalog.linkedIds(config);
-        auto links = catalog.snapshot(db, id, flowIds, config.links);
-        if (links != config.links) {
-            const bool removed = links.size() < config.links.size();
-            auto next = config;
-            next.links = std::move(links);
-            append(db, id, config, removed ? "Unlinked deleted flows" : "Updated flows", &next);
-            ++config.revision;
+        // Deleted Navigators retain their final links even when flows change or leave the live catalog.
+        const auto flowIds = catalog.linkedIds(config, deleted);
+        if (!deleted) {
+            auto links = catalog.snapshot(db, id, flowIds, config.links);
+            if (links != config.links) {
+                const bool removed = links.size() < config.links.size();
+                auto next = config;
+                next.links = std::move(links);
+                append(db, id, config, removed ? "Unlinked deleted flows" : "Updated flows", &next);
+                ++config.revision;
+            }
         }
         auto revisions = history(db, id);
         navigators.push_back({{"id", id}, {"name", config.name}, {"prompt", config.prompt}, {"revision", config.revision},
@@ -519,6 +552,7 @@ json NavigatorStore::state(const std::string& workspace, FlowStore& flows, const
             {"memories", memories(db, id, {})}, {"voyages", conversations(db, id, "voyage")},
             {"sessions", conversations(db, id, "session")}, {"routing", conversations(db, id, "routing", routingId)},
             {"logbook", logbook(workspace, id)}, {"revisions", std::move(revisions)}});
+        if (deleted) navigators.back()["deleted"] = true;
     }
     transaction.commit();
     return {{"navigators", std::move(navigators)}, {"flows", std::move(catalog.entries)}};
@@ -526,7 +560,8 @@ json NavigatorStore::state(const std::string& workspace, FlowStore& flows, const
 
 std::string NavigatorStore::apply(const std::string& workspace, const json& request, FlowStore& flows) {
     const auto type = field(request, "type");
-    if (type != "navigator.save" && type != "navigator.note" && type != "navigator.listen" && type != "navigator.unlisten")
+    if (type != "navigator.save" && type != "navigator.note" && type != "navigator.listen" && type != "navigator.unlisten" &&
+        type != "navigator.delete")
         throw std::invalid_argument("Unknown navigator action");
     const bool create = type == "navigator.save" && !request.contains("navigatorId");
     Transaction transaction(db);
@@ -565,9 +600,10 @@ std::string NavigatorStore::apply(const std::string& workspace, const json& requ
         if (next != config) append(db, id, config, create ? "Created navigator" : "Updated navigator", &next);
         for (const auto& peer : config.peers) {
             if (std::ranges::contains(next.peers, peer)) continue;
-            execute(db, "UPDATE listeners SET removed=? WHERE navigator=? AND removed IS NULL "
-                "AND source IN (SELECT session FROM voyages WHERE navigator=?)", config.revision + 1, id, peer);
+            removePeerListeners(db, id, config.revision + 1, peer);
         }
+    } else if (type == "navigator.delete") {
+        deleteNavigator(db, workspace, id, config);
     } else if (type == "navigator.listen") {
         if (!request.contains("listener")) throw std::invalid_argument("Missing listener");
         listen(db, id, config, request);
@@ -599,6 +635,12 @@ void NavigatorStore::linkFlow(const std::string& workspace, const std::string& n
         append(db, navigatorId, config, "Linked user flow", &next);
     }
     transaction.commit();
+}
+
+bool NavigatorStore::isDeleted(const std::string& id) {
+    Statement row(db, "SELECT deleted FROM navigators WHERE id=?");
+    row.bind(1, id);
+    return row.step() && row.integer(0) != 0;
 }
 
 std::string NavigatorStore::owner(const std::string& workspace, const std::string& sessionId) {
@@ -642,7 +684,8 @@ void NavigatorStore::bind(const std::string& workspace, const std::string& navig
 void NavigatorStore::bindNavigation(const std::string& workspace, const std::string& voyageId,
     const std::string& navigationSessionId) {
     validate(navigationSessionId, "navigation session ID");
-    if (owner(workspace, voyageId).empty() || kind(voyageId) != "voyage") throw std::invalid_argument("Unknown voyage");
+    const auto id = owner(workspace, voyageId);
+    if (id.empty() || isDeleted(id) || kind(voyageId) != "voyage") throw std::invalid_argument("Unknown voyage");
     if (!navigationFor(voyageId).empty() || !workspaceFor(navigationSessionId).empty())
         throw std::invalid_argument("Navigation already bound");
     execute(db, "UPDATE voyages SET navigation=? WHERE session=?", navigationSessionId, voyageId);
@@ -672,7 +715,7 @@ void NavigatorStore::record(const std::string& workspace, const std::string& ses
     const auto discussion = discussionFor(sessionId);
     const auto& voyage = discussion.empty() ? sessionId : discussion;
     const auto id = owner(workspace, voyage);
-    if (id.empty() || revision < 1 || revision > current(db, id).revision)
+    if (id.empty() || isDeleted(id) || revision < 1 || revision > current(db, id).revision)
         throw std::invalid_argument("Unknown voyage or navigator revision");
     Transaction transaction(db);
     execute(db, "INSERT INTO turns(navigator,session,navigation,anchor,revision) VALUES(?,?,?,?,?)",
@@ -797,7 +840,7 @@ Strings NavigatorStore::subscribers(const std::string& voyageId) {
 }
 
 json NavigatorStore::logbook(const std::string& workspace, const std::string& navigatorId, const std::string& before) {
-    requireNavigator(db, workspace, navigatorId);
+    requireNavigator(db, workspace, navigatorId, true);
     // Insertion order is stable across equal timestamps, clock changes and concurrent page requests.
     const auto cursor = before.empty() ? std::numeric_limits<std::int64_t>::max() : eventSequence(db, navigatorId, before);
     Statement rows(db, "SELECT id,at,source,action,text,session,voyage,routing,trigger_id,parent FROM logbook "

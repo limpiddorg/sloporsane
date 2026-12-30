@@ -42,7 +42,9 @@
 {#if onshare}
 <p class="privacy"><Icon name="lock" /> Only messages are shared. Each Navigator keeps its own memory.</p>
 <div class="controls">
-  {#if navigator.conavigatorIds.includes(exchange.navigatorId)}<Button variant="primary" onclick={onshare}>Share message</Button>{/if}
+  {#if !navigator.deleted && peer && !peer.deleted && navigator.conavigatorIds.includes(exchange.navigatorId)}
+    <Button variant="primary" onclick={onshare}>Share message</Button>
+  {/if}
 </div>
 {/if}
 

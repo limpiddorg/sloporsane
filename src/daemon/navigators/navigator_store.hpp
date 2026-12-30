@@ -23,6 +23,7 @@ public:
     std::string apply(const std::string& workspace, const nlohmann::json& request, FlowStore& flows);
     void linkFlow(const std::string& workspace, const std::string& navigatorId, const std::string& flowId, FlowStore& flows);
 
+    bool isDeleted(const std::string& id);
     std::string owner(const std::string& workspace, const std::string& sessionId);
     std::string kind(const std::string& sessionId);
     std::string workspaceFor(const std::string& sessionId);

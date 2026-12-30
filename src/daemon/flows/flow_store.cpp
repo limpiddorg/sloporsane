@@ -910,7 +910,7 @@ struct Record {
     json validationContext(const Run& run) const;
     std::string parentContext(const Run& run, const std::vector<std::size_t>& inputs) const;
     FlowLaunch launch(const Run& run, bool oneOff = false) const;
-    void appendTo(json& result, std::int64_t now) const;
+    void appendTo(json& result, std::int64_t now, bool runnable) const;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pending)
 
@@ -1302,7 +1302,7 @@ struct TaskStatus {
     }
 };
 
-void Record::appendTo(json& result, std::int64_t now) const {
+void Record::appendTo(json& result, std::int64_t now, bool runnable) const {
     const auto& flow = revisions.back();
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
@@ -1334,14 +1334,14 @@ void Record::appendTo(json& result, std::int64_t now) const {
         result["runs"].push_back({{"id", jobRun.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
             {"flowVersion", run.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
-            {"output", run.output}, {"unread", run.unread && delivery(run).inbox}, {"canResume", actions[i].canResume},
+            {"output", run.output}, {"unread", run.unread && delivery(run).inbox}, {"canResume", runnable && actions[i].canResume},
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
         auto& job = result["runs"].back();
         if (!sources.empty()) job["conditionSources"] = std::move(sources);
         const auto& agent = *revision(run).find(run.agentId);
         if (agent.isSwitch()) {
             job.update({{"switchNode", true}, {"results", run.results}, {"switchActivation", run.id},
-                {"canReevaluate", canReevaluate(jobRun)}});
+                {"canReevaluate", runnable && canReevaluate(jobRun)}});
             if (run.switchJob) job["switchMessage"] = run.switchMessage;
             for (auto index : jobRun.activations) {
                 const auto& previous = runs.at(index);
@@ -1387,7 +1387,7 @@ void Record::appendTo(json& result, std::int64_t now) const {
         result["batches"].push_back({{"flowId", flow.id}, {"agentId", agent.id}, {"agentName", agent.name},
             {"version", revisions.size()}, {"provider", key.provider}, {"taskId", ""}, {"runIds", ids},
             {"trigger", std::move(progress)}, {"hint", evaluation.satisfied ? "Ready." : "Need " + evaluation.missing + "."},
-            {"canTrigger", !evaluation.satisfied}});
+            {"canTrigger", runnable && !evaluation.satisfied}});
     }
     for (const auto& [key, ids] : queues)
         result["queues"].push_back({{"flowId", flow.id}, {"agentId", key.first}, {"sourceId", key.second}, {"runIds", ids}});
@@ -1440,6 +1440,13 @@ struct FlowStore::State {
     std::vector<Record> records;
     std::unordered_set<std::string> sessionIds;
     FlowRetention retention;
+    NavigatorDeleted navigatorDeleted;
+    bool runnable(const Record& record) const {
+        return record.navigatorId.empty() || !navigatorDeleted || !navigatorDeleted(record.navigatorId);
+    }
+    void requireRunnable(const Record& record) const {
+        if (!runnable(record)) throw std::logic_error("This flow's Navigator was deleted");
+    }
     void load(SessionDatabase& db);
     void persist(SessionDatabase& db, const State& previous) const;
     std::string id(const std::string& prefix) { return prefix + std::to_string(++sequence); }
@@ -1477,6 +1484,7 @@ struct FlowStore::State {
         auto [record, index] = locate(runId);
         auto& run = record.runs.at(index);
         if (record.workspace != workspace || run.sessionId != sessionId) throw std::invalid_argument("Unknown flow job");
+        requireRunnable(record);
         if (!switchActivation.empty()) {
             if (kind != FollowUp::RESUME || !record.canReevaluate(run) || record.current(run).id != switchActivation)
                 throw std::logic_error("Switch evaluation changed or unavailable. Refresh the job before sending.");
@@ -1530,6 +1538,7 @@ struct FlowStore::State {
         std::set<BatchKey> keys;
         for (auto& item : record.pending) record.indexPending(item);
         for (const auto& item : record.pending) keys.insert(item.key);
+        if (!keys.empty() && !runnable(record)) return removed != 0;
         bool changed = removed != 0;
         for (const auto& key : keys) {
             const auto* agent = record.revisions.back().find(key.receiver);
@@ -1740,8 +1749,9 @@ void FlowStore::State::load(SessionDatabase& db) {
 
 FlowStore::FlowStore() : now([] { return 0; }), state(std::make_unique<State>()) {}
 
-FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock)
+FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, NavigatorDeleted navigatorDeleted)
     : path(std::move(sessionsDirectory) / "flows.json"), now(std::move(clock)), state(std::make_unique<State>()) {
+    state->navigatorDeleted = std::move(navigatorDeleted);
     if (!now) now = [] {
         using namespace std::chrono;
         return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
@@ -1841,6 +1851,14 @@ bool FlowStore::ownsSession(const std::string& sessionId) const {
     return state->sessionIds.contains(sessionId);
 }
 
+std::string FlowStore::sessionNavigatorId(const std::string& sessionId) const {
+    if (!ownsSession(sessionId)) return {};
+    for (const auto& record : state->records)
+        if (!record.navigatorId.empty() && std::ranges::contains(record.runs, sessionId, &Run::sessionId))
+            return record.navigatorId;
+    return {};
+}
+
 const std::unordered_set<std::string>& FlowStore::ownedSessions() const { return state->sessionIds; }
 
 void FlowStore::saveRetention(const FlowRetention& policy) {
@@ -1903,14 +1921,15 @@ json FlowStore::list(const std::string& workspace) const {
     result["retention"] = state->retention;
     if (!retentionError.empty()) result["retentionError"] = retentionError;
     const auto timestamp = now();
-    for (const auto& record : state->records) if (record.workspace == workspace) record.appendTo(result, timestamp);
+    for (const auto& record : state->records)
+        if (record.workspace == workspace) record.appendTo(result, timestamp, state->runnable(record));
     return result;
 }
 
 json FlowStore::catalog(const std::string& workspace) const {
     auto flows = json::array();
     for (const auto& record : state->records) {
-        if (record.workspace != workspace) continue;
+        if (record.workspace != workspace || !state->runnable(record)) continue;
         const auto& flow = record.revisions.back();
         auto inputs = json::array();
         const auto connected = flow.connectedInputs();
@@ -1925,6 +1944,12 @@ json FlowStore::catalog(const std::string& workspace) const {
 
 std::string FlowStore::navigatorId(const std::string& workspace, const std::string& flowId) const {
     return state->findFlow(workspace, flowId)->navigatorId;
+}
+
+bool FlowStore::hasActiveNavigatorRuns(const std::string& navigatorId) const {
+    return !navigatorId.empty() && std::ranges::any_of(state->records, [&](const Record& record) {
+        return record.navigatorId == navigatorId && !record.active.empty();
+    });
 }
 
 std::string FlowStore::exportBlueprint(const std::string& workspace, const std::string& flowId) const {
@@ -2086,8 +2111,10 @@ std::string FlowStore::save(const std::string& workspace, const json& data,
     if (creating) {
         flow.id = next.id("flow-");
         next.records.push_back({workspace, std::move(navigatorId), {flow}});
+        next.requireRunnable(next.records.back());
     } else {
         auto& record = *next.findFlow(workspace, flow.id);
+        next.requireRunnable(record);
         auto& current = record.revisions.back();
         if (std::ranges::any_of(current.agents(), &Agent::isSwitch) && !data.value("switchSupport", false))
             throw std::invalid_argument("Use a Switch-aware editor to change this flow");
@@ -2130,6 +2157,7 @@ FlowSubmission FlowStore::submitWithReceipt(const std::string& workspace, const 
     if (blank(request)) throw std::invalid_argument("A flow task needs a request");
     auto next = *state;
     auto& record = *next.findFlow(workspace, flowId);
+    next.requireRunnable(record);
     auto id = next.id("");
     const auto& flow = record.revisions.back();
     flow.resolveModels();
@@ -2153,6 +2181,7 @@ std::optional<std::int64_t> FlowStore::nextDeadline() const {
     const auto timestamp = now();
     std::optional<std::int64_t> earliest;
     for (const auto& record : state->records) {
+        if (record.pending.empty() || !state->runnable(record)) continue;
         for (const auto& [key, batch] : record.batches()) {
             const auto& flow = record.revisions.back();
             const auto& trigger = *flow.find(key.receiver)->trigger;
@@ -2169,7 +2198,8 @@ void FlowStore::expireTimers() {
     auto next = *state;
     const auto timestamp = now();
     bool changed = false;
-    for (auto& record : next.records) changed |= next.drainTimers(record, timestamp);
+    for (auto& record : next.records)
+        if (!record.pending.empty() && next.runnable(record)) changed |= next.drainTimers(record, timestamp);
     if (changed) commit(std::move(next));
 }
 
@@ -2179,6 +2209,7 @@ std::vector<FlowLaunch> FlowStore::readyTriggeredJobs(const std::string& workspa
     for (const auto& record : state->records) {
         if (!workspace.empty() && record.workspace != workspace) continue;
         if (!flowId.empty() && record.revisions.back().id != flowId) continue;
+        if (record.active.empty() || !state->runnable(record)) continue;
         for (auto index : record.active) {
             const auto& run = record.runs.at(index);
             if (run.status != Status::QUEUED || run.parents.empty()) continue;
@@ -2192,6 +2223,7 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
         const std::vector<std::string>& runIds, const std::function<void(const std::string&)>& requireAuth) {
     auto next = *state;
     auto& record = *next.findFlow(workspace, flowId);
+    next.requireRunnable(record);
     if (runIds.empty()) throw std::invalid_argument("No pending results to trigger");
     // Only the task context comes from the last arrival, never the definition.
     const auto last = std::ranges::find(record.runs, runIds.back(), &Run::id);
@@ -2266,6 +2298,7 @@ void FlowStore::navigate(const std::string& workspace, const std::vector<FlowCha
         const auto data = json::parse(target);
         auto restored = data.get<Record>();
         restored.navigatorId = data.value("navigatorId", "");
+        next.requireRunnable(restored);
         data.at("runCounts").get_to(restored.runCounts);
         data.at("lastCompletion").get_to(restored.lastCompletion);
         if (restored.workspace != workspace || restored.revisions.empty() || restored.revisions.back().id != change.flowId)
@@ -2302,7 +2335,7 @@ void FlowStore::navigate(const std::string& workspace, const std::vector<FlowCha
 std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
     std::vector<FlowLaunch> launches;
     for (const auto& record : state->records) {
-        if (record.workspace != workspace) continue;
+        if (record.workspace != workspace || record.active.empty() || !state->runnable(record)) continue;
         for (auto index : record.active) {
             const auto& run = record.runs.at(index);
             if (run.status == Status::QUEUED) launches.push_back(record.launch(run, path.empty()));
@@ -2314,6 +2347,7 @@ std::vector<FlowLaunch> FlowStore::ready(const std::string& workspace) const {
 FlowDelivery FlowStore::start(const std::string& runId, const std::string& sessionId) {
     if (blank(sessionId)) throw std::invalid_argument("Missing flow session ID");
     auto [record, index] = state->locate(runId);
+    state->requireRunnable(record);
     auto run = record.runs.at(index);
     if (run.status != Status::QUEUED) throw std::logic_error("Flow job is not ready");
     run.sessionId = sessionId;

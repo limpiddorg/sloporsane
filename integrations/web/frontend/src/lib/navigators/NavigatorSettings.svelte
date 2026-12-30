@@ -13,7 +13,7 @@
   const links = $derived(flows || section === 'conavigators');
   const owned = $derived(catalog.flows.filter(flow => flow.navigatorId === navigator?.id));
   const available = $derived(flows ? catalog.flows.filter(flow => !flow.navigatorId)
-    : catalog.navigators.filter(item => item.id !== navigator?.id));
+    : catalog.navigators.filter(item => !item.deleted && item.id !== navigator?.id));
   const original = $derived((flows ? navigator?.flowIds : navigator?.conavigatorIds) ?? []);
   const missing = $derived(original.filter(id => !available.some(item => item.id === id)));
   let name = $state(untrack(() => navigator?.name ?? ''));
@@ -31,7 +31,7 @@
     ids = [...original];
   }
   function save() {
-    if (busy || stale || !changed) return;
+    if (busy || stale || !changed || navigator?.deleted) return;
     oncommand('save', {
       ...(navigator ? { navigatorId: navigator.id, revision } : {}), name: name.trim(), prompt,
       flowIds: flows ? ids : navigator?.flowIds ?? [],
@@ -41,7 +41,18 @@
 </script>
 
 <form class:profile={!links} onsubmit={event => { event.preventDefault(); save(); }}>
-  {#if links}
+  {#if navigator?.deleted}
+    <h1>{sectionLabel(section)}</h1>
+    {#if links}
+      {@const linked = flows ? navigator.revisions.at(-1)?.flows ?? []
+        : catalog.navigators.filter(peer => navigator?.conavigatorIds.includes(peer.id))}
+      {#each linked as item (item.id)}
+        <div class="item"><strong>{item.name}</strong><span>{item.id}</span></div>
+      {:else}<p>No links.</p>{/each}
+    {:else}
+      <strong>{navigator.name}</strong><p class="plain-message">{navigator.prompt}</p>
+    {/if}
+  {:else if links}
     {#if flows}
       <div class="heading">
         <h1>Flows</h1>
@@ -85,16 +96,18 @@
       <textarea rows="6" aria-label="Description" bind:value={prompt} disabled={busy} required></textarea>
     </label>
   {/if}
-  {#if stale}<p role="alert">The saved revision changed. Reload it before editing again.</p>{/if}
-  <div class="controls">
-    <Button variant="primary" type="submit" disabled={busy || stale || !changed || !name.trim() || !prompt.trim()}>
-      {navigator ? 'Save changes' : 'Create Navigator'}
-    </Button>
-    {#if stale}<Button disabled={busy} onclick={reset}>Reload revision</Button>
-    {:else if navigator}<Button disabled={busy} onclick={() => onselect(navigator!.id, 'voyages')}>Cancel</Button>
-    {:else if onback}<Button disabled={busy} onclick={onback}>Cancel</Button>
-    {:else}<Button disabled={busy || (!name && !prompt)} onclick={reset}>Clear</Button>{/if}
-  </div>
+  {#if !navigator?.deleted}
+    {#if stale}<p role="alert">The saved revision changed. Reload it before editing again.</p>{/if}
+    <div class="controls">
+      <Button variant="primary" type="submit" disabled={busy || stale || !changed || !name.trim() || !prompt.trim()}>
+        {navigator ? 'Save changes' : 'Create Navigator'}
+      </Button>
+      {#if stale}<Button disabled={busy} onclick={reset}>Reload revision</Button>
+      {:else if navigator}<Button disabled={busy} onclick={() => onselect(navigator!.id, 'voyages')}>Cancel</Button>
+      {:else if onback}<Button disabled={busy} onclick={onback}>Cancel</Button>
+      {:else}<Button disabled={busy || (!name && !prompt)} onclick={reset}>Clear</Button>{/if}
+    </div>
+  {/if}
   {#if !links && navigator}
     <div class="profile-links">
       {#each ['memory', 'conavigators', 'flows'] as key}

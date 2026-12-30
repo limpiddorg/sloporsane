@@ -86,6 +86,7 @@ void Integration::deliverNavigationResult(NavigationResult result) {
 }
 
 Message Integration::saveNavigationResult(Session& destination, NavigationResult& result) {
+    registry.requireNavigatorWritable(destination.getInfo());
     auto report = destination.saveNavigationResult(result.text, std::move(result.objective));
     // Record a receipt only after the actual append, including deferred deliveries.
     // The parent already contains the message. Do not copy it into the Logbook twice.
