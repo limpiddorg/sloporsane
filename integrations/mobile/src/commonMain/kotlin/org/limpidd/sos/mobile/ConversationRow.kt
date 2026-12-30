@@ -57,10 +57,17 @@ internal data class ConversationPage(val rows: List<Record>, val hasMore: Boolea
 
 private val searchSpaces = Regex("\\s+")
 
+private fun sessionTerms(query: String) = if (query.isBlank()) emptyList() else query.searchKey().split(searchSpaces).filter(String::isNotEmpty)
+
+internal fun sessionTitleFilter(query: String): (String) -> Boolean {
+    val terms = sessionTerms(query)
+    return { title -> terms.isEmpty() || terms.all(title.searchKey()::matchesTerm) }
+}
+
 internal fun splitTags(value: String) = value.lowercase().split(searchSpaces).filter(String::isNotBlank).toSet()
 
-internal class ConversationIndex(val catalog: List<Record>) {
-    val sessions = catalog.filterNot { it.flag("voyage") }.distinctBy { it.str("id") }
+internal class ConversationIndex(val catalog: List<Record>, navigatorIds: Set<String> = emptySet()) {
+    val sessions = catalog.filterNot { it.flag("voyage") || it.str("id") in navigatorIds }.distinctBy { it.str("id") }
     val pins = buildSet {
         for (session in sessions) if (session.flag("pinned")) add(session.str("id"))
     }
@@ -89,7 +96,7 @@ internal class ConversationIndex(val catalog: List<Record>) {
     inner class Selection(private val query: String, private val pins: Set<String>, private val filter: Set<String> = emptySet()) {
         private val recent by lazy { firstPage() }
         private val matches by lazy {
-            val terms = if (query.isBlank()) emptyList() else query.searchKey().split(searchSpaces).filter(String::isNotEmpty)
+            val terms = sessionTerms(query)
             val rows = mutableListOf<Record>()
             for (i in ordered) {
                 val session = sessions[i]

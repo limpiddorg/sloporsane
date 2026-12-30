@@ -951,28 +951,31 @@ REPLACE_ALL ["old value","new value"]
 - Automated work stays read-only in Sane, including when a voyage is open or
   running. Queue automated requests behind human work rather than steering a
   human turn or inheriting its permissions. Never overwrite pending input.
-- The web client manages Navigators. Each Navigator's sidebar offers **Voyages**,
-  **Sessions**, **Triggers**, **Profile** and **Logbook**. Keep **Triggers** empty,
-  without configuration controls.
+- When the daemon advertises `info.navigators`, manage Navigators in the web
+  sidebar or native mobile drawer. Each Navigator offers **Voyages**, **Sessions**,
+  **Triggers**, **Profile** and **Logbook**. Keep **Triggers** empty, without
+  configuration controls.
   Group **Memory**, **Co-Navigators** and **Flows** under **Profile**. The Logbook
   traces public events, routing decisions and outcomes across conversations.
   Filter by source or conversation and follow links to Sessions and voyages
   without exposing the hidden routing transcript.
-- Every active Navigator row has a separate **…** menu. Opening it does not
-  select the Navigator or change the current conversation. **Edit** and the
-  voyage page pencil open the same dialog for **Name** and **Main mission**
-  (the profile Description), preserving links and other settings. Bind edits
-  and deletion to the displayed revision. Keep drafts on failure and never
-  retry a mutation automatically.
-- **Delete** asks for confirmation by name, focuses **Cancel** and uses a
-  labeled trash icon to confirm. Remove the Navigator from active lists and
-  link choices and stop future automation. Keep voyages, Sessions, histories,
-  revisions and all other linked data. The separate **Deleted** list allows
-  read-only browsing, not new work, editing or restoration.
+- On web, each active Navigator row has a separate **…** menu with **Edit** and
+  **Delete**. Opening it does not select the Navigator or change the current
+  conversation. **Edit** and the voyage page pencil open the same dialog for
+  **Name** and **Main mission** (the profile Description), preserving links and
+  other settings. **Delete** asks for confirmation by name, focuses **Cancel**
+  and uses a labeled trash icon to confirm.
+- On mobile, edit **Name** and **Description** in **Profile**. Bind profile
+  edits and deletion to the displayed revision. Keep drafts on failure and
+  never retry a mutation automatically.
+- On deletion, remove the Navigator from active lists and link choices and stop
+  future automation. Keep voyages, Sessions, histories, revisions and all other
+  linked data. Both clients offer a separate **Deleted** list for read-only
+  browsing, not new work, editing or restoration.
 - **Sessions** opens a full chat with a searchable session selector and **New**.
-  Show at most one sidebar shortcut, to the most recently active Session only
-  if its last activity was at most ten minutes ago. Older Sessions remain
-  accessible through the selector.
+  Show at most one shortcut in the web sidebar or mobile Navigator overview,
+  for the most recently active Session only if its last activity was at most
+  ten minutes ago. Older Sessions remain accessible through the selector.
 - Keep both kinds of conversation under their Navigator, never in ordinary
   Sessions, pinned sessions, More or Resume. Unread completions and requests for
   input appear on the voyage, the Voyages section and its Navigator, without a

@@ -5157,8 +5157,8 @@ private val flowSnapshot = obj("flows" to emptyList<Record>(),
         "taskId" to "1", "parents" to listOf("first"))),
     "queues" to listOf(obj("flowId" to "f", "agentId" to "b", "sourceId" to "a", "runIds" to listOf("run"))))
 
-private suspend fun TestScope.withController(connectionCount: Int = 1, storage: MemoryStorage = MemoryStorage(), info: Record = queueInfo,
-                                             test: suspend (MobileController, List<TestWire>) -> Unit) {
+internal suspend fun TestScope.withController(connectionCount: Int = 1, storage: MemoryStorage = MemoryStorage(), info: Record = queueInfo,
+                                              test: suspend (MobileController, List<TestWire>) -> Unit) {
     val wires = List(connectionCount) { TestWire().apply { emit("daemon.ready", "protocolVersion" to 7, "info" to info) } }
     var connection = 0
     val controller = MobileController(storage, dispatcher = StandardTestDispatcher(testScheduler), dial = { url, token ->

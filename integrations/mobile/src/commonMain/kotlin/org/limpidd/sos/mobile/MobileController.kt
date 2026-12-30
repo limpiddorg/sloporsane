@@ -38,6 +38,9 @@ internal class MobileController(
     private val requestPrefix = "mobile-${Random.nextLong().toULong().toString(16)}-"
     private var serial = 0L
     private val replies = mutableMapOf<String, Reply>()
+    private var navigatorRefresh: Job? = null
+    private var navigatorRefreshPending = false
+    private var unseenSessions = emptySet<String>()
     private var flowRevision = -1L
     private var watchedFlowRevision = -1L
     private var flowPushEnabled = false
@@ -142,7 +145,7 @@ internal class MobileController(
     val reviewDrafts = reviewInput.asStateFlow()
 
     private data class Reply(val kind: String, val result: CompletableDeferred<Record>, val flow: FlowTransfer?)
-    private data class DraftTarget(val endpoint: String, val session: String, val workspace: String)
+    private data class DraftTarget(val endpoint: String, val session: String, val workspace: String, val navigator: NavigatorChat? = null)
     private data class UnsentInput(val draft: Draft = Draft(), val uncertain: Boolean = false)
 
     private class HistoryRejected(message: String) : IllegalStateException(message)
@@ -386,10 +389,112 @@ internal class MobileController(
 
     fun stopWatchingSessions() {
         if (s.catalogUpdate != null) update { it.copy(catalogUpdate = null) }
-        // Flow revisions share the session watch, including while the drawer is closed.
-        if (s.agentFlows) return
+        // Flows and Navigators share the session watch, including while the drawer is closed.
+        if (s.agentFlows || s.navigators) return
         val socket = connection ?: return
         task { if (connection === socket) transmit(requestId(), "session.unwatch", emptyArray()) }
+    }
+
+    fun clearNavigatorError() = update { it.copy(navigatorError = null) }
+
+    fun listNavigators() = navigatorRequest("navigator.list")
+
+    private fun refreshNavigators() {
+        if (!s.navigators) return
+        if (s.navigatorBusy || navigatorRefresh?.isActive == true) navigatorRefreshPending = true
+        else requestNavigator("navigator.list", emptyArray(), background = true) {}
+    }
+
+    fun navigatorRequest(kind: String, vararg fields: Pair<String, Any?>, onSuccess: (String) -> Unit = {}) =
+        requestNavigator(kind, fields, background = false, onSuccess = onSuccess)
+
+    private fun requestNavigator(kind: String, fields: Array<out Pair<String, Any?>>, background: Boolean, onSuccess: (String) -> Unit) {
+        val source = connection ?: return
+        if (!s.navigators || s.navigatorBusy || !kind.startsWith("navigator.")) return
+        // A watch refresh must not disable text fields or take focus away from an edit.
+        // An explicit request returns a full snapshot too, so it can supersede an in-flight read.
+        if (!background) {
+            navigatorRefresh?.cancel()
+            navigatorRefresh = null
+            update { it.copy(navigatorBusy = true, navigatorError = null) }
+        }
+        val operation = task {
+            if (source !== connection) return@task
+            try {
+                val request = obj(*fields)
+                if (kind != "navigator.list") require(s.navigatorCatalog.navigators.none {
+                    it.deleted && (it.id == request.str("navigatorId") || it.id == request.str("peerId"))
+                }) { "Deleted Navigators are read-only." }
+                val reply = ask(kind, *fields)
+                if (source !== connection) return@task
+                val snapshot = reply.obj("state")
+                require(snapshot["navigators"] is JsonArray && snapshot["flows"] is JsonArray) { "Incomplete Navigator catalog." }
+                val id = reply.str("navigatorId")
+                val before = reply.str("before")
+                require(before == request.str("before") && (before.isEmpty() || id == request.str("navigatorId"))) {
+                    "Unexpected Logbook page."
+                }
+                val catalog = s.navigatorCatalog.merge(NavigatorCatalog.parse(snapshot), id, before)
+                if (kind == "navigator.save") require(id.isNotBlank() && catalog.navigators.any { it.id == id } &&
+                    ("navigatorId" !in request || id == request.str("navigatorId"))) { "Navigator save was not confirmed." }
+                update { it.copy(navigatorCatalog = catalog, navigatorChat = catalog.chat(it.discussionId) ?: it.navigatorChat)
+                    .withNavigatorSignals() }
+                onSuccess(id)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (source === connection && (!background || s.navigatorError == null))
+                    update { it.copy(navigatorError = e.message ?: "Could not load Navigators.") }
+            } finally {
+                if (source === connection && currentCoroutineContext().isActive) {
+                    if (background) navigatorRefresh = null else update { it.copy(navigatorBusy = false) }
+                    // Coalesce watched changes, including those concurrent with a rejected edit. Never replay the edit.
+                    if (navigatorRefreshPending) {
+                        navigatorRefreshPending = false
+                        refreshNavigators()
+                    }
+                }
+            }
+        }
+        if (background) navigatorRefresh = operation
+    }
+
+    private fun MobileState.withNavigatorSignals(): MobileState {
+        if (!navigators) return this
+        val unread = mutableSetOf<String>()
+        val waiting = mutableSetOf<String>()
+        for (nav in navigatorCatalog.navigators) for (chat in nav.voyages + nav.sessions) {
+            if (chat.sessionId in unseenSessions) unread += chat.sessionId
+            if (chat.status == "waiting" || chat.waitingFor.isNotBlank() || chat.navigationWaitingFor.isNotBlank() ||
+                sessionActivity.obj(chat.sessionId).str("waitingFor").isNotBlank() ||
+                sessionActivity.obj(chat.navigationSessionId).str("waitingFor").isNotBlank()) waiting += chat.sessionId
+        }
+        return copy(unreadVoyages = unread, waitingVoyages = waiting)
+    }
+
+    suspend fun openNavigator(navigatorId: String, direct: Boolean, sessionId: String = "") {
+        val source = connection ?: return
+        if (!s.navigators) return
+        val target = NavigatorChat(navigatorId, direct)
+        val owner = requireNotNull(s.navigatorCatalog.navigators.find { it.id == navigatorId && it.id.isNotBlank() }) {
+            "Navigator unavailable."
+        }
+        if (sessionId.isNotEmpty()) {
+            require(s.navigatorCatalog.chat(sessionId) == target) { "Conversation unavailable for this Navigator." }
+            if (sessionId != s.sessionId) attach(sessionId)
+            return
+        }
+        require(!owner.deleted) { "Deleted Navigators are read-only." }
+        freshSession()
+        check(connection === source && s.navigators && s.sessionId.isEmpty() && !s.info.flag("ephemeral") &&
+            s.navigatorCatalog.navigators.any { it.id == navigatorId && !it.deleted }) {
+            "Could not start a persistent Navigator conversation."
+        }
+        val input = parkedInput.remove(DraftTarget(s.endpoint, "", s.navigatorWorkspace, target)) ?: UnsentInput()
+        update { it.copy(navigatorChat = target, draft = input.draft, uncertainSend = input.uncertain) }
+    }
+
+    suspend fun leaveNavigator() {
+        if (s.navigatorId.isNotEmpty()) restoreEmptyChat(temporary = false)
     }
 
     fun listFlows() = flowRequest("flow.list")
@@ -755,12 +860,23 @@ internal class MobileController(
         var retryCeilingMs = 1_000L
         while (currentCoroutineContext().isActive) {
             val connectedAt = TimeSource.Monotonic.markNow()
-            val resume = resumeId()
             val source = wire
             connection = wire
             flowPushEnabled = info.flag("flow_push")
+            val navigators = info["navigators"] == JsonPrimitive(true)
+            // Catalogs belong to the launch workspace, not a restored chat or the default worktree.
+            val workspace = info.str("configuration_workspace").ifBlank { info.str("workspace") }
+            val sameCatalog = navigators && s.navigatorWorkspace == workspace
+            if (s.navigatorChat != null && !sameCatalog) {
+                // A reconnect may reach a different launch workspace on the same endpoint.
+                // Do not attach the previous voyage there or turn its draft into an ordinary send.
+                parkInput()
+                resetConversation(info)
+            }
+            val resume = resumeId()
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
                 mode = if (resume.isEmpty()) info.executionMode() else it.mode,
+                navigators = navigators, navigatorWorkspace = workspace,
                 agentFlows = info.flag("agent_flows"), flowTriggers = info.flag("agent_flows") && info.flag("flow_triggers"),
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
@@ -771,12 +887,13 @@ internal class MobileController(
                 flowSharing = info.flag("agent_flows") && info["flow_sharing"] == JsonPrimitive(true),
                 flowWorkspace = info.str("workspace"),
                 historyBusy = resume.isNotEmpty(), restoring = resume.isNotEmpty(), failure = "", connectionError = "") }
-            if (s.agentFlows) {
-                if (info.flag("session_watch")) {
-                    task { if (connection === source) transmit(requestId(), "session.list", arrayOf("watch" to true)) }
-                }
-                listFlows()
+            val watch = info.flag("session_watch")
+            if ((s.agentFlows && watch) || s.navigators) {
+                val fields = if (watch) arrayOf("watch" to true) else emptyArray()
+                task { if (connection === source) transmit(requestId(), "session.list", fields) }
             }
+            if (s.agentFlows) listFlows()
+            if (s.navigators) listNavigators()
             val restore = if (resume.isNotEmpty()) scope.launch {
                 try {
                     attach(resume, alreadyLoading = true)
@@ -786,7 +903,9 @@ internal class MobileController(
                     if (e is HistoryRejected && e.message == "Session not found") {
                         // This fresh connection is still unattached. Use the daemon.ready defaults.
                         parkedInput.remove(DraftTarget(s.endpoint, resume, ""))
-                        resetConversation(info)
+                        val chat = s.newNavigatorChat
+                        val input = if (chat == null) UnsentInput() else unsentInput(uncertain = true)
+                        resetConversation(info, input = input, navigatorChat = chat)
                     } else {
                         if (s.unavailableSession.isEmpty()) parkInput()
                         resetConversation(info, unavailable = resume)
@@ -865,6 +984,12 @@ internal class MobileController(
     private fun failInFlight() {
         dictation?.cancel()
         if (s.pendingSessionId != null) update { it.copy(pendingSessionId = null, historyBusy = false) }
+        navigatorRefresh?.cancel()
+        navigatorRefresh = null
+        navigatorRefreshPending = false
+        unseenSessions = emptySet()
+        if (s.navigators) update { it.copy(navigators = false, navigatorCatalog = NavigatorCatalog(), navigatorBusy = false,
+            navigatorError = null, unreadVoyages = emptySet(), waitingVoyages = emptySet(), sessionActivity = emptyRecord) }
         flowRevision = -1L
         watchedFlowRevision = -1L
         flowPushEnabled = false
@@ -893,6 +1018,15 @@ internal class MobileController(
     }
 
     suspend fun ask(kind: String, vararg fields: Pair<String, Any?>, flow: FlowTransfer? = null): Record {
+        require(s.navigators || !kind.startsWith("navigator.")) { "This daemon does not support Navigators." }
+        // A catalog update can make the current chat read-only while a dialog is still open.
+        require(!s.deletedNavigator || kind !in setOf("btw.send", "permission.manual", "memory.set", "model.select",
+            "reasoning.set", "mode.set", "worktree.switch", "worktree.create", "workspace.switch")) {
+            "Deleted Navigators are read-only."
+        }
+        require(s.newNavigatorChat == null || kind !in setOf("worktree.switch", "worktree.create", "workspace.switch")) {
+            "Send the first message before switching workspaces."
+        }
         val id = requestId()
         val deferred = CompletableDeferred<Record>()
         replies[id] = Reply(kind, deferred, flow)
@@ -928,7 +1062,7 @@ internal class MobileController(
             ensureActive()
             check(foreground && source != null && source === connection && s.sessionReady && !s.archive &&
                 s.endpoint == target.endpoint && s.sessionId == target.sessionId && s.info.str("workspace") == target.info.str("workspace") &&
-                (if (review == null) s.canCompose && s.draft == draft else review.endpoint == s.endpoint &&
+                (if (review == null) s.canCompose && s.newNavigatorChat == target.newNavigatorChat && s.draft == draft else review.endpoint == s.endpoint &&
                     review.session == s.sessionId && (reviewInput.value[review] ?: Draft()) == draft)) {
                 "The draft changed. Dictation discarded."
             }
@@ -945,7 +1079,8 @@ internal class MobileController(
     }
 
     private fun requireModelTarget(target: MobileState) {
-        require(s.sessionReady && !s.archive && s.endpoint == target.endpoint && s.sessionId == target.sessionId) {
+        require(s.sessionReady && !s.archive && s.endpoint == target.endpoint && s.sessionId == target.sessionId &&
+            s.newNavigatorChat == target.newNavigatorChat) {
             "This conversation is no longer available for model changes."
         }
     }
@@ -1047,6 +1182,15 @@ internal class MobileController(
     private suspend fun dispatch(event: Record) {
         val kind = event.kind
         val id = event.str("requestId")
+        // The catalog belongs to its request, not the currently attached Discussion.
+        if (kind == "navigator.state" || replies[id]?.kind?.startsWith("navigator.") == true) {
+            val reply = replies[id]?.takeIf { it.kind.startsWith("navigator.") } ?: return
+            when (kind) {
+                "navigator.state" -> reply.result.complete(event)
+                "request.failed" -> reply.result.completeExceptionally(IllegalStateException(event.str("error")))
+            }
+            return
+        }
         if (kind == "flow.chunk" || kind == "flow.state") {
             val reply = replies[id] ?: return
             val transfer = reply.flow ?: return
@@ -1055,6 +1199,13 @@ internal class MobileController(
                 try { transfer.append(event) }
                 catch (e: IllegalArgumentException) { reply.result.completeExceptionally(e) }
                 return
+            }
+        }
+        if (s.navigators && kind == "sessions.changed") {
+            refreshNavigators()
+            if (event.flag("catalogChanged") && event["sessions"] !is JsonArray) {
+                val socket = connection
+                task { if (connection === socket) transmit(requestId(), "session.list", emptyArray()) }
             }
         }
         if (s.agentFlows && (kind == "session.listed" || kind == "sessions.changed")) {
@@ -1087,10 +1238,15 @@ internal class MobileController(
                 val expiries = activity.keys.mapNotNull { id ->
                     activity.obj(id).long("expiresInMs")?.let { id to (received + it.milliseconds) }
                 }.toMap()
+                if (it.navigators && event["sessions"] is JsonArray) {
+                    unseenSessions = event.items("sessions").mapNotNullTo(mutableSetOf()) { item ->
+                        item.str("id").takeIf { id -> id.isNotBlank() && id != it.discussionId && item.flag("unseenCompletion") }
+                    }
+                }
+                val latest = it.copy(sessionActivity = activity, sessionExpiries = expiries).withNavigatorSignals()
                 if (kind == "sessions.changed" && event.flag("catalogChanged")) {
-                    it.copy(sessionActivity = activity, sessionExpiries = expiries, catalogRevision = it.catalogRevision + 1,
-                        catalogUpdate = event.takeIf { it["sessions"] is JsonArray })
-                } else it.copy(sessionActivity = activity, sessionExpiries = expiries)
+                    latest.copy(catalogRevision = it.catalogRevision + 1, catalogUpdate = event.takeIf { it["sessions"] is JsonArray })
+                } else latest
             }
             "session.renamed" -> if (event.str("sessionId") == s.sessionId) update {
                 it.copy(session = JsonObject(it.session + obj("title" to event.str("title"))))
@@ -1108,6 +1264,7 @@ internal class MobileController(
                 preparingSession = ""
                 updateSession { it.copy(session = event.obj("session"), unconfirmed = null, work = Work.RUNNING,
                     turnRequestId = id, retractable = undo, replyWatchId = "", requestingWatch = false) }
+                if (kind == "session.created") refreshNavigators()
             } else if (kind == "message.accepted" && (event.str("turnRequestId").isNotEmpty() || event.str("replyWatchId").isNotEmpty())) {
                 // An observer's event must not acknowledge or clear this device's draft.
                 steering.remove(ReplyTarget(s.endpoint, s.sessionId))
@@ -1169,9 +1326,11 @@ internal class MobileController(
                 if (s.unavailableSession.isEmpty()) parkInput()
                 // A legacy reset without a mode means Sane, never the previous conversation's mode.
                 val info = JsonObject((s.info - "mode") + event.obj("info"))
-                val input = if (kind == "provider.selected" && s.sessionId.isEmpty() && s.unavailableSession.isEmpty())
-                    parkedInput.remove(DraftTarget(s.endpoint, "", info.str("workspace"))) else null
-                resetConversation(info, input = input ?: UnsentInput())
+                val keepDraft = kind == "provider.selected" && s.sessionId.isEmpty() && s.unavailableSession.isEmpty()
+                val chat = s.newNavigatorChat.takeIf { keepDraft }
+                val workspace = if (chat == null) info.str("workspace") else s.navigatorWorkspace
+                val input = if (keepDraft) parkedInput.remove(DraftTarget(s.endpoint, "", workspace, chat)) else null
+                resetConversation(info, input = input ?: UnsentInput(), navigatorChat = chat)
             }
             "session.updated" -> if (event.obj("session").isNotEmpty()) updateSession { it.copy(session = event.obj("session")) }
             "worktree.switched" -> {
@@ -1291,7 +1450,7 @@ internal class MobileController(
 
     fun retract(messageId: String) = task {
         val undo = s.retractable ?: return@task
-        if (!s.sessionReady || undo.undoId.isNotEmpty() || undo.messageId != messageId || messageId.isBlank() || undo.deadline.hasPassedNow()) return@task
+        if (!s.sessionReady || s.deletedNavigator || undo.undoId.isNotEmpty() || undo.messageId != messageId || messageId.isBlank() || undo.deadline.hasPassedNow()) return@task
         val id = requestId()
         update { it.copy(retractable = undo.copy(undoId = id)) }
         try {
@@ -1327,7 +1486,7 @@ internal class MobileController(
     }
 
     fun unqueue(revision: String) {
-        if (s.flowRun != null && !s.canQueue) return
+        if (s.deletedNavigator || s.flowRun != null && !s.canQueue) return
         if (s.sessionReady && !s.sendingChange && s.queued != null && revision.isNotEmpty() && s.queueId == revision) changeQueue()
     }
 
@@ -1397,7 +1556,8 @@ internal class MobileController(
             changeQueue(s.queued?.followedBy(draft) ?: draft)
             return
         }
-        task { sendDraft(draft, consumeDraft = true) }
+        val target = currentDraftTarget()
+        task { if (currentDraftTarget() == target) sendDraft(draft, consumeDraft = true) }
     }
 
     private fun bindReply(session: String) {
@@ -1420,11 +1580,20 @@ internal class MobileController(
     private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false) {
         require(s.canCompose && !s.busy && s.pendingMode == null) { "Wait for the current work to finish." }
         val fields = messageFields(draft)
+        s.newNavigatorChat?.let { target ->
+            require(!plan && !s.implementationView && !s.info.flag("ephemeral") && s.sessionId.isEmpty() &&
+                s.navigators && s.navigatorCatalog.navigators.any { it.id == target.navigatorId }) {
+                "Start a Navigator conversation in a new, persistent Discussion."
+            }
+            fields += "navigatorId" to target.navigatorId
+            if (target.direct) fields += "navigatorSession" to true
+        }
         sendTurn(draft.takeUnless { plan }, consumeDraft) { request ->
+            require(!s.deletedNavigator) { "Deleted Navigators are read-only." }
             fields += "mode" to if (plan) "sane" else s.mode
             if (plan) fields += "implementation_request" to true
             else if (!s.implementationView) fields += "retractable" to true
-            if (!plan) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
+            if (!plan && s.navigatorChat == null) runCatching { storage.push?.prepare(ReplyTarget(s.endpoint, s.sessionId)) }.getOrNull()?.let {
                 fields += "replyPush" to it
                 sentReference = it.str("reference")
                 observeReplies()
@@ -1577,7 +1746,9 @@ internal class MobileController(
 
     private fun currentDraftTarget(): DraftTarget {
         val session = s.sessionId.ifEmpty { preparingSession }
-        return DraftTarget(s.endpoint, session, if (session.isEmpty()) s.info.str("workspace") else "")
+        if (session.isNotEmpty()) return DraftTarget(s.endpoint, session, "")
+        val workspace = if (s.newNavigatorChat == null) s.info.str("workspace") else s.navigatorWorkspace
+        return DraftTarget(s.endpoint, "", workspace, s.newNavigatorChat)
     }
 
     private fun parkInput(target: DraftTarget = currentDraftTarget()) {
@@ -1597,11 +1768,15 @@ internal class MobileController(
         if (!disconnected) preparingSession = ""
     }
 
-    private fun resetConversation(info: Record, unavailable: String = "", input: UnsentInput = UnsentInput()) {
+    private fun resetConversation(info: Record, unavailable: String = "", input: UnsentInput = UnsentInput(), navigatorChat: NavigatorChat? = null) {
         sendId = null; auxiliaryId = null
         preparingSession = ""
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
+            navigators = it.navigators, navigatorWorkspace = it.navigatorWorkspace, navigatorChat = navigatorChat,
+            navigatorCatalog = it.navigatorCatalog, navigatorBusy = it.navigatorBusy,
+            navigatorError = it.navigatorError, unreadVoyages = it.unreadVoyages, waitingVoyages = it.waitingVoyages,
+            sessionActivity = it.sessionActivity, sessionExpiries = it.sessionExpiries,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
             flowHumanValidation = it.flowHumanValidation, flowDecisionText = it.flowDecisionText, flowSwitch = it.flowSwitch,
             flowRetention = it.flowRetention, flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
@@ -1618,7 +1793,10 @@ internal class MobileController(
         val info = result.terminal.obj("info")
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         preparingSession = ""
+        val discussion = result.session.str("discussion_id").ifEmpty { result.session.str("id") }
+        unseenSessions = unseenSessions - discussion
         updateSession { it.copy(info = info, session = result.session, records = records, page = result.page,
+            navigatorChat = it.navigatorCatalog.chat(discussion), unreadVoyages = it.unreadVoyages - discussion,
             unseenReply = unseenReply,
             replyWatchId = live.str("replyWatchId"), requestingWatch = false,
             explainingTurn = "", changeExplanations = emptyMap(),
@@ -1669,6 +1847,7 @@ internal class MobileController(
             if (connection === source) update { it.copy(historyBusy = false, pendingSessionId = null) }
         }
         refreshAttached()
+        refreshNavigators()
     }
 
     private fun refreshAttached() {
@@ -1707,7 +1886,8 @@ internal class MobileController(
     private suspend fun resetSession(temporary: Boolean = false) {
         update { it.copy(historyBusy = true) }
         try {
-            if (temporary) ask("session.new", "ephemeral" to true) else ask("session.new")
+            val reply = if (temporary) ask("session.new", "ephemeral" to true) else ask("session.new")
+            check(reply.kind == "session.reset") { "New conversation was not confirmed." }
         } finally { update { it.copy(historyBusy = false) } }
     }
 
@@ -1852,6 +2032,7 @@ internal class MobileController(
     suspend fun acceptPlan() = implementation("implementation.start", "pace" to s.endpoints.implementation.pace)
 
     suspend fun switchImplementation(kind: String = "implementation.view", branch: String = "", objective: String = "") {
+        require(!s.deletedNavigator || kind == "implementation.view") { "Deleted Navigators are read-only." }
         require(s.sessionReady && !s.busy) { "Wait for the current work to finish." }
         val previous = currentDraftTarget()
         val parent = s.discussionId
@@ -1873,6 +2054,7 @@ internal class MobileController(
     fun requestPlan() = task { sendDraft(Draft("Implementation plan request", commands = false), plan = true) }
 
     suspend fun implementation(kind: String, vararg fields: Pair<String, Any?>): Record {
+        require(!s.deletedNavigator || kind == "implementation.history") { "Deleted Navigators are read-only." }
         if (kind != "implementation.auto_plan") return ask(kind, "sessionId" to s.sessionId, *fields)
         require(s.connected && !s.historyBusy && s.implementationView && !s.archive && !s.busy) { "Open an idle implementation before starting auto plan." }
         update { it.copy(work = Work.SENDING) }
