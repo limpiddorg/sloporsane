@@ -85,7 +85,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -4680,23 +4679,6 @@ class MobileUiTest {
         compose.onNodeWithContentDescription("Search model or provider").assertDoesNotExist()
         compose.onNode(hasText("example-model") and hasText("fixture")).performClick()
         compose.onNodeWithContentDescription("Search model or provider").assertIsDisplayed()
-    }
-
-    private class FixtureWire(info: Record) : WireConnection {
-        private val storage = object : MobileStorage {
-            override fun preferences() = null
-            override fun savePreferences(value: String) = Unit
-            override fun token(endpoint: String) = null
-            override fun saveToken(endpoint: String, token: String?) = Unit
-        }
-        val replies = Channel<Record>(Channel.UNLIMITED)
-        var request = emptyRecord
-        override suspend fun receive() = replies.receive()
-        var respond: (Record) -> Unit = {}
-        override suspend fun send(payload: Record) { request = payload; respond(payload) }
-        override suspend fun close(notify: Boolean) { replies.close() }
-        val controller = MobileController(storage, dial = { _, _ -> this })
-        init { replies.trySend(obj("type" to "daemon.ready", "protocolVersion" to 7, "info" to info)) }
     }
 
     @Test

@@ -680,7 +680,7 @@ turn.
 ## Navigators
 
 `info.navigators` advertises the Navigator catalog for the connection's launch
-workspace. The web client requests `navigator.list` on connection and refreshes
+workspace. Web and mobile request `navigator.list` on connection and refresh
 on `sessions.changed`. Each successful `navigator.*` request returns
 `navigator.state` with the same `requestId` and `state: {navigators, flows}`.
 `navigator.save` also returns the stable `navigatorId`. Use `request.failed`
@@ -782,7 +782,7 @@ Omit `navigatorId` and `revision` when creating a Navigator. All edits specify
 and link lists with `navigator.save`, adding a listener with `navigator.listen`,
 or removing one by `id` with `navigator.unlisten`.
 
-`navigator.delete` also requires the current `revision`:
+Only the web UI offers `navigator.delete`. It also requires the current `revision`:
 
 ```json
 {"type":"navigator.delete","requestId":"n2","navigatorId":"<id>","revision":3}
@@ -791,10 +791,10 @@ or removing one by `id` with `navigator.unlisten`.
 Deletion is logical. Reject it while the Navigator is preparing or running work,
 including detached voyages, hidden routing and active jobs of its own flows.
 Do not cancel work or delete conversations. On success, the entry stays in
-`state.navigators` with `deleted: true` and a final revision. List it separately
-from active Navigators. Its Sessions and voyages retain `voyage: true` and remain
-available through `session.attach` for read-only inspection, including to clients
-already attached when deletion succeeds. Reject new conversations, follow-ups,
+`state.navigators` with `deleted: true` and a final revision. Web and mobile list
+it separately under **Deleted**. Its Sessions and voyages retain `voyage: true`
+and remain available through `session.attach` for read-only inspection, even
+for clients already attached at deletion. Reject new conversations, follow-ups,
 profile and memory changes, shares and triggers for that Navigator. Preserve the
 Logbook, notes, exchanges and revision history. Remove live Co-Navigator links
 and affected listeners. Owned flows retain ownership and history but no longer

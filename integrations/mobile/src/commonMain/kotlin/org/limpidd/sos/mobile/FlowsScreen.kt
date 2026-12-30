@@ -261,7 +261,8 @@ private fun FlowSharingDialog(state: MobileState, controller: MobileController, 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, onSessions: () -> Unit, open: (String) -> Unit) {
+internal fun FlowsScreen(state: MobileState, controller: MobileController, initialFlow: String, onSessions: () -> Unit,
+                         onBackToProfile: (() -> Unit)? = null, open: (String) -> Unit) {
     var selected by remember(initialFlow) { mutableStateOf(initialFlow) }
     var editing by remember(selected) { mutableStateOf<Flow?>(null) }
     var adding by remember(selected) { mutableStateOf(false) }
@@ -283,6 +284,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             adding -> adding = false
             editing != null -> editing = null
             jobs.ids != null -> jobs = jobs.copy(ids = null)
+            onBackToProfile != null && selected == initialFlow -> onBackToProfile()
             else -> selected = ""
         }
     }

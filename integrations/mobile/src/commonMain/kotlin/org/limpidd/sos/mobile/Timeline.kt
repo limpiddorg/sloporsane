@@ -308,7 +308,7 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
                          files: ConversationFiles? = null, openImage: ((Int) -> Unit)? = null,
-                         highlight: UnseenReply? = null,
+                         highlight: UnseenReply? = null, navigatorName: String? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -355,6 +355,7 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
                 FlowVerdict(result.status, if (flow.source.humanValidation) flow.source.sourceName else flow.source.agentName)
             } else if (record["implementation_plan"] is JsonObject) Muted("Implementation plan")
             else MessageAuthor(when {
+                navigatorName != null -> navigatorName
                 flow?.attached != true || !flow.source.humanValidation -> "Assistant"
                 flow.source.legacyValidation -> flow.source.sourceName
                 else -> "Validator"
