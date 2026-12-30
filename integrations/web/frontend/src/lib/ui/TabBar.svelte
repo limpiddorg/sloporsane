@@ -1,9 +1,9 @@
 <script lang="ts">
-  import type { ComponentProps } from 'svelte';
+  import type { ComponentProps, Snippet } from 'svelte';
   import Icon from './Icon.svelte';
   let { id, panelId, label, items, value, disabled = false, onselect }: {
     id: string; panelId: string; label: string;
-    items: { id: string; label: string; verdict?: string; icon?: ComponentProps<typeof Icon>['name']; status?: string }[];
+    items: { id: string; label: string; verdict?: string; icon?: ComponentProps<typeof Icon>['name']; leading?: Snippet; status?: string }[];
     value: string; disabled?: boolean; onselect: (value: string) => void;
   } = $props();
 </script>
@@ -16,5 +16,5 @@
       event.preventDefault();
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length;
       onselect(items[next].id); document.getElementById(`${id}-${items[next].id}`)?.focus();
-    }}>{#if item.icon}<Icon name={item.icon} />{/if}{item.label}</button>{/each}
+    }}>{#if item.leading}{@render item.leading()}{:else if item.icon}<Icon name={item.icon} />{/if}{item.label}</button>{/each}
 </div>
