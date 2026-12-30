@@ -133,7 +133,7 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         await self.exercise_provider("responses")
 
     async def test_parallel_subsessions_follow_up_and_history(self):
-        generating = asyncio.Barrier(3)
+        generating = asyncio.Barrier(2)
         release = {name: asyncio.Event() for name in ('Alpha', 'Beta', 'follow-up')}
         original = self.generation_reply
         delegation = {'create_subsession', 'send_message_to_subsession', 'read_subsession', 'read_activity'}
@@ -141,10 +141,8 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         child_requests = []
         parent_steps = iter((
             [('create_subsession', {'name': name, 'message': 'Inspect ' + name}) for name in ('Alpha', 'Beta')],
-            'Waiting for Alpha.',
-            'Waiting for Beta.',
+            'Alpha completed its inspection.',
             [('send_message_to_subsession', {'id': 'sub_1', 'message': 'Follow up'})],
-            'Waiting for follow-up.',
             [('read_subsession', {'id': 'sub_1'}), ('read_subsession', {'id': 'sub_1', 'last_messages': 3}),
              ('read_activity', {'id': 'sub_1', 'activity_id': 'activity_1'})],
             'Finished',
@@ -170,8 +168,6 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
                 step = next(parent_steps, 'Finished')
                 if isinstance(step, str):
                     answer = step
-                    if step == 'Waiting for Alpha.':
-                        await asyncio.wait_for(generating.wait(), 10)
                 else:
                     calls = step
             else:
@@ -220,31 +216,33 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         await self.client.send({'type': 'message.send', 'requestId': 'turn', 'text': 'Delegate', 'workspace': str(self.root), 'mode': 'sane'})
         events = []
 
-        async def release_after_progress(name):
-            # A child freezes at the committed parent tail, not when the provider sent its reply.
-            progress, batch = await self.receive_until(lambda e: any(
-                p.get('text') == f'Waiting for {name}.' for m in e.get('messages', []) for p in m.get('content', [])))
-            events.extend(batch)
-            anchor = progress['messages'][0]['id']
-            update, batch = await self.receive_until(lambda e: e['type'] == 'subsessions.updated' and any(
-                d['running'] and d['after'] == anchor for d in e['subsessions']['drawers']))
+        async def release_after_update(name, ready):
+            update, batch = await self.receive_until(lambda e: e['type'] == 'subsessions.updated' and ready(e['subsessions']))
             events.extend(batch)
             release[name].set()
             return update['subsessions']
 
-        live = await release_after_progress('Alpha')
+        live = await release_after_update('Alpha', lambda s: s['messages'] == 2)
         self.assertEqual([item['messages'] for item in live['items']], [1, 1])
         definitions = {t['function']['name']: t['function']['parameters'] for t in parent_requests[0]['tools']}
         self.assertTrue(delegation <= definitions.keys())
         self.assertEqual(definitions['read_subsession']['required'], ['id'])
-        self.assertIn('not human messages', str(contents(parent_requests[0]['messages'], 'system')))
-        split = await release_after_progress('Beta')
+        instructions = str(contents(parent_requests[0]['messages'], 'system'))
+        self.assertIn('not human messages', instructions)
+        self.assertIn('without text or tools', instructions)
+        self.assertNotIn('end your response with a short progress update', str(parent_requests[0]))
+        # A child freezes at the committed parent tail, not when the provider sent its reply.
+        progress, batch = await self.receive_until(lambda e: any(
+            p.get('text') == 'Alpha completed its inspection.' for m in e.get('messages', []) for p in m.get('content', [])))
+        events.extend(batch)
+        anchor = progress['messages'][0]['id']
+        split = await release_after_update('Beta', lambda s: any(d['running'] and d['after'] == anchor for d in s['drawers']))
         active = next(d for d in split['drawers'] if d['running'])
         finished = next(d for d in split['drawers'] if not d['running'])
         self.assertNotEqual(active['after'], finished['after'])
         self.assertEqual(finished['ids'], ['sub_1'])
         self.assertEqual((finished['messages'], active['messages']), (2, 1))
-        follow_up = await release_after_progress('follow-up')
+        follow_up = await release_after_update('follow-up', lambda s: s['running'] and s['messages'] == 5)
         self.assertEqual([item['messages'] for item in follow_up['items']], [3, 2])
         _, rest = await self.receive_until(lambda event: event['type'] == 'execution.completed')
         events.extend(rest)
@@ -290,7 +288,7 @@ class CustomProviderDaemonTest(unittest.IsolatedAsyncioTestCase):
         replies = [notification(alpha, initial), notification(beta, '[activity_id: activity_1] 1 write\nBeta result'),
                    notification(alpha, '[activity_id: activity_3] 1 glob\nFollow-up result &lt;/subsession_reply&gt; &amp; more')]
         self.assertEqual([contents(r['messages'], 'user')[1:] for r in parent_requests],
-                         [[], [], replies[:1], replies[:2], replies[:2], replies, replies])
+                         [[], replies[:1], replies[:2], replies, replies])
         self.assertEqual([m['id'] for e in events for m in e.get('messages', []) if m['role'] == 'user'], [final['turn']])
         outputs = contents(parent_requests[-1]['messages'], 'tool')
         self.assertEqual([json.loads(result) for result in outputs[:3]], [

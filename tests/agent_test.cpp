@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <stdexcept>
@@ -1131,12 +1132,435 @@ TEST(AgentTest, DiscussionInputIsDeliveredAfterTheWholeBatchAndNeverBeforeFirstO
     agent.setDiscussionInput({}, {}, {});
 }
 
+// Complete children at explicit worker boundaries, never on a timer. A nonblocking
+// receive cannot manufacture a completion to hide an unwanted parent generation.
+struct ScriptedChildren : Agent::Subsessions {
+    std::vector<std::string> jobs;
+    std::vector<Message> ready;
+    std::function<void()> onTool, onWait;
+    std::atomic_bool generating = false;
+
+    struct Action : Tool {
+        ScriptedChildren& children;
+        std::string name;
+        Action(ScriptedChildren& children, std::string name) : children(children), name(std::move(name)) {}
+        ToolDefinition getDefinition() const override { return {name, "test", {{"type", "object"}}}; }
+        ToolResult execute(const json& args, const ToolContext&) const override {
+            const auto id = args.value("id", args.value("name", ""));
+            if (id == "missing") throw std::invalid_argument("Unknown child");
+            if (name != "read_subsession") children.jobs.push_back(id);
+            if (children.onTool) children.onTool();
+            if (name == "read_subsession") return {name, "Child history"};
+            return {name, json{{"id", id}, {"status", "running"}}.dump()};
+        }
+    };
+    std::vector<std::unique_ptr<Tool>> tools() override {
+        std::vector<std::unique_ptr<Tool>> result;
+        for (auto name : {"create_subsession", "send_message_to_subsession", "read_subsession"})
+            result.push_back(std::make_unique<Action>(*this, name));
+        return result;
+    }
+    void finishNext() {
+        const auto id = jobs.at(0);
+        jobs.erase(jobs.begin());
+        ready.push_back({"subsession_reply_" + id, MessageRole::SYSTEM, {TextContent{id}}});
+    }
+    bool reportsReady() const override { return !ready.empty(); }
+    bool pending() const override { return !jobs.empty() || reportsReady(); }
+    std::vector<Message> receive(bool wait, const std::function<void()>& check) override {
+        EXPECT_FALSE(generating.load());
+        if (wait && !reportsReady()) {
+            if (onWait) onWait();
+            else finishNext();
+            check();
+        }
+        return std::exchange(ready, {});
+    }
+    void stop() override { jobs.clear(); ready.clear(); }
+};
+
+class SubsessionParentTest : public testing::Test {
+protected:
+    std::shared_ptr<ScriptedChildren> children = std::make_shared<ScriptedChildren>();
+    std::unique_ptr<FakeProvider> provider = std::make_unique<FakeProvider>();
+    FakeProvider* model = provider.get();
+    Agent agent{std::move(provider), "model"};
+    const std::pair<std::string, json> alpha{"create_subsession", {{"name", "Alpha"}, {"message", "Inspect"}}};
+    const std::pair<std::string, json> beta{"send_message_to_subsession", {{"id", "Beta"}, {"message", "Check again"}}};
+    const std::pair<std::string, json> gamma{"create_subsession", {{"name", "Gamma"}, {"message", "Review"}}};
+    const std::pair<std::string, json> read{"read_subsession", {{"id", "Earlier"}}};
+
+    struct Generation {
+        std::vector<std::string> reports;
+        json response;
+        std::function<void(const json&)> during = {};
+    };
+    void run(const std::vector<Generation>& script, AgentEventType expected = AgentEventType::EXECUTION_COMPLETED) {
+        model->generateTools = [&](const auto&) {
+            EXPECT_FALSE(children->generating.exchange(true));
+            SCOPED_TRACE(model->calls);
+            const auto& step = script.at(model->calls - 1);
+            std::vector<std::string> reports;
+            for (const auto& item : model->received) {
+                if (item.value("role", "") != "user") continue;
+                const auto content = item.at("content").get<std::string>();
+                if (content.starts_with("<subsession_reply>")) reports.push_back(content);
+            }
+            std::vector<std::string> wanted;
+            for (const auto& id : step.reports) wanted.push_back("<subsession_reply>\n" + id + "\n</subsession_reply>");
+            EXPECT_EQ(reports, wanted);
+            if (step.during) step.during(model->received);
+            children->generating = false;
+            return step.response;
+        };
+        std::vector<AgentEventType> terminal;
+        agent.setEventHandler([&](auto event) {
+            if (event.isTerminal()) terminal.push_back(event.type);
+        });
+        agent.setSubsessions(children);
+        agent.append({"initial", MessageRole::USER, {TextContent{"Delegate"}}});
+        auto execution = agent.run();
+        if (execution.wait_for(2s) != std::future_status::ready) {
+            agent.cancel();
+            ADD_FAILURE() << "Parent remained blocked";
+        }
+        if (expected == AgentEventType::EXECUTION_FAILED) {
+            EXPECT_THROW(execution.get(), std::runtime_error);
+        } else execution.get();
+        EXPECT_EQ(terminal, std::vector{expected});
+        EXPECT_EQ(model->calls, script.size());
+        EXPECT_FALSE(children->pending());
+        const auto messages = agent.getMessages();
+        EXPECT_EQ(std::ranges::count_if(messages, [](const auto& m) { return m.metadata.has_value(); }),
+            expected == AgentEventType::EXECUTION_COMPLETED ? 1 : 0);
+        if (expected == AgentEventType::EXECUTION_COMPLETED) {
+            EXPECT_TRUE(messages.back().metadata);
+            EXPECT_EQ(std::get<TextContent>(messages.back().content.at(0)).text,
+                script.back().response.at("output").at(0).at("content").at(0).at("text").get<std::string>());
+        }
+    }
+};
+
+TEST_F(SubsessionParentTest, WaitsAfterDelegationAndSilentUpdatesButRequiresAFinalAnswer) {
+    auto blank = answer();
+    blank["id"] = "blank";
+    blank["output"][0]["content"][0]["text"] = " \t\n";
+    auto summary = answer();
+    summary["output"][0]["content"][0]["text"] = "Alpha and Beta agree. Gamma confirmed the fix.";
+    run({{{}, toolBatch("delegate", {alpha, beta, gamma})},
+         {{"Alpha"}, toolBatch("silent1", {})},
+         {{"Alpha", "Beta"}, toolBatch("silent2", {})},
+         {{"Alpha", "Beta", "Gamma"}, blank},
+         {{"Alpha", "Beta", "Gamma"}, summary, [](const json& input) {
+             EXPECT_EQ(input.back().at("role"), "system");
+         }}});
+}
+
+TEST_F(SubsessionParentTest, RepeatedFinalSilenceFailsAfterOneReminder) {
+    run({{{}, toolBatch("delegate", {alpha})}, {{"Alpha"}, toolBatch("silent1", {})},
+         {{"Alpha"}, toolBatch("silent2", {})}}, AgentEventType::EXECUTION_FAILED);
+}
+
+TEST_F(SubsessionParentTest, CollectsSimultaneousReportsBeforeWaitingAndAgainDuringPreparation) {
+    children->onTool = [&] {
+        if (children->jobs.size() == 2) {
+            children->finishNext();
+            children->finishNext();
+        }
+    };
+    agent.setContextPreparation([&](const CompactionContext& context, Provider&, core::CancellationCheck) -> std::optional<Conversation> {
+        if (context.conversation.getMessages().back().id == "subsession_reply_Beta") children->finishNext();
+        return std::nullopt;
+    });
+    run({{{}, toolBatch("delegate", {alpha, beta, gamma})},
+         {{"Alpha", "Beta", "Gamma"}, answer()}});
+}
+
+TEST_F(SubsessionParentTest, LastReplyDuringGenerationWakesExactlyOnceAfterItReturns) {
+    run({{{}, toolBatch("delegate", {alpha, beta})},
+         {{"Alpha"}, toolBatch("silent", {}), [&](const json&) { children->finishNext(); }},
+         {{"Alpha", "Beta"}, answer()}});
+}
+
+TEST_F(SubsessionParentTest, LastReplyDuringAToolJoinsItsResult) {
+    run({{{}, toolBatch("delegate", {alpha, beta})},
+         {{"Alpha"}, toolBatch("inspect", {read}), [&](const json&) {
+             children->onTool = [&] { children->finishNext(); };
+         }},
+         {{"Alpha", "Beta"}, answer(), [](const json& input) {
+             EXPECT_EQ(input.at(input.size() - 2).at("output"), "Child history");
+         }}});
+}
+
+TEST_F(SubsessionParentTest, MixedToolResultsAndFailedDelegationDoNotWaitForChildren) {
+    run({{{}, toolBatch("mixed", {read, alpha})},
+         {{}, toolBatch("failed", {{"send_message_to_subsession", {{"id", "missing"}}}, beta}), [](const json& input) {
+             EXPECT_EQ(input.at(input.size() - 2).at("output"), "Child history");
+         }},
+         {{}, toolBatch("silent1", {}), [](const json& input) {
+             EXPECT_TRUE(input.at(input.size() - 2).at("output").get<std::string>().contains("Unknown child"));
+         }},
+         {{"Alpha"}, toolBatch("silent2", {})}, {{"Alpha", "Beta"}, answer()}});
+}
+
+TEST_F(SubsessionParentTest, PendingInputWakesTheParentBeforeAnyReply) {
+    bool pending = false;
+    children->onTool = [&] { pending = true; };
+    agent.setDiscussionInput([&] { return pending; }, [&] {
+        pending = false;
+        return std::vector<Message>{{"steer_test", MessageRole::USER, {TextContent{"Change scope"}}}};
+    }, {});
+    run({{{}, toolBatch("delegate", {alpha})},
+         {{}, toolBatch("silent", {}), [&](const json& input) {
+             EXPECT_EQ(input.back().at("content"), "Change scope");
+             children->finishNext();
+         }},
+         {{"Alpha"}, answer()}});
+}
+
+TEST_F(SubsessionParentTest, CancellationDuringTheFirstWaitStopsChildrenWithoutGenerating) {
+    children->onWait = [&] { agent.cancel(); };
+    run({{{}, toolBatch("delegate", {alpha, beta})}}, AgentEventType::EXECUTION_CANCELLED);
+}
+
+struct ShellParent {
+    static ToolRegistry shellTools() {
+        ToolRegistry tools;
+        tools.add(std::make_unique<BashTool>());
+        tools.add(std::make_unique<WaitTool>());
+        return tools;
+    }
+    const std::filesystem::path cwd = std::filesystem::current_path();
+    std::shared_ptr<ScriptedChildren> child = std::make_shared<ScriptedChildren>();
+    std::unique_ptr<FakeProvider> provider = std::make_unique<FakeProvider>();
+    FakeProvider* model = provider.get();
+    Agent agent{std::move(provider), "model", shellTools(), {cwd, cwd, [](const auto&) {}}};
+
+    ShellParent() {
+        child->jobs = {"child"};
+        agent.setSubsessions(child);
+        agent.append({"initial", MessageRole::USER, {TextContent{"Check"}}});
+    }
+    void run(std::chrono::seconds timeout = 3s) {
+        // The age of the turn must not count towards the slow-command threshold.
+        auto execution = agent.run(std::chrono::steady_clock::now() - 30s);
+        if (execution.wait_for(timeout) != std::future_status::ready) {
+            ADD_FAILURE() << "Child report did not wake the parent";
+            agent.cancel();
+        }
+        execution.get();
+    }
+    void expectReport() const {
+        const auto& input = model->received;
+        ASSERT_GE(input.size(), 4u);
+        EXPECT_EQ(input.at(2).at("type"), "function_call_output");
+        EXPECT_EQ(input.at(2).at("call_id"), "watch0");
+        EXPECT_EQ(input.at(3).at("role"), "user");
+        EXPECT_EQ(input.at(3).at("content"), "<subsession_reply>\nchild\n</subsession_reply>");
+        EXPECT_EQ(std::ranges::count(input, input.at(3)), 1);
+    }
+};
+
+TEST(AgentTest, WaitYieldsToAChildReportAndClaimsOnlyTheCurrentPendingRevision) {
+    enum class Input { NONE, QUEUED, RECALLED, REPLACED };
+    for (const auto input : {Input::NONE, Input::QUEUED, Input::RECALLED, Input::REPLACED}) {
+        SCOPED_TRACE(static_cast<int>(input));
+        ShellParent parent;
+        const auto* model = parent.model;
+        std::string job;
+        parent.model->generateTools = [&](const auto&) {
+            if (model->calls == 1) return toolBatch("watch", {{"wait", {{"mainCommand", "test"},
+                {"status", "Running tests"}, {"command", "printf early; exit 7"}}}});
+            auto response = answer();
+            if (model->calls == 2) {
+                parent.expectReport();
+                EXPECT_FALSE(job.empty());
+                const auto output = model->received.at(2).at("output").get<std::string>();
+                EXPECT_TRUE(output.contains(job));
+                EXPECT_FALSE(output.contains("early"));
+                const bool steered = input == Input::QUEUED || input == Input::REPLACED;
+                EXPECT_EQ(model->received.size(), steered ? 5u : 4u);
+                if (steered) EXPECT_EQ(model->received.back().at("content"), input == Input::QUEUED ? "Original" : "Replacement");
+                response["id"] = "progress";
+            }
+            return response;
+        };
+        std::atomic<bool> printed = false;
+        std::promise<void> progress;
+        parent.agent.setFileMutationHandler([&, release = progress.get_future().share()](const auto&, const auto& run, const auto&) {
+            run();
+            printed = true;
+            // Hold the original job through the progress response, independent of process timing.
+            EXPECT_EQ(release.wait_for(3s), std::future_status::ready);
+        });
+        int checks = 0, claims = 0;
+        std::string pending;
+        parent.agent.setDiscussionInput([&] {
+            // One complete check with stdout and a running child, but no report or input.
+            if (printed && ++checks == 2) {
+                parent.child->finishNext();
+                if (input != Input::NONE) pending = "Original";
+            }
+            return !pending.empty();
+        }, [&] {
+            ++claims;
+            // Model a revision winning the race between the readiness check and the claim.
+            if (input == Input::RECALLED) pending.clear();
+            if (input == Input::REPLACED) pending = "Replacement";
+            if (pending.empty()) return std::vector<Message>{};
+            return std::vector<Message>{{"steer_new", MessageRole::USER, {TextContent{std::exchange(pending, {})}}}};
+        }, {});
+        int completions = 0;
+        parent.agent.setEventHandler([&](const AgentEvent& event) {
+            EXPECT_NE(event.type, AgentEventType::COMMAND_SLOW);
+            for (const auto& message : event.messages) {
+                if (message.role == MessageRole::TOOL) {
+                    EXPECT_TRUE(parent.child->reportsReady());
+                    job = std::get<ToolResultContent>(message.content.front()).metadata.at("background_job");
+                }
+                if (message.id == "progress") {
+                    EXPECT_FALSE(message.metadata);
+                    progress.set_value();
+                }
+                if (message.backgroundResult) {
+                    ++completions;
+                    EXPECT_EQ(message.id, "background_" + job);
+                    EXPECT_EQ(message.backgroundResult->metadata.at("exit"), 7);
+                }
+            }
+        });
+        parent.run(5s);
+        EXPECT_EQ(claims, input == Input::NONE ? 0 : 1);
+        EXPECT_EQ(completions, 1);
+        ASSERT_EQ(model->calls, 3);
+        parent.expectReport();
+        const auto result = model->received.back().at("content").get<std::string>();
+        EXPECT_TRUE(result.starts_with("<background_result>"));
+        EXPECT_TRUE(result.contains("early"));
+        EXPECT_TRUE(result.contains("Exit code: 7"));
+        EXPECT_TRUE(parent.agent.getMessages().back().metadata);
+    }
+}
+
+TEST(AgentTest, ShortBashFinishesInForegroundBeforeDeliveringTheChildReport) {
+    ShellParent parent;
+    parent.model->generateTools = [&](const auto&) {
+        if (parent.model->calls == 1) return toolBatch("watch", {{"bash", {{"mainCommand", "test"}, {"command", "printf done"}}}});
+        return answer();
+    };
+    parent.agent.setPermissionHandler([&](const ToolPermissionRequest& request, const auto&) {
+        if (request.permission == "bash") parent.child->finishNext();
+        return PermissionAnswer{};
+    }, parent.cwd);
+    parent.agent.setEventHandler([](const AgentEvent& event) { EXPECT_NE(event.type, AgentEventType::COMMAND_SLOW); });
+    parent.run();
+    ASSERT_EQ(parent.model->calls, 2);
+    parent.expectReport();
+    EXPECT_TRUE(parent.model->received.at(2).at("output").get<std::string>().starts_with("done"));
+    const auto messages = parent.agent.getMessages();
+    EXPECT_EQ(std::get<ToolResultContent>(messages.at(2).content.front()).metadata.at("exit"), 0);
+    EXPECT_EQ(messages.at(3).role, MessageRole::SYSTEM);
+    EXPECT_EQ(messages.at(3).id, "subsession_reply_child");
+    EXPECT_TRUE(messages.back().metadata);
+}
+
+enum class ChildWake { WAIT, BEFORE_THRESHOLD, AT_THRESHOLD };
+
+void checkChildWakeDuringCommand(ChildWake wake) {
+    using Clock = std::chrono::steady_clock;
+    const bool cancelWait = wake == ChildWake::WAIT;
+    // A delegating subsession has reports but no human Discussion input callbacks.
+    ShellParent parent;
+    const auto* model = parent.model;
+    std::string job;
+    parent.model->generateTools = [&](const auto& definitions) {
+        if (model->calls == 1) {
+            json args{{"mainCommand", "test"}, {"command", "printf early; sleep 30"}, {"timeout", 20000}};
+            if (cancelWait) args["status"] = "Running tests";
+            return toolBatch("watch", {{cancelWait ? "wait" : "bash", args}});
+        }
+        if (model->calls == 2) {
+            parent.expectReport();
+            EXPECT_FALSE(job.empty());
+            EXPECT_TRUE(model->received.at(2).at("output").get<std::string>().contains(job));
+            if (!cancelWait) {
+                EXPECT_TRUE(std::ranges::any_of(definitions, [](const auto& tool) { return tool.id == "stop_background_job"; }));
+                return toolBatch("stop", {{"stop_background_job", {{"id", job}}}});
+            }
+        }
+        return answer();
+    };
+    parent.agent.setPermissionHandler([&](const ToolPermissionRequest& request, const auto&) {
+        if (request.permission == "bash") {
+            EXPECT_FALSE(request.readOnly);
+            if (wake != ChildWake::AT_THRESHOLD) parent.child->finishNext();
+        }
+        return PermissionAnswer{};
+    }, parent.cwd);
+    std::atomic<bool> interrupted = false;
+    std::atomic<Clock::time_point> launch{};
+    parent.agent.setFileMutationHandler([&](const auto&, const auto& run, const auto&) {
+        launch = Clock::now();
+        try { run(); } catch (const core::Cancelled&) { interrupted = true; throw; }
+    });
+    int slow = 0, results = 0;
+    parent.agent.setEventHandler([&](const AgentEvent& event) {
+        if (event.type == AgentEventType::COMMAND_SLOW) {
+            ++slow;
+            EXPECT_EQ(event.slowCallId, "watch0");
+            ASSERT_NE(launch.load(), Clock::time_point{});
+            EXPECT_GE(Clock::now() - launch.load(), 10s);
+            EXPECT_EQ(parent.child->reportsReady(), wake == ChildWake::BEFORE_THRESHOLD);
+            if (wake == ChildWake::AT_THRESHOLD) parent.child->finishNext();
+        }
+        for (const auto& message : event.messages) {
+            if (message.role == MessageRole::TOOL) {
+                const auto& result = std::get<ToolResultContent>(message.content.front());
+                EXPECT_FALSE(result.isError);
+                if (result.callId == "watch0") {
+                    EXPECT_EQ(slow, cancelWait ? 0 : 1);
+                    job = result.metadata.at("background_job");
+                }
+            }
+            if (cancelWait && message.id == "resp_1") {
+                EXPECT_FALSE(message.metadata);
+                parent.agent.cancel();
+            }
+            if (message.backgroundResult) {
+                ++results;
+                EXPECT_EQ(message.id, "background_" + job);
+                EXPECT_EQ(message.backgroundResult->metadata.at("stopped"), true);
+            }
+        }
+        if (event.isTerminal()) {
+            EXPECT_TRUE(interrupted.load());
+            EXPECT_EQ(event.type, cancelWait ? AgentEventType::EXECUTION_CANCELLED : AgentEventType::EXECUTION_COMPLETED);
+        }
+    });
+    parent.run(cancelWait ? 3s : 16s);
+    EXPECT_EQ(model->calls, cancelWait ? 2 : 3);
+    EXPECT_EQ(results, cancelWait ? 0 : 1);
+    if (!cancelWait) EXPECT_TRUE(model->received.back().at("content").get<std::string>().contains("Local command stopped"));
+}
+
+TEST(AgentTest, SlowBashYieldsToTheChildAfterTenProcessSecondsAndAcceptsTargetedStop) {
+    // Exercise both sides of the actual process threshold in one ten-second interval.
+    auto early = std::async(std::launch::async, checkChildWakeDuringCommand, ChildWake::BEFORE_THRESHOLD);
+    checkChildWakeDuringCommand(ChildWake::AT_THRESHOLD);
+    early.get();
+}
+
+TEST(AgentTest, WaitYieldsToTheChildImmediatelyAndDrainsOnParentCancellation) {
+    checkChildWakeDuringCommand(ChildWake::WAIT);
+}
+
 TEST(AgentTest, PendingDuringPreparationOfAChildReplyReachesTheSameGeneration) {
     struct Child : Agent::Subsessions {
         bool running = true;
         bool ready = false;
         std::vector<std::unique_ptr<Tool>> tools() override { return {}; }
         bool pending() const override { return running; }
+        bool reportsReady() const override { return running && ready; }
         std::vector<Message> receive(bool wait, const std::function<void()>&) override {
             EXPECT_FALSE(wait);
             if (!running || !ready) return {};

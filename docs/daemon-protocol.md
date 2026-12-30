@@ -1848,9 +1848,15 @@ The harness identifies the parent session by title and explains who is speaking.
 `message` is the first ordinary parent message, not a system prompt. It should
 briefly explain the situation and make the request in the parent's own words.
 Delegates do not see the parent's transcript.
-A follow-up requires an idle delegate. The parent receives replies
-between generations, not as Activity entries. Ending a generation without
-tools while replies are outstanding waits for a reply or eligible Pending input.
+A follow-up requires an idle delegate. After recording the results of a batch
+consisting only of successful creation or follow-up calls, the Discussion
+parent waits without a model call unless a reply, eligible Pending input or
+background result is ready. Mixed batches and errors return to the model
+normally. Deliver ready replies between generations, not as Activity entries,
+without waiting for all children. While work remains, a tool-free response
+can be silent. A normal Discussion turn still needs a final answer after all
+reports and tool results arrive. Flow jobs retain their verdict rules.
+
 `stop_subsession` takes the ID returned by creation or follow-up. It stops only
 that running direct child and its descendants. After cleanup the tool returns
 `{"id":"sub_1","status":"stopped"}` instead of an automatic report. Changes and
@@ -2836,7 +2842,12 @@ revision, never another viewer's. If the sender queued in a different mode, an
 explicit `mode.set` by that sender back to the turn mode enables in-turn delivery
 without another send. Attachment alone does not change the submission mode.
 
-`wait` and, after ten seconds running, `bash` can yield to this input. The transient
+Ready subsession reports use the same tool boundaries as eligible Pending input,
+without consuming a queue slot or starting a human turn. Neither interrupts an
+ordinary tool. A running `wait` can yield to either immediately, and `bash`
+can yield after ten seconds from process start. The command keeps its original
+process, timeout and cancellation. Until its definitive result arrives, the
+model may only make independent local reads or targeted stops. The transient
 `execution.command_slow` event identifies the Bash `callId` and `sessionId` after
 ten seconds of actual process time, not time awaiting permission or other calls.
 Use the existing `mainCommand` for the live status. An intermediate

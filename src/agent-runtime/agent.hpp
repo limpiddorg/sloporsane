@@ -75,6 +75,8 @@ public:
         virtual bool pending() const = 0;
         // A paused flow still owns the workspace but cannot wake us without a decision.
         virtual bool canWait() const { return pending(); }
+        // A foreground shell can yield to a report without consuming it mid-batch.
+        virtual bool reportsReady() const { return false; }
         virtual std::vector<Message> receive(bool wait, const std::function<void()>& check) = 0;
         virtual void stop() = 0;
     };
@@ -113,6 +115,7 @@ public:
         ImplementationProgressHandler progress = {});
 
 private:
+    void updateBackgroundJobTool();
     void adoptWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::filesystem::path projectWorkspace;
     std::filesystem::path skillsWorkspace;

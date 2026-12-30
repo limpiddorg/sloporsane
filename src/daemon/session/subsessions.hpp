@@ -20,6 +20,7 @@ public:
     std::vector<std::unique_ptr<Tool>> tools() override;
     bool pending() const override;
     bool canWait() const override;
+    bool reportsReady() const override;
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override;
     void stop() override;
     std::unique_lock<std::mutex> lockJournal() const { return std::unique_lock(tree->mutex); }
@@ -51,6 +52,7 @@ private:
         std::shared_ptr<Agent> agent;
         std::shared_future<void> completion;
         Child* child = nullptr;
+        bool ready() const;
     };
     struct Node {
         std::string id, name;
@@ -100,8 +102,8 @@ private:
     std::uint64_t depth;
     std::string owner;
     bool allowFlows;
-    // The tree keeps the display history. Only this caller controls its workers
-    // and receives their reports, even with other branches in the same turn.
+    // The tree shares display history, not ownership. Under its mutex, this caller
+    // retains both completed jobs and queued flow reports until delivery.
     std::map<std::string, std::shared_future<void>> flowWorkers;
     std::vector<Message> reports;
     std::size_t directJobs = 0;
