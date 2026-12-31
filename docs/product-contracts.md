@@ -989,7 +989,10 @@ REPLACE_ALL ["old value","new value"]
   Show at most one shortcut in the web sidebar or mobile Navigator overview,
   for the most recently active Session only if its last activity was at most
   ten minutes ago. Older Sessions remain accessible through the selector.
-  Voyage activity does not refresh a linked Session's last activity.
+  Do not list linked voyages under a Session. Each Session can still manage
+  all of its Navigator's voyages, regardless of which Session launched them.
+- **Voyages** lists the most recently launched voyage first. Activity does not
+  reorder voyages or refresh a linked Session's last activity.
 - Keep both kinds of conversation under their Navigator, never in ordinary
   Sessions, pinned sessions, More or Resume. Unread completions and requests for
   input appear on the voyage, the Voyages section and its Navigator, without a

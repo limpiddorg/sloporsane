@@ -74,6 +74,10 @@ Json summaries(const Json& conversations, const Json& activity, const std::strin
         addActivity(summary, activity);
         result.push_back(std::move(summary));
     }
+    // Model context and navigator_list prioritize activity, unlike the launch-ordered UI.
+    std::stable_sort(result.begin(), result.end(), [](const Json& a, const Json& b) {
+        return a.at("updatedAt") > b.at("updatedAt");
+    });
     return result;
 }
 

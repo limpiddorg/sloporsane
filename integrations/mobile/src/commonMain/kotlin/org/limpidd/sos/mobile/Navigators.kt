@@ -11,6 +11,7 @@ internal data class NavigatorExchange(
 
 internal data class NavigatorConversation(
     val sessionId: String, val title: String = "", val source: String = "", val updatedAt: Long = 0,
+    val launchedAt: Long? = null,
     val running: Boolean = false, val waitingFor: String = "", val sessionIds: List<String> = emptyList(),
     val objective: String = "", val status: String = "",
     val navigationSessionId: String = "", val navigationRunning: Boolean = false, val navigationWaitingFor: String = "",
@@ -110,7 +111,7 @@ private fun Record.navigatorListeners() = items("listeners").map {
 }
 
 private fun Record.navigatorConversation() = NavigatorConversation(
-    str("sessionId"), str("title"), str("source"), long("updatedAt") ?: 0,
+    str("sessionId"), str("title"), str("source"), long("updatedAt") ?: 0, long("launchedAt"),
     flag("running"), str("waitingFor"), words("sessionIds"), str("objective"), str("status"),
     str("navigationSessionId"), flag("navigationRunning"), str("navigationWaitingFor"),
     navigatorTurns("navigationTurns"), navigatorTurns("turns"), navigatorNotes(),

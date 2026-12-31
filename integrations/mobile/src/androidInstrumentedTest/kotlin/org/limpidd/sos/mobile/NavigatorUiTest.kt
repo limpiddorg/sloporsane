@@ -40,6 +40,7 @@ class NavigatorUiTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     private val now = System.currentTimeMillis()
+    private val startupLaunch = now - 3 * 86_400_000L
     private val quality = obj("id" to "quality", "name" to "Product quality", "revision" to 1,
         "prompt" to "Catch regressions.", "sessions" to buildList {
             add(obj("sessionId" to "recent", "title" to "Product discussion", "source" to "You", "updatedAt" to now))
@@ -48,8 +49,10 @@ class NavigatorUiTest {
             add(obj("sessionId" to "older", "title" to "Release notes", "source" to "You", "updatedAt" to now - 86_400_000))
         },
         "voyages" to listOf(
-            obj("sessionId" to "startup", "title" to "Startup latency", "status" to "completed", "updatedAt" to now),
-            obj("sessionId" to "loading", "title" to "Loading screen", "status" to "completed", "updatedAt" to now),
+            obj("sessionId" to "startup", "title" to "Startup latency", "status" to "completed",
+                "launchedAt" to startupLaunch, "updatedAt" to now - 1_000L),
+            obj("sessionId" to "loading", "title" to "Loading screen", "status" to "completed",
+                "sessionIds" to listOf("recent"), "launchedAt" to startupLaunch - 86_400_000L, "updatedAt" to now),
             obj("sessionId" to "network", "title" to "Network calls", "status" to "running", "running" to true, "updatedAt" to now),
             obj("sessionId" to "checklist", "title" to "Release checklist", "status" to "waiting", "running" to true,
                 "waitingFor" to "question", "updatedAt" to now)),
@@ -225,6 +228,32 @@ class NavigatorUiTest {
         action("Voyages").assert(running and attention).performClick()
         compose.onNodeWithContentDescription("Search voyages").assert(hasText("startup"))
         compose.runOnIdle { assertFalse(requests.any { it.kind == "session.attach" }) }
+    }
+
+    @Test
+    fun sessionChatKeepsMemoryAndLogbookWithoutLinkedVoyages() = withDrawer {
+        action("Product quality").performClick()
+        action("Product discussion").performClick()
+        awaitRow(hasText("View memory"))
+        action("View memory").assertIsDisplayed()
+        action("Logbook").assertIsDisplayed()
+        action("Startup latency").assertDoesNotExist()
+        action("Loading screen").assertDoesNotExist()
+    }
+
+    @Test
+    fun voyagePickerShowsLaunchAndKeepsDaemonOrderWhenSearching() = withDrawer {
+        action("Product quality").performClick()
+        action("Voyages").performClick()
+        val date = navigatorDate(startupLaunch)
+        action("Startup latency").assert(hasText("Product discussion"))
+            .assert(hasText("Launched ${date.day} ${date.time}", substring = true))
+        action("Release checklist").assert(hasText("Launch time unknown", substring = true))
+        fun top(title: String) = action(title).fetchSemanticsNode().boundsInRoot.top
+        assertTrue(top("Startup latency") < top("Loading screen"))
+        compose.onNodeWithContentDescription("Search voyages").performTextInput("N")
+        action("Release checklist").assertDoesNotExist()
+        assertTrue(top("Startup latency") < top("Loading screen"))
     }
 
     @Test

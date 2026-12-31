@@ -1001,6 +1001,62 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='sessions.changed', sessions=[self.session, older, recent, other], activity={}))
         await expect(menu.locator('.anchor')).to_have_count(0)
 
+    async def test_navigator_session_keeps_linked_work_in_voyages_in_launch_order(self):
+        page = self.page
+        navigator = await self.create_navigator()
+        now = await page.evaluate('Date.now()')
+        chat = dict(id='b' * 32, title='Release planning', voyage=True)
+        latest = dict(id='c' * 32, title='Winter launch', voyage=True)
+        older = dict(id='d' * 32, title='Summer launch', voyage=True)
+        navigator['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now,
+                                          running=False, turns=[], memories=[], exchanges=[]))
+        self.histories[chat['id']] = chat, [dict(id='u', role='user', content=[dict(type='text', text='Plan releases.')])]
+        for session, year in [(latest, 2023), (older, 2022)]:
+            launch = await page.evaluate('year => Date.UTC(year, 5, 1)', year)
+            navigator['voyages'].append(dict(sessionId=session['id'], title=session['title'], source='Session',
+                                              sessionIds=[chat['id']], launchedAt=launch, updatedAt=launch,
+                                              running=False, status='completed', turns=[], memories=[], exchanges=[]))
+            self.histories[session['id']] = session, []
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='sessions.changed', sessions=[self.session, chat, latest, older], activity={}))
+        menu = page.get_by_role('navigation', name='Navigators')
+        await menu.get_by_text(chat['title'], exact=True).click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], chat['id'])
+        await expect(page.get_by_text('Plan releases.', exact=True)).to_be_visible()
+        await expect(page.locator('.recent-session-row .recent-session-title')).to_have_text([self.session['title']])
+        for session in (latest, older):
+            await expect(page.get_by_text(session['title'])).to_have_count(0)
+
+        await menu.get_by_role('button', name='Voyages', exact=True).click()
+        await self.confirm_voyage_detach()
+        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await expect(panel.get_by_text('Launched', exact=True)).to_be_visible()
+        rows = panel.locator('.activity-row')
+        await expect(rows).to_contain_text([latest['title'], older['title']])
+        navigator['voyages'][1].update(running=True, status='running', updatedAt=now)
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(panel.get_by_role('button', name=re.compile(latest['title']))).to_contain_text('Completed')
+        running = panel.get_by_role('button', name=re.compile(older['title']))
+        await expect(running).to_contain_text('Running')
+        await expect(running).to_contain_text('2022')
+        await expect(rows).to_contain_text([latest['title'], older['title']])
+        for session in (latest, older):
+            await panel.get_by_text(session['title'], exact=True).click()
+            self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
+            await expect(page.get_by_role('heading', name=session['title'])).to_be_visible()
+            await expect(page.get_by_role('button', name=f"Session: {chat['title']}", exact=True)).to_be_visible()
+            await page.get_by_role('button', name='Back to voyages').click()
+            await self.confirm_voyage_detach()
+
+        await menu.get_by_text(chat['title'], exact=True).click()
+        await expect(page.get_by_text('Plan releases.', exact=True)).to_be_visible()
+        await page.reload()
+        await expect(page.get_by_text('Plan releases.', exact=True)).to_be_visible()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_have_attribute('placeholder', 'Message Marketing')
+        await expect(page.locator('.recent-session-row .recent-session-title')).to_have_text([self.session['title']])
+        for session in (latest, older):
+            await expect(page.get_by_text(session['title'])).to_have_count(0)
+
     async def test_navigator_logbook_links_sessions_and_voyages_without_replaying_work(self):
         page = self.page
         navigator, voyage = await self.open_saved_voyage()
@@ -1019,7 +1075,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Session: Launch planning').click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], chat['id'])
         await expect(page.get_by_text('Plan a campaign.', exact=True)).to_be_visible()
-        await page.get_by_role('button', name=re.compile(voyage['title'])).click()
+        await expect(page.get_by_text(voyage['title'])).to_have_count(0)
+        await page.get_by_role('button', name='View in Logbook').click()
+        await self.confirm_voyage_detach()
+        await page.get_by_role('button', name=f"Voyage: {voyage['title']}").click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], voyage['sessionId'])
         await expect(page.get_by_text('Private plan')).to_be_visible()
         await page.get_by_role('button', name='View in Logbook').click()

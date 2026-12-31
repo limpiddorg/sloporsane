@@ -49,7 +49,6 @@
   import NavigatorSections from './lib/navigators/NavigatorSections.svelte';
   import NavigatorPicker from './lib/navigators/NavigatorPicker.svelte';
   import NavigatorRowDialog from './lib/navigators/NavigatorRowDialog.svelte';
-  import { Sailboat } from '@lucide/svelte';
   import { voyageRunning, voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
@@ -246,10 +245,10 @@
   });
   const exchanges = $derived(voyage?.exchanges.map(exchange => ({ exchange,
     peer: navigators.find(item => item.id === exchange.navigatorId) })) ?? []);
-  const linkedVoyages = $derived.by(() => {
-    if (!globalSession || !voyageOwner) return [];
+  const hasLinkedVoyages = $derived.by(() => {
+    if (!globalSession || !voyageOwner) return false;
     const links = new Set(voyageOwner.logbook?.filter(entry => entry.sessionId === globalSession.sessionId).map(entry => entry.voyageId));
-    return voyageOwner.voyages.filter(v => v.sessionIds?.includes(globalSession.sessionId) || links.has(v.sessionId));
+    return voyageOwner.voyages.some(v => v.sessionIds?.includes(globalSession.sessionId) || links.has(v.sessionId));
   });
   const linkedSessions = $derived.by(() => {
     if (!voyage || !voyageOwner) return [];
@@ -2299,17 +2298,8 @@
                 turnActions={!readOnlyVoyage && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!readOnlyVoyage && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
-             {#if voyageHeader && globalSession && !page.hasNewer}
-               {#each linkedVoyages as linked (linked.sessionId)}
-                  {@const status = voyageStatus(linked)}
-                 <button class="voyage-link linked-voyage" type="button" disabled={!canChooseSession} onclick={() => openVoyage(voyageHeader.id, linked.sessionId)}>
-                   <Sailboat aria-hidden="true" size={18} /> {voyageTitle(linked)} <Icon name="chevronRight" size="sm" />
-                   <FlowSignals unread={unreadVoyages.has(linked.sessionId)} />
-                    <span class="voyage-status" class:awaiting={status === 'Waiting for you'}>{status}</span>
-                 </button>
-               {:else}
-                 <button class="voyage-link" type="button" onclick={() => selectNavigator(voyageHeader.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></button>
-               {/each}
+             {#if voyageHeader && globalSession && !page.hasNewer && !hasLinkedVoyages}
+               <button class="voyage-link" type="button" onclick={() => selectNavigator(voyageHeader.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></button>
              {/if}
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}

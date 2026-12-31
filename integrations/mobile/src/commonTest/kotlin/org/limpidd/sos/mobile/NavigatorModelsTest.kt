@@ -67,6 +67,26 @@ class NavigatorModelsTest {
     }
 
     @Test
+    fun voyageLaunchOrderAndUnknownTimesSurviveActivityAndReload() {
+        val at = 1_800_000_000_000L
+        fun catalog(updated: Long): NavigatorCatalog {
+            val voyages = listOf(
+                obj("sessionId" to "new", "launchedAt" to at, "updatedAt" to at),
+                obj("sessionId" to "old", "launchedAt" to at - 1, "updatedAt" to updated),
+                obj("sessionId" to "legacy", "updatedAt" to updated))
+            return NavigatorCatalog.parse(obj("navigators" to listOf(obj("id" to "n", "voyages" to voyages))))
+        }
+        val initial = catalog(at - 1)
+        val refreshed = initial.merge(catalog(at + 1))
+        for (snapshot in listOf(initial, refreshed, catalog(at + 1))) {
+            val voyages = snapshot.navigators.single().voyages
+            assertEquals(listOf("new", "old", "legacy"), voyages.map { it.sessionId })
+            assertEquals(listOf(at, at - 1, null), voyages.map { it.launchedAt })
+        }
+        assertEquals(at + 1, refreshed.navigators.single().voyages[1].updatedAt)
+    }
+
+    @Test
     fun shortcutUsesLatestSessionThroughExactlyTenMinutes() {
         val now = 1_800_000_000_000L
         val latest = NavigatorConversation("a", title = "Title", objective = "Objective", updatedAt = now - 600_000)

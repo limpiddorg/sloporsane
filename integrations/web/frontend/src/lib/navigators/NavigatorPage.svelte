@@ -96,7 +96,7 @@
       {#if search}<Icon name="close" />{:else}<Search size={16} />{/if}
     </button>
   </div>
-  <div class="grid heading secondary"><span>Voyage</span><span>Origin</span><span>Status</span><span>Updated</span></div>
+  <div class="grid heading secondary"><span>Voyage</span><span>Origin</span><span>Status</span><span>Launched</span></div>
   {#each voyages as voyage (voyage.sessionId)}
     {@const working = voyageRunning(voyage, waitingVoyages)}
     {@const pending = waitingVoyages.has(voyage.sessionId)}
@@ -118,7 +118,10 @@
         <span class="flow-status" data-status={status === 'completed' ? 'success' : status === 'failed' ? 'failure' : status}>
           {pending ? 'Waiting for you' : status.charAt(0).toUpperCase() + status.slice(1)}
         </span>
-        <time class="sub" title={dateLabel(voyage.updatedAt)}>{updatedLabel(voyage.updatedAt)}</time><Icon name="chevronRight" size="sm" />
+        {#if voyage.launchedAt != null}
+          <time class="sub" title={dateLabel(voyage.launchedAt)}>{updatedLabel(voyage.launchedAt)}</time>
+        {:else}<span class="sub">–</span>{/if}
+        <Icon name="chevronRight" size="sm" />
       </Button>
     </div>
   {:else}<p class="sub">{navigator.voyages.length ? 'No matching voyages.' : 'No voyages yet.'}</p>{/each}
