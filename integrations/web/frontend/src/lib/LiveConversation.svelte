@@ -32,8 +32,8 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, separateActivity = false, flowWork, validationContext, decisionText, onresume }: {
-    separateActivity?: boolean;
+    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, voyage = false, flowWork, validationContext, decisionText, onresume }: {
+    voyage?: boolean;
     navigatorName?: string;
     unseenReply?: UnseenReply;
     waiting?: WaitLine[];
@@ -172,7 +172,7 @@
       if (record.recap) headed = false;
       if (record.compaction || record.recap || record.backgroundDone) activeId = '';
       const assistant = groupAssistant && !record.compaction && !record.recap && (history || record.role === 'assistant' || row.bundled);
-      const heading = assistant && !headed && ((!separateActivity && activity) || message);
+      const heading = assistant && !headed && (activity || message);
       if (heading) headed = true;
       if (assistant && (message || activity)) activeId = activity ? record.id : '';
       // The persisted summary replaces raw calls with a different record ID.
@@ -193,7 +193,7 @@
         }
       }
       const activityKey = activity && turnId ? `${sessionId}/turn/${turnId}/${group++}` : `${sessionId}/record/${record.id}`;
-      const footer = !record.compaction && !!record.metadata?.model && (message || !activity);
+      const footer = !record.compaction && record.metadata?.model && (message || !activity) ? { record, message } : undefined;
       return [{ ...row, turnId, previewTurn, shared, mode, heading, activity, message, assistant, sources, activityKey, footer }];
     }).map(row => ({ ...row, images: sharedImages(row.sources, row.shared) }));
     const { drawers, flows } = subsessionDrawers(rows, generating, nested);
@@ -203,8 +203,22 @@
     if (generating && !waiting.length && !activeId && !drawers.get(tail)?.running && !flows.get(tail)?.some(({ flow }) => flow.running)) {
       activeId = 'pending:activity';
       rows.push({ record: { id: activeId, role: 'activity', content: [] }, bundled: false,
-        turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !separateActivity && !headed, activity: true, message: false, assistant: true, sources: [], footer: false,
+        turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: undefined,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
+    }
+    if (voyage) {
+      // Tools can precede the Navigator's first words. Keep the drawer below that reply,
+      // without changing history IDs, lazy sources or the turn's delegation anchors.
+      for (let i = 1; i < rows.length; i++) {
+        const drawer = rows[i - 1], answer = rows[i];
+        if (!drawer.heading || !drawer.activity || drawer.message || !answer.assistant || !answer.message) continue;
+        drawer.heading = false;
+        answer.heading = true;
+        drawer.footer = answer.footer;
+        answer.footer = undefined;
+        rows[i - 1] = answer;
+        rows[i] = drawer;
+      }
     }
     if (flowWork && !flowWork.run.humanValidation && reply && matchesLegacyResult(reply, flowWork.run)) {
       verdicts.set(reply, { success: flowWork.run.status === 'success', output: flowWork.run.output });
@@ -212,8 +226,6 @@
     return { rows, lastActivity, activeId, mode, liveFooter, drawers, flows, verdicts };
   });
   type Row = typeof discussion.rows[number];
-  // The voyage panel uses the same lazy history sources and expansion state as inline Activity.
-  export function activityView(): Snippet { return activityPanel; }
 </script>
 
 {#snippet activity(row: Row, active: boolean)}
@@ -240,14 +252,6 @@
         onread={id => onread?.(turn, id)} />
     {/each}
   {/if}
-{/snippet}
-
-{#snippet activityPanel()}
-  {@const rows = discussion.rows.filter(row => row.activity || discussion.drawers.has(row) || discussion.flows.has(row)).reverse()}
-  {#each rows as row (row.activity ? row.activityKey : recordKey(row.record))}
-    {#if row.activity}{@render activity(row, generating && discussion.activeId === row.record.id)}{/if}
-    {@render delegation(row)}
-  {:else}<p class="secondary">No activity on this page.</p>{/each}
 {/snippet}
 
 {#snippet messageFooter(metadata: Payload, live = false)}
@@ -398,7 +402,7 @@
             {/if}
           {/if}
         {/if}
-        {#if row.activity && !separateActivity}{@render activity(row, active)}{/if}
+        {#if row.activity}{@render activity(row, active)}{/if}
         {#each row.images as id (id)}
           <DesktopImage {id} {sessionId} {connection} grouped={!!onpreview} onunavailable={markUnavailable} />
         {/each}
@@ -419,16 +423,17 @@
           </Disclosure>
         {/if}
       {/if}
-      {#if !separateActivity}{@render delegation(row)}{/if}
+      {@render delegation(row)}
       {#if row.footer && !runSession && !work && !verdict && (record.role !== 'system' || record.id.startsWith('review-integrated-'))}
-        {@const turnId = record.metadata.explain_changes}
-        {#if turnActions && record.role === 'assistant' && row.message && !record.recap && row.mode !== 'sane' && typeof turnId === 'string' && turnId}
+        {@const source = row.footer.record}
+        {@const turnId = source.metadata.explain_changes}
+        {#if turnActions && source.role === 'assistant' && row.footer.message && !source.recap && row.mode !== 'sane' && typeof turnId === 'string' && turnId}
           {#key turnId}
             <ChangeExplanation {connection} {sessionId} {turnId} disabled={!turnActionsEnabled || !!info.active_implementation_id}>
-              {@render messageFooter(record.metadata)}
+              {@render messageFooter(source.metadata)}
             </ChangeExplanation>
           {/key}
-        {:else}{@render messageFooter(record.metadata)}{/if}
+        {:else}{@render messageFooter(source.metadata)}{/if}
       {/if}
       {#each Object.values(threads).filter(item => item.branch.anchor === record.id) as thread (thread.branch.id)}
         <div class:btw-nested={!thread.branch.standalone} data-btw-id={thread.branch.id} data-preview-turn="">
