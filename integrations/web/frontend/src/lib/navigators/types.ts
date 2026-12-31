@@ -26,6 +26,7 @@ export interface Voyage {
   sessionIds?: string[];
   objective?: string;
   status?: string;
+  pauseReason?: 'validation' | 'interrupted';
   navigationSessionId?: string;
   navigationRunning?: boolean;
   navigationWaitingFor?: string;
@@ -102,12 +103,19 @@ export interface PanelProps {
 }
 
 export function voyageRunning(voyage: Voyage, waiting: ReadonlySet<string>) {
-  // A turn suspended for input can still carry the daemon's running flag.
-  return !waiting.has(voyage.sessionId) && (voyage.running || !!voyage.navigationRunning);
+  return voyageStatus(voyage, waiting.has(voyage.sessionId)) === 'Running';
 }
 
 export function voyageTitle(voyage: Voyage) {
   return voyage.title || voyage.objective || voyage.sessionId;
+}
+
+export function voyageStatus(voyage: Voyage, waiting = false, running = false) {
+  if (voyage.status === 'completed') return 'Completed';
+  // An execution can stay alive while waiting for input. Its voyage is paused.
+  if (waiting || voyage.waitingFor || voyage.navigationWaitingFor || voyage.status === 'paused' ||
+      voyage.status === 'waiting' || voyage.status === 'stopped') return 'Paused';
+  return voyage.status === 'running' || running || voyage.running || voyage.navigationRunning ? 'Running' : 'Paused';
 }
 
 export function sectionLabel(section: string) {

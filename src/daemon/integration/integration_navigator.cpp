@@ -15,30 +15,38 @@ const Json& byId(const Json& values, const char* field, const std::string& id) {
 
 // Only include visible conversation text. Never export tool output, provider
 // envelopes, permission replies or a co-navigator's journal.
-Json previousVoyage(SessionRegistry& registry, const std::string& id) {
+Json previousVoyage(SessionRegistry& registry, const std::string& id, bool result) {
     const auto info = registry.inspect(id);
     SessionJournal journal(registry.storageDirectory() / info.id, {}, true);
     auto read = journal.reader({}, false);
     auto messages = Json::array();
     std::size_t remaining = 24000;
-    const auto count = journal.count();
-    for (auto index = count; index && count - index < 200 && messages.size() < 20 && remaining; ) {
-        const auto message = read(--index);
-        if (message.role != MessageRole::USER && message.role != MessageRole::ASSISTANT) continue;
-        if (message.userSkill || message.compaction || message.implementationPlan || message.displayOnly()) continue;
+    auto positions = journal.voyageMessagePositions(result);
+    // Prioritize the newest results, but reserve space for each part of a
+    // candidate review so a long objective cannot hide the latest exchange.
+    if (result) std::ranges::reverse(positions);
+    for (const auto position : positions) {
+        if (!remaining) break;
+        const auto message = read(position);
+        const auto limit = result ? remaining : remaining / (positions.size() - messages.size());
         std::string text;
-        for (const auto& part : message.content)
-            if (const auto* item = std::get_if<TextContent>(&part)) text += item->text;
-        if (text.empty()) continue;
-        if (text.size() > remaining) {
-            auto end = remaining;
+        for (const auto& part : message.content) {
+            if (const auto* item = std::get_if<TextContent>(&part)) {
+                text.append(item->text, 0, limit + 1 - text.size());
+                if (text.size() > limit) break;
+            }
+        }
+        if (text.empty() && message.role == MessageRole::USER && !message.images.empty()) text = "[Image]";
+        if (text.size() > limit) {
+            auto end = limit;
             while (end && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
             text.resize(end);
         }
+        if (text.empty()) continue;
         remaining -= text.size();
-        messages.push_back({{"role", message.role == MessageRole::USER ? "user" : "assistant"}, {"text", text}});
+        messages.push_back({{"role", message.role == MessageRole::USER ? "user" : "assistant"}, {"text", std::move(text)}});
     }
-    std::reverse(messages.begin(), messages.end());
+    if (result) std::reverse(messages.begin(), messages.end());
     return {{"title", info.title}, {"messages", std::move(messages)}};
 }
 
@@ -59,8 +67,11 @@ void addActivity(Json& item, const Json& activity) {
     item["running"] = activity.contains(id) && activity.at(id).value("working", false);
     if (activity.contains(id) && activity.at(id).contains("waitingFor"))
         item["waitingFor"] = activity.at(id).at("waitingFor");
-    if (item.contains("status") && item.at("running") == true)
-        item["status"] = item.contains("waitingFor") ? "waiting" : "running";
+    if (!item.contains("status")) return;
+    if (item.at("running") == true) {
+        item["status"] = item.contains("waitingFor") ? "paused" : "running";
+        item.erase("pauseReason");
+    } else if (item.at("status") != "completed") item["status"] = "paused";
 }
 
 // Models only need references and status to choose a target. Do not copy the
@@ -71,6 +82,7 @@ Json summaries(const Json& conversations, const Json& activity, const std::strin
         if (item.at("sessionId") == exclude) continue;
         Json summary{{"sessionId", item.at("sessionId")}, {"title", item.at("title")}, {"updatedAt", item.at("updatedAt")}};
         if (item.contains("status")) summary["status"] = item.at("status");
+        if (item.contains("pauseReason")) summary["pauseReason"] = item.at("pauseReason");
         addActivity(summary, activity);
         result.push_back(std::move(summary));
     }
@@ -148,6 +160,8 @@ Json Integration::handleNavigator(const IntegrationRequest& request) {
 }
 
 int Integration::prepareVoyage(const std::string& workspace, bool recovering) {
+    reviewedVoyages.clear();
+    voyageOutcome = VoyageOutcome::UNSPECIFIED;
     auto& store = registry.navigators();
     // Only an interrupted legacy worker can resume against its original voyage revision.
     const auto current = session->getInfo().id;
@@ -223,6 +237,16 @@ Json Integration::navigatorAction(const std::string& workspace, const std::strin
     if (id.empty() || !session || (coordinator && (session->getInfo().id != sessionId || routing != automaticVoyageTurn)))
         throw std::logic_error("Navigator conversation unavailable");
     const auto action = args.at("action").get<std::string>();
+    if (action == "outcome") {
+        if (kind != "voyage" || session->getInfo().id != sessionId)
+            throw std::logic_error("Only the current voyage can declare its outcome");
+        if (queuedMessage) throw std::logic_error("Cannot declare an outcome with pending input");
+        const auto outcome = args.value("outcome", "");
+        if (args.size() != 2 || (outcome != "validation" && outcome != "completed"))
+            throw std::invalid_argument("Expected a voyage outcome of validation or completed");
+        voyageOutcome = outcome == "validation" ? VoyageOutcome::VALIDATION : VoyageOutcome::COMPLETED;
+        return {{"ok", true}};
+    }
     if (action == "list" || action == "read") {
         const auto state = store.state(workspace, registry.flows());
         const auto& voyages = byId(state.at("navigators"), "id", id).at("voyages");
@@ -231,13 +255,15 @@ Json Integration::navigatorAction(const std::string& workspace, const std::strin
         const auto other = args.at("sessionId").get<std::string>();
         if (other == sessionId) throw std::invalid_argument("Choose a different voyage");
         const auto& voyage = byId(voyages, "sessionId", other);
-        auto report = previousVoyage(registry, other);
+        const bool result = args.value("result", false);
+        auto report = previousVoyage(registry, other, result);
         report["sessionId"] = other;
         report["status"] = voyage.at("status");
-        if (voyage.contains("objective")) report["objective"] = voyage.at("objective");
+        if (voyage.contains("pauseReason")) report["pauseReason"] = voyage.at("pauseReason");
         addActivity(report, activity);
         if (coordinator && session->getInfo().memoryMode != MemoryMode::OFF)
             report["memories"] = recent(voyage.at("memories"), 16000);
+        if (coordinator && !result && !report.at("messages").empty()) reviewedVoyages.insert(other);
         return report;
     }
     if (coordinator && (action == "start" || action == "update" || (action == "stop_voyage" && !routing)))

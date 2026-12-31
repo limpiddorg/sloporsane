@@ -691,6 +691,7 @@ TEST(AgentTest, NavigatorContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch)
     provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
         const bool voyage = fake->calls <= 2;
         EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), voyage);
+        EXPECT_EQ(std::ranges::count(tools, "voyage_outcome", &ToolDefinition::id), voyage);
         EXPECT_EQ(std::ranges::count(tools, "navigator_note", &ToolDefinition::id), 0);
         for (const auto* name : {"navigator_memory", "voyage_memory"}) {
             EXPECT_EQ(std::ranges::count(tools, name, &ToolDefinition::id), fake->calls == 1);
@@ -751,9 +752,11 @@ TEST(AgentTest, DirectNavigatorCanInspectLocallyAndCoordinateButCannotExecuteOrU
         for (const auto* id : {"read", "grep", "glob", "bash", "wait", "write", "edit", "create_subsession", "run_flow", "rerun_approved_action"})
             tools.add(std::make_unique<CatalogTool>(id, work));
         auto provider = std::make_unique<FakeProvider>();
-        provider->generateTools = [slop, first = true](const auto& definitions) mutable {
+        provider->generateTools = [slop, fake = provider.get(), first = true](const auto& definitions) mutable {
+            EXPECT_TRUE(fake->received.dump().contains("Before every navigator_update"));
             for (const auto* id : {"bash", "wait", "write", "edit", "git_diff", "webfetch", "workspace", "worktree", "skill",
-                    "run_flow", "create_subsession", "rerun_approved_action", "voyage_memory", "navigator_notify", "navigator_listen", "navigator_navigate"})
+                    "run_flow", "create_subsession", "rerun_approved_action", "voyage_memory", "voyage_outcome", "navigator_notify",
+                    "navigator_listen", "navigator_navigate"})
                 EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 0) << id;
             const bool canSearch = !core::installedRipgrep().empty();
             for (const auto* id : {"grep", "glob"})
@@ -768,6 +771,7 @@ TEST(AgentTest, DirectNavigatorCanInspectLocallyAndCoordinateButCannotExecuteOrU
                 {"bash", {{"command", "pwd"}, {"mainCommand", "pwd"}}}, {"write", {{"filePath", "blocked"}, {"content", "no"}}},
                 {"run_flow", json::object()}, {"create_subsession", json::object()}, {"rerun_approved_action", json::object()},
                 {"memory_read", json::object()}, {"voyage_memory", {{"text", "Wrong scope"}}},
+                {"voyage_outcome", {{"outcome", "validation"}}},
                 {"navigator_start", {{"title", "Schema"}, {"text", " "}}}, {"navigator_update", {{"sessionId", "a"}, {"text", 1}}},
                 {"navigator_start", {{"title", "Schema"}, {"text", "Review"}, {"mode", "slop"}}},
                 {"navigator_stop", {{"sessionId", "a"}, {"action", "share"}}}, {"navigator_list", {{"navigatorId", "other"}}},
@@ -842,12 +846,25 @@ TEST(AgentTest, VoyageWorksAndDelegatesInOneConversationButCannotPilotItself) {
             EXPECT_EQ(std::ranges::count_if(fake->received, [&](const json& item) {
                 return item.value("role", "") == "system" && item.dump().contains(instruction);
             }), fake->calls <= 2) << instruction;
-        for (const auto* id : {"navigator_memory", "voyage_memory", "navigator_read", "navigator_list", "navigator_share", "navigator_link_flow"})
+        EXPECT_FALSE(fake->received.dump().contains("Before every navigator_update"));
+        for (const auto* id : {"navigator_memory", "voyage_memory", "voyage_outcome", "navigator_read", "navigator_list",
+                "navigator_share", "navigator_link_flow"})
             EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), fake->calls <= 2) << id;
         if (fake->calls != 1) return answer();
+        const auto tool = std::ranges::find(definitions, "voyage_outcome", &ToolDefinition::id);
+        if (tool != definitions.end()) {
+            EXPECT_EQ(tool->parameters.at("required"), json::array({"outcome"}));
+            EXPECT_EQ(tool->parameters.at("additionalProperties"), false);
+            const auto& outcome = tool->parameters.at("properties").at("outcome");
+            EXPECT_EQ(outcome.at("type"), "string");
+            EXPECT_EQ(outcome.at("enum"), json::array({"validation", "completed"}));
+        }
         return toolBatch("work", {{"write", json::object()}, {"create_subsession", json::object()}, {"run_flow", json::object()},
             {"dynamic", json::object()}, {"navigator_start", {{"title", "Self"}, {"text", "Recurse"}}},
-            {"navigator_stop", {{"sessionId", "other"}}}, {"voyage_memory", {{"text", "Checked schema"}}}});
+            {"navigator_stop", {{"sessionId", "other"}}}, {"voyage_memory", {{"text", "Checked schema"}}},
+            {"voyage_outcome", json::object()}, {"voyage_outcome", {{"outcome", "paused"}}},
+            {"voyage_outcome", {{"outcome", true}}}, {"voyage_outcome", {{"outcome", "completed"}, {"sessionId", "other"}}},
+            {"voyage_outcome", {{"outcome", "completed"}}}});
     };
     Agent agent(std::move(provider), "model", std::move(tools));
     agent.setToolSource([&](auto) {
@@ -864,14 +881,16 @@ TEST(AgentTest, VoyageWorksAndDelegatesInOneConversationButCannotPilotItself) {
     agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
     agent.run({}, false, {}, nullptr, navigator).get();
     EXPECT_EQ(work, 4);
-    EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "voyage"}, {"text", "Checked schema"}}}));
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "voyage"}, {"text", "Checked schema"}},
+        {{"action", "outcome"}, {"outcome", "completed"}}}));
     agent.append({"ordinary", MessageRole::USER, {TextContent{"Hello"}}});
     agent.run().get();
 }
 
 TEST(AgentTest, AutomatedRoutingCanDecideAndNotifyButCannotStopWorkOrWriteMemory) {
     auto provider = std::make_unique<FakeProvider>();
-    provider->generateTools = [first = true](const auto& tools) mutable {
+    provider->generateTools = [fake = provider.get(), first = true](const auto& tools) mutable {
+        EXPECT_TRUE(fake->received.dump().contains("Before every navigator_update"));
         EXPECT_EQ(tools.size(), 6u);
         for (const auto* name : {"navigator_read", "navigator_list", "navigator_start", "navigator_update", "navigator_skip", "navigator_notify"})
             EXPECT_EQ(std::ranges::count(tools, name, &ToolDefinition::id), 1) << name;
@@ -879,6 +898,7 @@ TEST(AgentTest, AutomatedRoutingCanDecideAndNotifyButCannotStopWorkOrWriteMemory
         return toolBatch("routing", {
             {"navigator_stop", {{"sessionId", "active"}}}, {"navigator_share", {{"peerId", "peer"}, {"text", "Hello"}}},
             {"navigator_memory", {{"text", "Remember"}}}, {"navigator_skip", {{"text", " "}}},
+            {"voyage_outcome", {{"outcome", "completed"}}},
             {"navigator_notify", {{"sessionId", "direct"}, {"text", "Alert"}, {"mode", "slop"}}},
             {"navigator_start", {{"title", "Review"}, {"text", "Read only"}}},
             {"navigator_update", {{"sessionId", "a"}, {"text", "New evidence"}}},
@@ -906,7 +926,9 @@ TEST(AgentTest, AutomatedVoyageCannotUseDiscussionToolsOrSharedMemory) {
     auto* fake = provider.get();
     provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
         for (const auto& tool : tools)
-            EXPECT_TRUE(tool.id == "navigator_read" || tool.id == "navigator_list" || tool.id == "read" || tool.id == "glob" || tool.id == "grep");
+            EXPECT_TRUE(tool.id == "navigator_read" || tool.id == "navigator_list" || tool.id == "voyage_outcome" ||
+                tool.id == "read" || tool.id == "glob" || tool.id == "grep");
+        EXPECT_EQ(std::ranges::count(tools, "voyage_outcome", &ToolDefinition::id), 1);
         EXPECT_EQ(std::ranges::count(tools, "navigator_read", &ToolDefinition::id), 1);
         EXPECT_FALSE(fake->received.dump().contains("Before delegating"));
         EXPECT_FALSE(fake->received.dump().contains("other-memory"));
@@ -917,7 +939,7 @@ TEST(AgentTest, AutomatedVoyageCannotUseDiscussionToolsOrSharedMemory) {
             {"list_flows", json::object()},
             {"navigator_memory", {{"text", "Remember this"}}},
             {"voyage_memory", {{"text", "Remember this"}}},
-            {"navigator_read", {{"sessionId", "prior"}}}});
+            {"navigator_read", {{"sessionId", "prior"}}}, {"voyage_outcome", {{"outcome", "validation"}}}});
     };
     Agent agent(std::move(provider), "model");
     agent.setFlowTools([](Agent::FlowAction, const auto&) {
@@ -933,7 +955,77 @@ TEST(AgentTest, AutomatedVoyageCannotUseDiscussionToolsOrSharedMemory) {
     }, [] { return true; }, true, true};
     agent.append({"user", MessageRole::USER, {TextContent{"Event"}}});
     agent.run({}, false, {}, nullptr, navigator).get();
-    EXPECT_EQ(requests, (std::vector<json>{{{"action", "read"}, {"sessionId", "prior"}}}));
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "read"}, {"sessionId", "prior"}},
+        {{"action", "outcome"}, {"outcome", "validation"}}}));
+}
+
+TEST(AgentTest, NavigatorMustSeeTheReadResultBeforeUpdating) {
+    for (const bool automated : {false, true}) {
+        SCOPED_TRACE(automated);
+        auto provider = std::make_unique<FakeProvider>();
+        provider->generateTools = [fake = provider.get()](const auto&) {
+            if (fake->calls == 1) return toolBatch("mixed", {
+                {"navigator_update", {{"sessionId", "a"}, {"text", "Before read"}}},
+                {"navigator_read", {{"sessionId", "a"}}},
+                {"navigator_update", {{"sessionId", "a"}, {"text", "After read"}}}});
+            if (fake->calls == 2) {
+                EXPECT_TRUE(fake->received.dump().contains("Preview of voyage A"));
+                EXPECT_EQ(std::ranges::count_if(fake->received, [](const json& item) {
+                    return item.value("output", "").contains("Update not sent");
+                }), 2);
+                return toolBatch("reviewed", {{"navigator_update", {{"sessionId", "a"}, {"text", "Reviewed"}}}});
+            }
+            return answer();
+        };
+        Agent agent(std::move(provider), "model");
+        agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+        std::vector<json> requests;
+        Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+            requests.push_back(args);
+            return json{{"objective", "Preview of voyage A"}};
+        }};
+        navigator.coordinator = true;
+        navigator.automated = automated;
+        agent.append({"user", MessageRole::USER, {TextContent{"Send a correction"}}});
+        agent.run({}, false, {}, nullptr, navigator).get();
+        EXPECT_EQ(requests, (std::vector<json>{
+            {{"action", "read"}, {"sessionId", "a"}},
+            {{"action", "update"}, {"sessionId", "a"}, {"text", "Reviewed"}}}));
+    }
+}
+
+TEST(AgentTest, NavigatorReadRequiresAVoyageAndAcceptsOnlyAnOptionalBooleanResult) {
+    auto provider = std::make_unique<FakeProvider>();
+    provider->generateTools = [first = true](const auto& tools) mutable {
+        if (!std::exchange(first, false)) return answer();
+        const auto read = std::ranges::find(tools, "navigator_read", &ToolDefinition::id);
+        if (read == tools.end()) return answer();
+        EXPECT_EQ(read->parameters.at("required"), json::array({"sessionId"}));
+        const auto& result = read->parameters.at("properties").at("result");
+        EXPECT_EQ(result.at("type"), "boolean");
+        EXPECT_EQ(result.at("default"), false);
+        return toolBatch("lookup", {
+            {"navigator_read", {{"sessionId", "a"}}},
+            {"navigator_read", {{"sessionId", "a"}, {"result", false}}},
+            {"navigator_read", {{"sessionId", "a"}, {"result", true}}},
+            {"navigator_read", {{"sessionId", "a"}, {"result", "true"}}},
+            {"navigator_read", {{"sessionId", "a"}, {"result", true}, {"action", "outcome"}}},
+            {"navigator_read", {{"sessionId", " "}, {"result", true}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<json> requests;
+    Agent::Navigator navigator{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }};
+    navigator.coordinator = true;
+    agent.append({"user", MessageRole::USER, {TextContent{"Read the result"}}});
+    agent.run({}, false, {}, nullptr, navigator).get();
+    EXPECT_EQ(requests, (std::vector<json>{
+        {{"action", "read"}, {"sessionId", "a"}},
+        {{"action", "read"}, {"sessionId", "a"}, {"result", false}},
+        {{"action", "read"}, {"sessionId", "a"}, {"result", true}}}));
 }
 
 TEST(AgentTest, NavigatorMutationsRequireValidArgumentsAndIndividualSlopPermission) {

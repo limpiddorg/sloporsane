@@ -334,7 +334,11 @@ internal data class MobileState(
     val sessionId get() = session.str("id")
     val navigatorId get() = if (navigators) navigatorChat?.navigatorId.orEmpty() else ""
     val navigatorSession get() = navigators && navigatorChat?.direct == true
-    val deletedNavigator get() = navigatorChat != null && navigatorCatalog.navigators.any { it.id == navigatorChat.navigatorId && it.deleted }
+    val navigatorOwner get() = navigatorChat?.let { chat -> navigatorCatalog.navigators.find { it.id == chat.navigatorId } }
+    val deletedNavigator get() = navigatorOwner?.deleted == true
+    val currentVoyage get() = if (navigatorChat?.direct == false && discussionId.isNotBlank())
+        navigatorOwner?.voyages?.find { it.sessionId == discussionId } else null
+    val readOnlyNavigatorChat get() = deletedNavigator || currentVoyage?.completed == true
     val newNavigatorChat get() = navigatorChat?.takeIf { sessionId.isEmpty() }
     val flowBusy get() = flowOperation.isNotEmpty()
     val updatingFlow get() = flowBusy && flowOperation != "flow.list"
@@ -386,9 +390,9 @@ internal data class MobileState(
             ?.intOrNull?.takeIf { it in 0..100 }
     }
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
-    val canCompose get() = sessionReady && flowRun == null && !archive && !deletedNavigator && !constructing &&
+    val canCompose get() = sessionReady && flowRun == null && !archive && !readOnlyNavigatorChat && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
-    val canStartNew get() = canCompose || (connected && !historyBusy && (flowRun != null || deletedNavigator || unavailableSession.isNotEmpty()))
+    val canStartNew get() = canCompose || (connected && !historyBusy && (flowRun != null || readOnlyNavigatorChat || unavailableSession.isNotEmpty()))
     val latest get() = !page.flag("hasNewer")
     val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && !sendingChange && explainingTurn.isEmpty() && queued == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }

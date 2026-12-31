@@ -8,6 +8,26 @@ import kotlin.test.assertTrue
 
 class NavigatorModelsTest {
     @Test
+    fun voyageStatusKeepsWaitingWorkersPausedAndNeverInfersCompletionFromIdleness() {
+        val voyages = listOf(
+            obj("sessionId" to "work", "status" to "running", "running" to true),
+            obj("sessionId" to "question", "status" to "paused", "running" to true, "waitingFor" to "question"),
+            obj("sessionId" to "validation", "status" to "paused", "pauseReason" to "validation"),
+            obj("sessionId" to "interrupted", "status" to "paused", "pauseReason" to "interrupted"),
+            obj("sessionId" to "legacy", "status" to "stopped"),
+            obj("sessionId" to "done", "status" to "completed"))
+        val catalog = NavigatorCatalog.parse(obj("navigators" to listOf(obj("id" to "n", "voyages" to voyages))))
+        val navigator = catalog.navigators.single()
+        val chats = navigator.voyages
+        assertTrue(navigator.hasWorkingVoyage(emptySet()))
+        assertFalse(navigator.hasWorkingVoyage(setOf("work")))
+        assertEquals(listOf("running", "paused", "paused", "paused", "paused", "completed"), chats.map { it.voyageStatus() })
+        assertEquals("paused", chats.first().voyageStatus(waiting = true))
+        assertEquals(listOf("question", "validation"), chats.filter { it.awaitingInput }.map { it.sessionId })
+        assertEquals("done", chats.single { it.completed }.sessionId)
+    }
+
+    @Test
     fun catalogKeepsPublicConversationsAndHistoricalRevisionsSeparate() {
         val at = 1_800_000_000_000L
         val definition = obj("name" to "Original", "stages" to emptyList<Record>())

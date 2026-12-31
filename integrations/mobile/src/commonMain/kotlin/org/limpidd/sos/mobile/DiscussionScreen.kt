@@ -131,8 +131,8 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, state.turnRequestId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projectedHistory = timeline.update(currentRecords())
-    val owner = if (navigatorActions != null) state.navigatorCatalog.navigators.find { it.id == state.navigatorId } else null
-    val deleted = state.deletedNavigator
+    val owner = if (navigatorActions != null) state.navigatorOwner else null
+    val readOnly = state.readOnlyNavigatorChat
     val voyage = owner?.voyages?.find { it.sessionId == state.sessionId || state.sessionId.isNotBlank() && it.navigationSessionId == state.sessionId }
     val session = owner?.sessions?.find { it.sessionId == state.sessionId }
     if (owner != null && voyage != null && voyage.navigationSessionId.isNotBlank() && voyage.navigationSessionId == state.sessionId && navigatorActions != null) {
@@ -184,7 +184,7 @@ internal fun DiscussionScreen(
         val activities = rows.filterIsInstance<ActivityRow>()
         if (activities.isEmpty()) Muted("No activity on this page.")
         for (row in activities) key(row.key) {
-            ActivityCard(row, state, controller, mutable = !deleted, active = row === activeActivity,
+            ActivityCard(row, state, controller, mutable = !readOnly, active = row === activeActivity,
                 details = controller::activity, turnStart = turnStart)
         }
     }
@@ -203,7 +203,7 @@ internal fun DiscussionScreen(
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val linkedVoyages = state.latest && session != null && navigatorActions != null
     val extras = waits.size + (if (linkedVoyages) 1 else 0) + if (state.uncertainSend) 1 else 0
-    val desktop = rememberDesktop(controller, if (chatVisible && !deleted) state.desktopTarget(reading.active, currentRecords()) else null)
+    val desktop = rememberDesktop(controller, if (chatVisible && !readOnly) state.desktopTarget(reading.active, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && evaluations.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
@@ -268,7 +268,7 @@ internal fun DiscussionScreen(
     }
     val bottomFade = remember { Brush.verticalGradient(listOf(WorkspaceBottom.copy(alpha = 0f), WorkspaceBottom)) }
     var undoAnchor by remember(state.endpoint, state.sessionId) { mutableStateOf<String?>(null) }
-    if (!deleted) undoAnchor?.let { anchor ->
+    if (!readOnly) undoAnchor?.let { anchor ->
         Confirm("Undo this turn?", "Undo this turn and all later turns, including supported file changes?" +
             if (currentDraft().blank) "" else " This also replaces your current draft and attachments.", "Undo", { undoAnchor = null }) {
             controller.task { controller.navigateTurn(false, anchor) }
@@ -281,7 +281,7 @@ internal fun DiscussionScreen(
             "subsessions" in it || it.startsTurn
         }?.obj("subsessions")?.str("turn")
         SubsessionReader(reading, drawers, state, controller, state.sessionId, onSessions,
-            !deleted && state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop)
+            !readOnly && state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop)
         return
     }
     @Composable fun menu() {
@@ -293,7 +293,7 @@ internal fun DiscussionScreen(
             }
         }
     }
-    val files = if (deleted) null else rememberConversationFiles(state, controller)
+    val files = if (readOnly) null else rememberConversationFiles(state, controller)
     var unavailable by remember(state.endpoint, state.sessionId) { mutableStateOf(emptySet<String>()) }
     val target = state.annotationTarget
     var editing by remember(target) { mutableStateOf<AnnotationRequest?>(null) }
@@ -321,7 +321,7 @@ internal fun DiscussionScreen(
                     if (owner != null && voyage != null && navigatorActions != null) {
                         VoyageDetails(state, owner, voyage, navigatorActions) { showActivity = true }
                     }
-                    if (emptyChat && owner != null && !deleted && state.sessionId.isBlank()) {
+                    if (emptyChat && owner != null && !readOnly && state.sessionId.isBlank()) {
                         Column(Modifier.fillParentMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
                             ChatIcon.Compass.Draw(Lagoon, Modifier.size(36.dp))
@@ -384,9 +384,9 @@ internal fun DiscussionScreen(
                                     chatVisible && state.sessionReady && !state.busy && run == null && it.matches(state.sessionId, row)
                                 },
                                 files = files.takeIf { chatVisible }, openImage = { number -> open(row.key, number, null) },
-                                explanation = if (deleted) null else state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
+                                explanation = if (readOnly) null else state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
-                                if (run == null && parent && !state.archive && !deleted && !id.startsWith("steer_")) {
+                                if (run == null && parent && !state.archive && !readOnly && !id.startsWith("steer_")) {
                                     if (state.sessionId.isBlank() || id.isBlank()) {
                                         // Keep the outgoing message at its confirmed height until turn actions appear.
                                         Spacer(Modifier.height(TurnButtonSize))
@@ -402,7 +402,7 @@ internal fun DiscussionScreen(
                                     }
                                 }
                             }) {
-                                if (parent && run == null) ObjectiveAt(row.record.str("id"), state, controller, readonly = deleted) { showDefaults = true }
+                                if (parent && run == null) ObjectiveAt(row.record.str("id"), state, controller, readonly = readOnly) { showDefaults = true }
                             }
                         }
                         is ActivityRow -> {
@@ -417,7 +417,7 @@ internal fun DiscussionScreen(
                                     }
                                 }
                             }
-                            ActivityCard(row, state, controller, mutable = !state.archive && !deleted, active = row === activeActivity,
+                            ActivityCard(row, state, controller, mutable = !state.archive && !readOnly, active = row === activeActivity,
                                 details = controller::activity, turnStart = turnStart, showWaits = false)
                             val screenshots = remember(row) { row.desktopImages().toList() }
                             ImageStack(screenshots.size) { number ->
@@ -432,7 +432,7 @@ internal fun DiscussionScreen(
                         }
                     }
                     drawers.After(row) { reading.selection = it }
-                    if (!deleted && row is MessageRow && row.lastPart) {
+                    if (!readOnly && row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {
                             TextButton(onClick = { onSide(thread.branch.str("id")) }) { Text("Side conversation · ${thread.branch.str("id")}") }
@@ -495,8 +495,13 @@ internal fun DiscussionScreen(
                 }
             }
         }
-        if (deleted) {
-            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) { DeletedNavigatorNotice() }
+        if (readOnly) {
+            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+                if (state.deletedNavigator) DeletedNavigatorNotice()
+                else if (navigatorActions != null) CompletedVoyageNotice(state.canStartNew) {
+                    navigatorActions.chat(state.navigatorId, false, "")
+                }
+            }
             return@Column
         }
         if (planning && plan.isEmpty() && !state.busy && !state.archive) {
@@ -520,6 +525,9 @@ internal fun DiscussionScreen(
             if (!state.archive && (run == null || runComposer || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), chatVisible && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+                if (voyage?.voyageStatus() == "paused" && state.canCompose && !state.busy) {
+                    PausedVoyageNotice(voyage.pauseReason == "validation")
+                }
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
                 else if (prompt != null) key(state.endpoint, state.sessionId, prompt.str("questionId")) {
                     BashPrompt(prompt, enabled = state.sessionReady && !state.answering) { values ->
@@ -587,7 +595,7 @@ internal fun DiscussionScreen(
             }
         }
     }
-    if (deleted) return
+    if (readOnly) return
     if (target != null) editing?.let { request ->
         val source = request.source
         ImageAnnotationEditor(source.bytes, source.name, source.previous, onCancel = { editing = null }) { annotation, png ->
@@ -998,6 +1006,7 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
                         state.unavailableSession.isNotEmpty() -> "Resume a session to send"
                         !state.implementationView && state.info.str("active_implementation_id").isNotEmpty() -> "Finish implementation first"
                         state.busy -> "Draft next message"
+                        navigatorName != null && state.currentVoyage?.voyageStatus() == "paused" -> "Reply to $navigatorName"
                         else -> "Message ${navigatorName ?: "SOS"}"
                     }
                     ComposerField(input, placeholder, draftFocus, draftFocused,

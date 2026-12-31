@@ -23,6 +23,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <unordered_set>
 class Desktop;
 struct IntegrationRequest {
     std::string type;
@@ -350,11 +351,16 @@ private:
     std::string voyageRequest;
     std::string completedRouting;
     bool automaticVoyageTurn = false;
+    enum class VoyageOutcome { UNSPECIFIED, VALIDATION, COMPLETED };
+    VoyageOutcome voyageOutcome = VoyageOutcome::UNSPECIFIED;
+    std::unordered_set<std::string> reviewedVoyages;
     std::string navigationParent;
     std::weak_ptr<IntegrationPeer> navigationSender;
     std::vector<NavigationResult> deferredReports;
     asio::awaitable<nlohmann::json> startNavigation(const NavigationMission& mission);
     asio::awaitable<void> recordNavigatorEvent(std::string action, std::string text = {});
+    asio::awaitable<void> finishNavigatorTurn(const AgentEvent& event);
+    void resumeAfterInput();
     void deliverNavigationResult(NavigationResult result);
     Message saveNavigationResult(Session& destination, NavigationResult& result);
     nlohmann::json receiveNavigationResult(NavigationResult result);
