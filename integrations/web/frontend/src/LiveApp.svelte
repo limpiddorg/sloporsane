@@ -229,22 +229,21 @@
   const navigation = $derived(!!voyage?.navigationSessionId && voyage.navigationSessionId === live.session?.id);
   const deletedNavigator = $derived(!!voyageOwner?.deleted);
   const readOnlyVoyage = $derived(navigation || deletedNavigator);
-  let voyageTab = $state<'discussion' | 'activity' | 'peers'>('discussion');
-  let conversationView = $state<LiveConversation>();
+  const voyageTabs = $derived(!navigation && !!voyage?.exchanges.length);
+  let voyageTab = $state<'discussion' | 'peers'>('discussion');
   function selectVoyageTab(value: string) {
     if (value === voyageTab) return;
     filePreview = undefined;
     desktop.close();
-    voyageTab = value === 'activity' || value === 'peers' ? value : 'discussion';
+    voyageTab = value === 'peers' ? 'peers' : 'discussion';
   }
   $effect.pre(() => {
-    if (voyageTab === 'peers' && !voyage?.exchanges.length) {
-      voyageTab = 'discussion';
-      if (document.activeElement?.closest('#voyage-tab-peers, .voyage-pane')) document.getElementById('voyage-tab-discussion')?.focus();
+    if (voyageTabs) return;
+    voyageTab = 'discussion';
+    if (voyage && !navigation && document.activeElement?.closest('.voyage-views [role="tab"], .voyage-pane')) {
+      void tick().then(() => document.querySelector<HTMLElement>('.discussion-column .reading-pane')?.focus({ preventScroll: true }));
     }
   });
-  const separateActivity = $derived(!!voyage && !navigation);
-  const reviewInPane = $derived(separateActivity && (live.permission || (live.question && live.question.type !== 'bash_prompt.requested')));
   const exchanges = $derived(voyage?.exchanges.map(exchange => ({ exchange,
     peer: navigators.find(item => item.id === exchange.navigatorId) })) ?? []);
   const linkedVoyages = $derived.by(() => {
@@ -671,7 +670,7 @@
   const summary = $derived(reading && reading.sessionId === discussionId && !inspecting ?
     displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions : undefined);
   const child = $derived(reading && subsessionItem(summary, reading.id));
-  const alternateView = $derived(!child && separateActivity && voyageTab !== 'discussion');
+  const showPeers = $derived(!child && voyageTabs && voyageTab === 'peers');
   // Keep the caller mounted while reading its job. Earlier turns only exist in the caller's transcript.
   const readers = $derived.by(() => {
     if (!reading || !child) return [];
@@ -772,7 +771,7 @@
   let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question);
   let canSend = $derived(ready && !readOnlyVoyage && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
-  let help = $derived<KeyHint[]>(alternateView ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Discussion']] :
+  let help = $derived<KeyHint[]>(showPeers ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Discussion']] :
     live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
@@ -1613,17 +1612,15 @@
       }
       return;
     }
-    if (alternateView && !event.ctrlKey) {
+    if (showPeers && !event.ctrlKey) {
       if (event.key === 'Escape') {
         event.preventDefault();
         voyageTab = 'discussion';
         document.getElementById('voyage-tab-discussion')?.focus();
-        return;
-      }
-      if (event.key === 'PageUp' || event.key === 'PageDown') {
+      } else if (event.key === 'PageUp' || event.key === 'PageDown') {
         event.preventDefault(); pageScroll(document.querySelector('.voyage-pane'), event.key === 'PageUp' ? -1 : 1);
-        return;
       }
+      return;
     }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
     if (deletedNavigator && !['PageUp', 'PageDown'].includes(event.key)) return;
@@ -1632,7 +1629,6 @@
       return;
     }
     if (live.permission || live.question) {
-      if (reviewInPane && voyageTab !== 'activity') return;
       const card = document.querySelector(live.permission ? '[aria-label="Permission requested"]' : '[aria-label="Question"]');
       if (!ready || editable(target) || event.ctrlKey) return;
       if (target.closest('.ds-disclosure-toggle')) return;
@@ -2173,9 +2169,14 @@
         {:else}<h1 class="session-title">{voyage?.title || title || 'New voyage'}</h1>{/if}
         {#if !readOnlyVoyage}{@render memorySelector()}{/if}
         {#if voyage || globalSession}
-          <button type="button" class="voyage-link logbook-link" onclick={() => selectNavigator(voyageHeader.id, 'logbook', voyage?.sessionId ?? globalSession?.sessionId)}>
-            View in Logbook <Icon name="chevronRight" size="sm" />
-          </button>
+          {#snippet logbookLink()}
+            <button type="button" class="voyage-link logbook-link" onclick={() => selectNavigator(voyageHeader.id, 'logbook', voyage?.sessionId ?? globalSession?.sessionId)}>
+              View in Logbook <Icon name="chevronRight" size="sm" />
+            </button>
+          {/snippet}
+          {#if voyage && !navigation && !voyageTabs}
+            <div class="voyage-actions">{@render voyageActions(voyageHeader.id, voyage)}{@render logbookLink()}</div>
+          {:else}{@render logbookLink()}{/if}
         {/if}
       {:else}
         <div class="session-title-row">
@@ -2194,9 +2195,8 @@
       <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} {canChooseSession} disabled={!ready} onOpen={openRun} onBack={backFromRun}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
     {/if}
-    {#if voyageHeader && voyage}
-      {@const status = voyageStatus(voyage)}
-      <header class="workspace-header voyage-toolbar" class:voyage-views={!navigation}>
+    {#if voyageHeader && voyage && (navigation || voyageTabs)}
+      <header class="workspace-header voyage-toolbar" class:voyage-views={voyageTabs}>
         {#if navigation}
           <Button variant="ghost" disabled={!canChooseSession} onclick={() => openVoyage(voyageHeader.id, voyage?.sessionId)}>
             <Icon name="chevronLeft" size="sm" />Back to voyage
@@ -2204,25 +2204,12 @@
           <strong>Navigation history</strong>
           {#if working && !deletedNavigator}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
         {:else}
-          {#snippet activityIcon()}
-            <span class="activity-slot" aria-hidden="true">
-              {#if status === 'Running'}<LoadingBuoy />{:else}<Icon name="resume" />{/if}
-            </span>
-          {/snippet}
           <TabBar id="voyage-tab" panelId="workspace-panel" label="Voyage views" value={voyageTab} onselect={selectVoyageTab}
             items={[
               { id: 'discussion', label: 'Discussion', icon: 'review' },
-              { id: 'activity', label: 'Activity', leading: activityIcon },
-              ...(voyage.exchanges.length ? [{ id: 'peers', label: 'Co-Navigators', icon: 'link' as const }] : []),
+              { id: 'peers', label: 'Co-Navigators', icon: 'link' },
             ]} />
-          <div class="voyage-actions">
-            {#if status}
-              <span class="voyage-status" class:awaiting={status === 'Waiting for you'} role="status">{status}</span>
-            {/if}
-            <button type="button" class="voyage-link" onclick={() => selectNavigator(voyageHeader.id, 'memory', voyage?.sessionId)}>
-              Voyage memory <Icon name="chevronRight" size="sm" />
-            </button>
-          </div>
+          <div class="voyage-actions">{@render voyageActions(voyageHeader.id, voyage)}</div>
         {/if}
       </header>
     {/if}
@@ -2237,9 +2224,9 @@
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
-    {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : voyageHeader && separateActivity ? `voyage-tab-${voyageTab}` : undefined}
+    {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : voyageHeader && voyageTabs ? `voyage-tab-${voyageTab}` : undefined}
     <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab}>
-      {#if inspecting || frozenDiscussion || archived || child || deletedNavigator || alternateView}{@render recoveryPill()}{/if}
+      {#if inspecting || frozenDiscussion || archived || child || deletedNavigator || showPeers}{@render recoveryPill()}{/if}
       {#if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
@@ -2255,7 +2242,7 @@
             onjob={index === 0 ? (turn, job) => { filePreview = undefined; nested = { turn, job, trigger: document.activeElement }; } : undefined}
             fileKey={managedView ? undefined : fileKey} onpreview={fileKey && !page.hasNewer && reader.turn === latestTurn ? viewFile : undefined} attention={!!live.permission || !!live.question} />
         {/each}
-        <div class="discussion-column" class:empty-home={home} inert={!!child || alternateView} style:display={child || alternateView ? 'none' : undefined}>
+        <div class="discussion-column" class:empty-home={home} inert={!!child || showPeers} style:display={child || showPeers ? 'none' : undefined}>
           {#if home}
             <div class="home-intro">
               {#if voyageHeader}
@@ -2293,8 +2280,8 @@
                  {/each}
                </dl>
              {/if}
-             <LiveConversation bind:this={conversationView} {separateActivity} records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
-               navigatorName={voyageOwner?.name}
+             <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
+               navigatorName={voyageOwner?.name} voyage={!!voyageOwner && !navigatorSession && !navigation}
                unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
                info={live.info} {connection} threads={frozenDiscussion || readOnlyVoyage ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
@@ -2410,12 +2397,7 @@
           {:else if !frozenDiscussion && !archived}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">
-              {#if reviewInPane}
-                <button class="voyage-link" type="button" onclick={() => { selectVoyageTab('activity'); document.getElementById('voyage-tab-activity')?.focus(); }}>
-                  {live.permission ? 'Review permission' : 'Review question'} <Icon name="chevronRight" size="sm" />
-                </button>
-                {@render implementationStatus()}
-              {:else}{@render status()}{/if}
+              {@render status()}
               {#if !run && !navigation}{@render pendingMessage()}{/if}
               {#if working && !live.permission && !live.question && !generating && !compaction && (live.summary || live.retry || !waiting.length)}<StatusBox inline={!live.summary && !live.retry}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
@@ -2423,7 +2405,7 @@
                 {:else}<AgentStatus active label="Working" />{/if}
               </StatusBox>{/if}</div>
               <div class="composer-input-region">
-                {#if !child && !alternateView}{@render recoveryPill()}{/if}
+                {#if !child && !showPeers}{@render recoveryPill()}{/if}
                {#if !navigation}<WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />{/if}
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
@@ -2530,30 +2512,17 @@
               onAnnotate={!navigation && !run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
-        {:else if alternateView && voyageHeader && voyage}
+        {:else if showPeers && voyageHeader && voyage}
           <div class="voyage-pane">
-            {#if voyageTab === 'peers'}
-              <section aria-label="Shared messages">
-                {#each exchanges as shared (shared.exchange.sessionId)}
-                  <ExchangeView navigator={voyageHeader} {voyage} {...shared} onvoyage={openVoyage} />
-                {/each}
-              </section>
-              <button type="button" class="voyage-link" onclick={() => selectNavigator(voyageHeader.id, 'conavigators')}>
-                {deletedNavigator ? 'View' : 'Manage'} Co-Navigators <Icon name="chevronRight" size="sm" />
-              </button>
-              <p class="secondary"><Icon name="lock" /> Only shared messages are visible to Co-Navigators.</p>
-            {:else}
-              {@const activityView = conversationView?.activityView()}
-              <h2>Activity</h2>
-              {#if voyage.navigationSessionId}
-                {@const status = navigationStatus(voyage)}
-                <button type="button" class="voyage-link" disabled={!canChooseSession} onclick={() => openVoyage(voyageHeader.id, voyage?.navigationSessionId)}>
-                  Navigation history {status ? `· ${status}` : ''} <Icon name="chevronRight" size="sm" />
-                </button>
-              {/if}
-              {#if !deletedNavigator}{@render attention()}{/if}
-              {@render activityView?.()}
-            {/if}
+            <section aria-label="Shared messages">
+              {#each exchanges as shared (shared.exchange.sessionId)}
+                <ExchangeView navigator={voyageHeader} {voyage} {...shared} onvoyage={openVoyage} />
+              {/each}
+            </section>
+            <button type="button" class="voyage-link" onclick={() => selectNavigator(voyageHeader.id, 'conavigators')}>
+              {deletedNavigator ? 'View' : 'Manage'} Co-Navigators <Icon name="chevronRight" size="sm" />
+            </button>
+            <p class="secondary"><Icon name="lock" /> Only shared messages are visible to Co-Navigators.</p>
           </div>
         {/if}
       {/if}
@@ -2563,6 +2532,23 @@
     {/if}
   </div>
 </main>
+{#snippet voyageActions(ownerId: string, item: Voyage)}
+  {@const status = voyageStatus(item)}
+  {#if showPeers && working && status === 'Running'}
+    <span class="voyage-status activity" role="status"><span class="activity-label">Activity</span><LoadingBuoy /></span>
+  {:else if status}
+    <span class="voyage-status" class:awaiting={status === 'Waiting for you'} role="status">{status}</span>
+  {/if}
+  {#if item.navigationSessionId && !showPeers}
+    {@const historyStatus = navigationStatus(item)}
+    <button type="button" class="voyage-link" disabled={!canChooseSession} onclick={() => openVoyage(ownerId, item.navigationSessionId)}>
+      Navigation history {historyStatus ? `· ${historyStatus}` : ''} <Icon name="chevronRight" size="sm" />
+    </button>
+  {/if}
+  <button type="button" class="voyage-link" onclick={() => selectNavigator(ownerId, 'memory', item.sessionId)}>
+    Voyage memory <Icon name="chevronRight" size="sm" />
+  </button>
+{/snippet}
 {#snippet desktopRow()}
   {#if desktop.available}
     <div class="live-desktop">
