@@ -223,11 +223,16 @@ TEST_F(NavigatorStoreTest, DeletionKeepsHistoryAndFlowsReadableAfterRestartAndBl
         store.apply(ROOT, {{"type", "navigator.note"}, {"navigatorId", id}, {"text", "Remember"}}, flows);
         store.log(ROOT, id, {{"source", "Session"}, {"action", "Created voyage"}, {"text", "Check tests"},
             {"sessionId", "s"}, {"voyageId", "v"}});
+        store.log(ROOT, id, {{"source", "Voyage"}, {"action", "Completed"}, {"voyageId", "v"}, {"text", ""}});
         before = store.state(ROOT, flows);
         ASSERT_EQ(before.at("navigators")[0].at("revision"), 2);
         EXPECT_FALSE(before.at("navigators")[0].contains("deleted"));
     }
-    SessionDatabase(directory / "navigators.sqlite").execute("ALTER TABLE navigators DROP COLUMN deleted; PRAGMA user_version=4;");
+    SessionDatabase(directory / "navigators.sqlite").execute(R"(
+        ALTER TABLE voyages DROP COLUMN pause_reason;
+        ALTER TABLE navigators DROP COLUMN deleted;
+        PRAGMA user_version=4;
+    )");
     json remove{{"type", "navigator.delete"}, {"navigatorId", id}};
     {
         NavigatorStore store(directory);
@@ -331,6 +336,7 @@ void restoreVersionThreeSchema(const fs::path& directory) {
         DROP TABLE subscriptions;
         DROP INDEX conversation_order;
         ALTER TABLE voyages DROP COLUMN kind;
+        ALTER TABLE voyages DROP COLUMN pause_reason;
         ALTER TABLE voyages DROP COLUMN status;
         PRAGMA user_version=3;
     )");
@@ -543,6 +549,8 @@ TEST_F(NavigatorStoreTest, MigratesExistingVoyagesAndKeepsSeparateSessionAndRout
         store.apply(ROOT, {{"type", "navigator.listen"}, {"navigatorId", id}, {"revision", 1},
             {"listener", {{"kind", "webhook"}, {"name", "Hook"}, {"text", "Review"}, {"targetSessionId", "v"}}}}, flows);
         original = store.state(ROOT, flows);
+        // Version three retained turn history but had no lifecycle status.
+        original.at("navigators")[0].at("voyages")[0].update({{"status", "paused"}, {"running", false}});
     }
     restoreVersionThreeSchema(directory);
     {
@@ -568,7 +576,7 @@ TEST_F(NavigatorStoreTest, MigratesExistingVoyagesAndKeepsSeparateSessionAndRout
     EXPECT_EQ(restored.voyageSessionIds(), (std::unordered_set<std::string>{"v", "s", "r"}));
     const auto nav = restored.state(ROOT, flows).at("navigators").at(0);
     EXPECT_EQ(nav.at("voyages"), original.at("navigators")[0].at("voyages"));
-    EXPECT_EQ(nav.at("voyages")[0].at("status"), "idle");
+    EXPECT_EQ(nav.at("voyages")[0].at("status"), "paused");
     EXPECT_TRUE(nav.at("voyages")[0].at("sessionIds").empty());
     EXPECT_FALSE(nav.at("voyages")[0].contains("objective"));
     EXPECT_EQ(nav.at("sessions").at(0).at("sessionId"), "s");
@@ -610,7 +618,7 @@ TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsLinkedSessionsBeyondTheL
     const auto& voyage = nav.at("voyages").at(0);
     EXPECT_EQ(voyage.at("sessionIds"), json::array({"other", "s"}));
     EXPECT_EQ(voyage.at("objective"), "Review");
-    EXPECT_EQ(voyage.at("status"), "waiting");
+    EXPECT_EQ(voyage.at("status"), "paused");
     const auto& page = nav.at("logbook");
     ASSERT_EQ(page.size(), 50u);
     EXPECT_EQ(page, restored.logbook(ROOT, id));
@@ -650,8 +658,9 @@ TEST_F(NavigatorStoreTest, NormalizesVoyageOutcomesWithoutRefreshingLinkedSessio
     const auto longText = prefix + "€ continued";
     store.log(ROOT, id, {{"source", "Session"}, {"action", "Created voyage"}, {"sessionId", "s"},
         {"voyageId", "v"}, {"text", longText}});
-    const std::vector<std::pair<std::string, std::string>> outcomes{{"Waiting for input", "waiting"}, {"Waiting for you", "waiting"},
-        {"Cancelled", "stopped"}, {"Failed", "failed"}, {"Stopped", "stopped"}, {"cOmPlEtEd", "completed"}};
+    const std::vector<std::pair<std::string, std::string>> outcomes{{"Waiting for input", ""}, {"Waiting for you", ""},
+        {"Cancelled", "interrupted"}, {"Failed", "interrupted"}, {"Stopped", "interrupted"},
+        {"Awaiting validation", "validation"}, {"Paused", ""}, {"cOmPlEtEd", ""}};
     for (const auto& [action, expected] : outcomes) {
         // Make a missed activity update observable even when two writes occur in the same millisecond.
         SessionDatabase(directory / "navigators.sqlite").execute("UPDATE voyages SET updated=0");
@@ -659,13 +668,103 @@ TEST_F(NavigatorStoreTest, NormalizesVoyageOutcomesWithoutRefreshingLinkedSessio
         const auto nav = store.state(ROOT, flows).at("navigators")[0];
         const auto& voyage = nav.at("voyages").at(0);
         const auto& result = nav.at("logbook").at(0);
-        EXPECT_EQ(voyage.at("status"), expected);
+        EXPECT_EQ(voyage.at("status"), action == "cOmPlEtEd" ? "completed" : "paused");
+        if (expected.empty()) EXPECT_FALSE(voyage.contains("pauseReason"));
+        else EXPECT_EQ(voyage.at("pauseReason"), expected);
         EXPECT_EQ(voyage.at("objective"), prefix + "...");
+        EXPECT_EQ(result.at("action"), action);
         EXPECT_EQ(result.at("text"), "");
         EXPECT_EQ(result.at("voyageId"), "v");
         EXPECT_GT(result.at("at").get<std::int64_t>(), 0);
         EXPECT_EQ(voyage.at("updatedAt"), result.at("at"));
         EXPECT_EQ(nav.at("sessions")[0].at("updatedAt"), 0);
+    }
+}
+
+TEST_F(NavigatorStoreTest, RestartsOnlyActiveVoyagesAsInterruptedAndKeepsCompletedVoyagesClosed) {
+    FlowStore flows(directory);
+    std::string id;
+    json logbook;
+    {
+        NavigatorStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        for (const auto* key : {"active", "validation", "done"}) {
+            store.bind(ROOT, id, key, key, "You");
+            store.record(ROOT, key, "first", 1);
+        }
+        store.log(ROOT, id, {{"source", "Voyage"}, {"action", "Awaiting validation"}, {"voyageId", "validation"}, {"text", ""}});
+        store.log(ROOT, id, {{"source", "Voyage"}, {"action", "Completed"}, {"voyageId", "done"}, {"text", ""}});
+        logbook = store.logbook(ROOT, id);
+    }
+    NavigatorStore restored(directory);
+    EXPECT_EQ(restored.logbook(ROOT, id), logbook);
+    EXPECT_TRUE(restored.voyageCompleted("done"));
+    EXPECT_FALSE(restored.voyageCompleted("validation"));
+    EXPECT_THROW(restored.record(ROOT, "done", "second", 1), std::logic_error);
+    restored.setVoyageRunning("done", true);
+    restored.log(ROOT, id, {{"source", "Voyage"}, {"action", "Failed"}, {"voyageId", "done"}, {"text", ""}});
+    const auto voyages = restored.state(ROOT, flows).at("navigators")[0].at("voyages");
+    ASSERT_EQ(voyages.size(), 3u);
+    for (const auto& voyage : voyages) {
+        EXPECT_EQ(voyage.at("turns"), json::parse(R"([{"anchor":"first","revision":1}])"));
+        EXPECT_EQ(voyage.at("running"), false);
+        if (voyage.at("sessionId") == "done") {
+            EXPECT_EQ(voyage.at("status"), "completed");
+            EXPECT_FALSE(voyage.contains("pauseReason"));
+        } else {
+            EXPECT_EQ(voyage.at("status"), "paused");
+            EXPECT_EQ(voyage.at("pauseReason"), voyage.at("sessionId") == "active" ? "interrupted" : "validation");
+        }
+    }
+}
+
+TEST_F(NavigatorStoreTest, ResumesAfterInputAndClearsThePreviousPauseReasonOnANewTurn) {
+    FlowStore flows(directory);
+    NavigatorStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    store.bind(ROOT, id, "v", "Voyage", "You");
+    auto current = [&] { return store.state(ROOT, flows).at("navigators")[0].at("voyages")[0]; };
+    store.record(ROOT, "v", "first", 1);
+    EXPECT_EQ(current().at("status"), "running");
+    store.log(ROOT, id, {{"source", "Voyage"}, {"action", "Waiting for input"}, {"voyageId", "v"}, {"text", ""}});
+    EXPECT_EQ(current().at("status"), "paused");
+    store.setVoyageRunning("v", true);
+    EXPECT_EQ(current().at("status"), "running");
+    store.log(ROOT, id, {{"source", "Voyage"}, {"action", "Awaiting validation"}, {"voyageId", "v"}, {"text", ""}});
+    EXPECT_EQ(current().at("pauseReason"), "validation");
+    store.record(ROOT, "v", "second", 1);
+    EXPECT_EQ(current().at("status"), "running");
+    EXPECT_FALSE(current().contains("pauseReason"));
+    store.retract("v", "second");
+    EXPECT_EQ(current().at("pauseReason"), "interrupted");
+}
+
+TEST_F(NavigatorStoreTest, MigratesLegacyVoyageStatesWithoutReopeningCompletedWorkOrClosingRouters) {
+    FlowStore flows(directory);
+    {
+        NavigatorStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        for (const auto* key : {"idle", "waiting", "failed", "stopped", "completed"}) store.bind(ROOT, id, key, key, "You");
+        store.bind(ROOT, id, "router", "Router", "Trigger", "routing");
+        store.bind(ROOT, id, "direct", "Global", "You", "session");
+    }
+    SessionDatabase(directory / "navigators.sqlite").execute(R"(
+        ALTER TABLE voyages DROP COLUMN pause_reason;
+        UPDATE voyages SET status=session WHERE kind='voyage';
+        UPDATE voyages SET status='completed' WHERE kind='session';
+        PRAGMA user_version=5;
+    )");
+    NavigatorStore restored(directory);
+    EXPECT_TRUE(restored.voyageCompleted("completed"));
+    EXPECT_FALSE(restored.voyageCompleted("direct"));
+    const auto nav = restored.state(ROOT, flows).at("navigators")[0];
+    EXPECT_EQ(nav.at("routing").size(), 1u);
+    ASSERT_EQ(nav.at("voyages").size(), 5u);
+    for (const auto& voyage : nav.at("voyages")) {
+        const auto& key = voyage.at("sessionId");
+        EXPECT_EQ(voyage.at("status"), key == "completed" ? "completed" : "paused");
+        if (key == "idle" || key == "completed") EXPECT_FALSE(voyage.contains("pauseReason"));
+        else EXPECT_EQ(voyage.at("pauseReason"), "interrupted");
     }
 }
 

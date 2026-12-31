@@ -233,6 +233,49 @@ class NavigatorControllerTest {
     }
 
     @Test
+    fun validationReplyResumesTheSameVoyageButCompletionRequiresANewOne() = runTest {
+        withController(info = info) { controller, (wire) ->
+            fun snapshot(status: String, reason: String = "") = catalog(Record(reviewer + obj("voyages" to listOf(
+                obj("sessionId" to "work", "status" to status, "pauseReason" to reason)))))
+            val paused = snapshot("paused", "validation")
+            wire.reply(wire.initialList(), "navigator.state", "state" to paused)
+            runCurrent()
+            controller.task { controller.openNavigator("nav_07", direct = false, sessionId = "work") }
+            runCurrent()
+            val message = textRecord("m1", "assistant", "Should I deliver?")
+            wire.history(wire.take("session.attach"), obj("id" to "work"), listOf(message), info = info)
+            finishAttachment(wire, paused)
+            assertEquals(setOf("work"), controller.state.value.waitingVoyages)
+            controller.editDraft("Yes.")
+            controller.submit()
+            runCurrent()
+            val reply = wire.take("message.send")
+            assertEquals("Yes.", reply.str("text"))
+            assertFalse("navigatorId" in reply || "navigatorSession" in reply)
+            wire.reply(reply, "message.accepted", "session" to obj("id" to "work"))
+            wire.emit("execution.completed", "sessionId" to "work")
+            wire.emit("sessions.changed", "catalogChanged" to false, "activity" to emptyRecord)
+            runCurrent()
+            wire.reply(wire.take("navigator.list"), "navigator.state", "state" to snapshot("completed"))
+            runCurrent()
+            with(controller.state.value) {
+                assertTrue(waitingVoyages.isEmpty())
+                assertTrue(message in records)
+                assertFalse(canCompose)
+                assertFalse(canNavigateTurn)
+                assertTrue(canStartNew)
+            }
+            controller.editDraft("Another goal")
+            controller.submit()
+            runCurrent()
+            wire.assertNoRequest()
+            newConversation(controller, wire, "nav_07", direct = false)
+            assertTrue(controller.state.value.draft.blank)
+            assertTrue(controller.state.value.canCompose)
+        }
+    }
+
+    @Test
     fun deletedNavigatorRejectsNewChatsButItsVoyageCanBeReadAndLeft() = runTest {
         withController(info = info) { controller, (wire) ->
             val snapshot = catalog(Record(reviewer + obj("deleted" to true, "voyages" to listOf(obj("sessionId" to "work")))))

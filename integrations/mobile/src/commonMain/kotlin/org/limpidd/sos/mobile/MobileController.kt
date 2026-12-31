@@ -464,7 +464,8 @@ internal class MobileController(
         val waiting = mutableSetOf<String>()
         for (nav in navigatorCatalog.navigators) for (chat in nav.voyages + nav.sessions) {
             if (chat.sessionId in unseenSessions) unread += chat.sessionId
-            if (chat.status == "waiting" || chat.waitingFor.isNotBlank() || chat.navigationWaitingFor.isNotBlank() ||
+            if (chat.completed) continue
+            if (chat.awaitingInput ||
                 sessionActivity.obj(chat.sessionId).str("waitingFor").isNotBlank() ||
                 sessionActivity.obj(chat.navigationSessionId).str("waitingFor").isNotBlank()) waiting += chat.sessionId
         }
@@ -1020,9 +1021,9 @@ internal class MobileController(
     suspend fun ask(kind: String, vararg fields: Pair<String, Any?>, flow: FlowTransfer? = null): Record {
         require(s.navigators || !kind.startsWith("navigator.")) { "This daemon does not support Navigators." }
         // A catalog update can make the current chat read-only while a dialog is still open.
-        require(!s.deletedNavigator || kind !in setOf("btw.send", "permission.manual", "memory.set", "model.select",
+        require(!s.readOnlyNavigatorChat || kind !in setOf("btw.send", "permission.manual", "memory.set", "model.select",
             "reasoning.set", "mode.set", "worktree.switch", "worktree.create", "workspace.switch")) {
-            "Deleted Navigators are read-only."
+            "This Navigator conversation is read-only."
         }
         require(s.newNavigatorChat == null || kind !in setOf("worktree.switch", "worktree.create", "workspace.switch")) {
             "Send the first message before switching workspaces."
@@ -1450,7 +1451,7 @@ internal class MobileController(
 
     fun retract(messageId: String) = task {
         val undo = s.retractable ?: return@task
-        if (!s.sessionReady || s.deletedNavigator || undo.undoId.isNotEmpty() || undo.messageId != messageId || messageId.isBlank() || undo.deadline.hasPassedNow()) return@task
+        if (!s.sessionReady || s.readOnlyNavigatorChat || undo.undoId.isNotEmpty() || undo.messageId != messageId || messageId.isBlank() || undo.deadline.hasPassedNow()) return@task
         val id = requestId()
         update { it.copy(retractable = undo.copy(undoId = id)) }
         try {
@@ -1486,7 +1487,7 @@ internal class MobileController(
     }
 
     fun unqueue(revision: String) {
-        if (s.deletedNavigator || s.flowRun != null && !s.canQueue) return
+        if (s.readOnlyNavigatorChat || s.flowRun != null && !s.canQueue) return
         if (s.sessionReady && !s.sendingChange && s.queued != null && revision.isNotEmpty() && s.queueId == revision) changeQueue()
     }
 
@@ -1589,7 +1590,7 @@ internal class MobileController(
             if (target.direct) fields += "navigatorSession" to true
         }
         sendTurn(draft.takeUnless { plan }, consumeDraft) { request ->
-            require(!s.deletedNavigator) { "Deleted Navigators are read-only." }
+            require(!s.readOnlyNavigatorChat) { "This Navigator conversation is read-only." }
             fields += "mode" to if (plan) "sane" else s.mode
             if (plan) fields += "implementation_request" to true
             else if (!s.implementationView) fields += "retractable" to true
@@ -2032,7 +2033,7 @@ internal class MobileController(
     suspend fun acceptPlan() = implementation("implementation.start", "pace" to s.endpoints.implementation.pace)
 
     suspend fun switchImplementation(kind: String = "implementation.view", branch: String = "", objective: String = "") {
-        require(!s.deletedNavigator || kind == "implementation.view") { "Deleted Navigators are read-only." }
+        require(!s.readOnlyNavigatorChat || kind == "implementation.view") { "This Navigator conversation is read-only." }
         require(s.sessionReady && !s.busy) { "Wait for the current work to finish." }
         val previous = currentDraftTarget()
         val parent = s.discussionId
@@ -2054,7 +2055,7 @@ internal class MobileController(
     fun requestPlan() = task { sendDraft(Draft("Implementation plan request", commands = false), plan = true) }
 
     suspend fun implementation(kind: String, vararg fields: Pair<String, Any?>): Record {
-        require(!s.deletedNavigator || kind == "implementation.history") { "Deleted Navigators are read-only." }
+        require(!s.readOnlyNavigatorChat || kind == "implementation.history") { "This Navigator conversation is read-only." }
         if (kind != "implementation.auto_plan") return ask(kind, "sessionId" to s.sessionId, *fields)
         require(s.connected && !s.historyBusy && s.implementationView && !s.archive && !s.busy) { "Open an idle implementation before starting auto plan." }
         update { it.copy(work = Work.SENDING) }

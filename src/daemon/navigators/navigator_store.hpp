@@ -26,6 +26,8 @@ public:
     bool isDeleted(const std::string& id);
     std::string owner(const std::string& workspace, const std::string& sessionId);
     std::string kind(const std::string& sessionId);
+    bool voyageCompleted(const std::string& sessionId);
+    void setVoyageRunning(const std::string& sessionId, bool running);
     std::string workspaceFor(const std::string& sessionId);
     std::unordered_set<std::string> voyageSessionIds();
     void bind(const std::string& workspace, const std::string& navigatorId, const std::string& sessionId,

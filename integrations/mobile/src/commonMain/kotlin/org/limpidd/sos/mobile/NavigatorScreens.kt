@@ -303,20 +303,42 @@ private fun Navigator.origin(voyage: NavigatorConversation): NavigatorConversati
 }
 
 @Composable
-private fun VoyageStatus(chat: NavigatorConversation, waiting: Boolean) {
-    val status = when {
-        waiting -> "Waiting for you"
-        chat.running || chat.navigationRunning -> "Running"
-        else -> chat.status.replaceFirstChar { it.uppercase() }
-    }
-    if (status.isEmpty()) return
+private fun VoyageStatus(status: String, label: String = status.replaceFirstChar { it.uppercase() }) {
     val color = when (status) {
-        "Waiting for you" -> Coral
-        "Running" -> Lagoon
-        "Failed" -> SlopModeColor
-        else -> SosColors.onSurfaceVariant
+        "completed" -> Mint
+        "paused" -> Sand
+        else -> Lagoon
     }
-    Text(status, style = MaterialTheme.typography.labelLarge, color = color)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (status) {
+            "completed" -> ChatIcon.CheckCircle.Draw(color, Modifier.size(16.dp))
+            "paused" -> ChatIcon.PauseCircle.Draw(color, Modifier.size(16.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelLarge, color = color)
+    }
+}
+
+@Composable
+internal fun PausedVoyageNotice(validation: Boolean) {
+    FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        itemVerticalAlignment = Alignment.CenterVertically) {
+        VoyageStatus("paused", if (validation) "Awaiting validation" else "Paused")
+        Muted("Reply to resume this voyage.")
+    }
+}
+
+@Composable
+internal fun CompletedVoyageNotice(enabled: Boolean, start: () -> Unit) {
+    Panel(Modifier.widthIn(max = 832.dp).padding(16.dp), color = Mint.copy(alpha = .05f)) {
+        VoyageStatus("completed", "Objective reached")
+        Muted("This voyage is read-only. Start a new voyage for a different objective.")
+        Button(start, enabled = enabled, shape = CompactShape, modifier = Modifier.align(Alignment.End),
+            colors = ButtonDefaults.buttonColors(containerColor = Lagoon, contentColor = Ink)) {
+            ChatIcon.Plus.Draw(LocalContentColor.current)
+            Spacer(Modifier.width(6.dp))
+            Text("New voyage")
+        }
+    }
 }
 
 @Composable
@@ -352,7 +374,8 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
             items(results, key = { it.sessionId }) { chat ->
                 val pending = chat.sessionId in waiting
                 val unseen = chat.sessionId in unread
-                val running = chat.running || chat.navigationRunning
+                val status = chat.voyageStatus(pending)
+                val running = if (direct) chat.running || chat.navigationRunning else status == "running"
                 Row(Modifier.fillMaxWidth().clickable(enabled = state.connected && !state.historyBusy, role = Role.Button) {
                     actions.chat(owner.id, direct, chat.sessionId)
                 }.heightIn(min = 56.dp).padding(vertical = if (direct) 10.dp else 12.dp),
@@ -374,7 +397,7 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(chat.displayTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                VoyageStatus(chat, pending)
+                                VoyageStatus(status)
                             }
                             val origin = owner.origin(chat)?.displayTitle ?: chat.source.ifBlank { owner.name }
                             val time = activityTime(chat.updatedAt, false)
@@ -396,7 +419,7 @@ internal fun NavigatorChatBar(state: MobileState, controller: MobileController, 
     val title = chat?.displayTitle ?: state.session.str("title").ifBlank { if (state.navigatorSession) "New session" else "New voyage" }
     val picker = if (state.navigatorSession) ({ actions.show(NavigatorPage.SESSIONS) }) else null
     NavigatorHeader(owner.name, title, actions.back, picker) {
-        if (!owner.deleted) {
+        if (!state.readOnlyNavigatorChat) {
             watch()
             MemoryButton(state, controller)
         }
@@ -409,7 +432,7 @@ internal fun NavigatorChatBar(state: MobileState, controller: MobileController, 
 internal fun VoyageDetails(state: MobileState, owner: Navigator, voyage: NavigatorConversation,
                            actions: NavigatorActions, activity: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        VoyageStatus(voyage, voyage.sessionId in state.waitingVoyages)
+        VoyageStatus(voyage.voyageStatus(voyage.sessionId in state.waitingVoyages || state.question.isNotEmpty() || state.permission.isNotEmpty()))
         NavigatorLink("Voyage memory") { actions.show(NavigatorPage.MEMORY) }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -443,8 +466,9 @@ internal fun SessionVoyages(state: MobileState, owner: Navigator, actions: Navig
             val waiting = linked.sessionId in state.waitingVoyages
             ChatIcon.Sailboat.Draw(Lagoon)
             Text(linked.displayTitle, Modifier.weight(1f), color = Sky, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            VoyageStatus(linked, waiting)
-            NavigatorSignals(waiting, linked.sessionId in state.unreadVoyages, linked.running || linked.navigationRunning)
+            val status = linked.voyageStatus(waiting)
+            VoyageStatus(status)
+            NavigatorSignals(waiting, linked.sessionId in state.unreadVoyages, status == "running")
         }
     }
     NavigatorLink("View memory") { actions.show(NavigatorPage.NOTES) }
