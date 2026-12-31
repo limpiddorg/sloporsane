@@ -7,11 +7,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -40,7 +42,7 @@ internal class NavigatorActions(
 )
 
 @Composable
-private fun NavigatorDivider() = HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f))
+internal fun NavigatorDivider() = HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = .1f))
 
 @Composable
 internal fun NavigatorHeader(parent: String, title: String, back: () -> Unit, select: (() -> Unit)? = null,
@@ -65,11 +67,43 @@ internal fun NavigatorHeader(parent: String, title: String, back: () -> Unit, se
 }
 
 @Composable
-private fun NavigatorSignals(waiting: Boolean, unread: Boolean, running: Boolean = false) {
-    val icon = Modifier.size(26.dp)
+private fun NavigatorSignals(waiting: Boolean, unread: Boolean, running: Boolean = false, icon: Modifier = Modifier.size(26.dp)) {
     if (waiting) AnimatedSignal(Res.drawable.session_hand, Coral, icon.semantics { contentDescription = "Waiting for you" }, true)
     if (unread) AnimatedSignal(Res.drawable.session_anchor, Sand, icon.semantics { contentDescription = "Unread completion" }, true)
     if (running && !waiting && !unread) LoadingBuoy(MaterialTheme.colorScheme.onSurface, icon.semantics { contentDescription = "Running" })
+}
+
+@Composable
+private fun NavigatorIcon(working: Boolean, idle: ChatIcon, modifier: Modifier) {
+    if (working) FlowBuoy(modifier) else idle.Draw(SosColors.onSurface, modifier.padding(4.dp))
+}
+
+private val navigatorSections = listOf(NavigatorPage.VOYAGES, NavigatorPage.SESSIONS, NavigatorPage.TRIGGERS,
+    NavigatorPage.PROFILE, NavigatorPage.LOGBOOK)
+
+@Composable
+private fun NavigatorSections(owner: Navigator, state: MobileState, page: NavigatorPage, actions: NavigatorActions) {
+    val working = owner.hasWorkingVoyage(state.waitingVoyages)
+    FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (section in navigatorSections) {
+            val selected = section == page
+            FlowTab(selected, { actions.show(section) }, horizontalPadding = 8.dp) {
+                val color = if (selected) SosColors.onSurface else SosColors.onSurfaceVariant
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (section == NavigatorPage.VOYAGES) NavigatorIcon(working, ChatIcon.Sailboat, Modifier.size(24.dp))
+                    Text(section.title, color = color, style = MaterialTheme.typography.labelLarge)
+                    val chats = when (section) {
+                        NavigatorPage.VOYAGES -> owner.voyages
+                        NavigatorPage.SESSIONS -> owner.sessions
+                        else -> emptyList()
+                    }
+                    NavigatorSignals(chats.any { it.sessionId in state.waitingVoyages }, chats.any { it.sessionId in state.unreadVoyages },
+                        icon = Modifier.size(22.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -118,11 +152,12 @@ internal fun LazyListScope.navigatorRows(state: MobileState, controller: MobileC
         }
     }
     fun rows(owners: List<Navigator>) = items(owners, key = { "navigator:${it.id}" }) { owner ->
-        Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button) { open(owner.id) }
-            .heightIn(min = 50.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().clip(CompactShape).choiceBackground(owner.id == state.navigatorId)
+            .clickable(enabled, role = Role.Button) { open(owner.id) }
+            .heightIn(min = 52.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ChatIcon.Compass.Draw(Lagoon, Modifier.size(20.dp))
-            Text(owner.name, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium,
+            NavigatorIcon(owner.hasWorkingVoyage(waiting), ChatIcon.Compass, Modifier.size(28.dp))
+            Text(owner.name, Modifier.weight(1f).padding(start = 4.dp), color = SosColors.onSurface, style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val conversations = owner.sessions + owner.voyages
             NavigatorSignals(conversations.any { it.sessionId in waiting }, conversations.any { it.sessionId in unread })
@@ -142,17 +177,29 @@ internal fun LazyListScope.navigatorRows(state: MobileState, controller: MobileC
 internal fun NavigatorScreen(state: MobileState, controller: MobileController, route: NavigatorRoute, actions: NavigatorActions,
                              onSaved: (String) -> Unit, onFlow: (String) -> Unit) {
     val owner = state.navigatorCatalog.navigators.find { it.id == route.owner }
-    val overview = route.page == NavigatorPage.OVERVIEW
-    val parent = if (overview) "Navigator" else owner?.name ?: "Navigators"
-    val title = if (overview && owner != null) owner.name else route.page.title
+    val section = route.page in navigatorSections
     Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
-        NavigatorHeader(parent, title, actions.back) {
-            if (overview || owner == null && route.page != NavigatorPage.CREATE) {
+        @Composable fun refresh() {
+            if (route.page != NavigatorPage.CREATE) {
                 IconButton({ controller.listNavigators() }, enabled = !state.navigatorBusy && state.connected,
                     modifier = Modifier.semantics { contentDescription = "Refresh Navigators" }) {
                     ChatIcon.Refresh.Draw(SosColors.onSurfaceVariant, Modifier.size(22.dp))
                 }
             }
+        }
+        if (owner != null && (section || route.page == NavigatorPage.OVERVIEW)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowBack(actions.back)
+                NavigatorIcon(owner.hasWorkingVoyage(state.waitingVoyages), ChatIcon.Compass, Modifier.size(28.dp))
+                Text(owner.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                refresh()
+            }
+            if (section) NavigatorSections(owner, state, route.page, actions)
+            NavigatorDivider()
+        } else NavigatorHeader(owner?.name ?: "Navigators", route.page.title, actions.back) {
+            if (owner == null) refresh()
         }
         state.navigatorError?.let { Failure(it, controller::clearNavigatorError) }
         if (state.historyBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -214,8 +261,8 @@ private fun NavigatorOverview(owner: Navigator, state: MobileState, actions: Nav
     @Composable fun section(page: NavigatorPage, icon: ChatIcon? = null, conversations: List<NavigatorConversation> = emptyList()) {
         Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { actions.show(page) }.heightIn(min = 56.dp).padding(start = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (icon != null) icon.Draw(if (icon == ChatIcon.Sailboat) Lagoon else SosColors.onSurfaceVariant, Modifier.size(20.dp))
-            Text(page.title, Modifier.weight(1f).padding(start = if (icon != null) 12.dp else 0.dp), style = MaterialTheme.typography.bodyMedium)
+            if (icon != null) NavigatorIcon(page == NavigatorPage.VOYAGES && owner.hasWorkingVoyage(waiting), icon, Modifier.size(28.dp))
+            Text(page.title, Modifier.weight(1f).padding(start = if (icon != null) 4.dp else 0.dp), style = MaterialTheme.typography.bodyMedium)
             NavigatorSignals(conversations.any { it.sessionId in waiting }, conversations.any { it.sessionId in unread })
             ChatIcon.Right.Draw(SosColors.onSurfaceVariant)
         }
@@ -290,12 +337,16 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SessionSearch(query, { query = it; list.requestScrollToItem(0) }, Modifier.weight(1f), "Search $label")
             if (!owner.deleted) Button({ actions.chat(owner.id, direct, "") }, enabled = state.canStartNew, shape = CompactShape,
-                modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                ChatIcon.Plus.Draw(LocalContentColor.current)
-                Spacer(Modifier.width(4.dp))
+                modifier = if (direct) Modifier.heightIn(min = 48.dp) else Modifier,
+                contentPadding = PaddingValues(horizontal = if (direct) 10.dp else 14.dp)) {
+                if (direct) {
+                    ChatIcon.Plus.Draw(LocalContentColor.current)
+                    Spacer(Modifier.width(4.dp))
+                }
                 Text(if (direct) "New" else "New voyage")
             }
         }
+        if (!direct) NavigatorDivider()
         if (results.isEmpty()) Muted(if (query.isBlank()) "No $label yet." else "No matching $label.")
         LazyColumn(state = list) {
             items(results, key = { it.sessionId }) { chat ->
@@ -304,23 +355,33 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
                 val running = chat.running || chat.navigationRunning
                 Row(Modifier.fillMaxWidth().clickable(enabled = state.connected && !state.historyBusy, role = Role.Button) {
                     actions.chat(owner.id, direct, chat.sessionId)
-                }.heightIn(min = 56.dp).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                }.heightIn(min = 56.dp).padding(vertical = if (direct) 10.dp else 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (direct) 10.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.widthIn(min = 26.dp), horizontalArrangement = Arrangement.Center) {
-                        if (direct && !pending && !unseen && !running) ChatIcon.Chat.Draw(SosColors.onSurfaceVariant)
-                        else NavigatorSignals(pending, unseen, running)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(chat.displayTitle, style = if (direct) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                    if (direct) {
+                        Row(Modifier.widthIn(min = 26.dp), horizontalArrangement = Arrangement.Center) {
+                            if (!pending && !unseen && !running) ChatIcon.Chat.Draw(SosColors.onSurfaceVariant)
+                            else NavigatorSignals(pending, unseen, running)
+                        }
+                        Text(chat.displayTitle, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (!direct) {
+                        Muted(activityTime(chat.updatedAt, true))
+                    } else {
+                        val icon = Modifier.size(24.dp)
+                        if (!pending && (running || !unseen)) NavigatorIcon(running, ChatIcon.Sailboat, icon)
+                        NavigatorSignals(pending, unseen, icon = icon)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(chat.displayTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                VoyageStatus(chat, pending)
+                            }
                             val origin = owner.origin(chat)?.displayTitle ?: chat.source.ifBlank { owner.name }
-                            Text(origin, style = MaterialTheme.typography.bodySmall, color = SosColors.onSurfaceVariant,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            VoyageStatus(chat, pending)
+                            val time = activityTime(chat.updatedAt, false)
+                            Text(if (time.isEmpty()) origin else "$origin · $time", style = MaterialTheme.typography.bodySmall,
+                                color = SosColors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Muted(activityTime(chat.updatedAt, direct))
                     ChatIcon.Right.Draw(SosColors.onSurfaceVariant)
                 }
                 NavigatorDivider()

@@ -1045,6 +1045,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         ]
         await self.emit(dict(type='navigator.state', state=self.navigator_state))
         await page.get_by_role('navigation', name='Navigators').get_by_role('button', name='Logbook').click()
+        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await expect(panel.get_by_role('heading', name='Logbook')).to_have_text('Logbook 3')
+        await panel.get_by_role('button', name='Source', exact=True).click()
+        await page.get_by_role('option', name='Campaign check', exact=True).click()
+        await expect(panel.get_by_role('article')).to_have_count(1)
+        await expect(panel.get_by_role('heading', name='Logbook')).to_have_text('Logbook 1')
         event = page.get_by_role('article').filter(has_text='Check open campaigns.')
         await event.get_by_role('button', name='Routing session').click()
         dialog = page.get_by_role('dialog', name='Routing session')
@@ -1364,6 +1370,58 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Back to voyage', exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], execution['id'])
         await expect(page.get_by_text('Write announcements')).to_be_visible()
+
+    async def test_voyage_buoys_follow_each_navigator_independently_of_the_open_view(self):
+        page = self.page
+        owner = await self.create_navigator()
+        first = dict(sessionId='b' * 32, title='Summer launch', source='You', updatedAt=10,
+                     running=True, turns=[], memories=[], exchanges=[])
+        second = dict(first, sessionId='c' * 32, title='Winter launch', running=False,
+                      navigationSessionId='d' * 32, navigationRunning=True)
+        pending = dict(first, sessionId='e' * 32, title='Campaign review', waitingFor='permission', status='waiting')
+        owner['voyages'] = [first, second, pending]
+        # A running direct Session must not light up its owner's Voyages.
+        self.navigator_state['navigators'].append(dict(owner, name='Design', id='peer', voyages=[],
+                                                      sessions=[dict(first, sessionId='f' * 32)]))
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        sidebar = page.get_by_role('navigation', name='Navigators')
+        panel = page.get_by_role('region', name='Navigator', exact=True)
+        marketing = sidebar.locator('.navigator-row').filter(has_text='Marketing')
+        design = sidebar.locator('.navigator-row').filter(has_text='Design')
+        voyages = sidebar.get_by_role('button', name='Voyages')
+        await expect(panel.get_by_role('status')).to_have_text('2 running')
+        await expect(panel.locator('.loading-buoy')).to_have_count(4)  # Name, section and both rows.
+        await expect(voyages.locator('.loading-buoy')).to_have_count(1)
+        await expect(marketing.locator('.loading-buoy')).to_have_count(1)
+        await expect(design.locator('.loading-buoy')).to_have_count(0)
+        await panel.get_by_role('button', name='Search voyages').click()
+        await panel.get_by_role('searchbox').fill('review')
+        await expect(panel.get_by_text(first['title'])).to_have_count(0)
+        await expect(panel.locator('.loading-buoy')).to_have_count(2)
+        await sidebar.get_by_role('button', name='Logbook').click()
+        await expect(panel.get_by_role('heading', name='Logbook')).to_be_visible()
+        await expect(voyages.locator('.loading-buoy')).to_have_count(1)
+        await expect(panel.locator('.loading-buoy')).to_have_count(1)
+        await design.get_by_role('button', name='Design', exact=True).click()
+        await expect(panel.get_by_role('status')).to_have_text('0 running')
+        await expect(voyages.locator('.loading-buoy')).to_have_count(0)
+        await expect(marketing.locator('.loading-buoy')).to_have_count(1)
+        first.update(running=False, status='completed')
+        await self.emit(dict(type='sessions.changed', activity={}, sessions=[
+            dict(id=first['sessionId'], title=first['title'], voyage=True, unseenCompletion=True)]))
+        await expect(marketing.locator('.anchor')).to_have_count(1)
+        await marketing.locator('.recent-session').click()
+        await expect(panel.get_by_role('status')).to_have_text('1 running')
+        await expect(marketing.locator('.loading-buoy')).to_have_count(1)
+        await expect(voyages.locator('.loading-buoy')).to_have_count(1)
+        second.update(navigationRunning=False, status='completed')
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(panel.get_by_role('status')).to_have_text('0 running')
+        await expect(panel.locator('.loading-buoy')).to_have_count(0)
+        await expect(sidebar.locator('.loading-buoy')).to_have_count(0)
+        for item in (marketing, voyages, panel):
+            await expect(item.locator('.anchor')).to_have_count(1)
+            await expect(item.get_by_role('img', name='Awaiting decision')).to_have_count(1)
 
     async def test_voyage_alerts_stay_with_their_navigator_until_each_voyage_opens(self):
         page = self.page

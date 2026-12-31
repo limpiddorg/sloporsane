@@ -10,6 +10,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -49,6 +50,7 @@ class NavigatorUiTest {
         "voyages" to listOf(
             obj("sessionId" to "startup", "title" to "Startup latency", "status" to "completed", "updatedAt" to now),
             obj("sessionId" to "loading", "title" to "Loading screen", "status" to "completed", "updatedAt" to now),
+            obj("sessionId" to "network", "title" to "Network calls", "status" to "running", "running" to true, "updatedAt" to now),
             obj("sessionId" to "checklist", "title" to "Release checklist", "status" to "waiting", "running" to true,
                 "waitingFor" to "question", "updatedAt" to now)),
         "logbook" to listOf(obj("id" to "event", "at" to now, "source" to "Session", "action" to "Created voyage",
@@ -204,6 +206,25 @@ class NavigatorUiTest {
         back()
         action("Product quality").assertIsDisplayed()
         action("Release checks").assertIsDisplayed()
+    }
+
+    @Test
+    fun runningVoyageRemainsVisibleAcrossSearchAndLogbookWithoutHidingOtherSignals() = withDrawer {
+        val running = hasContentDescription("Running")
+        val attention = hasContentDescription("Waiting for you") and hasContentDescription("Unread completion")
+        action("Release checks").assert(!running)
+        action("Product quality").assert(running and attention).performClick()
+        action("Voyages").assert(running and attention).performClick()
+        action("Network calls").assert(running)
+        action("Release checklist").assert(!running)
+        compose.onNodeWithContentDescription("Search voyages").performTextInput("startup")
+        action("Network calls").assertDoesNotExist()
+        action("Voyages").assertIsSelected().assert(running and attention)
+        action("Logbook").performClick()
+        action("Logbook").assertIsSelected()
+        action("Voyages").assert(running and attention).performClick()
+        compose.onNodeWithContentDescription("Search voyages").assert(hasText("startup"))
+        compose.runOnIdle { assertFalse(requests.any { it.kind == "session.attach" }) }
     }
 
     @Test

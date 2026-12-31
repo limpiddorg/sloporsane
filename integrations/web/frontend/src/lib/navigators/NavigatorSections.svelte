@@ -3,9 +3,9 @@
   import Icon from '../ui/Icon.svelte';
   import { sectionLabel, voyageTitle, type Navigator, type PanelProps, type Voyage } from './types';
 
-  let { navigator, section, sessionId, canBrowse, canChooseSession, onselect, onsession, unreadVoyages, waitingVoyages }:
+  let { navigator, section, sessionId, canBrowse, canChooseSession, onselect, onsession, unreadVoyages, waitingVoyages, running }:
     Pick<PanelProps, 'section' | 'canChooseSession' | 'onselect' | 'onsession' | 'unreadVoyages' | 'waitingVoyages'> & {
-      navigator: Navigator; sessionId?: string; canBrowse: boolean;
+      navigator: Navigator; sessionId?: string; canBrowse: boolean; running: boolean;
     } = $props();
   const profile = ['memory', 'conavigators', 'flows'];
   let expanded = $state(true);
@@ -32,6 +32,7 @@
       if (key === 'profile') expanded = true;
       onselect(navigator.id, key);
     }}>
+    {#if key === 'voyages' && running}<span class="buoy"><FlowSignals running /></span>{/if}
     <span class="recent-session-title">{sectionLabel(key)}</span>
     {#if conversations}
       <FlowSignals unread={conversations.some(v => unreadVoyages.has(v.sessionId))} pending={conversations.some(v => waitingVoyages.has(v.sessionId))} />
@@ -64,6 +65,7 @@
 
 <style>
   .profile { position: relative; }
+  .buoy { position: absolute; left: var(--space-3); display: flex; }
   .profile > .navigator-section { position: absolute; width: calc(100% - var(--control-height)); }
   summary.icon-control { display: flex; margin-left: auto; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }

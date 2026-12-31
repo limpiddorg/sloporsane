@@ -52,6 +52,11 @@ internal data class Navigator(
 ) {
     val hasOlder get() = !(logbookEnd ?: (logbook.size < LogbookPageSize))
 
+    // The daemon can still report a running turn while it waits for human input.
+    fun hasWorkingVoyage(waiting: Set<String>) = voyages.any {
+        it.sessionId !in waiting && (it.running || it.navigationRunning)
+    }
+
     fun recentSession(now: Long): NavigatorConversation? = sessions.maxByOrNull { it.updatedAt }
         ?.takeIf { it.updatedAt >= now - 10 * 60_000 }
 }

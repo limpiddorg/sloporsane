@@ -32,20 +32,20 @@ internal fun NavigatorLogbook(state: MobileState, controller: MobileController, 
     val conversations = mapOf("" to "All voyages") + links.voyages + links.sessions
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                NavigatorSelect("Source", source, sources) { source = it }
-                NavigatorSelect("Voyage or session", conversation, conversations) { conversation = it }
-                if (entries.isEmpty()) Muted(if (navigator.logbook.isEmpty()) "No events yet." else "No matching events.")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(.85f)) { NavigatorSelect("Source", source, sources) { source = it } }
+                Box(Modifier.weight(1.15f)) { NavigatorSelect("Voyage or session", conversation, conversations) { conversation = it } }
             }
+            if (entries.isEmpty()) Muted(if (navigator.logbook.isEmpty()) "No events yet." else "No matching events.", Modifier.padding(top = 16.dp))
         }
         itemsIndexed(entries, key = { _, entry -> entry.id }) { index, event ->
             val date = remember(event.at) { navigatorDate(event.at) }
             if (index == 0 || navigatorDate(entries[index - 1].at).day != date.day) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(date.day, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (index == 0) Muted("Local time")
                 }
-                HorizontalDivider(color = SosColors.onSurface.copy(alpha = .1f))
+                NavigatorDivider()
             }
             LogbookRow(event, date, links) { selected = event.id }
         }
@@ -80,6 +80,11 @@ private class LogbookLinks(navigator: Navigator, val enabled: Boolean, val open:
     @Composable
     fun Outcome(event: NavigatorLogEntry) {
         Muted(event.action)
+        Destination(event)
+    }
+
+    @Composable
+    fun Destination(event: NavigatorLogEntry) {
         if (event.voyageId.isNotBlank() && (event.sessionId.isNotBlank() || event.routingId.isNotBlank()))
             Conversation(event.voyageId, direct = false)
         if (event.sessionId.isNotBlank() && event.routingId.isNotBlank()) Conversation(event.sessionId, direct = true)
@@ -94,25 +99,30 @@ private class LogbookLinks(navigator: Navigator, val enabled: Boolean, val open:
 
 @Composable
 private fun LogbookRow(event: NavigatorLogEntry, date: NavigatorDate, links: LogbookLinks, details: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Muted(date.time, Modifier.padding(top = 14.dp))
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val icon = when {
             event.routingId.isNotBlank() -> ChatIcon.Compass
             event.sessionId.isNotBlank() -> ChatIcon.Chat
             event.voyageId.isNotBlank() -> ChatIcon.Sailboat
             else -> ChatIcon.Compass
         }
-        icon.Draw(if (icon == ChatIcon.Sailboat) Lagoon else SosColors.onSurfaceVariant, Modifier.padding(top = 14.dp).size(18.dp))
+        icon.Draw(SosColors.onSurfaceVariant, Modifier.padding(top = 2.dp).size(18.dp))
         Column(Modifier.weight(1f)) {
-            Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { links.Origin(event) }
-            if (event.text.isNotBlank()) Text(event.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(event.action, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Muted(date.time)
+            }
+            if (event.text.isNotBlank()) Text(event.text, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodySmall,
+                color = SosColors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            links.Destination(event)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.padding(end = 10.dp)) { links.Origin(event) }
                 NavigatorLink(if (event.routingId.isBlank()) "Decision details" else "Routing session", open = details)
-                links.Outcome(event)
             }
         }
     }
-    HorizontalDivider(color = SosColors.onSurface.copy(alpha = .1f))
+    NavigatorDivider()
 }
 
 @Composable
