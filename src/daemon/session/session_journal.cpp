@@ -4,6 +4,7 @@
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -528,6 +529,49 @@ std::string SessionJournal::lastUserMessage() const {
         result += text->text;
     }
     return result;
+}
+std::vector<std::size_t> SessionJournal::voyageMessagePositions(bool result) const {
+    // Visible anchors exclude Activity, compaction and tool-only generations, even
+    // when hundreds of them separate a request from its answer.
+    constexpr auto END = std::numeric_limits<std::int64_t>::max();
+    const auto recent = [&](std::int64_t after, std::int64_t before, std::size_t limit) {
+        Statement rows(db, "SELECT r.source FROM history_visible v JOIN history_records r ON r.position=v.record "
+            "WHERE v.position>? AND v.position<? ORDER BY v.position DESC LIMIT 200");
+        rows.bind(1, after);
+        rows.bind(2, before);
+        std::vector<std::size_t> positions;
+        while (positions.size() < limit && rows.step()) {
+            const auto position = static_cast<std::size_t>(rows.integer(0));
+            const auto message = displayIndex.summary(position);
+            if (message.role != MessageRole::ASSISTANT && message.role != MessageRole::USER) continue;
+            if (message.displayOnly() || message.userSkill || message.implementationPlan || message.objectivePlan) continue;
+            positions.push_back(position);
+        }
+        std::ranges::reverse(positions);
+        return positions;
+    };
+    if (result) return recent(-1, END, 20);
+
+    // Probe the role index from both ends, not a trailing page that could miss
+    // the original request or a turn with a long series of progress messages.
+    Statement first(db, "SELECT m.position FROM messages m JOIN history_visible v ON v.id=m.id "
+        "WHERE m.role=? ORDER BY m.position LIMIT 1");
+    first.bind(1, static_cast<int>(MessageRole::USER));
+    if (!first.step()) return {};
+    std::vector<std::size_t> positions{static_cast<std::size_t>(first.integer(0))};
+    Statement last(db, "SELECT m.position,v.position FROM messages m JOIN history_visible v ON v.id=m.id "
+        "WHERE m.role=? ORDER BY m.position DESC LIMIT 2");
+    last.bind(1, static_cast<int>(MessageRole::USER));
+    if (!last.step() || last.integer(0) == first.integer(0)) return positions;
+    auto before = END;
+    do {
+        if (last.integer(0) != first.integer(0)) positions.push_back(last.integer(0));
+        const auto answer = recent(last.integer(1), before, 1);
+        if (!answer.empty()) positions.push_back(answer.front());
+        before = last.integer(1);
+    } while (last.step());
+    std::ranges::sort(positions);
+    return positions;
 }
 std::optional<std::int64_t> SessionJournal::validationBoundary(const std::string& sessionId) const {
     // Older continuations used a system marker after the copied history.

@@ -226,6 +226,12 @@ Json Integration::routeVoyage(const std::string& workspace, const std::string& s
     auto id = create ? std::string{} : args.at("sessionId").get<std::string>();
     if (!create && (store.owner(workspace, id) != owner || store.kind(id) != "voyage"))
         throw std::invalid_argument("Choose a voyage of this Navigator");
+    if (action == "update") {
+        if (store.voyageCompleted(id))
+            throw std::logic_error("This voyage is completed. Start a new voyage for a different objective.");
+        if (!reviewedVoyages.erase(id))
+            throw std::logic_error("Call navigator_read({sessionId}) for this voyage before each navigator_update.");
+    }
     const auto event = automated ? Json::parse(voyageRequest) : Json{};
     const auto source = automated ? event.at("name").get<std::string>() : "Session";
     Json entry{{"source", source}, {automated ? "routingId" : "sessionId", sessionId},
@@ -242,7 +248,7 @@ Json Integration::routeVoyage(const std::string& workspace, const std::string& s
             {"text", stop.cancelApplied ? "Cancellation requested" : "Voyage was not running"}});
         store.log(workspace, owner, entry);
         registry.publishSessionActivity(true);
-        return {{"sessionId", id}, {"stopped", stop.cancelApplied}};
+        return {{"sessionId", id}, {"cancelApplied", stop.cancelApplied}};
     }
 
     const auto text = args.at("text").get<std::string>();
@@ -356,8 +362,8 @@ asio::awaitable<void> Integration::launchVoyageTurn() {
         session->setPermissionHandler([policy = permissions, routing](const ToolPermissionRequest& request, const auto& check) {
             const auto& tool = request.toolName;
             const bool inspect = !routing && (tool == "read" || tool == "glob" || tool == "grep");
-            const bool navigate = tool == "navigator_read" || tool == "navigator_list" || (routing &&
-                (tool == "navigator_start" || tool == "navigator_update" || tool == "navigator_skip" || tool == "navigator_notify"));
+            const bool navigate = tool == "navigator_read" || tool == "navigator_list" || (!routing && tool == "voyage_outcome") ||
+                (routing && (tool == "navigator_start" || tool == "navigator_update" || tool == "navigator_skip" || tool == "navigator_notify"));
             if (request.manuallyApproved || (!inspect && !navigate) ||
                     (request.permission != "tool" && (!inspect || request.permission != tool)))
                 throw std::runtime_error("This tool is unavailable for an automated Navigator event");

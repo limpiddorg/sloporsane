@@ -697,9 +697,9 @@ Create a Navigator and use the returned ID in either first-message request:
 Supply `navigatorId` only on the first message of a new persistent Discussion.
 With `navigatorSession: true` this starts a global Session with that Navigator.
 Without the flag it starts a voyage, preserving the original request format.
-The `session.created` ID identifies the new conversation. Attach by ID, resume
-and send follow-ups as for any other Discussion. In session listings both kinds
-carry `voyage: true`; exclude them from ordinary session lists.
+The `session.created` ID identifies the new conversation. Attach by ID as for
+any other Discussion. In session listings both kinds carry `voyage: true`;
+exclude them from ordinary session lists.
 
 Each entry in `state.navigators` separates `sessions` (global conversations)
 from `voyages` (work conversations). Both include `sessionId`, `title`, `source`,
@@ -719,6 +719,18 @@ and the model's recent voyage context still prioritize recent activity.
 The Navigator's `revisions` retain its name, description (`prompt` on the wire),
 links, listeners and historical flow definitions. Inspecting them never grants
 permission or starts work.
+
+Use voyage `status` for the objective, not the execution flag `running`:
+
+- `running`: work is active. Stop still uses `execution.cancel`.
+- `paused`: check `waitingFor` for live requests. For an idle voyage, `pauseReason`
+  is `interrupted` after interruption or `validation` when the voyage explicitly
+  requests human validation. A successful turn without an outcome leaves the
+  voyage paused with no `pauseReason`. A direct reply can resume unfinished work.
+- `completed`: the voyage declared `outcome: "completed"` after verifying its
+  objective and that turn succeeded with no pending work. `execution.completed`
+  alone is insufficient. Preserve history for read-only attachment. Reject
+  follow-ups and `navigator_update`; start a new voyage instead.
 
 Each Navigator's `logbook` contains up to 50 entries, newest insertion first.
 Each entry has `id`, `at` (milliseconds since the Unix epoch), `source`, `action`
@@ -749,17 +761,24 @@ These are model tools, not `navigator.*` client commands:
   ordinary Discussion Activity, without creating a voyage or flow. Hidden routing
   decisions cannot use these tools.
 - `navigator_list({})` lists this Navigator's other voyages with their activity.
-  `navigator_read({sessionId})` reads one such voyage's status, objective when
-  available and recent visible conversation text, never tool transcripts. A
-  Session or routing decision with memory enabled can also read its notes.
+  `navigator_read({sessionId})` returns status and `messages` (`role`, `text`):
+  the first visible user message and, only if there are multiple user messages,
+  up to the two latest exchanges (request and latest visible reply if any).
+  Return messages once each, in chronological order. `result: true` instead
+  reads recent messages for general result lookup. Both views exclude Activity
+  and cap message text at 24,000 UTF-8 bytes. A Session or routing decision with
+  memory enabled can also read the voyage's notes.
 - Sessions and routing decisions can call `navigator_start({title, text})` for
   one independent objective, `navigator_update({sessionId, text})` to steer or
-  wake a voyage, or `navigator_skip({text})` to record a public reason for taking
-  no action. Start and update return `{sessionId, started, updated, queued}`;
-  acceptance is not completion. Start and update require nonblank strings of
-  at most 8192 bytes for `text` and, on start, `title`.
+  resume that same unfinished objective, or `navigator_skip({text})` to record
+  why no action is needed. Start and update return
+  `{sessionId, started, updated, queued}`; acceptance is not completion. Both
+  require nonblank strings of at most 8192 bytes for `text` and, on start, `title`.
+- Only the current voyage can call `voyage_outcome({outcome: "validation" | "completed"})`
+  before its final answer. The outcome takes effect on successful turn end.
+  `validation` signals a need for human validation and grants no permission.
 - Only a Session can call `navigator_stop({sessionId})`. It requests cancellation
-  and returns `{sessionId, stopped}` without undoing completed work.
+  and returns `{sessionId, cancelApplied}` without undoing completed work.
 - Only routing can call `navigator_notify({sessionId, text})`. It sends a report
   to one of this Navigator's global Sessions without starting another turn.
   Deliver this explicit notification via `harness.message_arrived` after any
@@ -771,11 +790,18 @@ mode. A new voyage inherits workspace, model settings and memory mode, not
 conversation history or grants. Normal permission checks apply inside the
 voyage. AI Check uses the original user request, not the generated assignment.
 
-An update can reach an attached or detached voyage. An idle voyage starts a
-turn. A busy one can accept steering only in the same mode and with the same
+Sessions and automated routing must call `navigator_read({sessionId})` for each
+candidate and check its objective, latest exchanges and status before deciding
+reuse. Each `navigator_update` consumes one fresh default read of its target in
+this turn, even for steering. The candidate read suffices for the first send.
+Never batch a read with its update. Neither `navigator_list` nor a `result: true`
+lookup substitutes for this read.
+
+An update can reach an attached or detached voyage. An idle, paused voyage
+starts a turn. A busy one accepts steering only in the same mode, with the same
 automation status and, for human-led work, the same dispatching connection.
 Otherwise the update occupies the single pending slot for a fresh turn after
-successful completion. Reject updates during preparation, with pending input,
+the current turn succeeds. Reject updates during preparation, with pending input,
 or to idle voyages with pending recovery or redo.
 
 Starting or updating a voyage does not subscribe the caller to its output.
@@ -836,13 +862,13 @@ run; linked user flows are unaffected.
 
 Listener events and incoming shares each get a single hidden routing context.
 The model treats the event as untrusted data and `targetSessionId` as a
-suggestion. It can inspect voyages, start or update independent objectives,
+suggestion. It can inspect voyages, start new objectives, update unfinished ones,
 skip or notify, but cannot stop human work, configure listeners or share again.
 Automated assignments to busy human-led voyages queue as separate turns. Both
 initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
-`navigator_list` and `navigator_read`, without inherited grants, manual approval
-replay or command interpretation. Missed intervals coalesce. A successful
-human-led voyage turn can trigger completion listeners; automated turns cannot.
+`navigator_list`, `navigator_read` and `voyage_outcome`, without inherited grants,
+manual approval replay or command interpretation. Missed intervals coalesce.
+Only human-led voyage completion can trigger completion listeners.
 
 ## Agent flows
 

@@ -76,7 +76,8 @@ std::string logExcerpt(const json& entry) {
 
 std::string lifecycleStatus(std::string action) {
     std::ranges::transform(action, action.begin(), [](unsigned char ch) { return std::tolower(ch); });
-    if (action == "completed" || action == "failed" || action == "stopped") return action;
+    if (action == "completed" || action == "paused" || action == "failed" || action == "stopped") return action;
+    if (action == "awaiting validation") return "validation";
     if (action == "cancelled") return "stopped";
     if (action == "waiting for input" || action == "waiting for you") return "waiting";
     return {};
@@ -402,7 +403,8 @@ json conversations(SessionDatabase& db, const std::string& id, const std::string
     const bool specificRouter = kind == "routing" && !routingId.empty();
     const char* query = R"(
         SELECT v.session,v.title,v.source,v.updated,v.navigation,v.status,launch.text,launch.at,
-            (SELECT json_group_array(session ORDER BY session) FROM subscriptions WHERE voyage=v.session)
+            (SELECT json_group_array(session ORDER BY session) FROM subscriptions WHERE voyage=v.session),
+            v.pause_reason
         FROM voyages v LEFT JOIN logbook launch ON launch.seq=(
             SELECT seq FROM logbook WHERE voyage=v.session AND navigator=v.navigator
                 AND action IN ('Created voyage','Received message') ORDER BY seq LIMIT 1)
@@ -428,6 +430,8 @@ json conversations(SessionDatabase& db, const std::string& id, const std::string
             {"exchanges", kind == "voyage" ? exchanges(db, session) : json::array()}};
         if (kind == "voyage") {
             voyage["status"] = rows.text(5);
+            voyage["running"] = voyage.at("status") == "running";
+            if (const auto reason = rows.text(9); !reason.empty()) voyage["pauseReason"] = reason;
             if (const auto objective = rows.text(6); !objective.empty()) voyage["objective"] = objective;
             if (const auto launchedAt = rows.integer(7); launchedAt > 0) voyage["launchedAt"] = launchedAt;
             voyage["sessionIds"] = json::parse(rows.text(8));
@@ -450,7 +454,7 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
     std::int64_t version;
     {
         Statement query(db, "PRAGMA user_version");
-        if (!query.step() || query.integer(0) > 5) throw std::runtime_error("Unsupported navigator database format");
+        if (!query.step() || query.integer(0) > 6) throw std::runtime_error("Unsupported navigator database format");
         version = query.integer(0);
     }
     if (version == 0) db.execute(R"(
@@ -522,7 +526,17 @@ NavigatorStore::NavigatorStore(std::filesystem::path sessionsDirectory) : db(sto
     )");
     if (version < 5) db.execute(R"(
         ALTER TABLE navigators ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
-        PRAGMA user_version=5;
+    )");
+    if (version < 6) db.execute(R"(
+        ALTER TABLE voyages ADD COLUMN pause_reason TEXT;
+        PRAGMA user_version=6;
+    )");
+    // Nothing is running at startup. Recovery marks only successfully resumed turns active.
+    // Preserve completed objectives, including those recorded by earlier versions.
+    db.execute(R"(
+        UPDATE voyages SET status='paused',
+            pause_reason=CASE WHEN status IN ('running','stopped','cancelled','failed','waiting') THEN 'interrupted' END
+        WHERE kind='voyage' AND status NOT IN ('completed','paused');
     )");
     transaction.commit();
 }
@@ -659,6 +673,18 @@ std::string NavigatorStore::kind(const std::string& sessionId) {
     return row.step() ? row.text(0) : std::string{};
 }
 
+bool NavigatorStore::voyageCompleted(const std::string& sessionId) {
+    Statement row(db, "SELECT 1 FROM voyages WHERE (session=?1 OR navigation=?1) AND kind='voyage' AND status='completed'");
+    row.bind(1, sessionId);
+    return row.step();
+}
+
+void NavigatorStore::setVoyageRunning(const std::string& sessionId, bool running) {
+    execute(db, "UPDATE voyages SET status=?,pause_reason=nullif(?,'') "
+        "WHERE session=? AND kind='voyage' AND status!='completed'",
+        running ? "running" : "paused", running ? "" : "interrupted", sessionId);
+}
+
 std::string NavigatorStore::workspaceFor(const std::string& sessionId) {
     Statement row(db, "SELECT workspace FROM voyages JOIN navigators ON id=navigator WHERE session=?1 OR navigation=?1");
     row.bind(1, sessionId);
@@ -680,8 +706,8 @@ void NavigatorStore::bind(const std::string& workspace, const std::string& navig
     if (!title.empty()) validate(title, "title", MAX_TEXT);
     validate(source, "source", MAX_TEXT);
     if (!workspaceFor(sessionId).empty()) throw std::invalid_argument("Voyage already bound");
-    execute(db, "INSERT INTO voyages(session,navigator,title,source,updated,kind) VALUES(?,?,?,?,?,?)",
-        sessionId, navigatorId, title, source, nowMs(), kind);
+    execute(db, "INSERT INTO voyages(session,navigator,title,source,updated,kind,status) VALUES(?,?,?,?,?,?,?)",
+        sessionId, navigatorId, title, source, nowMs(), kind, kind == "voyage" ? "paused" : "idle");
 }
 
 void NavigatorStore::bindNavigation(const std::string& workspace, const std::string& voyageId,
@@ -720,17 +746,22 @@ void NavigatorStore::record(const std::string& workspace, const std::string& ses
     const auto id = owner(workspace, voyage);
     if (id.empty() || isDeleted(id) || revision < 1 || revision > current(db, id).revision)
         throw std::invalid_argument("Unknown voyage or navigator revision");
+    if (voyageCompleted(voyage)) throw std::logic_error("This voyage is completed. Start a new voyage instead.");
     Transaction transaction(db);
     execute(db, "INSERT INTO turns(navigator,session,navigation,anchor,revision) VALUES(?,?,?,?,?)",
         id, voyage, !discussion.empty(), anchor, revision);
     execute(db, "UPDATE voyages SET updated=? WHERE session=?", nowMs(), voyage);
+    setVoyageRunning(sessionId, true);
     transaction.commit();
 }
 
 void NavigatorStore::retract(const std::string& sessionId, const std::string& anchor) {
     const auto discussion = discussionFor(sessionId);
+    Transaction transaction(db);
     execute(db, "DELETE FROM turns WHERE session=? AND navigation=? AND anchor=?",
         discussion.empty() ? sessionId : discussion, !discussion.empty(), anchor);
+    setVoyageRunning(sessionId, false);
+    transaction.commit();
 }
 
 void NavigatorStore::exchange(const std::string& workspace, const std::string& fromSessionId,
@@ -807,8 +838,17 @@ std::string NavigatorStore::log(const std::string& workspace, const std::string&
     if (!session.empty() && !voyage.empty())
         execute(db, "INSERT INTO subscriptions(voyage,session) VALUES(?,?) ON CONFLICT DO NOTHING", voyage, session);
     const auto status = lifecycleStatus(action);
-    execute(db, "UPDATE voyages SET updated=?, status=coalesce(nullif(?,''),status) WHERE session IN (?,?,?)",
-        at, status, session, voyage, routing);
+    execute(db, "UPDATE voyages SET updated=?, status=coalesce(nullif(?,''),status) WHERE session IN (?,?)",
+        at, status, session, routing);
+    if (!voyage.empty()) {
+        execute(db, "UPDATE voyages SET updated=? WHERE session=?", at, voyage);
+        if (!status.empty()) {
+            const auto reason = status == "validation" ? "validation" :
+                status == "stopped" || status == "failed" ? "interrupted" : "";
+            execute(db, "UPDATE voyages SET status=?, pause_reason=nullif(?,'') WHERE session=? AND status!='completed'",
+                status == "completed" ? "completed" : "paused", reason, voyage);
+        }
+    }
     transaction.commit();
     return id;
 }

@@ -1196,6 +1196,72 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.get_by_text('Private plan')).to_be_visible()
         return navigator, voyage
 
+    async def test_voyage_validation_resumes_in_place_and_completion_requires_a_new_objective(self):
+        page = self.page
+        summary = dict(id='summary', role='activity', content=[], count=2, kinds=['read'])
+        owner, voyage = await self.open_saved_voyage(summary)
+        status = page.locator('.voyage-actions').get_by_role('status')
+        draft = page.get_by_label('Discussion draft', exact=True)
+        cancel = page.get_by_role('button', name='Cancel execution')
+        voyage.update(status='paused', pauseReason='validation')
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(status).to_have_text('Paused')
+        await expect(page.get_by_text('Awaiting validation')).to_be_visible()
+        await expect(page.get_by_text('Reply to resume this voyage.')).to_be_visible()
+        await expect(draft).to_have_attribute('placeholder', 'Reply to Marketing')
+        await expect(cancel).to_have_count(0)
+        await draft.fill('Looks good. Please deliver.')
+        await draft.press('Enter')
+        reply = await self.next_request('message.send')
+        self.assertNotIn('navigatorId', reply)
+        self.assertFalse(any(r['type'] == 'session.new' for r in self.requests))
+        voyage.update(status='running', running=True)
+        del voyage['pauseReason']
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='message.accepted', requestId=reply['requestId'], sessionId=voyage['sessionId']))
+        await expect(status).to_have_text('Running')
+        await expect(cancel).to_be_visible()
+        await expect(page.get_by_text('Awaiting validation')).to_have_count(0)
+        await self.emit(dict(type='execution.completed', sessionId=voyage['sessionId']))
+        voyage.update(status='completed', running=False)
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(status).to_have_text('Completed')
+        await expect(page.get_by_text('Objective reached')).to_be_visible()
+        await expect(page.get_by_text('Private plan')).to_be_visible()
+        await expect(draft).to_have_count(0)
+        await expect(cancel).to_have_count(0)
+        await expect(page.get_by_role('tab', name='Activity')).to_have_count(0)
+        history = page.get_by_role('region', name='Conversation history')
+        await expect(history.get_by_role('button', name='Activity · 2 steps')).to_be_visible()
+        await page.get_by_role('button', name='New voyage', exact=True).click()
+        await self.confirm_voyage_detach()
+        await expect(draft).to_have_value('')
+        await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
+        await draft.fill('Review winter campaign.')
+        await draft.press('Enter')
+        start = await self.next_request('message.send')
+        self.assertEqual((start['navigatorId'], start['text']), (owner['id'], 'Review winter campaign.'))
+        self.assertNotIn('navigatorSession', start)
+
+    async def test_voyage_paused_during_input_or_after_stop_is_not_completed(self):
+        page = self.page
+        _, voyage = await self.open_saved_voyage()
+        status = page.locator('.voyage-actions').get_by_role('status')
+        await self.emit(dict(type='execution.preparing', sessionId=voyage['sessionId']))
+        voyage.update(status='paused', running=True, waitingFor='permission')
+        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await expect(status).to_have_text('Paused')
+        await expect(page.get_by_role('button', name='Cancel execution')).to_have_count(0)
+        await self.emit(dict(type='execution.cancelled', sessionId=voyage['sessionId']))
+        del voyage['waitingFor']
+        for state in ('paused', 'stopped'):
+            voyage.update(status=state, running=False, pauseReason='interrupted')
+            await self.emit(dict(type='navigator.state', state=self.navigator_state))
+            await expect(status).to_have_text('Paused')
+            await expect(page.get_by_text('Awaiting validation')).to_have_count(0)
+            await expect(page.get_by_text('Objective reached')).to_have_count(0)
+            await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
+
     async def test_voyage_activity_expands_below_the_answer_without_losing_the_draft(self):
         page = self.page
         summary = dict(id='summary', role='activity', content=[], count=2, kinds=['read'])
@@ -1351,7 +1417,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Running', exact=True)).to_be_visible()
         voyage['navigationWaitingFor'] = 'permission'
         await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        await expect(page.get_by_text('Waiting for you', exact=True)).to_be_visible()
+        await expect(page.locator('.voyage-actions').get_by_role('status')).to_have_text('Paused')
         await expect(draft).to_have_value('Keep this draft')
         await draft.press('Enter')
         self.assertEqual((await self.next_request('message.send'))['text'], 'Keep this draft')
@@ -1437,7 +1503,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                      running=True, turns=[], memories=[], exchanges=[])
         second = dict(first, sessionId='c' * 32, title='Winter launch', running=False,
                       navigationSessionId='d' * 32, navigationRunning=True)
-        pending = dict(first, sessionId='e' * 32, title='Campaign review', waitingFor='permission', status='waiting')
+        pending = dict(first, sessionId='e' * 32, title='Campaign review', waitingFor='permission', status='paused')
         owner['voyages'] = [first, second, pending]
         # A running direct Session must not light up its owner's Voyages.
         self.navigator_state['navigators'].append(dict(owner, name='Design', id='peer', voyages=[],
@@ -1449,6 +1515,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         design = sidebar.locator('.navigator-row').filter(has_text='Design')
         voyages = sidebar.get_by_role('button', name='Voyages')
         await expect(panel.get_by_role('status')).to_have_text('2 running')
+        await expect(panel.locator('.flow-status')).to_have_text(['Running', 'Running', 'Paused'])
         await expect(panel.locator('.loading-buoy')).to_have_count(4)  # Name, section and both rows.
         await expect(voyages.locator('.loading-buoy')).to_have_count(1)
         await expect(marketing.locator('.loading-buoy')).to_have_count(1)
@@ -1476,6 +1543,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         second.update(navigationRunning=False, status='completed')
         await self.emit(dict(type='navigator.state', state=self.navigator_state))
         await expect(panel.get_by_role('status')).to_have_text('0 running')
+        await expect(panel.locator('.flow-status')).to_have_text(['Completed', 'Completed', 'Paused'])
         await expect(panel.locator('.loading-buoy')).to_have_count(0)
         await expect(sidebar.locator('.loading-buoy')).to_have_count(0)
         for item in (marketing, voyages, panel):
@@ -1522,7 +1590,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         navigator['voyages'][1].update(navigationSessionId='e' * 32, navigationRunning=True, navigationWaitingFor='permission')
         await self.emit(dict(type='navigator.state', state=self.navigator_state))
         await expect(panel.get_by_role('img', name='Awaiting decision')).to_have_count(2)
-        await expect(panel.get_by_role('button', name=re.compile(second['title']))).to_contain_text('Waiting for you')
+        await expect(panel.get_by_role('button', name=re.compile(second['title']))).to_contain_text('Paused')
 
     async def test_sidebar_imports_only_legacy_pins_without_a_daemon_choice(self):
         page = self.page

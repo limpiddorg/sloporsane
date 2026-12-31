@@ -49,7 +49,9 @@
   import NavigatorSections from './lib/navigators/NavigatorSections.svelte';
   import NavigatorPicker from './lib/navigators/NavigatorPicker.svelte';
   import NavigatorRowDialog from './lib/navigators/NavigatorRowDialog.svelte';
-  import { voyageRunning, voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
+  import VoyageStatus from './lib/navigators/VoyageStatus.svelte';
+  import { CircleCheck, CirclePause } from '@lucide/svelte';
+  import { voyageRunning, voyageStatus, voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
@@ -227,7 +229,8 @@
   const voyage = $derived(voyageOwner?.voyages.find(attachedVoyage));
   const navigation = $derived(!!voyage?.navigationSessionId && voyage.navigationSessionId === live.session?.id);
   const deletedNavigator = $derived(!!voyageOwner?.deleted);
-  const readOnlyVoyage = $derived(navigation || deletedNavigator);
+  const completedVoyage = $derived(voyage?.status === 'completed');
+  const readOnlyVoyage = $derived(navigation || deletedNavigator || completedVoyage);
   const voyageTabs = $derived(!navigation && !!voyage?.exchanges.length);
   let voyageTab = $state<'discussion' | 'peers'>('discussion');
   function selectVoyageTab(value: string) {
@@ -492,7 +495,7 @@
   const voyageIds = $derived(new Set(voyages.flatMap(v => v.navigationSessionId ? [v.sessionId, v.navigationSessionId] : [v.sessionId])));
   const catalog = $derived(live.sessions.filter(session => !session.voyage && !voyageIds.has(session.id)));
   const unreadVoyages = $derived(new Set(live.sessions.filter(s => s.unseenCompletion && voyageIds.has(s.id)).map(s => s.id)));
-  const waitingVoyages = $derived(new Set(voyages.filter(v => v.status === 'waiting' || v.waitingFor || v.navigationWaitingFor ||
+  const waitingVoyages = $derived(new Set(voyages.filter(v => v.pauseReason === 'validation' || v.status === 'waiting' || v.waitingFor || v.navigationWaitingFor ||
     live.sessionActivity[v.sessionId]?.waitingFor || (v.navigationSessionId && live.sessionActivity[v.navigationSessionId]?.waitingFor))
     .map(v => v.sessionId)));
   // Streaming the current reply must not re-sort the full session catalog.
@@ -524,14 +527,9 @@
   function navigationStatus(item: Voyage) {
     return item.navigationSessionId && conversationStatus(item.navigationSessionId, item.navigationRunning, item.navigationWaitingFor);
   }
-  function voyageStatus(item: Voyage) {
-    const discussion = conversationStatus(item.sessionId, item.running, item.waitingFor);
-    const navigation = navigationStatus(item);
-    if (discussion === 'Waiting for you' || navigation === 'Waiting for you') return 'Waiting for you';
-    if (discussion || navigation) return 'Running';
-    if (item.status === 'waiting') return 'Waiting for you';
-    return item.status ? item.status.charAt(0).toUpperCase() + item.status.slice(1) : '';
-  }
+  const currentVoyageStatus = $derived(voyage && voyageStatus(voyage, !!live.permission || !!live.question, working));
+  const activeExecution = $derived(working && (!voyage || navigation || currentVoyageStatus === 'Running'));
+  const awaitingValidation = $derived(currentVoyageStatus === 'Paused' && voyage?.pauseReason === 'validation');
   const attachedId = $derived(live.info.discussion_id || live.session?.id);
   const currentSessionId = $derived(choice ? choice.id : inChat ? attachedId : null);
   const runningId = $derived(working ? attachedId : undefined);
@@ -775,8 +773,9 @@
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
-    deletedNavigator ? [['PgUp/PgDn', 'Scroll']] :
+    deletedNavigator || completedVoyage ? [['PgUp/PgDn', 'Scroll']] :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
+    currentVoyageStatus === 'Paused' && live.running && !navigation ? [['PgUp/PgDn', 'Scroll']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
     navigation ? [['PgUp/PgDn', 'Scroll'], ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
     run ? [['Tab', 'Focus'], ...(ready && canSendRun ?
@@ -1115,7 +1114,7 @@
   // pagehide follows only a confirmed unload; a reload of this tab resumes within the server grace period.
   function pageHide() { if (switchingDaemon) connection.close(); else reconnectOnShow = connection.releaseOnUnload(); }
   function pageShow(event: PageTransitionEvent) { if (event.persisted && reconnectOnShow) start(); }
-  $effect(() => { document.title = choice ? `${choiceTitle} · SOS` : `${live.running ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
+  $effect(() => { document.title = choice ? `${choiceTitle} · SOS` : `${live.running && activeExecution ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
   async function request(type: string, fields: Payload = {}) {
     error = '';
     // The daemon processes a session switch after the send, preserving the running turn.
@@ -1622,7 +1621,7 @@
       return;
     }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
-    if (deletedNavigator && !['PageUp', 'PageDown'].includes(event.key)) return;
+    if ((deletedNavigator || completedVoyage) && !['PageUp', 'PageDown'].includes(event.key)) return;
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
       return;
@@ -1648,7 +1647,7 @@
     if (event.ctrlKey) return;
     if (event.key === 'PageUp' || event.key === 'PageDown') {
       event.preventDefault(); pageScroll(document.querySelector('.reading-pane'), event.key === 'PageUp' ? -1 : 1);
-    } else if (event.key === 'Escape' && working && ready && !frozenDiscussion) {
+    } else if (event.key === 'Escape' && activeExecution && ready && !frozenDiscussion) {
       event.preventDefault(); void cancel();
     } else if (event.key === 'Tab' && !event.shiftKey && target.id === 'live-draft' && !implementing && !live.running && ready) {
       event.preventDefault(); void changeMode(mode === 'sane' ? 'slop' : 'sane');
@@ -2203,7 +2202,7 @@
             <Icon name="chevronLeft" size="sm" />Back to voyage
           </Button>
           <strong>Navigation history</strong>
-          {#if working && !deletedNavigator}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
+          {#if working && !deletedNavigator && !completedVoyage}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
         {:else}
           <TabBar id="voyage-tab" panelId="workspace-panel" label="Voyage views" value={voyageTab} onselect={selectVoyageTab}
             items={[
@@ -2227,7 +2226,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : voyageHeader && voyageTabs ? `voyage-tab-${voyageTab}` : undefined}
     <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab}>
-      {#if inspecting || frozenDiscussion || archived || child || deletedNavigator || showPeers}{@render recoveryPill()}{/if}
+      {#if inspecting || frozenDiscussion || archived || child || deletedNavigator || completedVoyage || showPeers}{@render recoveryPill()}{/if}
       {#if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
@@ -2322,6 +2321,19 @@
           {/snippet}
           {#if deletedNavigator}
             <p class="secondary">Deleted Navigator · Read-only</p>
+          {:else if completedVoyage && voyageHeader && !navigation}
+            <div class="composer-host chat-composer-host">
+              <div class="composer-notices">
+                {@render implementationStatus()}
+                <div class="voyage-completed">
+                  <div>
+                    <strong><CircleCheck size={18} aria-hidden="true" />Objective reached</strong>
+                    This voyage is read-only. Start a new voyage for a different objective.
+                  </div>
+                  <Button variant="primary" disabled={!canChooseSession} onclick={() => openVoyage(voyageHeader.id)}><Icon name="plus" /> New voyage</Button>
+                </div>
+              </div>
+            </div>
           {:else if run && live.question?.type !== 'bash_prompt.requested'}
             {@const running = working && !live.permission && !live.question}
             <div class="composer-host chat-composer-host run-host">
@@ -2391,6 +2403,12 @@
               <div class="composer-notices">
               {@render status()}
               {#if !run && !navigation}{@render pendingMessage()}{/if}
+              {#if !navigation && !working && currentVoyageStatus === 'Paused'}
+                <div class="voyage-paused">
+                  <strong><CirclePause size={15} aria-hidden="true" />{awaitingValidation ? 'Awaiting validation' : 'Voyage paused'}</strong>
+                  Reply to resume this voyage.
+                </div>
+              {/if}
               {#if working && !live.permission && !live.question && !generating && !compaction && (live.summary || live.retry || !waiting.length)}<StatusBox inline={!live.summary && !live.retry}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
                 {:else if live.retry}<RetryStatus retry={live.retry} />
@@ -2398,7 +2416,7 @@
               </StatusBox>{/if}</div>
               <div class="composer-input-region">
                 {#if !child && !showPeers}{@render recoveryPill()}{/if}
-               {#if !navigation}<WorkspaceWaves active={working && !live.permission && !live.question && !live.retry && live.connected} />{/if}
+               {#if !navigation}<WorkspaceWaves active={activeExecution && !live.permission && !live.question && !live.retry && live.connected} />{/if}
               <div class="ds-resize" use:resize><div class="ds-resize-content">
                 {#if live.connected && !live.recovery && live.question?.type === 'bash_prompt.requested'}
                   {#key `${live.question.sessionId}/${live.question.questionId}`}
@@ -2444,7 +2462,7 @@
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
-                   bind:value={composer.text} placeholder={voyageOwner ? `Message ${voyageOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
+                   bind:value={composer.text} placeholder={voyageOwner ? `${awaitingValidation ? 'Reply to' : 'Message'} ${voyageOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
@@ -2472,7 +2490,7 @@
                         <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
                       {/key}
                     </div>
-                    {@render composerActions(working ? 'Queue message' : 'Send', !canSend, working)}
+                    {@render composerActions(working ? 'Queue message' : 'Send', !canSend, activeExecution)}
                   </div>
                 </div>
                 {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
@@ -2501,7 +2519,7 @@
             <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
               compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
-              onAnnotate={!navigation && !run && !child && fileKey ? annotatePreview : undefined}
+              onAnnotate={!readOnlyVoyage && !run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if showPeers && voyageHeader && voyage}
@@ -2525,11 +2543,10 @@
   </div>
 </main>
 {#snippet voyageActions(ownerId: string, item: Voyage)}
-  {@const status = voyageStatus(item)}
-  {#if showPeers && working && status === 'Running'}
+  {#if showPeers && working && currentVoyageStatus === 'Running'}
     <span class="voyage-status activity" role="status"><span class="activity-label">Activity</span><LoadingBuoy /></span>
-  {:else if status}
-    <span class="voyage-status" class:awaiting={status === 'Waiting for you'} role="status">{status}</span>
+  {:else if currentVoyageStatus}
+    <span role="status"><VoyageStatus status={currentVoyageStatus} /></span>
   {/if}
   {#if item.navigationSessionId && !showPeers}
     {@const historyStatus = navigationStatus(item)}

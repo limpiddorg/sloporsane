@@ -17,8 +17,20 @@ internal data class NavigatorConversation(
     val navigationSessionId: String = "", val navigationRunning: Boolean = false, val navigationWaitingFor: String = "",
     val navigationTurns: List<NavigatorTurn> = emptyList(), val turns: List<NavigatorTurn> = emptyList(),
     val memories: List<NavigatorNote> = emptyList(), val exchanges: List<NavigatorExchange> = emptyList(),
+    val pauseReason: String = "",
 ) {
     val displayTitle get() = title.ifBlank { objective.ifBlank { sessionId } }
+    val completed get() = status == "completed"
+    val awaitingInput get() = pauseReason == "validation" || status == "waiting" ||
+        waitingFor.isNotBlank() || navigationWaitingFor.isNotBlank()
+
+    // A worker can still be running while blocked on a human response.
+    fun voyageStatus(waiting: Boolean = false) = when {
+        completed -> "completed"
+        waiting || awaitingInput -> "paused"
+        status == "running" || status.isEmpty() && (running || navigationRunning) -> "running"
+        else -> "paused"
+    }
 }
 
 internal data class NavigatorListener(
@@ -53,9 +65,8 @@ internal data class Navigator(
 ) {
     val hasOlder get() = !(logbookEnd ?: (logbook.size < LogbookPageSize))
 
-    // The daemon can still report a running turn while it waits for human input.
     fun hasWorkingVoyage(waiting: Set<String>) = voyages.any {
-        it.sessionId !in waiting && (it.running || it.navigationRunning)
+        it.voyageStatus(it.sessionId in waiting) == "running"
     }
 
     fun recentSession(now: Long): NavigatorConversation? = sessions.maxByOrNull { it.updatedAt }
@@ -120,6 +131,7 @@ private fun Record.navigatorConversation() = NavigatorConversation(
             NavigatorExchangeMessage(it.str("navigatorId"), it.str("text"))
         })
     },
+    pauseReason = str("pauseReason"),
 )
 
 private fun Record.navigator() = Navigator(

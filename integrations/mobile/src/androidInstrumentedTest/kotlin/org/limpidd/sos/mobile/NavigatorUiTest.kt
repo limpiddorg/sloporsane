@@ -54,8 +54,9 @@ class NavigatorUiTest {
             obj("sessionId" to "loading", "title" to "Loading screen", "status" to "completed",
                 "sessionIds" to listOf("recent"), "launchedAt" to startupLaunch - 86_400_000L, "updatedAt" to now),
             obj("sessionId" to "network", "title" to "Network calls", "status" to "running", "running" to true, "updatedAt" to now),
-            obj("sessionId" to "checklist", "title" to "Release checklist", "status" to "waiting", "running" to true,
-                "waitingFor" to "question", "updatedAt" to now)),
+            obj("sessionId" to "checklist", "title" to "Release checklist", "status" to "paused", "running" to true,
+                "waitingFor" to "question", "updatedAt" to now),
+            obj("sessionId" to "review", "title" to "Review release", "status" to "paused", "pauseReason" to "validation")),
         "logbook" to listOf(obj("id" to "event", "at" to now, "source" to "Session", "action" to "Created voyage",
             "text" to "Measure cold starts.", "sessionId" to "recent", "voyageId" to "startup")))
     private val release = obj("id" to "release", "name" to "Release checks", "revision" to 1, "prompt" to "Prepare releases.")
@@ -218,8 +219,8 @@ class NavigatorUiTest {
         action("Release checks").assert(!running)
         action("Product quality").assert(running and attention).performClick()
         action("Voyages").assert(running and attention).performClick()
-        action("Network calls").assert(running)
-        action("Release checklist").assert(!running)
+        action("Network calls").assert(running and hasText("Running"))
+        action("Release checklist").assert(!running and hasText("Paused"))
         compose.onNodeWithContentDescription("Search voyages").performTextInput("startup")
         action("Network calls").assertDoesNotExist()
         action("Voyages").assertIsSelected().assert(running and attention)
@@ -263,15 +264,46 @@ class NavigatorUiTest {
         action("Release checks").assert(!waiting and !unread)
         action("Product quality").assert(waiting and unread).performClick()
         action("Voyages").assert(waiting and unread).performClick()
-        action("Release checklist").assert(waiting)
+        action("Release checklist").assert(waiting and hasText("Paused") and !hasContentDescription("Running"))
         action("Loading screen").assert(unread)
         compose.runOnIdle { assertFalse(requests.any { it.kind == "session.attach" }) }
         action("Startup latency").assert(unread).performClick()
-        compose.onNodeWithText("Message Product quality").assertIsDisplayed()
+        compose.onNodeWithText("Objective reached").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
         back()
         action("Startup latency").assert(!unread)
         action("Loading screen").assert(unread)
         action("Release checklist").assert(waiting)
+    }
+
+    @Test
+    fun completedVoyageOffersANewObjectiveUnderTheSameNavigator() = withDrawer(compact = true) {
+        action("Product quality").performClick()
+        action("Voyages").performClick()
+        action("Startup latency").assert(hasText("Completed")).performClick()
+        compose.onNodeWithContentDescription("Send message").assertDoesNotExist()
+        action("New voyage").assertIsDisplayed().performClick()
+        val request = send("Product quality", "Measure warm starts.")
+        assertEquals("quality", request.str("navigatorId"))
+        assertFalse("navigatorSession" in request)
+    }
+
+    @Test
+    fun awaitingValidationKeepsTheReplyComposerInTheVoyage() = withDrawer(compact = true) {
+        action("Product quality").performClick()
+        action("Voyages").performClick()
+        compose.onNodeWithContentDescription("Search voyages").performTextInput("Review release")
+        action("Review release").assert(hasText("Paused")).performClick()
+        compose.onNodeWithText("Awaiting validation").assertIsDisplayed()
+        compose.onNodeWithText("Reply to resume this voyage.").assertIsDisplayed()
+        compose.onNodeWithText("Reply to Product quality").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("Looks good.")
+        compose.onNodeWithContentDescription("Send message").performClick()
+        compose.runOnIdle {
+            val request = requests.single { it.kind == "message.send" }
+            assertEquals("Looks good.", request.str("text"))
+            assertFalse("navigatorId" in request || "navigatorSession" in request)
+        }
     }
 
     @Test

@@ -10,7 +10,7 @@
   import NavigatorSettings from './NavigatorSettings.svelte';
   import ExchangeView from './ExchangeView.svelte';
   import RevisionHistory from './RevisionHistory.svelte';
-  import { dateLabel, updatedLabel, voyageRunning, voyageTitle, type Navigator, type PanelProps, type Voyage } from './types';
+  import { dateLabel, updatedLabel, voyageStatus, voyageTitle, type Navigator, type PanelProps, type Voyage } from './types';
 
   let { navigator, state: catalog, section, busy, canChooseSession, error, unreadVoyages, waitingVoyages,
     logbookContext, oncommand, onselect, onvoyage, onsession, onopenflow, onback, running }: PanelProps & { navigator: Navigator; running: number } = $props();
@@ -98,10 +98,10 @@
   </div>
   <div class="grid heading secondary"><span>Voyage</span><span>Origin</span><span>Status</span><span>Launched</span></div>
   {#each voyages as voyage (voyage.sessionId)}
-    {@const working = voyageRunning(voyage, waitingVoyages)}
     {@const pending = waitingVoyages.has(voyage.sessionId)}
     {@const unread = unreadVoyages.has(voyage.sessionId)}
-    {@const status = pending ? 'waiting' : working ? 'running' : voyage.status || 'completed'}
+    {@const status = voyageStatus(voyage, pending)}
+    {@const working = status === 'Running'}
     {@const session = origin(voyage)}
     <div class="activity-row">
       <Button class="grid" variant="ghost" disabled={!canChooseSession} title={voyage.objective} onclick={() => onvoyage(navigator.id, voyage.sessionId)}>
@@ -115,9 +115,7 @@
           {#if session || voyage.source === 'You'}<MessageCircle size={15} />{:else}<Icon name="link" />{/if}
           {session ? voyageTitle(session) : voyage.source}
         </span>
-        <span class="flow-status" data-status={status === 'completed' ? 'success' : status === 'failed' ? 'failure' : status}>
-          {pending ? 'Waiting for you' : status.charAt(0).toUpperCase() + status.slice(1)}
-        </span>
+        <span class="flow-status" data-status={status === 'Completed' ? 'success' : working ? 'running' : 'waiting'}>{status}</span>
         {#if voyage.launchedAt != null}
           <time class="sub" title={dateLabel(voyage.launchedAt)}>{updatedLabel(voyage.launchedAt)}</time>
         {:else}<span class="sub">–</span>{/if}

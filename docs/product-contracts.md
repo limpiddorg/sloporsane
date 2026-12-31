@@ -915,14 +915,28 @@ REPLACE_ALL ["old value","new value"]
   or flow for these checks. If blocked, report the limitation without delegating
   automatically.
 - Use voyages for independent work, including large reviews. A Session has no
-  other workspace tools, subsessions or one-off flows. Check existing voyages
-  first. Give each independent objective its own voyage with enough context and
-  verification criteria to work without the Session's history. In both Sane and
-  Slop, a Session can start, update, explicitly read or stop its Navigator's
-  voyages. Acknowledge dispatch without waiting for a report. Use `navigator_read`
-  when the user's request calls for details, never to poll or trigger a follow-up
-  loop. Human-led assignments use the sending turn's mode and normal tool
-  permissions. Cancellation does not undo changes.
+  other workspace tools, subsessions or one-off flows. Give each independent
+  objective its own voyage with enough context and verification criteria to work
+  without the Session's history. In Sane and Slop, a Session can start, update,
+  read or stop its Navigator's voyages. Human-led assignments use the sending
+  turn's mode and normal tool permissions. Acknowledge dispatch without waiting
+  for a report. Never poll or trigger a follow-up loop.
+- Sessions and automated routing must list voyages and read each candidate with
+  `navigator_read({sessionId})` before deciding whether to reuse it. Continue only
+  the same unfinished objective. Moving Activity after delivering tabs is a new
+  feature, even on the same screen. Each `navigator_update` requires one fresh
+  default read of its target, including steering active work or sending twice in
+  one turn. The candidate read counts for one send; `result: true` does not.
+  Users can reply directly in a voyage.
+- Show **Running** during active work and keep **Stop** available. Stopping
+  pauses the voyage without undoing changes or erasing history. Show **Paused**
+  while awaiting input or after a turn without an explicit outcome. A reply can
+  resume the same objective.
+- Only the voyage can call `voyage_outcome`. Use `validation` only when human
+  validation is needed. This shows **Awaiting validation**, not a permission grant.
+  Use `completed` only after verifying the objective. **Completed** requires that
+  turn to succeed. Keep the history read-only and offer **New voyage** instead
+  of restarting it.
 - Within a voyage, Discussion with the user, Navigation (execution) and explicit
   Co-Navigator exchanges share one context. Work happens in the conversation,
   under its normal mode and permission rules, not in a second Navigation worker.
