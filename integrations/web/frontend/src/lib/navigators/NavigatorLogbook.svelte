@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { CornerDownRight, MessageCircle, Sailboat } from '@lucide/svelte';
+  import { MessageCircle, Sailboat } from '@lucide/svelte';
   import Button from '../Button.svelte';
   import Icon from '../ui/Icon.svelte';
   import Select from '../ui/Select.svelte';
@@ -30,69 +30,74 @@
   const effects = $derived(entries.filter(entry => entry.parentId === selected).reverse());
   const oldest = $derived(entries.at(-1));
   const hasOlder = $derived(navigator.logbookEnd === undefined ? entries.length >= 50 : !navigator.logbookEnd);
+
+  function outcomeTone(action: string) {
+    if (action === 'Completed') return 'success';
+    if (action === 'Waiting for input') return 'waiting';
+    if (action === 'Failed') return 'failure';
+  }
 </script>
 
-{#snippet sessionLink(id: string)}
-  <button type="button" class="link" disabled={!canChooseSession || !sessions.has(id)} onclick={() => onsession(navigator.id, id)}>
-    Session: {sessions.get(id) ?? id} <Icon name="chevronRight" size="sm" />
+{#snippet sessionLink(id: string, compact = false)}
+  <button type="button" class="link" aria-label="Session: {sessions.get(id) ?? id}" disabled={!canChooseSession || !sessions.has(id)} onclick={() => onsession(navigator.id, id)}>
+    {#if compact}{sessions.get(id) ?? id}{:else}Session: {sessions.get(id) ?? id} <Icon name="chevronRight" size="sm" />{/if}
   </button>
 {/snippet}
 
-{#snippet voyageLink(id: string)}
-  <button type="button" class="link" disabled={!canChooseSession || !voyages.has(id)} onclick={() => onvoyage(navigator.id, id)}>
-    Voyage: {voyages.get(id) ?? id} <Icon name="chevronRight" size="sm" />
+{#snippet voyageLink(id: string, compact = false)}
+  <button type="button" class="link" aria-label="Voyage: {voyages.get(id) ?? id}" disabled={!canChooseSession || !voyages.has(id)} onclick={() => onvoyage(navigator.id, id)}>
+    {#if compact}{voyages.get(id) ?? id}{:else}Voyage: {voyages.get(id) ?? id} <Icon name="chevronRight" size="sm" />{/if}
   </button>
 {/snippet}
 
-{#snippet origin(entry: LogbookEntry)}
+{#snippet origin(entry: LogbookEntry, compact = false)}
   {#if entry.triggerId}
-    <button type="button" class="link" onclick={() => onselect(navigator.id, 'triggers')}>
-      Trigger: {entry.source} <Icon name="chevronRight" size="sm" />
+    <button type="button" class="link" aria-label="Trigger: {entry.source}" onclick={() => onselect(navigator.id, 'triggers')}>
+      {#if compact}{entry.source}{:else}Trigger: {entry.source} <Icon name="chevronRight" size="sm" />{/if}
     </button>
   {:else if entry.sessionId && !entry.routingId}
-    {@render sessionLink(entry.sessionId)}
+    {@render sessionLink(entry.sessionId, compact)}
   {:else if entry.voyageId && !entry.routingId}
-    {@render voyageLink(entry.voyageId)}
+    {@render voyageLink(entry.voyageId, compact)}
   {:else}
     <span>{entry.source}</span>
   {/if}
 {/snippet}
 
-{#snippet outcome(entry: LogbookEntry)}
-  <span>{entry.action}</span>
-  {#if entry.voyageId && (entry.sessionId || entry.routingId)}{@render voyageLink(entry.voyageId)}{/if}
-  {#if entry.sessionId && entry.routingId}{@render sessionLink(entry.sessionId)}{/if}
+{#snippet outcome(entry: LogbookEntry, compact = false)}
+  <span class="flow-status" data-status={outcomeTone(entry.action)}>{entry.action}</span>
+  {#if entry.voyageId && (entry.sessionId || entry.routingId)}{@render voyageLink(entry.voyageId, compact)}{/if}
+  {#if entry.sessionId && entry.routingId}{@render sessionLink(entry.sessionId, compact)}{/if}
 {/snippet}
 
-<div class="toolbar">
-  <h1>Logbook</h1>
+<div class="activity-heading">
+  <h2 class="type-subsection">Logbook <span class="sub">{filtered.length}</span></h2>
   <Select label="Source" bind:value={source} options={sources} />
   <Select label="Voyage or session" bind:value={context} options={contexts} />
 </div>
 {#each filtered as entry, index (entry.id)}
   {#if !index || dayLabel(filtered[index - 1].at) !== dayLabel(entry.at)}
-    <div class="day"><h2>{dayLabel(entry.at)}</h2>{#if !index}Local time{/if}</div>
+    <div class="day"><h3>{dayLabel(entry.at)}</h3>{#if !index}<span class="sub">Local time</span>{/if}</div>
+    <div class="grid log heading secondary"><span>Time</span><span>Source</span><span>Event</span><span>Outcome</span></div>
   {/if}
-  <article>
-    <time title={dateLabel(entry.at)}>{timeLabel(entry.at)}</time>
-    <div class="symbol">
-      {#if entry.sessionId && !entry.routingId}<MessageCircle size={16} aria-hidden="true" />
-      {:else if entry.voyageId && !entry.routingId}<Sailboat size={16} aria-hidden="true" />
-      {:else}<Icon name="link" />{/if}
-    </div>
-    <div>
-      <div class="origin">{@render origin(entry)}</div>
-      {#if entry.text}<p class="excerpt">{entry.text}</p>{/if}
-      <div class="decision">
-        <button type="button" class="link" onclick={() => selected = entry.id}>
-          <CornerDownRight size={16} aria-hidden="true" /> {entry.routingId ? 'Routing session' : 'Decision details'}
-        </button>
-        <Icon name="arrowRight" /> {@render outcome(entry)}
+  <article class="activity-row">
+    <div class="grid log">
+      <time class="sub" title={dateLabel(entry.at)}>{timeLabel(entry.at)}</time>
+      <div class="line">
+        {#if entry.sessionId && !entry.routingId}<MessageCircle size={16} aria-hidden="true" />
+        {:else if entry.voyageId && !entry.routingId}<Sailboat size={16} aria-hidden="true" />
+        {:else}<Icon name="link" />{/if}
+        {@render origin(entry, true)}
       </div>
+      <span class="sub excerpt">{entry.text}</span>
+      <div class="summary">{@render outcome(entry, true)}</div>
+      <Button variant="ghost" class="details" aria-label={entry.routingId ? 'Routing session' : 'Decision details'} onclick={() => selected = entry.id}>
+        <Icon name="chevronRight" size="sm" />
+      </Button>
     </div>
   </article>
 {:else}
-  <p role="status">{entries.length ? 'No matching events.' : 'No events yet.'}</p>
+  <p class="sub" role="status">{entries.length ? 'No matching events.' : 'No events yet.'}</p>
 {/each}
 {#if oldest && hasOlder}
   {@const before = oldest.id}
@@ -138,16 +143,18 @@
 {/if}
 
 <style>
-  .toolbar, .day, .decision, footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); }
-  .toolbar { margin-bottom: var(--space-8); }
-  .toolbar :global(.ds-select) { width: min(10rem, 100%); }
-  h1, h2 { flex: 1; color: var(--color-text-primary); }
-  h2 { font-size: var(--text-subsection); }
-  .day, article { color: var(--color-text-secondary); border-bottom: 1px solid var(--border-default); padding-block: var(--space-4); }
-  .day, time { font-size: var(--text-control); }
-  article { display: grid; grid-template-columns: 4.25rem var(--icon-md) minmax(0, 1fr); gap: var(--space-5); }
-  .symbol { padding-top: var(--space-1); }
-  .origin { font-size: var(--text-conversation); font-weight: var(--font-weight-medium); }
+  .decision, footer { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); }
+  .activity-heading :global(.ds-select) { width: auto; max-width: 100%; min-width: 9rem; }
+  .day { display: flex; align-items: center; justify-content: space-between; margin-block: var(--space-6) var(--space-2); }
+  article .log { position: relative; font-weight: var(--font-weight-medium); min-height: var(--control-height); border-radius: var(--radius-sm); }
+  article .log:hover { background: var(--color-hover); }
+  article .log:active { background: var(--color-pressed); }
+  .summary { display: grid; gap: var(--space-1); }
+  /* The row opens the decision; its conversation links stay independent. */
+  .log :global(.details.control) { position: absolute; inset: 0; justify-content: flex-end; color: var(--color-text-secondary); padding-inline: var(--space-3); background: transparent; }
+  .log .link { position: relative; z-index: 1; color: inherit; }
+  .log .link:hover:not(:disabled) { color: var(--color-info); }
+  .summary .link { font-size: var(--text-control); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); }
   .link { display: inline-flex; align-items: center; gap: var(--space-3); padding: 0; border: 0; background: transparent; color: var(--color-info); text-align: left; font: inherit; overflow-wrap: anywhere; }
   .link:hover:not(:disabled) { text-decoration: underline; }
   p { color: var(--color-text-primary); margin-block: var(--space-3); }
@@ -156,11 +163,12 @@
   dt, footer { color: var(--color-text-secondary); }
   dd { margin: 0; }
   footer { justify-content: space-between; padding-top: var(--space-6); border-top: 1px solid var(--border-default); }
-  @container (max-width: 560px) {
-    .toolbar :global(.ds-select) { flex: 1; }
-    h1 { flex-basis: 100%; }
-    article { grid-template-columns: 4.25rem minmax(0, 1fr); gap: var(--space-2); }
-    .symbol { display: none; }
+  @container workspace (max-width: 735px) {
+    .line { grid-row: 1; }
+    .excerpt, .summary { grid-column: 1 / -1; }
+    .summary { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+    .log :global(.details .ds-icon) { display: none; }
+    .activity-heading :global(.ds-select) { min-width: 0; flex: 1; }
     .decision { gap: var(--space-3); }
   }
   @media (max-width: 520px) {

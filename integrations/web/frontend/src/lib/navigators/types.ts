@@ -101,6 +101,11 @@ export interface PanelProps {
   canChooseSession: boolean;
 }
 
+export function voyageRunning(voyage: Voyage, waiting: ReadonlySet<string>) {
+  // A turn suspended for input can still carry the daemon's running flag.
+  return !waiting.has(voyage.sessionId) && (voyage.running || !!voyage.navigationRunning);
+}
+
 export function voyageTitle(voyage: Voyage) {
   return voyage.title || voyage.objective || voyage.sessionId;
 }

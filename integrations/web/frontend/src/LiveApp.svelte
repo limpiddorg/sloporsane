@@ -50,7 +50,7 @@
   import NavigatorPicker from './lib/navigators/NavigatorPicker.svelte';
   import NavigatorRowDialog from './lib/navigators/NavigatorRowDialog.svelte';
   import { Sailboat } from '@lucide/svelte';
-  import { voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
+  import { voyageRunning, voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
@@ -2045,15 +2045,17 @@
         {#snippet navigatorRows(items: Navigator[])}
           {#each items as item (item.id)}
             {@const current = selectedNavigator === item.id}
+            {@const running = item.voyages.some(v => voyageRunning(v, waitingVoyages))}
             {@const conversations = [...item.voyages, ...(item.sessions ?? [])]}
             {@const unread = conversations.some(v => unreadVoyages.has(v.sessionId))}
             {@const pending = conversations.some(v => waitingVoyages.has(v.sessionId))}
             <div class="navigator-row">
               <button type="button" class="recent-session" disabled={!canBrowse} aria-expanded={current} aria-current={current ? 'page' : undefined}
                 onclick={() => selectNavigator(item.id)}>
-                <Icon name="compass" /><span class="recent-session-title" title={item.name}>{item.name}</span>
+                {#if running}<FlowSignals running />{:else}<span class="session-signal"><Icon name="compass" /></span>{/if}
+                <span class="recent-session-title" title={item.name}>{item.name}</span>
                 <FlowSignals {unread} {pending} />
-                <Icon name={current ? 'chevronDown' : 'chevronRight'} size="sm" />
+                {#if !unread || !pending}<Icon name={current ? 'chevronDown' : 'chevronRight'} size="sm" />{/if}
               </button>
               {#if !item.deleted}
                 <IconMenu class="more-navigator" label={`More actions: ${item.name}`} title="More actions" align="end"
@@ -2065,7 +2067,7 @@
             </div>
             {#if current}
               <NavigatorSections navigator={item} sessionId={globalSession?.sessionId} section={selectedSection}
-                {canBrowse} {canChooseSession} {unreadVoyages} {waitingVoyages}
+                {canBrowse} {canChooseSession} {unreadVoyages} {waitingVoyages} {running}
                 onselect={selectNavigator} onsession={openNavigatorSession} />
             {/if}
           {/each}

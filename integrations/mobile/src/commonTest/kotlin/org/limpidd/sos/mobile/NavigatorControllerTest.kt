@@ -268,6 +268,34 @@ class NavigatorControllerTest {
     }
 
     @Test
+    fun closedDrawerTracksWorkingVoyagesPerNavigatorUntilTheLastOneStops() = runTest {
+        withController(info = info) { controller, (wire) ->
+            val planner = Record(other + obj("sessions" to listOf(obj("sessionId" to "planning", "running" to true)),
+                "voyages" to listOf(obj("sessionId" to "blocked", "running" to true, "waitingFor" to "permission"))))
+            fun snapshot(active: Int) = catalog(Record(reviewer + obj("voyages" to listOf(
+                obj("sessionId" to "first", "running" to (active == 2)),
+                obj("sessionId" to "second", "navigationRunning" to (active > 0))))), planner)
+            val first = wire.initialList(listOf(obj("id" to "first", "unseenCompletion" to true)))
+            controller.stopWatchingSessions()
+            for (active in 2 downTo 0) {
+                if (active < 2) {
+                    wire.emit("sessions.changed", "catalogChanged" to false)
+                    runCurrent()
+                }
+                wire.reply(if (active == 2) first else wire.take("navigator.list"), "navigator.state", "state" to snapshot(active))
+                runCurrent()
+                val state = controller.state.value
+                val (review, plan) = state.navigatorCatalog.navigators
+                assertEquals(active > 0, review.hasWorkingVoyage(state.waitingVoyages))
+                assertFalse(plan.hasWorkingVoyage(state.waitingVoyages))
+                assertEquals(setOf("blocked"), state.waitingVoyages)
+                assertEquals(setOf("first"), state.unreadVoyages)
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
     fun watchedChangesRefreshWaitingVoyagesWithoutReadingEitherCompletion() = runTest {
         withController(info = info) { controller, (wire) ->
             fun entry(id: String) = obj("id" to id, "voyage" to true, "unseenCompletion" to true)

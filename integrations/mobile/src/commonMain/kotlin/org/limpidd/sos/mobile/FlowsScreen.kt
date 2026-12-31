@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.limpidd.sos.mobile.resources.Res
@@ -57,7 +58,7 @@ internal fun FlowState.menuIndicators(): FlowIndicators {
 }
 
 @Composable
-private fun FlowBuoy(modifier: Modifier, label: String = "Running") {
+internal fun FlowBuoy(modifier: Modifier, label: String = "Running") {
     LoadingBuoy(MaterialTheme.colorScheme.onSurfaceVariant, modifier.semantics { contentDescription = label })
 }
 
@@ -126,7 +127,7 @@ internal fun JobSignal(run: FlowRun) {
 }
 
 @Composable
-private fun FlowBack(back: () -> Unit) {
+internal fun FlowBack(back: () -> Unit) {
     IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "Back" }) {
         ChatIcon.Back.Draw(LocalContentColor.current, Modifier.size(22.dp))
     }
@@ -445,17 +446,22 @@ internal class FlowActivityIndex(live: FlowState, val flow: Flow, flowTriggers: 
     }
 }
 
+@Composable
+internal fun FlowTab(selected: Boolean, select: () -> Unit, horizontalPadding: Dp = 10.dp, content: @Composable () -> Unit) {
+    Box(Modifier.clip(CompactShape)
+        .then(if (selected) Modifier.background(SelectedSurface) else Modifier)
+        .selectable(selected, role = Role.Tab) { if (!selected) select() }
+        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = horizontalPadding, vertical = 6.dp),
+        contentAlignment = Alignment.Center) { content() }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun JobTabs(tabs: List<FlowJobTab>, selection: FlowJobSelection, select: (FlowJobSelection) -> Unit) {
     FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (tab in tabs) {
             val selected = tab.key == selection.key
-            Box(Modifier.clip(CompactShape)
-                .then(if (selected) Modifier.background(SelectedSurface) else Modifier)
-                .selectable(selected, role = Role.Tab) { if (!selected) select(selection.forTab(tab)) }
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center) {
+            FlowTab(selected, { select(selection.forTab(tab)) }) {
                 val color = flowVerdictColor(tab.key.filter) ?:
                     if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                 Text("${tab.label} ${tab.runs.size}", Modifier.verdictContrast(color), style = MaterialTheme.typography.labelLarge, color = color)
