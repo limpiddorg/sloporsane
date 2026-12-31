@@ -579,6 +579,7 @@ TEST_F(NavigatorStoreTest, MigratesExistingVoyagesAndKeepsSeparateSessionAndRout
     EXPECT_EQ(nav.at("voyages")[0].at("status"), "paused");
     EXPECT_TRUE(nav.at("voyages")[0].at("sessionIds").empty());
     EXPECT_FALSE(nav.at("voyages")[0].contains("objective"));
+    EXPECT_FALSE(nav.at("voyages")[0].contains("launchedAt"));
     EXPECT_EQ(nav.at("sessions").at(0).at("sessionId"), "s");
     EXPECT_EQ(nav.at("routing").at(0).at("sessionId"), "r");
     for (const auto* key : {"sessions", "routing"}) {
@@ -586,6 +587,33 @@ TEST_F(NavigatorStoreTest, MigratesExistingVoyagesAndKeepsSeparateSessionAndRout
         EXPECT_TRUE(nav.at(key)[0].at("memories").empty());
         EXPECT_EQ(nav.at(key)[0].at("turns"), json::parse(R"([{"anchor":"turn","revision":2}])"));
     }
+}
+
+TEST_F(NavigatorStoreTest, KeepsVoyagesInReverseLaunchOrderAcrossUpdatesAndRestarts) {
+    FlowStore flows(directory);
+    {
+        NavigatorStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "legacy", "Legacy", "You");
+        store.bind(ROOT, id, "direct", "First", "You");
+        store.log(ROOT, id, {{"source", "You"}, {"action", "Received message"}, {"voyageId", "direct"}, {"text", "Start"}});
+        store.bind(ROOT, id, "assigned", "Second", "Session");
+        store.log(ROOT, id, {{"source", "Session"}, {"action", "Created voyage"}, {"voyageId", "assigned"}, {"text", "Check"}});
+        // Force a tie at launch, then make the older voyages the most recently active.
+        SessionDatabase(directory / "navigators.sqlite").execute("UPDATE logbook SET at=100; UPDATE voyages SET updated=100");
+        store.log(ROOT, id, {{"source", "You"}, {"action", "Received message"}, {"voyageId", "direct"}, {"text", "Continue"}});
+        store.log(ROOT, id, {{"source", "Voyage"}, {"action", "Completed"}, {"voyageId", "legacy"}, {"text", ""}});
+    }
+    const auto voyages = NavigatorStore(directory).state(ROOT, flows).at("navigators")[0].at("voyages");
+    ASSERT_EQ(voyages.size(), 3u);
+    EXPECT_EQ(voyages[0].at("sessionId"), "assigned");
+    EXPECT_EQ(voyages[0].at("launchedAt"), 100);
+    EXPECT_EQ(voyages[1].at("sessionId"), "direct");
+    EXPECT_EQ(voyages[1].at("launchedAt"), 100);
+    EXPECT_EQ(voyages[1].at("objective"), "Start");
+    EXPECT_GT(voyages[1].at("updatedAt"), voyages[0].at("updatedAt"));
+    EXPECT_EQ(voyages[2].at("sessionId"), "legacy");
+    EXPECT_FALSE(voyages[2].contains("launchedAt"));
 }
 
 TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsLinkedSessionsBeyondTheLatestPage) {
@@ -638,6 +666,7 @@ TEST_F(NavigatorStoreTest, PersistsCausalLogbookAndFindsLinkedSessionsBeyondTheL
     EXPECT_FALSE(oldest.back().contains("voyageId"));
     EXPECT_FALSE(oldest.back().contains("parentId"));
     EXPECT_GT(oldest[2].at("at").get<std::int64_t>(), 0);
+    EXPECT_EQ(voyage.at("launchedAt"), oldest[2].at("at"));
     event.update({{"id", linked}, {"at", oldest[2].at("at")}});
     EXPECT_EQ(oldest[2], event);
     EXPECT_TRUE(restored.logbook(ROOT, id, first).empty());

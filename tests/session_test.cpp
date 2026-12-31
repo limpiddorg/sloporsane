@@ -3008,6 +3008,7 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndReadsResults
         EXPECT_EQ(navigator.at("sessions").at(0).at("sessionId"), discussionId);
         EXPECT_EQ(navigator.at("sessions").at(0).at("running"), false);
         EXPECT_EQ(navigator.at("voyages").size(), 2u);
+        EXPECT_EQ(navigator.at("voyages").at(0).at("title"), "Schema");
         for (const auto& voyage : navigator.at("voyages")) {
             EXPECT_EQ(voyage.at("running"), voyage.at("title") == "Rollback");
             EXPECT_EQ(voyage.at("status"), voyage.at("title") == "Rollback" ? "running" : "paused");
@@ -3018,6 +3019,8 @@ TEST_F(SessionTest, NavigatorSessionCoordinatesIndependentVoyagesAndReadsResults
         release.set_value();
         const auto finished = co_await awaitVoyage(client, received, "Rollback", "paused");
         EXPECT_EQ(finished.at("sessions"), navigator.at("sessions"));
+        EXPECT_EQ(finished.at("voyages").at(0).at("title"), "Schema");
+        EXPECT_EQ(finished.at("voyages").at(1).at("launchedAt"), navigator.at("voyages").at(1).at("launchedAt"));
         co_await client.send({{"type", "session.list"}});
         const auto catalog = (co_await discussionEvent(client, "session.listed", &received)).at("sessions");
         EXPECT_EQ(catalog.size(), 3u);

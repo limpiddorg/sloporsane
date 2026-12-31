@@ -398,15 +398,17 @@ json exchanges(SessionDatabase& db, const std::string& session) {
 }
 
 json conversations(SessionDatabase& db, const std::string& id, const std::string& kind, const std::string& routingId = {}) {
-    // The first event and linked Sessions are indexed independently of the visible Logbook page.
+    // Binding order survives clock ties and voyages predating the Logbook. Resolve the
+    // launch event independently of the visible page, never from subsequent activity.
     const bool specificRouter = kind == "routing" && !routingId.empty();
     const char* query = R"(
-        SELECT v.session,v.title,v.source,v.updated,v.navigation,v.status,
-            (SELECT text FROM logbook WHERE voyage=v.session AND navigator=v.navigator
-                AND action IN ('Created voyage','Received message') ORDER BY seq LIMIT 1),
+        SELECT v.session,v.title,v.source,v.updated,v.navigation,v.status,launch.text,launch.at,
             (SELECT json_group_array(session ORDER BY session) FROM subscriptions WHERE voyage=v.session),
             v.pause_reason
-        FROM voyages v WHERE v.navigator=? AND v.kind=? ORDER BY v.updated DESC,v.rowid DESC
+        FROM voyages v LEFT JOIN logbook launch ON launch.seq=(
+            SELECT seq FROM logbook WHERE voyage=v.session AND navigator=v.navigator
+                AND action IN ('Created voyage','Received message') ORDER BY seq LIMIT 1)
+        WHERE v.navigator=? AND v.kind=? ORDER BY v.rowid DESC
     )";
     if (specificRouter)
         query = "SELECT session,title,source,updated,navigation,status FROM voyages WHERE navigator=? AND kind=? AND session=?";
@@ -429,9 +431,10 @@ json conversations(SessionDatabase& db, const std::string& id, const std::string
         if (kind == "voyage") {
             voyage["status"] = rows.text(5);
             voyage["running"] = voyage.at("status") == "running";
-            if (const auto reason = rows.text(8); !reason.empty()) voyage["pauseReason"] = reason;
+            if (const auto reason = rows.text(9); !reason.empty()) voyage["pauseReason"] = reason;
             if (const auto objective = rows.text(6); !objective.empty()) voyage["objective"] = objective;
-            voyage["sessionIds"] = json::parse(rows.text(7));
+            if (const auto launchedAt = rows.integer(7); launchedAt > 0) voyage["launchedAt"] = launchedAt;
+            voyage["sessionIds"] = json::parse(rows.text(8));
         }
         if (const auto navigation = rows.text(4); !navigation.empty()) voyage["navigationSessionId"] = navigation;
         Statement anchors(db, "SELECT anchor,revision,navigation FROM turns WHERE session=? ORDER BY rowid");

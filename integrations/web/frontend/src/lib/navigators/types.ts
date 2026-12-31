@@ -21,6 +21,7 @@ export interface Voyage {
   title: string;
   source: string;
   updatedAt: number;
+  launchedAt?: number;
   running: boolean;
   waitingFor?: string;
   sessionIds?: string[];

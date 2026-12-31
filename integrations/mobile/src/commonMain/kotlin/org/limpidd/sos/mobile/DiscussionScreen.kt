@@ -201,8 +201,8 @@ internal fun DiscussionScreen(
         }
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
-    val linkedVoyages = state.latest && session != null && navigatorActions != null
-    val extras = waits.size + (if (linkedVoyages) 1 else 0) + if (state.uncertainSend) 1 else 0
+    val showSessionMemory = state.latest && session != null && navigatorActions != null
+    val extras = waits.size + (if (showSessionMemory) 1 else 0) + if (state.uncertainSend) 1 else 0
     val desktop = rememberDesktop(controller, if (chatVisible && !readOnly) state.desktopTarget(reading.active, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
@@ -454,8 +454,8 @@ internal fun DiscussionScreen(
                         Failure("The last send was not confirmed. Check the conversation before resending the restored draft.")
                     }
                 }
-                if (linkedVoyages) item(key = "session-voyages") {
-                    SessionVoyages(state, owner, navigatorActions)
+                if (showSessionMemory) item(key = "session-memory") {
+                    NavigatorLink("View memory") { navigatorActions.show(NavigatorPage.NOTES) }
                 }
                 if (parentDesktop != null) desktopRows(parentDesktop, state.mode, desktopModifier)
                 for ((id, label) in waits) item(key = "wait:$id") {

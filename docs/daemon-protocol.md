@@ -705,11 +705,20 @@ Each entry in `state.navigators` separates `sessions` (global conversations)
 from `voyages` (work conversations). Both include `sessionId`, `title`, `source`,
 `updatedAt`, `running`, optional `waitingFor` and `turns` linking message `anchor`
 values to immutable `revision` numbers. Voyages also report `status`, optional
-`objective` and `sessionIds` (associated global Sessions). These links support
-navigation, not message subscriptions. Voyage activity updates the voyage's
-status and recency, not a linked Session's `updatedAt`. The Navigator's `revisions`
-retain its name, description (`prompt` on the wire), links, listeners and
-historical flow definitions. Inspecting them never grants permission or starts work.
+`objective` and `sessionIds` (associated global Sessions). Preserve these links
+for navigation. They do not subscribe a Session to messages or add a voyage
+list to its chat.
+
+Render `voyages` in the order sent: newest launch first, using insertion order
+even for equal or missing timestamps. Optional `launchedAt` is the first
+`Created voyage` or `Received message` Logbook timestamp in milliseconds since
+the Unix epoch. Omit it when unavailable. Activity changes `updatedAt` and status,
+not list position or a linked Session's `updatedAt`. Sessions, `navigator_list`
+and the model's recent voyage context still prioritize recent activity.
+
+The Navigator's `revisions` retain its name, description (`prompt` on the wire),
+links, listeners and historical flow definitions. Inspecting them never grants
+permission or starts work.
 
 Use voyage `status` for the objective, not the execution flag `running`:
 

@@ -237,12 +237,19 @@ internal fun DeletedNavigatorNotice() {
 }
 
 @Composable
-private fun activityTime(at: Long, direct: Boolean): String {
+private fun activityTime(at: Long): String {
     if (at <= 0) return ""
     val minutes = (sessionTime() - at) / 60_000
-    if (direct && minutes < 60) return if (minutes <= 0) "Now" else "$minutes min ago"
+    if (minutes < 60) return if (minutes <= 0) "Now" else "$minutes min ago"
     val date = remember(at) { navigatorDate(at) }
     return if (date.day == "Today") date.time else date.day
+}
+
+@Composable
+private fun launchTime(at: Long?): String {
+    if (at == null) return "Launch time unknown"
+    val date = remember(at) { navigatorDate(at) }
+    return if (date.day == "Today") "Launched ${date.time}" else "Launched ${date.day} ${date.time}"
 }
 
 @Composable
@@ -285,7 +292,7 @@ private fun NavigatorOverview(owner: Navigator, state: MobileState, actions: Nav
                     Text(chat.displayTitle, Modifier.weight(1f), color = Sky, style = MaterialTheme.typography.labelLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     NavigatorSignals(chat.sessionId in waiting, chat.sessionId in unread, chat.running)
-                    Muted(activityTime(chat.updatedAt, true))
+                    Muted(activityTime(chat.updatedAt))
                 }
                 NavigatorDivider()
             }
@@ -347,9 +354,13 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
     val label = if (direct) "sessions" else "voyages"
     var query by rememberSaveable { mutableStateOf("") }
     val results = remember(chats, direct, query) {
-        val filter = sessionTitleFilter(query)
-        chats.filter { if (direct) filter(it.displayTitle) else it.displayTitle.contains(query.trim(), ignoreCase = true) }
-            .sortedByDescending { it.updatedAt }
+        if (direct) {
+            val filter = sessionTitleFilter(query)
+            chats.filter { filter(it.displayTitle) }.sortedByDescending { it.updatedAt }
+        } else {
+            // The daemon supplies launch order, including ties and voyages without a known launch time.
+            chats.filter { it.displayTitle.contains(query.trim(), ignoreCase = true) }
+        }
     }
     val list = rememberLazyListState()
     val waiting = state.waitingVoyages
@@ -388,7 +399,7 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
                         }
                         Text(chat.displayTitle, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Muted(activityTime(chat.updatedAt, true))
+                        Muted(activityTime(chat.updatedAt))
                     } else {
                         val icon = Modifier.size(24.dp)
                         if (!pending && (running || !unseen)) NavigatorIcon(running, ChatIcon.Sailboat, icon)
@@ -400,9 +411,11 @@ private fun NavigatorPicker(owner: Navigator, state: MobileState, direct: Boolea
                                 VoyageStatus(status)
                             }
                             val origin = owner.origin(chat)?.displayTitle ?: chat.source.ifBlank { owner.name }
-                            val time = activityTime(chat.updatedAt, false)
-                            Text(if (time.isEmpty()) origin else "$origin · $time", style = MaterialTheme.typography.bodySmall,
-                                color = SosColors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row {
+                                Text(origin, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall,
+                                    color = SosColors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Muted(" · ${launchTime(chat.launchedAt)}")
+                            }
                         }
                     }
                     ChatIcon.Right.Draw(SosColors.onSurfaceVariant)
@@ -450,28 +463,6 @@ internal fun VoyageDetails(state: MobileState, owner: Navigator, voyage: Navigat
         actions.chat(owner.id, true, linked.sessionId)
     }
     Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-internal fun SessionVoyages(state: MobileState, owner: Navigator, actions: NavigatorActions) {
-    val links = remember(owner, state.sessionId) {
-        val ids = owner.logbook.filter { it.sessionId == state.sessionId }.mapTo(mutableSetOf()) { it.voyageId }
-        owner.voyages.filter { state.sessionId in it.sessionIds || it.sessionId in ids }
-    }
-    for (linked in links) {
-        NavigatorDivider()
-        Row(Modifier.fillMaxWidth().clickable(enabled = state.sessionReady, role = Role.Button) {
-            actions.chat(owner.id, false, linked.sessionId)
-        }.heightIn(min = 52.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val waiting = linked.sessionId in state.waitingVoyages
-            ChatIcon.Sailboat.Draw(Lagoon)
-            Text(linked.displayTitle, Modifier.weight(1f), color = Sky, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val status = linked.voyageStatus(waiting)
-            VoyageStatus(status)
-            NavigatorSignals(waiting, linked.sessionId in state.unreadVoyages, status == "running")
-        }
-    }
-    NavigatorLink("View memory") { actions.show(NavigatorPage.NOTES) }
 }
 
 @Composable
