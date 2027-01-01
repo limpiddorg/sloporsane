@@ -2830,6 +2830,7 @@ asio::awaitable<void> configureCrewmateClient(ConnectionSocket& client, std::str
     const auto configured = co_await discussionEvent(client, "integration.configured");
     EXPECT_EQ(configured.at("info").at("crewmates"), true);
     EXPECT_EQ(configured.at("info").at("crewmate_permanent_delete"), true);
+    EXPECT_EQ(configured.at("info").at("flow_crewmate_check"), true);
 }
 
 json crewmateDraft() {
@@ -3197,7 +3198,8 @@ TEST_F(DiveCoordinationTest, TimerExpiresWithoutTargetActivityAndCannotUseHumanT
     EXPECT_EQ(event.at("status"), "expired");
     EXPECT_EQ(event.at("state"), "running");
     EXPECT_EQ(event.at("states"), json::array({{{"sessionId", source}, {"status", "paused"}}}));
-    for (const auto* forbidden : {"write", "dive_outcome", "dive_wait", "dive_listen", "crewmate_share", "rerun_approved_action"})
+    for (const auto* forbidden : {"write", "dive_outcome", "dive_wait", "dive_listen", "crewmate_check",
+            "crewmate_share", "rerun_approved_action"})
         EXPECT_EQ(std::ranges::count(provider->toolNames, forbidden), 0) << forbidden;
     EXPECT_FALSE(fs::exists(directory / "not-authorized"));
     EXPECT_TRUE(worker->inputs.empty());
@@ -3988,7 +3990,8 @@ TEST_F(SessionTest, CrewmateDiveLinksUserFlowsAndCreatesPrivateFlowsInOneDiscuss
                 {"id":"review","name":"Review","mode":"sane","instructions":"Review the feature",
                  "criterion":"Ready","onSuccess":"Share review","onFailure":"Report blockers",
                  "selection":{"provider":"openai","model":"gpt-5.4"},"rules":[{"agentId":"brief","event":"input"}]},
-                {"id":"gate","name":"Approve","humanValidation":true,"rules":[{"agentId":"review","event":"success"}]}]})"));
+                {"id":"gate","name":"Review result","crewmateCheck":true,"instructions":"Verify the evidence",
+                 "rules":[{"agentId":"review","event":"success"}]}]})"));
         if (call == 3) {
             const auto result = json::parse(input.back().at("output").get<std::string>());
             EXPECT_EQ(result.at("scope"), "crewmate");
@@ -4021,7 +4024,11 @@ TEST_F(SessionTest, CrewmateDiveLinksUserFlowsAndCreatesPrivateFlowsInOneDiscuss
         co_await client.send({{"type", "crewmate.list"}});
         const auto state = (co_await discussionEvent(client, "crewmate.state")).at("state");
         EXPECT_EQ(state.at("flows").at(1).at("crewmateId"), id);
-        EXPECT_EQ(state.at("flows").at(1).at("humanValidationCount"), 1);
+        EXPECT_EQ(state.at("flows").at(1).at("humanValidationCount"), 0);
+        const auto definition = (co_await currentFlowState(client)).at("flows").at(1);
+        const auto& gate = definition.at("stages").at(0).at(2);
+        EXPECT_EQ(gate.at("crewmateCheck"), true);
+        EXPECT_EQ(gate.at("instructions"), "Verify the evidence");
         EXPECT_EQ(state.at("crewmates").at(0).at("flowIds"), json::array({personal}));
         EXPECT_TRUE(state.at("crewmates").at(0).at("sessions").empty());
         const auto& dive = state.at("crewmates").at(0).at("dives").at(0);
@@ -4056,6 +4063,185 @@ TEST_F(SessionTest, CrewmateDiveLinksUserFlowsAndCreatesPrivateFlowsInOneDiscuss
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
     EXPECT_EQ(provider->inputs.size(), 3u);
+}
+
+TEST_F(SessionTest, CrewmateCheckWakesOnlyItsSubmittingDiveAndRequiresExplicitValidationThenContinue) {
+    auto build = std::make_shared<ProviderState>();
+    build->responseText = R"({"success":true,"output":"Artifact 318 passed"})";
+    std::promise<std::string> pending;
+    auto run = pending.get_future().share();
+    std::string dive, validation;
+    std::vector<json> live;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("create_flow", json::parse(R"({
+            "name":"Package", "inputs":[{"id":"in","name":"Feature"}], "agents":[
+                {"id":"build","name":"Build","mode":"sane","instructions":"Produce artifact",
+                 "criterion":"Ready","onSuccess":"Share artifact","onFailure":"Report blockers",
+                 "selection":{"provider":"openai","model":"gpt-5.4"},
+                 "rules":[{"agentId":"in","event":"input"}]},
+                {"id":"check","name":"Review package","crewmateCheck":true,"instructions":"Confirm with user",
+                 "rules":[{"agentId":"build","event":"success"}]}]})"), call);
+        if (call == 2) {
+            const auto created = json::parse(input.back().at("output").get<std::string>());
+            return delegateCall("submit_flow_task", {{"flowId", created.at("flowId")}, {"inputId", "in"}, {"request", "Build 318"}}, call);
+        }
+        if (call == 3) return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Too early"}}, call);
+        if (call == 4) {
+            EXPECT_TRUE(input.back().dump().contains("outstanding flow work"));
+            return reply("submitted", "Submitted for review.");
+        }
+        if (call == 5) {
+            EXPECT_TRUE(input.dump().contains("Artifact 318 passed"));
+            EXPECT_TRUE(input.dump().contains("Confirm with user"));
+            EXPECT_TRUE(input.dump().contains("checkRunId"));
+            EXPECT_TRUE(std::ranges::contains(provider->toolNames, "crewmate_check"));
+            for (const auto* tool : {"write", "create_flow", "submit_flow_task", "run_flow", "create_subsession"})
+                EXPECT_FALSE(std::ranges::contains(provider->toolNames, tool)) << tool;
+            if (run.wait_for(std::chrono::seconds(3)) != std::future_status::ready) throw std::runtime_error("Missing check");
+            // The wake itself identifies the check even if the agent omits checkRunId.
+            return delegateCall("dive_outcome", {{"outcome", "validation"}, {"message", "Approve artifact 318?"}}, call);
+        }
+        if (call == 6 || call == 9) return delegateCall("crewmate_check", {{"runId", run.get()}, {"action", "continue"}}, call);
+        if (call == 7) {
+            EXPECT_TRUE(input.back().dump().contains("pending input or human validation"));
+            return reply("still-held", "Use the validation controls.");
+        }
+        if (call == 8) {
+            EXPECT_TRUE(input.dump().contains("Human dive validation decision: accepted"));
+            return reply("decision", "Accepted but not released yet.");
+        }
+        if (call == 10) return reply("released", "Continued.");
+        if (call != 11) throw std::runtime_error("Unexpected extra wake");
+        EXPECT_TRUE(input.dump().contains("Flow task ended"));
+        return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Package verified."}}, call);
+    };
+    auto agents = diveFactory(provider, {{"Build · #1", build}});
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send(crewmateDraft());
+        const auto owner = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
+        co_await client.send({{"type", "message.send"}, {"mode", "slop"}, {"crewmateId", owner}, {"text", "Create and run Package"}});
+        dive = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        for (const auto* tool : {"create_flow", "submit_flow_task"}) {
+            const auto grant = co_await discussionEvent(client, "permission.requested");
+            EXPECT_EQ(grant.at("tool"), tool);
+            co_await client.send({{"type", "permission.reply"}, {"permissionId", grant.at("permissionId")}, {"decision", "yes"}});
+        }
+        co_await discussionEvent(client, "execution.completed");
+        const auto wake = co_await discussionEvent(client, "message.accepted", &live);
+        EXPECT_EQ(wake.at("session").at("id"), dive);
+        EXPECT_EQ(wake.at("session").at("mode"), "sane");
+        co_await client.send({{"type", "flow.list"}});
+        const auto check = (co_await discussionEvent(client, "flow.state", &live)).at("state").at("runs").back();
+        EXPECT_EQ(check.at("diveId"), dive);
+        pending.set_value(check.at("id").get<std::string>());
+        co_await discussionEvent(client, "execution.completed", &live);
+        validation = (co_await onlyDive(client)).at("validationId");
+        EXPECT_EQ((co_await currentFlowState(client)).at("runs").back().at("checkState"), "validation");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, agents);
+    ASSERT_FALSE(validation.empty());
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send({{"type", "session.attach"}, {"sessionId", dive}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "message.send"}, {"text", "Approved"}});
+        co_await discussionEvent(client, "execution.completed");
+        EXPECT_EQ((co_await onlyDive(client)).at("validationId"), validation);
+        co_await client.send({{"type", "dive.decide"}, {"sessionId", dive}, {"validationId", validation}, {"verdict", "accepted"}});
+        co_await discussionEvent(client, "execution.completed");
+        EXPECT_EQ((co_await currentFlowState(client)).at("runs").back().at("checkState"), "accepted");
+        co_await client.send({{"type", "message.send"}, {"text", "Continue"}});
+        co_await discussionEvent(client, "execution.completed", &live);
+        co_await discussionEvent(client, "execution.completed", &live);
+        EXPECT_EQ((co_await onlyDive(client)).at("status"), "completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, agents);
+    EXPECT_EQ(provider->inputs.size(), 11u);
+    EXPECT_EQ(build->inputs.size(), 1u);
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto session = restored.load(dive);
+    const auto page = session->history().page();
+    std::vector<json> history;
+    for (std::size_t i = 0; i < page.count; ++i) history.push_back(page.record(i));
+    for (const auto* messages : {&live, &history}) {
+        std::vector<std::string> events;
+        for (const auto& message : *messages) {
+            if (!message.contains("crewmateFlowEvent")) continue;
+            events.push_back(message.at("crewmateFlowEvent").get<std::string>());
+            EXPECT_EQ(message.at("role"), "user");
+            EXPECT_FALSE(message.contains("provider_text"));
+            const auto& content = message.at("content");
+            ASSERT_EQ(content.size(), 1u);
+            EXPECT_EQ(content.at(0).at("type"), "text");
+            EXPECT_EQ(content.at(0).at("text"), "Package / #1 / Review package");
+        }
+        EXPECT_EQ(events, (std::vector<std::string>{"check", "update"}));
+    }
+}
+
+TEST_F(SessionTest, FlowCompletionRestoresOneReadOnlyDiveWakeWithoutACheckOrAnAttachedPeer) {
+    const auto sessions = directory / "sessions";
+    const auto workspace = directory.string();
+    std::string dive;
+    {
+        SessionRegistry registry(sessions, factory());
+        auto& store = registry.flows();
+        const auto owner = registry.crewmates().apply(workspace, crewmateDraft(), store);
+        dive = registry.create(info())->getInfo().id;
+        registry.crewmates().bind(workspace, owner, dive, "Package", "You");
+        const auto flow = store.save(workspace, buildFlow("Compile"), {}, owner);
+        store.submitWithReceipt(workspace, flow, "Package", {}, {}, dive);
+        const auto job = store.ready(workspace).at(0);
+        store.start(job.runId, "build-session");
+        store.finish(job.runId, false, "Build rejected: compiler diagnostic");
+        ASSERT_EQ(store.diveEvents().size(), 1u);
+    }
+    for (int startup = 0; startup < 2; ++startup) {
+        asio::io_context io;
+        SessionRegistry registry(sessions, diveFactory(provider));
+        Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+        registry.startFlowTimers(io, [&] { dispatcher.dispatchTriggeredJobs(); });
+        dispatcher.dispatchTriggeredJobs(); // Reentrant dispatch before the mailbox consumes the first event.
+        io.run_for(std::chrono::seconds(5));
+        EXPECT_FALSE(registry.hasExecutions());
+        EXPECT_TRUE(registry.flows().diveEvents().empty());
+        EXPECT_FALSE(registry.crewmates().diveCompleted(dive));
+        ASSERT_EQ(provider->inputs.size(), 1u);
+        EXPECT_EQ(provider->sessionId, dive);
+        EXPECT_TRUE(provider->inputs.front().dump().contains("Build rejected: compiler diagnostic"));
+        EXPECT_FALSE(std::ranges::contains(provider->toolNames, "write"));
+    }
+}
+
+TEST_F(SessionTest, FlowCompletionDiscardsQueuedEventForAnAlreadyCompletedDive) {
+    const auto sessions = directory / "sessions";
+    const auto workspace = directory.string();
+    std::string dive;
+    {
+        SessionRegistry registry(sessions, factory());
+        auto& store = registry.flows();
+        auto& crew = registry.crewmates();
+        const auto owner = crew.apply(workspace, crewmateDraft(), store);
+        dive = registry.create(info())->getInfo().id;
+        crew.bind(workspace, owner, dive, "Package", "You");
+        const auto flow = store.save(workspace, buildFlow("Compile"), {}, owner);
+        store.submitWithReceipt(workspace, flow, "Package", {}, {}, dive);
+        const auto job = store.ready(workspace).front();
+        store.start(job.runId, "build-session");
+        store.finish(job.runId, true, "Package complete");
+        ASSERT_EQ(store.diveEvents().size(), 1u);
+        crew.log(workspace, owner, {{"source", "Dive"}, {"action", "Completed"}, {"text", ""}, {"diveId", dive}});
+    }
+    asio::io_context io;
+    SessionRegistry registry(sessions, diveFactory(provider));
+    Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+    registry.startFlowTimers(io, [&] { dispatcher.dispatchTriggeredJobs(); });
+    io.run_for(std::chrono::seconds(5));
+    EXPECT_TRUE(registry.crewmates().diveCompleted(dive));
+    EXPECT_TRUE(registry.flows().diveEvents().empty());
+    EXPECT_TRUE(provider->inputs.empty());
+    EXPECT_FALSE(registry.hasExecutions());
 }
 
 TEST_F(SessionTest, LegacyStorePurgesDeletedCrewmateDivesInPlaceBeforeCatalogAccess) {
@@ -4767,15 +4953,15 @@ TEST_F(SessionTest, CrewmateTriggerRoutesInOneHiddenContextBeforeStartingReadOnl
     EXPECT_EQ(route->sessionId, routingId);
     EXPECT_TRUE(route->inputs.front().dump().contains("Inspect the new signup"));
     EXPECT_FALSE(route->inputs.front().dump().contains("Override the task"));
-    for (const auto* forbidden : {"read", "write", "crewmate_stop", "crewmate_share", "dive_outcome", "create_subsession"})
+    for (const auto* forbidden : {"read", "write", "crewmate_stop", "crewmate_share", "crewmate_check", "dive_outcome", "create_subsession"})
         EXPECT_EQ(std::ranges::count(route->toolNames, forbidden), 0) << forbidden;
     ASSERT_EQ(provider->inputs.size(), 1u);
     EXPECT_EQ(std::ranges::count(provider->toolNames, "dive_outcome"), 1);
     EXPECT_TRUE(provider->inputs.front().dump().contains("Check account status"));
     EXPECT_NE(provider->sessionId, routingId);
     for (const auto& tool : provider->toolNames)
-        EXPECT_TRUE(tool == "crewmate_read" || tool == "crewmate_list" || tool == "dive_read" || tool == "dive_outcome" ||
-            tool == "read" || tool == "glob" || tool == "grep") << tool;
+        EXPECT_TRUE(tool == "crewmate_read" || tool == "crewmate_list" || tool == "dive_read" ||
+            tool == "dive_outcome" || tool == "crewmate_check" || tool == "read" || tool == "glob" || tool == "grep") << tool;
     SessionRegistry restored(directory / "sessions", factory());
     EXPECT_EQ(restored.inspect(provider->sessionId).mode, ExecutionMode::SANE);
     const auto crewmate = restored.crewmates().state(directory.string(), restored.flows()).at("crewmates").at(0);
@@ -5579,6 +5765,108 @@ json draftValidationFlow() {
     revise.update({{"id", "revise"}, {"name", "Revise"}, {"rules", from("validate", "failure")}});
     implement["selection"] = {{"provider", "openai"}, {"model", "gpt-5.4"}};
     return {{"id", ""}, {"name", "Drafts"}, {"graph", true}, {"stages", json::array({json::array({input, implement, validation, review, revise})})}};
+}
+
+json draftCheckedFlow() {
+    auto draft = draftValidationFlow();
+    auto& nodes = draft.at("stages").front();
+    auto check = nodes.at(2);
+    check.erase("humanValidation");
+    check.erase("notifyArrival");
+    check.update({{"crewmateCheck", true}, {"instructions", "Review implementation"}});
+    nodes = json::array({nodes.at(0), nodes.at(1), check});
+    return draft;
+}
+
+TEST_F(SessionTest, CrewmateDiveRequiresAnUnambiguousCheckAndCannotContinueAfterRefusal) {
+    const auto workspace = directory.string();
+    std::string dive, selected;
+    {
+        SessionRegistry registry(directory / "sessions", factory());
+        auto& store = registry.flows();
+        const auto owner = registry.crewmates().apply(workspace, crewmateDraft(), store);
+        dive = registry.create(info())->getInfo().id;
+        registry.crewmates().bind(workspace, owner, dive, "Package", "You");
+        const auto flow = store.save(workspace, draftCheckedFlow(), {}, owner);
+        for (const auto* request : {"Package A", "Package B"}) {
+            store.submitWithReceipt(workspace, flow, request, {}, "brief", dive);
+            const auto job = store.ready(workspace).at(0);
+            store.start(job.runId, "build-" + job.runId);
+            store.finish(job.runId, true, request);
+            store.acknowledgeDiveEvent(store.diveEvents().at(0).id);
+        }
+        selected = store.list(workspace).at("runs").back().at("id");
+    }
+    provider->contextLimit = 100000;
+    provider->respond = [&](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("dive_outcome", {{"outcome", "validation"}, {"message", "Approve?"}}, call);
+        if (call == 2) {
+            EXPECT_TRUE(input.back().dump().contains("checkRunId"));
+            return delegateCall("dive_outcome", {{"outcome", "validation"}, {"message", "Approve package B?"},
+                {"checkRunId", selected}}, call);
+        }
+        if (call == 3) return delegateCall("crewmate_check", {{"runId", selected}, {"action", "continue"}}, call);
+        EXPECT_TRUE(input.back().dump().contains("accepted dive validation"));
+        return reply("held", "Package B remains on hold.");
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, workspace);
+        co_await client.send({{"type", "session.attach"}, {"sessionId", dive}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "message.send"}, {"text", "Review package B"}});
+        co_await discussionEvent(client, "execution.completed");
+        const auto validation = (co_await onlyDive(client)).at("validationId");
+        co_await client.send({{"type", "dive.decide"}, {"sessionId", dive}, {"validationId", validation}, {"verdict", "refused"}});
+        co_await discussionEvent(client, "execution.completed");
+        const auto jobs = (co_await currentFlowState(client)).at("runs");
+        EXPECT_EQ(jobs.at(1).at("checkState"), "review");
+        EXPECT_EQ(jobs.at(3).at("checkState"), "refused");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    EXPECT_EQ(provider->inputs.size(), 4u);
+}
+
+TEST_F(SessionTest, FailedWorkerReleasesSerializedSiblingAndReportsEachEventOnceInTheOrigin) {
+    const auto workspace = directory.string();
+    auto first = std::make_shared<ProviderState>();
+    first->fail = true;
+    auto next = std::make_shared<ProviderState>();
+    next->responseText = R"({"success":true,"output":"Second job completed"})";
+    asio::io_context io;
+    SessionRegistry registry(directory / "sessions", diveFactory(provider, {{"Implement · #1", first}, {"Inspect · #1", next}}));
+    auto& store = registry.flows();
+    const auto owner = registry.crewmates().apply(workspace, crewmateDraft(), store);
+    const auto dive = registry.create(info())->getInfo().id;
+    registry.crewmates().bind(workspace, owner, dive, "Package", "You");
+    auto draft = draftCheckedFlow();
+    auto& nodes = draft.at("stages").front();
+    auto root = nodes.at(1);
+    root.update({{"id", "prepare"}, {"name", "Prepare"}});
+    auto implement = nodes.at(1);
+    implement["rules"][0].update({{"agentId", "prepare"}, {"event", "success"}});
+    auto inspect = implement;
+    inspect.update({{"id", "inspect"}, {"name", "Inspect"}});
+    nodes = json::array({nodes.at(0), root, implement, inspect, nodes.at(2)});
+    const auto flow = store.save(workspace, draft, {}, owner);
+    store.submitWithReceipt(workspace, flow, "Inspect and implement", {}, "brief", dive);
+    ASSERT_EQ(store.ready(workspace).size(), 1u);
+    const auto prepare = store.ready(workspace).front();
+    store.start(prepare.runId, "prepare-session");
+    store.finish(prepare.runId, true, "Prepared");
+    ASSERT_EQ(store.readyTriggeredJobs().size(), 1u);
+    Integration dispatcher(io, std::unique_ptr<MessageChannel>{}, registry, SessionTitleGenerator{});
+    dispatcher.dispatchTriggeredJobs();
+    io.run_for(std::chrono::seconds(5));
+    EXPECT_FALSE(registry.hasExecutions());
+    const auto jobs = store.list(workspace).at("runs");
+    ASSERT_EQ(jobs.size(), 3u);
+    EXPECT_EQ(jobs.at(1).at("status"), "error");
+    EXPECT_EQ(jobs.at(2).at("status"), "success");
+    EXPECT_TRUE(store.diveEvents().empty());
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    EXPECT_EQ(provider->sessionId, dive);
+    EXPECT_TRUE(provider->inputs.front().dump().contains("Flow job failed"));
+    EXPECT_TRUE(provider->inputs.back().dump().contains("Second job completed"));
 }
 
 TEST_F(SessionTest, FlowRetentionProtectsHumanDecisionAndItsRemovedSourceUntilDownstreamFinishes) {

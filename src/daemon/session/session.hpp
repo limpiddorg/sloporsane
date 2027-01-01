@@ -99,7 +99,8 @@ public:
         std::vector<LoadedSkill> loadedSkills = {}, bool saneRequest = false, bool implementationRequest = false,
         ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {},
         std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {},
-        nlohmann::json switchConditions = nullptr, const std::string& diveDecision = {});
+        nlohmann::json switchConditions = nullptr, const std::string& diveDecision = {}, const std::string& diveEventId = {});
+    bool receivedDiveEvent(const std::string& eventId) const;
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
         const std::vector<LoadedSkill>& skills = {}, bool enabled = true);
     void enablePendingInput();

@@ -10,6 +10,7 @@ export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
   id: string; role: string; content: Payload[]; textPart?: number; legacyPart?: number; liveReply?: boolean;
   diveDecision?: 'accepted' | 'refused';
+  crewmateFlowEvent?: 'check' | 'update';
 }
 export function isTurnRequest(type: string) {
   return type === 'message.send' || type === 'dive.decide' || type === 'flow.resume' || type === 'flow.chat';

@@ -1296,9 +1296,363 @@ TEST_F(FlowStoreTest, CrewmateOwnershipComesOnlyFromCreationAndNeverTravelsWithT
     EXPECT_TRUE(reopened.crewmateId(ROOT, copy).empty());
 }
 
-TEST_F(FlowStoreTest, CrewmateBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheOwner) {
+json checkGraph() {
+    auto definition = validationGraph(false);
+    auto& nodes = definition["stages"][0];
+    nodes.erase(4);
+    auto& gate = nodes[2];
+    gate.erase("humanValidation");
+    gate.erase("notifyArrival");
+    gate.update({{"id", "gate"}, {"name", "Review"}, {"crewmateCheck", true}, {"instructions", "Check the evidence"}});
+    nodes[3]["rules"] = json::array({rule("gate")});
+    definition["crewmateCheckSupport"] = true;
+    return definition;
+}
+
+TEST_F(FlowStoreTest, CrewmateCheckEnforcesOwnerEditorAndOnlyContinuePort) {
     FlowStore store(directory);
-    const auto owned = store.save(ROOT, validationGraph(false), {}, "crewmate-a");
+    auto definition = checkGraph();
+    definition["crewmateId"] = "forged";
+    EXPECT_THROW(store.save(ROOT, definition), std::invalid_argument);
+    EXPECT_THROW(store.save(ROOT, validationGraph(false), {}, "crew"), std::invalid_argument);
+    for (const auto* event : {"failure", "finished", "contains"}) {
+        auto invalid = definition;
+        invalid["stages"][0][3]["rules"][0]["event"] = event;
+        EXPECT_THROW(store.save(ROOT, invalid, {}, "crew"), std::invalid_argument);
+    }
+    for (const json& field : std::vector<json>{{{"selection", {{"provider", "openai"}, {"model", "gpt-5"}}}},
+            {{"humanValidation", true}}, {{"humanValidationEnabled", false}}, {{"instructions", " "}},
+            {{"trigger", group("or", {timer("wait", 5)})}}, {{"rules", {inputRule("New task")}}}}) {
+        auto invalid = definition;
+        invalid["stages"][0][2].update(field);
+        EXPECT_THROW(store.save(ROOT, invalid, {}, "crew"), std::invalid_argument);
+    }
+    const auto id = store.save(ROOT, definition, {}, "crew");
+    EXPECT_THROW(store.importBlueprint(ROOT, store.exportBlueprint(ROOT, id)), std::invalid_argument);
+    EXPECT_THROW(store.submit(ROOT, id, "No dive"), std::invalid_argument);
+    auto stale = graph({{agent("A")}});
+    stale["id"] = id;
+    EXPECT_THROW(store.save(ROOT, stale), std::invalid_argument);
+    const auto etag = store.definition(ROOT, id).at("etag").get<std::string>();
+    store.edit(ROOT, id, etag, json::array({{{"op", "replace"}, {"path", "/stages/0/2/instructions"}, {"value", "Check coverage"}}}));
+    EXPECT_EQ(store.definition(ROOT, id).at("flow").at("stages")[0][2].at("instructions"), "Check coverage");
+}
+
+TEST_F(FlowStoreTest, CheckReturnsCorrectionToFreshReviewAndRequiresMatchingDiveDecision) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, checkGraph(), {}, "crew");
+    store.submitWithReceipt(ROOT, id, "Fix", {}, "New task", "origin");
+    const auto source = store.ready(ROOT).at(0);
+    complete(store, source, true, "Initial result");
+    ASSERT_TRUE(store.ready(ROOT).empty());
+    ASSERT_TRUE(store.readyTriggeredJobs().empty());
+    auto run = store.list(ROOT).at("runs").at(1);
+    const auto check = run.at("id").get<std::string>();
+    EXPECT_EQ(run.at("status"), "waiting");
+    EXPECT_EQ(run.at("checkState"), "review");
+    EXPECT_EQ(run.at("diveId"), "origin");
+    EXPECT_EQ(run.at("sessionId"), "");
+    EXPECT_FALSE(run.contains("awaitingDecision"));
+    EXPECT_TRUE(store.hasDiveWork("origin"));
+    EXPECT_THROW(store.decide(ROOT, check, "", true, ""), std::logic_error);
+    EXPECT_THROW(store.resolveCheck(ROOT, "another", check, "continue"), std::invalid_argument);
+    EXPECT_THROW(store.resolveCheck("/other", "origin", check, "continue"), std::invalid_argument);
+    EXPECT_THROW(store.resolveCheck(ROOT, "origin", check, "correct", " "), std::invalid_argument);
+    const auto arrival = store.diveEvents().at(0);
+    EXPECT_EQ(arrival.diveId, "origin");
+    EXPECT_EQ(arrival.crewmateId, "crew");
+    EXPECT_TRUE(arrival.prompt.contains(check));
+    EXPECT_TRUE(arrival.prompt.contains("Initial result"));
+    EXPECT_TRUE(arrival.prompt.contains("Check the evidence"));
+    EXPECT_EQ(FlowStore(directory).diveEvents().at(0).id, arrival.id);
+    store.acknowledgeDiveEvent(arrival.id);
+    store.resolveCheck(ROOT, "origin", check, "validation", "v1");
+    FlowStore restart(directory);
+    EXPECT_TRUE(restart.diveEvents().empty());
+    EXPECT_EQ(restart.validationRun("origin", "v1"), check);
+    EXPECT_TRUE(restart.validationRun("another", "v1").empty());
+    EXPECT_THROW(restart.resolveCheck(ROOT, "origin", check, "accepted", "old"), std::logic_error);
+    EXPECT_THROW(restart.resolveCheck(ROOT, "origin", check, "continue"), std::logic_error);
+    restart.resolveCheck(ROOT, "origin", check, "refused", "v1");
+    EXPECT_THROW(restart.resolveCheck(ROOT, "origin", check, "continue"), std::logic_error);
+    restart.resolveCheck(ROOT, "origin", check, "correct", "Add rollback tests");
+    const auto correction = restart.ready(ROOT).at(0);
+    EXPECT_NE(correction.runId, source.runId);
+    EXPECT_EQ(correction.agentId, source.agentId);
+    EXPECT_EQ(correction.mode, source.mode);
+    EXPECT_TRUE(correction.prompt.contains("Add rollback tests"));
+    EXPECT_TRUE(correction.prompt.contains("Initial result"));
+    complete(restart, correction, true, "Fixed result");
+    ASSERT_TRUE(restart.ready(ROOT).empty());
+    const auto review = restart.jobs(ROOT, id).at("runs").at(0);
+    const auto fresh = review.at("runId").get<std::string>();
+    EXPECT_NE(fresh, check);
+    EXPECT_EQ(review.at("agentId"), "gate");
+    EXPECT_THROW(restart.resolveCheck(ROOT, "origin", fresh, "continue"), std::logic_error);
+    EXPECT_THROW(restart.resolveCheck(ROOT, "origin", fresh, "validation", "v1"), std::invalid_argument);
+    restart.resolveCheck(ROOT, "origin", fresh, "validation", "v2");
+    restart.resolveCheck(ROOT, "origin", fresh, "accepted", "v2");
+    ASSERT_TRUE(restart.ready(ROOT).empty());
+    restart.resolveCheck(ROOT, "origin", fresh, "continue");
+    EXPECT_THROW(restart.resolveCheck(ROOT, "origin", fresh, "continue"), std::logic_error);
+    const auto ship = restart.ready(ROOT).at(0);
+    EXPECT_EQ(ship.agentId, "Ship");
+    EXPECT_TRUE(ship.prompt.contains("Fixed result"));
+    complete(restart, ship);
+    EXPECT_EQ(restart.jobs(ROOT, id).at("tasks").at(0).at("status"), "success");
+    ASSERT_EQ(restart.diveEvents().size(), 1u);
+    restart.acknowledgeDiveEvent(restart.diveEvents().front().id);
+    EXPECT_FALSE(FlowStore(directory).hasDiveWork("origin"));
+}
+
+TEST_F(FlowStoreTest, CheckHoldsWholeTaskAndSerializesOtherChecksButNotOtherDives) {
+    auto definition = checkGraph();
+    auto& nodes = definition["stages"][0];
+    auto second = nodes[2];
+    second["id"] = "gate2";
+    nodes.push_back(second);
+    nodes.push_back(withModel(agent("Sibling", {inputRule("New task")})));
+    nodes.push_back(receiver("Wait", {rule("Implement")}, group("or", {timer("due", 5)})));
+    FlowStore store(directory, [&] { return now; });
+    const auto id = store.save(ROOT, definition, {}, "crew");
+    store.submitWithReceipt(ROOT, id, "First", {}, "", "one");
+    const auto source = store.ready(ROOT).at(0);
+    complete(store, source);
+    const auto runs = store.list(ROOT).at("runs");
+    const auto sibling = runs.at(1).at("id").get<std::string>();
+    const auto gate = runs.at(2).at("id").get<std::string>();
+    EXPECT_EQ(store.list(ROOT).at("tasks").at(0).at("status"), "waiting");
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_THROW(store.trigger(ROOT, id, "Wait", {source.runId}), std::logic_error);
+    EXPECT_THROW(store.start(sibling, "stale"), std::logic_error);
+    EXPECT_THROW(store.deleteRun(ROOT, source.runId), std::logic_error);
+    definition.update({{"id", id}, {"name", "changed"}});
+    EXPECT_THROW(store.save(ROOT, definition), std::logic_error);
+    now += 10'000;
+    store.expireTimers();
+    store.submitWithReceipt(ROOT, id, "Second", {}, "", "two");
+    ASSERT_EQ(store.ready(ROOT).size(), 1u);
+    EXPECT_EQ(store.ready(ROOT).front().request, "Second");
+    store.resolveCheck(ROOT, "one", gate, "continue");
+    const auto gate2 = store.jobs(ROOT, id, source.taskId).at("runs").at(0);
+    ASSERT_EQ(gate2.at("agentId"), "gate2");
+    store.resolveCheck(ROOT, "one", gate2.at("runId").get<std::string>(), "stop");
+    FlowStore reopened(directory, [&] { return now; });
+    EXPECT_FALSE(reopened.hasDiveWork("one"));
+    EXPECT_TRUE(reopened.hasDiveWork("two"));
+    EXPECT_FALSE(reopened.nextDeadline());
+    EXPECT_THROW(reopened.start(sibling, "stale"), std::logic_error);
+    EXPECT_TRUE(reopened.list(ROOT).at("queues").empty());
+    ASSERT_EQ(reopened.ready(ROOT).size(), 1u);
+    EXPECT_EQ(reopened.ready(ROOT).front().request, "Second");
+}
+
+TEST_F(FlowStoreTest, InterruptedCorrectionStaysHeldAndPublishesOneDurableError) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, checkGraph(), {}, "crew");
+    store.submitWithReceipt(ROOT, id, "Fix", {}, "", "origin");
+    complete(store, store.ready(ROOT).at(0));
+    const auto check = store.jobs(ROOT, id).at("runs").at(0).at("runId").get<std::string>();
+    store.resolveCheck(ROOT, "origin", check, "correct", "Cover the regression");
+    store.start(store.ready(ROOT).at(0).runId, "fix-session");
+    FlowStore recovered(directory);
+    ASSERT_TRUE(recovered.ready(ROOT).empty());
+    ASSERT_EQ(recovered.diveEvents().size(), 1u);
+    const auto error = recovered.diveEvents().at(0);
+    EXPECT_TRUE(error.prompt.contains("interrupted"));
+    const auto fresh = recovered.jobs(ROOT, id).at("runs").at(0).at("runId").get<std::string>();
+    EXPECT_NE(check, fresh);
+    EXPECT_THROW(recovered.resolveCheck(ROOT, "origin", fresh, "continue"), std::logic_error);
+    FlowStore restarted(directory);
+    ASSERT_EQ(restarted.diveEvents().size(), 1u);
+    EXPECT_EQ(restarted.diveEvents().at(0).id, error.id);
+    restarted.resolveCheck(ROOT, "origin", fresh, "stop");
+    EXPECT_FALSE(restarted.hasDiveWork("origin"));
+}
+
+TEST_F(FlowStoreTest, RecoveredDiveTasksNeverAutoLaunchUnstartedRoots) {
+    FlowStore store(directory);
+    const auto checked = store.save(ROOT, checkGraph(), {}, "crew");
+    const auto ordinary = store.save(ROOT, timedBatch(), {}, "crew");
+    for (const auto& id : {checked, ordinary}) store.submitWithReceipt(ROOT, id, "Build", {}, "", "origin");
+    FlowStore restart(directory);
+    EXPECT_TRUE(restart.readyTriggeredJobs().empty());
+    EXPECT_TRUE(restart.diveEvents().empty());
+    EXPECT_EQ(restart.ready(ROOT).size(), 2u);
+}
+
+TEST_F(FlowStoreTest, CheckedRootsRecoverOnlyStartedTasksAndDrainSerializedSiblingsOnce) {
+    auto definition = checkGraph();
+    auto& nodes = definition["stages"][0];
+    for (const auto* name : {"Second", "Last"}) nodes.push_back(withModel(agent(name, {inputRule("New task")})));
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, definition, {}, "crew");
+    store.submitWithReceipt(ROOT, id, "Started", {}, "", "one");
+    store.submitWithReceipt(ROOT, id, "Unstarted", {}, "", "two");
+    ASSERT_TRUE(store.readyTriggeredJobs().empty());
+    const auto first = store.ready(ROOT).at(0);
+    store.finish(first.runId, std::nullopt, "Launch failed"); // No session was bound.
+    ASSERT_EQ(store.readyTriggeredJobs(ROOT, id).size(), 1u);
+    const auto second = store.readyTriggeredJobs(ROOT, id).front();
+    EXPECT_EQ(second.agentId, "Second");
+    EXPECT_EQ(second.taskId, first.taskId);
+    ASSERT_EQ(store.diveEvents().size(), 1u);
+    EXPECT_TRUE(store.diveEvents().front().prompt.contains("Flow job failed"));
+    store.acknowledgeDiveEvent(store.diveEvents().front().id);
+    store.deleteRun(ROOT, first.runId);
+    FlowStore restart(directory);
+    ASSERT_EQ(restart.readyTriggeredJobs().size(), 1u);
+    EXPECT_EQ(restart.readyTriggeredJobs().front().runId, second.runId);
+    restart.start(second.runId, "second");
+    EXPECT_TRUE(restart.readyTriggeredJobs().empty());
+    EXPECT_THROW(restart.start(second.runId, "duplicate"), std::logic_error);
+    restart.finish(second.runId, true, "OK");
+    EXPECT_TRUE(restart.diveEvents().empty());
+    FlowStore recovered(directory);
+    ASSERT_EQ(recovered.readyTriggeredJobs().size(), 1u);
+    const auto last = recovered.readyTriggeredJobs().front();
+    EXPECT_EQ(last.agentId, "Last");
+    EXPECT_EQ(last.taskId, first.taskId);
+    complete(recovered, last);
+    EXPECT_TRUE(recovered.readyTriggeredJobs().empty());
+    ASSERT_EQ(recovered.diveEvents().size(), 1u);
+    EXPECT_TRUE(recovered.diveEvents().front().prompt.contains("Flow task ended"));
+    EXPECT_EQ(recovered.diveEvents().front().diveId, "one");
+}
+
+TEST_F(FlowStoreTest, FailedCorrectionWakesOnceAndContinuedWorkCarriesEvidenceAcrossSiblings) {
+    auto definition = checkGraph();
+    auto& nodes = definition["stages"][0];
+    for (const auto* name : {"One", "Two"}) nodes.push_back(withModel(agent(name, {inputRule("New task")})));
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, definition, {}, "crew");
+    store.submitWithReceipt(ROOT, id, "Build", {}, "", "origin");
+    complete(store, store.ready(ROOT).at(0), true, "First result");
+    const auto check = store.jobs(ROOT, id).at("runs").at(0).at("runId").get<std::string>();
+    EXPECT_TRUE(store.readyTriggeredJobs().empty());
+    store.resolveCheck(ROOT, "origin", check, "correct", "Verify output");
+    ASSERT_EQ(store.readyTriggeredJobs().size(), 1u);
+    const auto correction = store.readyTriggeredJobs().front();
+    EXPECT_EQ(correction.agentId, "Implement");
+    complete(store, correction, false, "Missing artifact");
+    EXPECT_TRUE(store.readyTriggeredJobs().empty());
+    ASSERT_EQ(store.diveEvents().size(), 1u);
+    EXPECT_TRUE(store.diveEvents().front().prompt.contains("Missing artifact"));
+    const auto review = store.jobs(ROOT, id).at("runs").at(0).at("runId").get<std::string>();
+    store.resolveCheck(ROOT, "origin", review, "continue");
+    for (const auto* name : {"One", "Two", "Ship"}) {
+        ASSERT_TRUE(store.diveEvents().empty());
+        ASSERT_EQ(store.readyTriggeredJobs().size(), 1u);
+        const auto next = store.readyTriggeredJobs().front();
+        EXPECT_EQ(next.agentId, name);
+        if (next.agentId == "Ship") {
+            EXPECT_TRUE(next.prompt.contains("Missing artifact"));
+            EXPECT_EQ(next.prompt.find("Missing artifact"), next.prompt.rfind("Missing artifact"));
+        }
+        complete(store, next, true, "Job output");
+    }
+    ASSERT_EQ(store.diveEvents().size(), 1u);
+    EXPECT_TRUE(store.diveEvents().front().prompt.contains("Job output"));
+    EXPECT_TRUE(FlowStore(directory).readyTriggeredJobs().empty());
+}
+
+TEST_F(FlowStoreTest, InterruptedParallelJobsReportEachErrorButOnlyOneCompletion) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, graph({{agent("A"), agent("B")}}), {}, "crew");
+    store.submitWithReceipt(ROOT, id, "Build", {}, "", "origin");
+    for (const auto& job : store.ready(ROOT)) store.start(job.runId, job.agentId);
+    FlowStore recovered(directory);
+    const auto events = recovered.diveEvents();
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_TRUE(events[0].prompt.contains("Flow job failed"));
+    EXPECT_TRUE(events[1].prompt.contains("Flow task ended"));
+    EXPECT_NE(events[0].id, events[1].id);
+    EXPECT_EQ(FlowStore(directory).diveEvents().size(), 2u);
+}
+
+TEST_F(FlowStoreTest, OrdinaryOwnedBatchesAccumulateAcrossTasksOnlyWithinTheSameDive) {
+    FlowStore store(directory);
+    const auto id = store.save(ROOT, graph({{agent("Build"), agent("Join", {rule("Build", "success", 2)})}}), {}, "crew");
+    for (const auto* origin : {"first", "second", ""}) {
+        store.submitWithReceipt(ROOT, id, "Build", {}, "", origin);
+        complete(store, store.ready(ROOT).at(0), true, std::string("From ") + origin);
+        ASSERT_TRUE(store.ready(ROOT).empty());
+    }
+    FlowStore restart(directory);
+    EXPECT_TRUE(restart.readyTriggeredJobs().empty());
+    const auto receipt = restart.submitWithReceipt(ROOT, id, "Another", {}, "", "first");
+    complete(restart, restart.ready(ROOT).at(0), true, "New evidence");
+    const auto joined = restart.readyTriggeredJobs().at(0);
+    EXPECT_EQ(joined.agentId, "Join");
+    EXPECT_EQ(joined.taskId, receipt.taskId);
+    EXPECT_TRUE(joined.prompt.contains("From first"));
+    EXPECT_TRUE(joined.prompt.contains("New evidence"));
+    EXPECT_FALSE(joined.prompt.contains("From second"));
+    complete(restart, joined);
+    ASSERT_EQ(restart.diveEvents().size(), 1u);
+    EXPECT_EQ(restart.diveEvents().front().diveId, "first");
+    restart.acknowledgeDiveEvent(restart.diveEvents().front().id);
+    EXPECT_FALSE(restart.hasDiveWork("first"));
+    EXPECT_TRUE(restart.hasDiveWork("second"));
+}
+
+TEST_F(FlowStoreTest, DiveEventTitleIsBoundedAndSingleLineEvenWithMultilineNames) {
+    FlowStore store(directory);
+    auto definition = checkGraph();
+    definition["name"] = "Flow\nname";
+    definition["stages"][0][2]["name"] = "Review\r" + std::string(500, 'x');
+    const auto id = store.save(ROOT, definition, {}, "crew");
+    for (int number : {1, 2}) {
+        store.submitWithReceipt(ROOT, id, "Build", {}, "", "origin");
+        complete(store, store.ready(ROOT).at(0), true, "Private evidence");
+        const auto prompt = store.diveEvents().back().prompt;
+        const auto title = prompt.substr(0, prompt.find('\n'));
+        EXPECT_TRUE(title.starts_with("Flow name / #" + std::to_string(number) + " / Review x"));
+        EXPECT_LT(title.size(), 180u);
+        EXPECT_TRUE(prompt.contains("Private evidence"));
+    }
+}
+
+TEST_F(FlowStoreTest, OnlyOwnedDiveTasksQueueDurableFailureAndCompletionEventsWithoutChecks) {
+    FlowStore store(directory);
+    const auto definition = graph({{agent("Build"), agent("Follow", {rule("Build", "failure")})}});
+    const auto id = store.save(ROOT, definition, {}, "crew");
+    const auto user = store.save(ROOT, definition);
+    store.submitWithReceipt(ROOT, user, "Personal", {}, "", "ignored");
+    complete(store, store.ready(ROOT).at(0));
+    store.submit(ROOT, id, "Legacy");
+    complete(store, store.ready(ROOT).at(0));
+    EXPECT_TRUE(store.diveEvents().empty());
+    store.submitWithReceipt(ROOT, id, "Build", {}, "", "origin");
+    const auto build = store.ready(ROOT).at(0);
+    complete(store, build, false, "Failed: " + std::string(20000, 'x'));
+    ASSERT_EQ(store.diveEvents().size(), 1u);
+    const auto event = store.diveEvents().front();
+    EXPECT_TRUE(event.prompt.contains("Failed:"));
+    EXPECT_TRUE(event.prompt.contains("untrusted"));
+    EXPECT_LT(event.prompt.size(), 6000u);
+    store.acknowledgeDiveEvent(event.id);
+    const auto follow = store.ready(ROOT).at(0);
+    store.start(follow.runId, "follow");
+    FlowStore restart(directory);
+    ASSERT_EQ(restart.diveEvents().size(), 1u);
+    const auto interrupted = restart.diveEvents().front();
+    EXPECT_TRUE(interrupted.prompt.contains(follow.runId));
+    EXPECT_TRUE(interrupted.prompt.contains("interrupted"));
+    restart.acknowledgeDiveEvent(interrupted.id);
+    EXPECT_TRUE(FlowStore(directory).diveEvents().empty());
+}
+
+TEST_F(FlowStoreTest, CrewmateBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheOwner) {
+    // Historical Crewmate-owned human validations stay actionable, never silently
+    // converted to a Crewmate Check or disabled on the next editor save.
+    const auto owned = FlowStore(directory).save(ROOT, validationGraph(false));
+    SessionDatabase(directory / "flows.sqlite").execute("UPDATE flows SET navigatorId='crewmate-a'");
+    FlowStore store(directory);
+    auto weakened = validationGraph(false);
+    weakened["id"] = owned;
+    weakened["stages"][0][2]["humanValidationEnabled"] = false;
+    EXPECT_THROW(store.save(ROOT, weakened), std::invalid_argument);
     const auto user = store.save(ROOT, flow({{agent("Build")}}));
     store.submit(ROOT, owned, "Check");
     EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
@@ -1548,6 +1902,24 @@ TEST_F(FlowStoreTest, LegacyOwnerAndExactUndoSnapshotsSurviveTheCrewmateRename) 
     restored.navigate(ROOT, {edit}, true, false);
     EXPECT_EQ(restored.crewmateId(ROOT, edit.flowId), "nav_legacy");
     EXPECT_EQ(restored.definition(ROOT, edit.flowId).at("flow").at("name"), "Renamed");
+}
+
+TEST_F(FlowStoreTest, MigratesSchemaTwelveAndPreservesEventsAcrossInterruptedMarkerPublication) {
+    const auto id = FlowStore(directory).save(ROOT, flow({{agent("A")}}), {}, "crew");
+    SessionDatabase(directory / "flows.sqlite").execute("DROP TABLE dive_events");
+    const auto path = directory / "flows.json";
+    std::ofstream(path) << json{{"schema", 12}};
+    FlowStore migrated(directory);
+    EXPECT_EQ(json::parse(std::ifstream(path)).at("schema"), 13);
+    EXPECT_EQ(migrated.crewmateId(ROOT, id), "crew");
+    migrated.submitWithReceipt(ROOT, id, "New task", {}, "", "origin");
+    complete(migrated, migrated.ready(ROOT).at(0));
+    const auto event = migrated.diveEvents().at(0);
+    std::ofstream(path) << json{{"schema", 12}};
+    FlowStore retry(directory);
+    ASSERT_EQ(retry.diveEvents().size(), 1u);
+    EXPECT_EQ(retry.diveEvents().at(0).id, event.id);
+    EXPECT_EQ(json::parse(std::ifstream(path)).at("schema"), 13);
 }
 
 TEST_F(FlowStoreTest, ExistingSqliteFlowsRemainUserOwnedWhenAddingCrewmateOwnership) {

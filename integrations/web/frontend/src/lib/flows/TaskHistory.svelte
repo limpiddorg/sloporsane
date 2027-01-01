@@ -53,11 +53,12 @@
         <FlowSignals {run} reserve />
         <span class="clip">{run.agentName}</span>
         <span class="secondary">{runNumberLabel(run)}{run.manual ? ' · Manual' : ''}</span>
-        {#if run.humanValidation || run.switchNode || run.status === 'failure' || run.status === 'error'}
+        {#if run.humanValidation || run.crewmateCheck || run.switchNode || run.status === 'failure' || run.status === 'error'}
           <span class="flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</span>
         {/if}
         {#if run.output}<span class="clip secondary output">{run.output}</span>{/if}
-        {#if run.sessionId}<Icon name="arrowRight" size="sm" />{/if}
+        {#if run.crewmateCheck && run.diveId}<span class="original">Open original dive</span><Icon name="chevronRight" size="sm" />
+        {:else if run.sessionId}<Icon name="arrowRight" size="sm" />{/if}
       </Button>
     {/each}
   </div>
@@ -71,6 +72,7 @@
   .jobs { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
   .jobs :global(button) { justify-content: flex-start; text-align: left; min-width: 0; padding-inline: var(--space-2); }
   .jobs :global(.ds-icon) { margin-left: auto; }
+  .original { color: var(--color-info); }
   .clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .output { flex: 1; }
   @container workspace (max-width: 680px) {

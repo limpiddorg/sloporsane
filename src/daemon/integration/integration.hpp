@@ -133,6 +133,7 @@ struct IntegrationRequest {
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
     bool automatedDive = false; // Internal routing only, never parsed from the wire.
     bool passiveObservation = false;
+    std::string diveEventId; // Internal delivery key from the flow store, never from clients.
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -240,7 +241,7 @@ private:
     asio::awaitable<void> sendBtw(const BtwConversation& branch, const std::string& sessionId, bool live = true);
     static asio::awaitable<void> readRequests(std::shared_ptr<IntegrationPeer> source);
     asio::awaitable<nlohmann::json> handle(const IntegrationRequest& request);
-    void subscribe();
+    void subscribe(bool journalStart = false);
     void startReader();
     void disconnectPeer(std::shared_ptr<IntegrationPeer> source);
     void releasePeer(const std::shared_ptr<IntegrationPeer>& source);
@@ -352,17 +353,20 @@ private:
     void routeCrewmateEvent(const std::string& workspace, const std::string& crewmateId, nlohmann::json event);
     nlohmann::json routeDive(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
     void observeDive(bool final = false);
-    void dispatchDiveEvents();
+    void dispatchDiveObservations();
     bool cancelDiveObservations(const std::string& id);
-    asio::awaitable<void> launchDiveTurn(bool passive = false);
+    void dispatchDiveEvents(const std::string& destination = {});
+    asio::awaitable<void> launchDiveTurn(std::string eventId = {}, bool passive = false);
     std::string diveRequest;
     std::string completedRouting;
     bool automaticDiveTurn = false;
     bool passiveDiveTurn = false;
     bool deferredDiveEvents = false;
     std::string diveTurnId;
+    std::string automaticCheck; // Only a trusted check wake can resolve work on an automated turn.
     enum class DiveOutcome { UNSPECIFIED, WAITING, VALIDATION, COMPLETED };
     DiveOutcome diveOutcome = DiveOutcome::UNSPECIFIED;
+    std::string validationCheck;
     std::map<std::string, bool> reviewedDives; // Whether the read included an eligible post-completion follow-up.
     std::string navigationParent;
     std::weak_ptr<IntegrationPeer> navigationSender;
@@ -377,7 +381,8 @@ private:
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
     Agent::FlowHandler flowHandler(const IntegrationRequest& request, const std::string& crewmateId);
     TurnFiles::NavigateFlows flowNavigation();
-    FlowSubmission submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
+    FlowSubmission submitFlowTask(const std::string& workspace, const Agent::FlowTask& task,
+        const ProviderSelection& selection, const std::string& diveId = {});
     void dispatchFlows(const std::string& workspace);
     void dispatchJobs(std::vector<FlowLaunch> jobs);
     void pushFlowEvent(const std::string& workspace, const std::string& runId, FlowDelivery channels);

@@ -535,6 +535,10 @@ internal class MobileController(
             update { it.copy(flowError = "Update the daemon to save Switch nodes.") }
             return
         }
+        if (!s.flowCrewmateCheck && flow.crewmateCheckSupport) {
+            update { it.copy(flowError = "Update the daemon to save Crewmate Check nodes.") }
+            return
+        }
         if (!s.flowHumanValidation && flow.stages.any { stage -> stage.any { it.humanValidation } }) {
             update { it.copy(flowError = "Update the daemon to save human validation nodes.") }
             return
@@ -902,6 +906,7 @@ internal class MobileController(
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
                 flowHumanValidation = info.flag("agent_flows") && info["flow_human_validation"] == JsonPrimitive(true),
+                flowCrewmateCheck = info.flag("agent_flows") && info["flow_crewmate_check"] == JsonPrimitive(true),
                 flowDecisionText = info.flag("agent_flows") && info["flow_decision_text"] == JsonPrimitive(true),
                 flowSwitch = info.flag("agent_flows") && info["flow_switch"] == JsonPrimitive(true),
                 flowRetention = info.flag("agent_flows") && info["flow_retention"] == JsonPrimitive(true),
@@ -1017,6 +1022,7 @@ internal class MobileController(
         flowPushRenewal = null
         if (s.agentFlows) update { it.copy(agentFlows = false, flowTriggers = false, flowTimers = false, flowModelSelection = false,
             flowHumanValidation = false, flowDecisionText = false, flowSwitch = false, flowRetention = false, flowSharing = false,
+            flowCrewmateCheck = false,
             flowState = FlowState(), flowOperation = "", flowError = null, submittedSwitch = null) }
         val error = ConnectionFailure("Disconnected before the daemon confirmed the request. Check the current state before retrying.")
         replies.values.toList().forEach { it.result.completeExceptionally(error) }
@@ -1826,6 +1832,7 @@ internal class MobileController(
             sessionActivity = it.sessionActivity, sessionExpiries = it.sessionExpiries,
             agentFlows = it.agentFlows, flowTriggers = it.flowTriggers, flowTimers = it.flowTimers, flowModelSelection = it.flowModelSelection,
             flowHumanValidation = it.flowHumanValidation, flowDecisionText = it.flowDecisionText, flowSwitch = it.flowSwitch,
+            flowCrewmateCheck = it.flowCrewmateCheck,
             flowRetention = it.flowRetention, flowSharing = it.flowSharing, flowWorkspace = it.flowWorkspace,
             flowState = it.flowState, flowOperation = it.flowOperation, flowError = it.flowError, submittedSwitch = it.submittedSwitch,
             mode = info.executionMode(), draft = input.draft, detailsEpoch = it.detailsEpoch + 1, notice = it.notice,

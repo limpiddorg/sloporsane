@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -55,7 +56,8 @@ public:
     void renameDive(const std::string& sessionId, const std::string& title);
     void eraseDive(const std::string& sessionId);
 
-    std::string log(const std::string& workspace, const std::string& crewmateId, const nlohmann::json& entry);
+    std::string log(const std::string& workspace, const std::string& crewmateId, const nlohmann::json& entry,
+        const std::function<void(const std::string&)>& beforeCommit = {});
     std::string lastEvent(const std::string& contextId);
     std::string sessionRequest(const std::string& sessionId);
     nlohmann::json logbook(const std::string& workspace, const std::string& crewmateId, const std::string& before = {});

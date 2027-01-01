@@ -452,9 +452,28 @@ internal fun CrewmateChatBar(state: MobileState, controller: MobileController, o
     state.crewmateError?.let { Failure(it, controller::clearCrewmateError) }
 }
 
+// A check outside the loaded history page still needs a visible pause indicator.
+internal class DiveChecks(runs: List<FlowRun>, diveId: String, rows: List<TimelineRow>) {
+    val header: List<FlowRun>
+    val byMessage: Map<String, FlowRun>
+
+    init {
+        val pending = runs.filter { it.taskPaused && it.diveId == diveId }.associateByTo(mutableMapOf()) { "flow_event_check-${it.id}" }
+        byMessage = buildMap {
+            for (row in rows) {
+                if (pending.isEmpty()) break
+                if (row is MessageRow && row.record.str("role") == "user" && row.record.str("crewmateFlowEvent") == "check") {
+                    pending.remove(row.key)?.let { put(row.key, it) }
+                }
+            }
+        }
+        header = pending.values.toList()
+    }
+}
+
 @Composable
 internal fun DiveDetails(state: MobileState, owner: Crewmate, dive: CrewmateConversation,
-                           actions: CrewmateActions, activity: () -> Unit) {
+                           actions: CrewmateActions, checks: List<FlowRun>, activity: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         DiveStatus(dive.diveStatus(dive.sessionId in state.waitingDives || state.question.isNotEmpty() || state.permission.isNotEmpty()))
         CrewmateLink("Dive memory") { actions.show(CrewmatePage.MEMORY) }
@@ -472,6 +491,18 @@ internal fun DiveDetails(state: MobileState, owner: Crewmate, dive: CrewmateConv
     if (owner.origin(dive) == null) Muted("Origin: ${dive.source.ifBlank { owner.name }}", Modifier.padding(vertical = 12.dp))
     for (linked in links) CrewmateLink("Session: ${linked.displayTitle}", state.sessionReady) {
         actions.chat(owner.id, true, linked.sessionId)
+    }
+    for (check in checks) {
+        val flow = state.flowState.flows.find { it.id == check.flowId } ?: continue
+        CrewmateDivider()
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChatIcon.Compass.Draw(Lagoon)
+            Text(FlowNodeKind.CREWMATE_CHECK.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            FlowStatus(check)
+        }
+        val task = state.flowState.tasks.find { it.flowId == check.flowId && it.id == check.taskId }
+        Muted("${flow.name} / #${task?.taskNumber ?: check.taskId} / ${check.agentName}", Modifier.padding(vertical = 6.dp))
     }
     Spacer(Modifier.height(8.dp))
 }

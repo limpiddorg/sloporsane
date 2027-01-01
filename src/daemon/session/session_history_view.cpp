@@ -48,6 +48,7 @@ nlohmann::json textMessage(const Message& message) {
         if (!message.userMetadata->invokedSkills.empty()) result["metadata"]["invoked_skills"] = message.userMetadata->invokedSkills;
         if (!message.userMetadata->diveDecision.empty()) result["diveDecision"] = message.userMetadata->diveDecision;
     }
+    SessionHistoryView::projectDiveMessage(result);
     if (message.compaction) result["compaction"] = {{"mode", message.compaction->mode}};
     if (message.recap) result["recap"] = true;
     if (message.objectivePlan) result["objective_plan"] = true;
@@ -262,6 +263,16 @@ void SessionHistoryView::projectEditArguments(const std::string& tool, nlohmann:
     if (arguments->contains("explanation") && arguments->at("explanation").is_string())
         projection["explanation"] = arguments->at("explanation");
     *arguments = std::move(projection);
+}
+
+void SessionHistoryView::projectDiveMessage(nlohmann::json& message) {
+    if (message.at("role") != "user") return;
+    const auto& id = message.at("id").get_ref<const std::string&>();
+    // Both live and reopened events use the immutable daemon ID, not the title.
+    if (id.starts_with("flow_event_")) {
+        message["crewmateFlowEvent"] = id.starts_with("flow_event_check-") ? "check" : "update";
+        message.erase("provider_text");
+    } else if (message.contains("diveDecision")) message.erase("provider_text");
 }
 
 void SessionHistoryView::projectEditMessage(nlohmann::json& message) {

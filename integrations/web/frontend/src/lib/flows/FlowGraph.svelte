@@ -5,7 +5,7 @@
   import AgentIcon from './AgentIcon.svelte';
   import FlowSignals from './FlowSignals.svelte';
   import { canConnect, conditionName, connects, discussionAgents, layout, outputLabel, withInput, type Port } from './graph';
-  import { needsDecision, nodeMemoryMode, statusLabel, type Agent, type DiscussionFlow, type Flow, type FlowRun } from './types';
+  import { needsDecision, nodeMemoryMode, pausedCheck, statusLabel, type Agent, type DiscussionFlow, type Flow, type FlowRun } from './types';
 
   let { flow, selected, onSelect, onInput, onConnect, defaultMemoryMode, onMemory, runs = [], pendingCounts, vertical = $bindable(false) }: {
     flow: Flow | DiscussionFlow; selected: string; onSelect: (id: string) => void;
@@ -24,11 +24,12 @@
   const selection = $derived(agents.some(node => node.id === selected) ? selected : agents.find(node => node.input)?.id);
 
   const activity = $derived.by(() => {
-    const counts = new Map<string, { running: number; awaiting: number }>();
+    const counts = new Map<string, { running: number; awaiting: number; paused?: FlowRun }>();
     for (const run of runs) {
       if (run.flowId !== flow.id) continue;
       const count = counts.get(run.agentId) ?? { running: 0, awaiting: 0 };
       if (needsDecision(run)) count.awaiting++;
+      else if (pausedCheck(run)) count.paused = run;
       else if (!run.humanValidation && run.status === 'running') count.running++;
       else continue;
       counts.set(run.agentId, count);
@@ -37,7 +38,7 @@
   });
 
   function portLabel({ source, event, conditionId }: Port) {
-    return event === 'condition' ? conditionName(source, conditionId) : outputLabel(event, source.humanValidation);
+    return event === 'condition' ? conditionName(source, conditionId) : outputLabel(event, source.humanValidation, source.crewmateCheck);
   }
 
   function select(id: string) {
@@ -88,17 +89,22 @@
       {@const title = node ? [node.job ? `Read ${name}` : name, statusLabel(node.status),
         dependencies && `Depends on ${dependencies}`, node.preview].filter(Boolean).join(' · ') :
         onConnect || agent.input ? [name, decisionLabel].filter(Boolean).join(' · ') :
-        [`Show ${name} jobs`, agent.humanValidation ? decisionLabel : `${running} running`, count && `${count} pending`].filter(Boolean).join(' · ')}
-      <div class="card" class:switch-node={agent.switchNode} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
+        [`Show ${name} jobs`, agent.crewmateCheck ? tally?.paused && 'Task paused' : agent.humanValidation ? decisionLabel : `${running} running`,
+          count && `${count} pending`].filter(Boolean).join(' · ')}
+      <div class="card" class:switch-node={agent.switchNode} class:check-node={agent.crewmateCheck} style:left="{left}px" style:top="{top}px" style:width="{w}px" style:height="{h}px">
         <button type="button" class="node" class:target={available && active?.source !== agent}
           title={agent.input && onInput ? 'Show tasks' : title} aria-label={title}
           disabled={node ? !node.job : !!active && !available} aria-pressed={selection === agent.id}
           onclick={() => agent.input && onInput ? onInput(agent.id) : select(agent.id)}>
           <span class="heading" class:with-memory={!!memory}>
-            <span class="identity">{#if !agent.switchNode}<AgentIcon icon={agent.icon} color={agent.color} />{/if}<span class="name">{name}</span></span>
-            {#if node || running || awaiting || count}
+            <span class="identity">
+              {#if agent.crewmateCheck}<AgentIcon icon="compass" color="cyan" />
+              {:else if !agent.switchNode}<AgentIcon icon={agent.icon} color={agent.color} />{/if}
+              <span class="name">{name}</span>
+            </span>
+            {#if node || running || awaiting || tally?.paused || count}
               <span class="signals">
-                <FlowSignals {node} running={running > 0} pending={awaiting > 0} />
+                <FlowSignals {node} run={tally?.paused} running={running > 0} pending={awaiting > 0} />
                 {#if count}<span class="secondary">{count} pending</span>{/if}
               </span>
             {/if}
@@ -203,6 +209,7 @@
   .inlet { left: -22px; padding-left: 11px; top: 66px; color: var(--color-text-secondary); }
   .output { right: -22px; padding-right: 11px; color: var(--accent); top: 44px; }
   .output.success { --accent: var(--color-success); }
+  .check-node .output { top: 66px; }
   .output.failure { top: 88px; --accent: var(--color-failure); }
   .output.failure .label, .output.failure .dot:not(.filled) { background: var(--color-on-accent); }
   .output.input { top: 66px; --accent: var(--color-text-secondary); }
@@ -217,7 +224,7 @@
   .vertical .output { top: auto; right: auto; bottom: -22px; height: 61px; width: 50%; padding: 0 0 11px; flex-direction: column; justify-content: flex-end; gap: var(--space-2); }
   .vertical .success { left: 0; }
   .vertical .failure { left: 50%; }
-  .vertical .output.input { left: 25%; }
+  .vertical .output.input, .vertical .check-node .output { left: 25%; }
   .switch-node .heading { inset: 50% 50% auto 30px; transform: translateY(-50%); border: none; font-size: var(--text-control); }
   .switch-node .signals { flex-wrap: wrap; }
   .switch-node .inlet { top: calc(50% - 22px); width: 44px; }

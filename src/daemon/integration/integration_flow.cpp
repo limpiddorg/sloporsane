@@ -3,7 +3,9 @@
 #include "../crewmates/crewmate_store.hpp"
 #include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
+#include <asio/use_awaitable.hpp>
 #include <iostream>
+#include <set>
 
 namespace {
 // Match the editors' single-stage graph format. Only the store may assign the flow ID.
@@ -33,11 +35,12 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
         if (policy != "any" && policy != "all") throw std::invalid_argument("Expected any or all for the verdict policy");
         const bool router = agent.value("switchNode", false);
         const bool validation = agent.value("humanValidation", false);
-        const bool role = !router && !validation;
+        const bool check = agent.value("crewmateCheck", false);
+        const bool role = !router && !validation && !check;
         nodes.push_back({{"id", agent.at("id")}, {"name", agent.at("name")},
             {"mode", role ? agent.at("mode") : json(router ? "sane" : "slop")},
-            {"icon", router ? "diamond" : validation ? "user-round-check" : "bot"}, {"color", "mist"},
-            {"instructions", role ? agent.at("instructions") : json("")}, {"criterion", role ? agent.at("criterion") : json("")},
+            {"icon", router ? "diamond" : check ? "compass" : validation ? "user-round-check" : "bot"}, {"color", check ? "cyan" : "mist"},
+            {"instructions", role || check ? agent.at("instructions") : json("")}, {"criterion", role ? agent.at("criterion") : json("")},
             {"onSuccess", role ? agent.at("onSuccess") : json("")}, {"onFailure", role ? agent.at("onFailure") : json("")},
             {"notifyRunning", agent.value("notifyRunning", false)}, {"inboxRunning", agent.value("inboxRunning", false)},
             {"inboxSuccess", agent.value("inboxSuccess", false)}, {"inboxFailure", agent.value("inboxFailure", role)},
@@ -46,9 +49,10 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
             {"minimum", 1}, {"rules", std::move(rules)}});
         if (router) nodes.back().update({{"switchNode", true}, {"conditions", agent.at("conditions")}});
         if (validation) nodes.back().update({{"humanValidation", true}, {"notifyArrival", agent.value("notifyArrival", false)}});
+        if (check) nodes.back()["crewmateCheck"] = true;
         if (agent.contains("selection")) nodes.back()["selection"] = agent.at("selection");
     }
-    return {{"id", ""}, {"name", creation.name}, {"graph", true},
+    return {{"id", ""}, {"name", creation.name}, {"graph", true}, {"crewmateCheckSupport", true},
         {"stages", json::array({std::move(nodes)})}};
 }
 }
@@ -66,13 +70,19 @@ FlowStore& SessionRegistry::flows() {
 void SessionRegistry::startFlowTimers(asio::io_context& io, std::function<void()> dispatch) {
     expiryContext = &io;
     dispatchTriggeredJobs = std::move(dispatch);
-    try {
-        dispatchTriggeredJobs(); // Recover jobs committed just before shutdown, without replaying running jobs.
-        scheduleFlowTimer();
-    } catch (const std::exception& error) {
-        std::cerr << "[sosd] Cannot restore flow timers: " << error.what() << '\n';
-        if (flowStore) scheduleFlowTimer(true);
-    }
+    const auto restore = [this] {
+        if (!dispatchTriggeredJobs) return;
+        try {
+            dispatchTriggeredJobs(); // Recover jobs committed just before shutdown, without replaying running jobs.
+            scheduleFlowTimer();
+        } catch (const std::exception& error) {
+            std::cerr << "[sosd] Cannot restore flow timers: " << error.what() << '\n';
+            if (flowStore) scheduleFlowTimer(true);
+        }
+    };
+    // Let interrupted user turns reserve their original mailboxes before a pending flow can wake one.
+    if (!recoveryEpoch().empty()) asio::post(io, restore);
+    else restore();
 }
 
 void SessionRegistry::scheduleFlowTimer(bool retry) {
@@ -219,10 +229,11 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     co_return result;
 }
 
-FlowSubmission Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection) {
+FlowSubmission Integration::submitFlowTask(const std::string& workspace, const Agent::FlowTask& task,
+        const ProviderSelection& selection, const std::string& diveId) {
     registry.requireWorkspaceAvailable(workspace);
     if (providers) providers->requireAuth(selection.provider);
-    auto receipt = registry.flows().submitWithReceipt(workspace, task.flowId, task.request, selection, task.inputId);
+    auto receipt = registry.flows().submitWithReceipt(workspace, task.flowId, task.request, selection, task.inputId, diveId);
     dispatchFlows(workspace);
     registry.publishFlows();
     return receipt;
@@ -288,7 +299,16 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
                 }
             };
             if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
-                const auto receipt = self->submitFlowTask(workspace, *task, selection);
+                // A Session, a linked personal flow and a completed dive have no return route.
+                // Only the active human-led dive can bind work to its own conversation.
+                std::string diveId;
+                if (!crewmateId.empty() && store.crewmateId(workspace, task->flowId) == crewmateId) {
+                    auto& crew = registry.crewmates();
+                    const auto& id = self->session->getInfo().id;
+                    if (!self->automaticDiveTurn && self->navigationParent.empty() && crew.kind(id) == "dive" &&
+                            crew.owner(workspace, id) == crewmateId && !crew.diveCompleted(id)) diveId = id;
+                }
+                const auto receipt = self->submitFlowTask(workspace, *task, selection, diveId);
                 logFlow("Submitted flow task", task->flowId, receipt.taskId);
                 return {{"taskId", receipt.taskId}, {"flowId", task->flowId}, {"inputId", task->inputId},
                     {"taskNumber", receipt.taskNumber}, {"flowName", receipt.flowName}, {"inputName", receipt.inputName}};
@@ -362,7 +382,8 @@ void Integration::dispatchTriggeredJobs() {
 
 void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
     auto& store = registry.flows();
-    for (auto& launch : jobs) {
+    std::set<std::pair<std::string, std::string>> released;
+    const auto dispatch = [&](FlowLaunch& launch) {
         store.beforeLaunch(registry);
         const auto& workspace = launch.workspace;
         try {
@@ -371,7 +392,7 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
                 const auto validation = registry.createValidation(*launch.validationSource, title, launch.prompt);
                 pushFlowEvent(workspace, launch.runId, store.start(launch.runId, validation->getInfo().id));
                 store.noteActivity(validation->getInfo().id, validation->getInfo().updatedAt);
-                continue;
+                return;
             }
             // Use the ordinary detached mailbox, journal and permission checks. Each agent
             // gets a fresh permission manager, even when it consumes the same result.
@@ -403,11 +424,27 @@ void Integration::dispatchJobs(std::vector<FlowLaunch> jobs) {
             });
         } catch (const std::exception& error) {
             recordFlowResult(workspace, launch.runId, std::nullopt, error.what());
+            released.emplace(workspace, launch.flowId);
         }
+    };
+    for (auto& job : jobs) dispatch(job);
+    // Checked tasks serialize siblings. Even a launch failure can release the next
+    // one. Drain after the original batch so we never launch its other jobs twice.
+    while (!closing && !released.empty()) {
+        const auto [workspace, flow] = *released.begin();
+        released.erase(released.begin());
+        for (auto& job : store.readyTriggeredJobs(workspace, flow)) dispatch(job);
     }
+    dispatchDiveEvents();
 }
 
 asio::awaitable<void> Integration::launchFlowTurn() {
+    // Finish binding the batch before an immediate preparation error can release a sibling.
+    co_await asio::post(asio::use_awaitable);
+    if (closing) {
+        finishFlowTurn("Execution interrupted by daemon shutdown.", true);
+        co_return;
+    }
     IntegrationRequest request;
     request.type = "message.send";
     request.requestId = "flow_" + flowRunId;
@@ -440,17 +477,17 @@ void Integration::finishFlowTurn(std::string error, bool cancelled) {
     auto result = std::exchange(flowResult, std::nullopt);
     const bool evaluating = session && session->getInfo().flowSwitch;
     try {
-        if (evaluating && cancelled) registry.flows().cancelSwitch(runId);
-        else if (!error.empty() || !result) {
+        if (evaluating && cancelled) {
+            registry.flows().cancelSwitch(runId);
+        } else if (!error.empty() || !result) {
             if (error.empty()) error = evaluating ? "The Switch did not return a complete evaluation." :
                 "The agent did not return a boolean success and a non-empty output.";
             recordFlowResult(flowWorkspace, runId, std::nullopt, error);
         } else {
             if (evaluating) registry.flows().finishSwitch(runId, result->switchResults);
             else recordFlowResult(flowWorkspace, runId, result->success, result->output);
-            // A synchronous launch error creates no children and its siblings may still be dispatching.
-            if (!closing) dispatchFlows(flowWorkspace);
         }
+        if (!closing) dispatchJobs(registry.flows().readyTriggeredJobs(flowWorkspace));
         registry.publishFlows();
     } catch (const std::exception& failure) {
         std::cerr << "[sosd] Could not record flow result: " << failure.what() << '\n';

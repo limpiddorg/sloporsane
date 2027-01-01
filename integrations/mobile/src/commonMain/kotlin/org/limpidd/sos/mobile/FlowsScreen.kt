@@ -37,7 +37,7 @@ import org.limpidd.sos.mobile.resources.session_hand
 internal data class FlowIndicators(val running: Int, val awaitingDecision: Boolean)
 
 // A waiting job still needs attention if the daemon omitted the action flag.
-private val FlowRun.needsDecision get() = status == "waiting"
+private val FlowRun.needsDecision get() = status == "waiting" && !crewmateCheck
 
 // Only graph nodes show decisions. The open flow's header filters activity by the agents' activity preference.
 internal fun flowIndicators(runs: List<FlowRun>, notifyFlows: List<Flow>? = null): FlowIndicators {
@@ -86,11 +86,13 @@ internal fun InboxSignals(state: FlowState) {
 @Composable
 internal fun FlowSignals(runs: List<FlowRun>, notifyFlows: List<Flow>? = null) {
     val (running, awaitingDecision) = remember(runs, notifyFlows) { flowIndicators(runs, notifyFlows) }
-    if (running == 0 && !awaitingDecision) return
+    val paused = notifyFlows == null && runs.any { it.taskPaused }
+    if (running == 0 && !awaitingDecision && !paused) return
     val icon = Modifier.size(if (notifyFlows == null) 24.dp else 28.dp)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (running > 0) FlowBuoy(icon, if (notifyFlows == null) "$running running" else "Running")
         if (awaitingDecision) ValidationHand(icon)
+        if (paused) TaskPausedIcon()
     }
 }
 
@@ -115,9 +117,15 @@ internal fun JobStatusSignal(status: String, label: String) {
 }
 
 @Composable
+private fun TaskPausedIcon() {
+    ChatIcon.PauseCircle.Draw(Sand, Modifier.size(24.dp).padding(3.dp).semantics { stateDescription = "Task paused" })
+}
+
+@Composable
 internal fun JobSignal(run: FlowRun) {
     val icon = Modifier.size(24.dp)
     when {
+        run.taskPaused -> TaskPausedIcon()
         run.status == "queued" && run.humanValidation -> Unit
         run.switchNode && run.status == "success" -> Box(icon.semantics { stateDescription = run.statusLabel }, contentAlignment = Alignment.Center) {
             FlowAgentIcon(FlowAgent(icon = "diamond"))
@@ -156,7 +164,7 @@ private fun FlowHeader(live: FlowState, index: FlowActivityIndex?, onSessions: (
 internal val MobileState.flowUnavailable get() = flowBusy || !connected || !agentFlows
 
 private fun MobileController.openJob(run: FlowRun, open: (String) -> Unit) {
-    if (run.sessionId.isNotBlank()) open(run.sessionId) else if (run.unreadResult) readFlow(run)
+    if (run.conversationId.isNotBlank()) open(run.conversationId) else if (run.unreadResult) readFlow(run)
 }
 
 @Composable
@@ -302,6 +310,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
             }
         }, ::back, flowTriggers = state.flowTriggers, flowTimers = state.flowTimers,
             flowHumanValidation = state.flowHumanValidation, flowSwitch = state.flowSwitch,
+            flowCrewmateCheck = state.flowCrewmateCheck,
             modelController = controller.takeIf { state.flowModelSelection }, defaultMemoryMode = live.defaultMemoryMode)
         return
     }
@@ -338,6 +347,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
         }
         if (!adding && deleting.isEmpty()) FlowError(state, controller)
         val flow = index.flow
+        val requiresDive = index.nodes.values.any { it.crewmateCheck }
         FlowGraphViewport(flow.id) { vertical ->
             Column {
                 // Leave the overlay aligned under Back without adding a row above the graph.
@@ -345,7 +355,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                     itemVerticalAlignment = Alignment.CenterVertically) {
                     if (state.flowSharing) TextButton(onClick = { sharingFlowId = flow.id }, enabled = !busy) { Text("Export") }
                     SecondaryButton("Edit flow", !busy, ChatIcon.Pencil) { editing = flow }
-                    if (node?.input == true) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape,
+                    if (node?.input == true && !requiresDive) Button(onClick = { adding = true }, enabled = !busy, shape = CompactShape,
                         modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
                         ChatIcon.Plus.Draw(LocalContentColor.current)
                         Spacer(Modifier.width(8.dp))
@@ -390,7 +400,7 @@ internal fun FlowsScreen(state: MobileState, controller: MobileController, initi
                 }
             })
         }
-        if (adding) {
+        if (adding && !requiresDive) {
             var request by remember { mutableStateOf("") }
             AlertDialog(onDismissRequest = { if (!busy) adding = false }, title = { Text("Add task") }, text = {
                 Column(Modifier.verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -530,7 +540,7 @@ private fun FlowActivity(index: FlowActivityIndex, node: FlowAgent?, busy: Boole
                     if (jobs == null) open(run)
                     else select(selection.copy(ids = if (checked == true) jobs - run.id else jobs + run.id))
                 }
-                if (run.sessionId.isEmpty()) {
+                if (run.sessionId.isEmpty() && !run.crewmateCheck) {
                     if (run.switchNode) FlowJobOutput(run)
                     else if (run.output.isNotBlank()) Failure(run.output)
                 }
@@ -564,8 +574,13 @@ private fun FlowRunRow(run: FlowRun, request: String, busy: Boolean, checked: Bo
                 }
                 Text("${run.numberLabel} $request", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (run.crewmateCheck) {
+                    if (run.checkDetail.isNotEmpty()) Muted(run.checkDetail)
+                    if (checked == null && run.diveId.isNotBlank()) Text("Open original dive", color = Lagoon, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
+        if (run.crewmateCheck && run.diveId.isNotBlank() && checked == null) ChatIcon.Right.Draw(Lagoon)
     }
 }
 
@@ -594,6 +609,7 @@ private fun TaskRow(task: FlowTask, label: String, runs: List<FlowRun>, expanded
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         when {
             runs.any { it.needsDecision } -> JobStatusSignal("waiting", "Awaiting decision")
+            runs.any { it.taskPaused } -> TaskPausedIcon()
             runs.any { it.status == "running" } -> RunningJobBuoy()
             runs.any { it.status == "queued" } -> JobStatusSignal("queued", "Queued")
         }
@@ -610,7 +626,11 @@ private fun TaskRow(task: FlowTask, label: String, runs: List<FlowRun>, expanded
         }
         groups[page].forEach { run ->
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = run.canOpenOrRead,
-                onClickLabel = if (run.sessionId.isNotBlank()) "Open conversation" else "Mark as read") { open(run) }
+                onClickLabel = when {
+                    run.crewmateCheck -> "Open original dive"
+                    run.sessionId.isNotBlank() -> "Open conversation"
+                    else -> "Mark as read"
+                }) { open(run) }
                 .padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 JobSignal(run)
@@ -618,8 +638,9 @@ private fun TaskRow(task: FlowTask, label: String, runs: List<FlowRun>, expanded
                     FlowVerdict(run.statusLabel, run.label.replace('\n', ' ').replace('\r', ' '), run.verdictColor)
                     if (run.output.isNotBlank()) Text(run.output, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (run.crewmateCheck && run.diveId.isNotBlank()) Text("Open original dive", color = Lagoon, style = MaterialTheme.typography.labelLarge)
                 }
-                if (run.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
+                if (run.conversationId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -663,12 +684,12 @@ private fun PendingBatch(batch: FlowBatch, busy: Boolean, confirm: (FlowBatch) -
 @Composable
 private fun PendingJob(run: FlowRun, open: (FlowRun) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable(enabled = run.sessionId.isNotBlank(), onClickLabel = "Open conversation") { open(run) }
+        Row(Modifier.weight(1f).clickable(enabled = run.conversationId.isNotBlank(), onClickLabel = "Open conversation") { open(run) }
             .padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             JobSignal(run)
             Box(Modifier.weight(1f).padding(start = 4.dp)) { FlowVerdict(run.statusLabel, run.label, run.verdictColor) }
-            if (run.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
+            if (run.conversationId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (run.output.isNotBlank() || run.results.isNotEmpty()) {
             var expanded by remember(run.id) { mutableStateOf(false) }
@@ -693,7 +714,7 @@ private fun WaitingResults(agent: FlowAgent, index: FlowActivityIndex, open: (Fl
             Muted("$name · ${ids.size} waiting")
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 ids.mapNotNull { index.pendingById[it] }.forEach { run ->
-                    TextButton(enabled = run.sessionId.isNotBlank(), onClick = { open(run) }) {
+                    TextButton(enabled = run.conversationId.isNotBlank(), onClick = { open(run) }) {
                         JobSignal(run)
                         Text(run.numberLabel, Modifier.padding(start = 4.dp))
                     }

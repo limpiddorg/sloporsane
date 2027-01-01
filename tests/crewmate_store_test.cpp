@@ -325,11 +325,9 @@ TEST_F(CrewmateStoreTest, StoresOnlyChangedFieldsAndFlowPositions) {
     EXPECT_EQ(counts.integer(4), 2);
 }
 
-TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeAfterDeletion) {
-    FlowStore flows(directory);
-    const auto user = flows.save(ROOT, flow());
-    auto create = save();
-    create["flowIds"] = {user};
+TEST_F(CrewmateStoreTest, LegacyOwnedHumanValidationsStayVisibleWithoutAllowingNewOnes) {
+    CrewmateStore store(directory);
+    std::string id;
     auto definition = flow();
     definition.update({{"name", "Private audit"}, {"graph", true}});
     auto& nodes = definition["stages"][0];
@@ -340,6 +338,46 @@ TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeA
     nodes.push_back(gate);
     gate.update({{"id", "disabled"}, {"humanValidationEnabled", false}});
     nodes.push_back(gate);
+    {
+        FlowStore flows(directory);
+        id = store.apply(ROOT, save(), flows);
+        EXPECT_THROW(flows.save(ROOT, definition, {}, id), std::invalid_argument);
+        const auto legacy = flows.save(ROOT, definition);
+        SessionDatabase db(directory / "flows.sqlite");
+        SessionDatabase::Statement owner(db, "UPDATE flows SET navigatorId=? WHERE id=?");
+        owner.bind(1, id);
+        owner.bind(2, legacy);
+        owner.step();
+    }
+    FlowStore reopened(directory);
+    const auto state = store.state(ROOT, reopened);
+    const auto& owned = state.at("flows").at(0);
+    EXPECT_EQ(owned.at("crewmateId"), id);
+    EXPECT_EQ(owned.at("humanValidationCount"), 1);
+    const auto& saved = state.at("crewmates")[0].at("revisions").back().at("flows").at(0).at("definition");
+    EXPECT_TRUE(saved.at("stages")[0][1].at("humanValidation"));
+    EXPECT_FALSE(saved.at("stages")[0][2].at("humanValidationEnabled"));
+    definition["id"] = owned.at("id");
+    nodes[1]["humanValidationEnabled"] = false;
+    EXPECT_THROW(reopened.save(ROOT, definition), std::invalid_argument);
+    EXPECT_EQ(store.state(ROOT, reopened), state);
+}
+
+TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeAfterDeletion) {
+    FlowStore flows(directory);
+    const auto user = flows.save(ROOT, flow());
+    auto create = save();
+    create["flowIds"] = {user};
+    auto definition = flow();
+    definition.update({{"name", "Private audit"}, {"graph", true}, {"crewmateCheckSupport", true}});
+    auto& nodes = definition["stages"][0];
+    auto gate = nodes[0];
+    gate.update({{"id", "gate"}, {"crewmateCheck", true}, {"policy", "any"},
+        {"instructions", "Review findings"}, {"criterion", ""}, {"onSuccess", ""}, {"onFailure", ""},
+        {"notify", false}, {"notifySuccess", false}, {"notifyFailure", false},
+        {"rules", {{{"agentId", "audit"}, {"event", "success"}, {"count", 1}, {"match", ""}, {"required", false}}}}});
+    nodes.push_back(gate);
+    EXPECT_THROW(flows.save(ROOT, definition), std::invalid_argument);
     std::string id;
     json original;
     {
@@ -353,7 +391,7 @@ TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeA
         EXPECT_FALSE(catalog[0].contains("crewmateId"));
         EXPECT_FALSE(catalog[0].contains("humanValidationCount"));
         EXPECT_EQ(catalog[1].at("crewmateId"), id);
-        EXPECT_EQ(catalog[1].at("humanValidationCount"), 1);
+        EXPECT_EQ(catalog[1].at("humanValidationCount"), 0);
         const auto& owner = state.at("crewmates")[0];
         EXPECT_EQ(owner.at("flowIds"), json::array({user}));
         EXPECT_EQ(owner.at("revision"), 2);
@@ -377,7 +415,7 @@ TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeA
         EXPECT_EQ(store.state(ROOT, flows), state);
 
         definition["id"] = owned;
-        nodes[1]["humanValidationEnabled"] = false;
+        nodes[1]["instructions"] = "Review test evidence";
         flows.save(ROOT, definition);
         const auto changed = store.state(ROOT, flows);
         EXPECT_EQ(changed.at("flows")[1].at("humanValidationCount"), 0);
@@ -390,6 +428,7 @@ TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeA
     ASSERT_EQ(revisions.size(), 4u);
     EXPECT_EQ(revisions[1].at("flows"), original);
     EXPECT_EQ(revisions[2].at("flows")[1].at("crewmateId"), id);
+    EXPECT_EQ(revisions[2].at("flows")[1].at("definition").at("stages")[0][1].at("instructions"), "Review test evidence");
     EXPECT_EQ(revisions[3].at("flows"), revisions[0].at("flows"));
 }
 
