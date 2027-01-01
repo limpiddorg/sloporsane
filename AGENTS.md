@@ -11,36 +11,6 @@
   `build/` is reserved for the human.
 - TUI requests target Python/Textual (`integrations/tui/`).
 
-## Collaboration
-
-The author leads; the agent completes the requested unit of work, explains the result
-and returns control. The product's Slop mode does not change this agreement.
-
-- A discussion, question or request for an opinion does not authorize implementation.
-- Stay within the requested scope: do not add refactoring, abstractions, features
-  or follow-up tasks on your own initiative. Preserve unrelated changes.
-- Resolve obvious local details yourself. Ask before making a structural choice or
-  acting on a discovery that changes the expected behavior, approach or scope.
-- Inspect the relevant code before changing it. Keep orchestration short,
-  name steps by their intent and share genuinely duplicated details.
-- Prefer full verification on the final state before committing or pushing to
-  `main` or merging a pull request. Prefer fixing failures, rerunning the affected
-  checks, and waiting for green CI before merging. If the user explicitly asks
-  to proceed without waiting or rerunning checks, report what was checked and
-  what remains unverified. After updating `main`, confirm the CI status.
-- When the user explicitly requests a tag-first release, merge and push the
-  release tag without waiting for pre-merge verification or PR or `main` CI.
-  Wait for the release workflow on that exact tag and publish only if it passes.
-  If it fails, fix the failure, merge the fix and try the next patch version.
-  Never move or reuse a pushed release tag.
-- Communicate in French, directly and briefly. Code, comments and application text
-  remain in English. Explain actual changes and checks, distinguish uncertainties,
-  then wait for the next instruction.
-- Do not commit or push without an explicit request.
-- Commit messages: `type(scope): description`, with lowercase type and scope
-  and an English description. Possible types: `fix`, `feature`, `tests`, `docs`,
-  `build`, `ci`, `refactor`, `chore`, according to the intent of the change.
-
 ## Product intent
 
 **Sane makes building software understandable and participatory, in human-sized
