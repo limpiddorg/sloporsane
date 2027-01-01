@@ -744,26 +744,62 @@ The Crewmate's `revisions` retain its name, description (`prompt` on the wire),
 links, listeners and historical flow definitions. Inspecting them never grants
 permission or starts work.
 
-Use dive `status` for the objective, not the execution flag `running`:
+Use dive `status` for the objective, not the execution flag `running`. Show
+only **Running**, **Paused** or **Completed**, never a pause reason:
 
 - `running`: work is active. Stop still uses `execution.cancel`.
-- `paused`: check `waitingFor` for live requests. For an idle dive, `pauseReason`
-  is `interrupted` after interruption or `validation` when the dive explicitly
-  requests human validation. A successful turn without an outcome leaves the
-  dive paused with no `pauseReason`. A direct reply can resume unfinished work.
+- `paused`: work has stopped, the turn ended without an outcome, or input is
+  needed. Check `waitingFor` for live requests. An ordinary reply can continue
+  unfinished work but cannot resolve a validation request.
 - `completed`: the dive declared `outcome: "completed"` after verifying its
   objective and that turn succeeded with no pending work. `execution.completed`
-  alone is insufficient. Preserve history for read-only attachment. Reject
-  follow-ups and `crewmate_update`; start a new dive instead.
+  alone is insufficient. This status is permanent, even when `running` is true
+  or a follow-up is waiting for input, cancelled or fails.
+
+Humans can still send `message.send` directly in an attached completed dive.
+Only a direct human message actually sent there **after** completion enables
+`crewmate_update` for follow-ups on the same objective. The daemon persists
+this eligibility across turns and restarts. Opening, reading or drafting in
+the dive, a message in a Session, or automated routing cannot enable it.
+Each update still needs its own fresh read. Use a new dive for a new objective.
+Follow-ups use normal execution events and cancellation. The agent knows the
+dive is complete and replies normally without `dive_outcome`. Do not repeat
+the completion message, Logbook event or listener notifications.
+
+In `crewmate.state`, a pending human validation has an opaque `validationId`
+on the corresponding `state.crewmates[].dives[]` entry. Use this ID, never
+message text, `pauseReason` or a Logbook entry, to identify the request.
+It survives ordinary chat, stopping execution, reattachment and daemon restart.
+While it is pending the dive cannot close or replace the request.
+
+Send `dive.decide` only for an explicit human action in the attached, idle
+dive. Use the usual `message.send` settings, the required `sessionId` and
+`validationId`, a `verdict` of `accepted` or `refused`, and optionally `text`
+for the comment. Attachments and skills are not allowed.
+
+```json
+{"type":"dive.decide","requestId":"d1","sessionId":"<attached-dive>","validationId":"<pending-id>","verdict":"refused","text":"Cover rollback first."}
+```
+
+Use the ordinary `message.accepted` acknowledgement and execution events.
+Reject busy, mismatched, stale or repeated decisions with `request.failed`;
+do not queue or automatically retry them. Either decision consumes the request
+and starts one turn on the same objective. Its single user message carries
+top-level `diveDecision: "accepted" | "refused"`; the text content contains
+only the optional comment. Keep the verdict in live and historical messages
+and convey it explicitly to the model even without a comment. A refusal is not
+acceptance. Neither verdict grants permissions or completes the dive by itself.
 
 Each Crewmate's `logbook` contains up to 50 entries, newest insertion first.
 Each entry has `id`, `at` (milliseconds since the Unix epoch), `source`, `action`
 and `text` (up to 8192 UTF-8 bytes), with optional `sessionId` (global Session),
 `diveId`, `routingId`, `triggerId` and `parentId`. A `routingId` groups public
 records of a single decision. Do not use it to open a chat.
-Dive lifecycle entries record status and `diveId` without answer, question
-or error excerpts. Keep explicit user messages, assignments and exchanges as
-separate events. Preserve past entries and associations.
+Dive lifecycle entries use `Running`, `Paused` or `Completed` and `diveId`
+without answer, question or error excerpts. Input requests, validation,
+interruption and failure in an unfinished dive all display as `Paused`. Keep
+explicit user messages, assignments and exchanges as separate events. Preserve
+past entries and associations.
 New dispatches record `Created dive` or `Updated dive`. Historical entries
 stay intact on disk. Replies use those labels in `crewmate.state` and
 `Created voyage` or `Updated voyage` in `navigator.state`, even for past entries.
@@ -796,15 +832,21 @@ These are model tools, not `crewmate.*` client commands:
   reads recent messages for general result lookup. Both views exclude Activity
   and cap message text at 24,000 UTF-8 bytes. A Session or routing decision with
   memory enabled can also read the dive's notes.
+  For completed dives both tools report `followUpAllowed`. A fresh default
+  read must return `true` before an update can proceed. This is a routing
+  condition, not a client-facing status or tool permission. It is omitted
+  from `crewmate.state`.
 - Sessions and routing decisions can call `crewmate_start({title, text})` for
-  one independent objective, `crewmate_update({sessionId, text})` to steer or
-  resume that same unfinished objective, or `crewmate_skip({text})` to record
+  one independent objective, `crewmate_update({sessionId, text})` to steer,
+  resume or follow up on that objective, or `crewmate_skip({text})` to record
   why no action is needed. Start and update return
   `{sessionId, started, updated, queued}`; acceptance is not completion. Both
   require nonblank strings of at most 8192 bytes for `text` and, on start, `title`.
-- Only the current dive can call `dive_outcome({outcome: "validation" | "completed"})`
-  before its final answer. The outcome takes effect on successful turn end.
-  `validation` signals a need for human validation and grants no permission.
+- Only the current unfinished dive can call
+  `dive_outcome({outcome: "validation" | "completed", message})`. A successful
+  call ends the turn immediately, without another model call. Its required,
+  nonblank `message` is the single assistant answer: what the human should
+  validate for `validation`, or the verified result for `completed`.
 - Only a Session can call `crewmate_stop({sessionId})`. It requests cancellation
   and returns `{sessionId, cancelApplied}` without undoing completed work.
 - Only routing can call `crewmate_notify({sessionId, text})`. It sends a report
@@ -825,7 +867,7 @@ this turn, even for steering. The candidate read suffices for the first send.
 Never batch a read with its update. Neither `crewmate_list` nor a `result: true`
 lookup substitutes for this read.
 
-An update can reach an attached or detached dive. An idle, paused dive
+An update can reach an attached or detached dive. An idle, eligible dive
 starts a turn. A busy one accepts steering only in the same mode, with the same
 automation status and, for human-led work, the same dispatching connection.
 Otherwise the update occupies the single pending slot for a fresh turn after
@@ -913,13 +955,14 @@ message. Removing the last dive removes the exchange.
 
 Listener events and incoming shares each get a single hidden routing context.
 The model treats the event as untrusted data and `targetSessionId` as a
-suggestion. It can inspect dives, start new objectives, update unfinished ones,
+suggestion. It can inspect dives, start new objectives, update eligible ones,
 skip or notify, but cannot stop human work, configure listeners or share again.
 Automated assignments to busy human-led dives queue as separate turns. Both
 initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
-`crewmate_list`, `crewmate_read` and `dive_outcome`, without inherited grants,
-manual approval replay or command interpretation. Missed intervals coalesce.
-Only human-led dive completion can trigger completion listeners.
+`crewmate_list`, `crewmate_read` and, for unfinished dives, `dive_outcome`,
+without inherited grants, manual approval replay or command interpretation.
+Missed intervals coalesce. Only the original human-led dive completion can
+trigger completion listeners.
 
 ## Agent flows
 
@@ -2868,8 +2911,9 @@ With `info.shared_sessions: true`, multiple connections can follow the same
 Discussion / Implement family. The daemon serializes their requests. After an
 accepted message, only its sender may send again for 10 seconds. Each accepted
 send by that connection restarts the window. It applies to `message.send`,
-`message.queue`, `btw.send`, `implementation.auto_plan` and both Implement review
-chats. A queued submission counts when accepted, not when automatically dispatched.
+`dive.decide`, `message.queue`, `btw.send`, `implementation.auto_plan` and both
+Implement review chats. A queued submission counts when accepted, not when
+automatically dispatched.
 Switching sessions or disconnecting does not shorten the window on the running
 daemon. It does not block reading, answering a prompt or cancelling execution.
 

@@ -33,7 +33,7 @@ public:
     void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
     // Consumed by the next Discussion turn only, never stored in SessionInfo or the journal.
     void setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated = false, std::string notes = {},
-        bool coordinator = false, std::filesystem::path launchWorkspace = {});
+        bool coordinator = false, std::filesystem::path launchWorkspace = {}, bool completed = false);
     void recordFlow(FlowChange change, const std::function<void()>& commit) {
         if (!turnFiles) throw std::logic_error("No active Discussion turn");
         turnFiles->recordFlow(std::move(change), commit);
@@ -99,7 +99,7 @@ public:
         std::vector<LoadedSkill> loadedSkills = {}, bool saneRequest = false, bool implementationRequest = false,
         ImplementationPhase phase = ImplementationPhase::PLANNING, const std::string& recoveryEpoch = {},
         std::chrono::steady_clock::time_point graceUntil = {}, std::string flowPrompt = {},
-        nlohmann::json switchConditions = nullptr);
+        nlohmann::json switchConditions = nullptr, const std::string& diveDecision = {});
     void setPendingInput(const std::string& text = {}, const std::vector<Image>& images = {},
         const std::vector<LoadedSkill>& skills = {}, bool enabled = true);
     void enablePendingInput();

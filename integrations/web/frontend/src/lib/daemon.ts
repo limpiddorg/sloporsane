@@ -9,6 +9,10 @@ import { crewmateReply, legacyCrewmateRequest, projectDiveOrigins, withCrewmateI
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
   id: string; role: string; content: Payload[]; textPart?: number; legacyPart?: number; liveReply?: boolean;
+  diveDecision?: 'accepted' | 'refused';
+}
+export function isTurnRequest(type: string) {
+  return type === 'message.send' || type === 'dive.decide' || type === 'flow.resume' || type === 'flow.chat';
 }
 // Text on either side of an Activity shares a message ID. Keep the ID unchanged for daemon requests.
 export function recordKey(record: RecordMessage) {
@@ -279,7 +283,7 @@ export class DaemonConnection {
   private leaveAttachment() {
     // Keep acknowledgements for the originating composer, never apply them to the new view.
     for (const [id, request] of this.pending) {
-      if (['message.send', 'flow.resume', 'flow.chat', 'session.history', 'implementation.state', 'implementation.history'].includes(request.type)) {
+      if (isTurnRequest(request.type) || ['session.history', 'implementation.state', 'implementation.history'].includes(request.type)) {
         request.detached = true;
         this.finishHistory(id);
       }
@@ -351,7 +355,7 @@ export class DaemonConnection {
     const navigation = type === 'session.undo' || type === 'session.redo';
     if (navigation && (state.navigating || state.running || state.restoring || !state.session))
       return Promise.reject(new Error('Undo/redo requires an idle, attached conversation.'));
-    const sending = type === 'message.send' || type === 'flow.resume' || type === 'flow.chat';
+    const sending = isTurnRequest(type);
     if ((sending || review || ['message.queue', 'btw.send', 'implementation.auto_plan'].includes(type)) && performance.now() < state.sendDeadline)
       return Promise.reject(new Error('Another integration just sent a message. Wait for the countdown.'));
     if (sending && state.outgoing) return Promise.reject(new Error('Wait for the current message to be accepted.'));
@@ -383,7 +387,8 @@ export class DaemonConnection {
       if (sending) {
         this.executionRequest = requestId; state.startedAt = Date.now();
         state.outgoing = { id: `outgoing:${requestId}`, role: 'user', metadata: { mode: fields.mode },
-          content: [{ type: 'text', text: fields.text }], images: fields.images?.map(({ name, mime }: Payload) => ({ name, mime })) };
+          ...(type === 'dive.decide' && { diveDecision: fields.verdict }),
+          content: [{ type: 'text', text: fields.text ?? '' }], images: fields.images?.map(({ name, mime }: Payload) => ({ name, mime })) };
         this.publish();
       }
     }).catch(error => {
@@ -562,7 +567,8 @@ export class DaemonConnection {
     const sessionId = event.sessionId ?? event.session?.id ?? this.state.session?.id;
     if (sessionId && (accepted || terminal || type === 'session.deleted' || event.continued)) {
       // An observer's turnRequestId is not an acknowledgement, even if IDs collide.
-      const turn = accepted && this.pending.get(event.requestId)?.type === 'message.send'
+      const request = this.pending.get(event.requestId)?.type;
+      const turn = accepted && (request === 'message.send' || request === 'dive.decide')
         ? event.requestId : event.continued;
       if (turn && typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)) this.steering.set(sessionId, { turn, token });
       else this.steering.delete(sessionId);

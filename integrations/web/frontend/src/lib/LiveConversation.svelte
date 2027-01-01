@@ -331,7 +331,16 @@
       {:else if record.role === 'system' && record.backgroundDone}
         <p class="secondary" role="status">Background command finished · {record.backgroundDone}</p>
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
-        {#if row.message}
+        {#if record.role === 'user' && (record.diveDecision === 'accepted' || record.diveDecision === 'refused')}
+          {@const accepted = record.diveDecision === 'accepted'}
+          <article class="dive-decision" class:refusal={!accepted}>
+            <div class="event">
+              <strong><Icon name={accepted ? 'check' : 'close'} size="lg" />{accepted ? 'Accepted' : 'Refused'}</strong>
+              by you <small>Human validation</small>
+            </div>
+            {#if textContent(record)}<p class="plain-message">{textContent(record)}</p>{/if}
+          </article>
+        {:else if row.message}
           {@const showActions = turnActions && record.role === 'user' && !record.id.startsWith('steer_') && !record.id.startsWith('outgoing:')}
           {@const undo = record.role === 'user' && retract?.messageId === record.id ? retract : undefined}
            <article class="conversation-message" class:user-message={record.role === 'user'} class:recap-message={record.recap} class:has-turn-actions={showActions || !!undo} in:appear|global={{ enabled: animate || !!record.liveReply, sweep: record.liveReply }}>
@@ -470,6 +479,22 @@
   {/if}
 </div>
 <style>
+  .turn-start:has(> .dive-decision) { --conversation-turn-gap: 18px; }
+  .dive-decision {
+    --tone: var(--color-added);
+    padding: 11px 14px; margin-bottom: var(--space-2); overflow-wrap: anywhere;
+    border-left: 3px solid var(--tone); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    background: color-mix(in srgb, var(--tone) 7%, transparent);
+  }
+  .dive-decision.refusal { --tone: #ff8093; }
+  .event { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
+    color: var(--color-text-secondary); font-size: var(--text-body); line-height: var(--leading-subsection); }
+  .event strong { display: inline-flex; gap: 9px; align-items: center; color: var(--tone); font-size: var(--text-conversation); }
+  .event :global(.ds-icon) {
+    --icon-stroke-width: 2.6; width: 21px; height: 21px; border: 1.6px solid currentColor; border-radius: 50%; padding: var(--space-1);
+  }
+  .event small { margin-left: auto; font-size: var(--text-description); }
+  .dive-decision p { margin: 5px 0 0 30px; }
   .flow-turn.turn-has-mode { --activity-indent: calc(.95 * var(--text-conversation)); }
   .resume-run { display: flex; padding-block: var(--space-1); }
   .run-verdict { font-weight: var(--font-weight-semibold); }

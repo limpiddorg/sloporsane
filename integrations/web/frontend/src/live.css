@@ -165,19 +165,9 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .dive-details dt { color: var(--color-text-secondary); font-size: var(--text-control); }
 .dive-details dd { margin: 0; overflow-wrap: anywhere; }
 .dive-status.activity { color: var(--color-text-secondary); font-size: var(--text-subsection); line-height: var(--leading-subsection); }
-.dive-paused, .dive-completed {
-  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-4);
+.dive-paused {
   color: var(--color-text-secondary); font-size: var(--text-control); margin-bottom: var(--space-3);
 }
-.dive-paused strong, .dive-completed strong { display: flex; align-items: center; gap: var(--space-3); }
-.dive-paused strong { color: var(--color-attention); }
-.dive-completed {
-  justify-content: space-between; padding: var(--space-5) var(--space-6); font-size: var(--text-body);
-  background: color-mix(in srgb, var(--color-sane) 4%, transparent); border: 1px solid var(--border-default); border-radius: var(--radius-sm);
-}
-.dive-completed strong { color: var(--color-added); font-size: var(--text-conversation); margin-bottom: var(--space-2); }
-.dive-completed .control.primary:not(:disabled) { background: var(--color-info); min-height: 36px; }
-.dive-completed .control.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--color-info) 88%, white); }
 .dive-pane {
   flex: 1; min-width: 0; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
   padding: var(--space-8) max(var(--panel-padding), calc((100% - var(--conversation-max-width)) / 2));

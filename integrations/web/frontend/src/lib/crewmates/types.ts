@@ -28,7 +28,7 @@ export interface Dive {
   sessionIds?: string[];
   objective?: string;
   status?: string;
-  pauseReason?: 'validation' | 'interrupted';
+  validationId?: string;
   navigationSessionId?: string;
   navigationRunning?: boolean;
   navigationWaitingFor?: string;
@@ -104,6 +104,7 @@ export interface PanelProps {
 }
 
 export function diveRunning(dive: Dive, waiting: ReadonlySet<string>) {
+  if (dive.status === 'completed') return dive.running && !waiting.has(dive.sessionId);
   return diveStatus(dive, waiting.has(dive.sessionId)) === 'Running';
 }
 

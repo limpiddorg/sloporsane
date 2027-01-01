@@ -34,6 +34,7 @@ protected:
 
 void restoreVersionSixSchema(SessionDatabase& db) {
     db.execute(R"(
+        DROP TABLE dive_follow_ups;
         ALTER TABLE messages RENAME TO shared_messages;
         CREATE TABLE messages(sender TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
             receiver TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, text TEXT NOT NULL);
@@ -92,6 +93,7 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
         EXPECT_EQ(store.owner(ROOT, "v"), "owner");
         EXPECT_EQ(store.discussionFor("worker"), "v");
         EXPECT_TRUE(store.diveCompleted("p"));
+        EXPECT_FALSE(store.followUpAllowed("p"));
         const auto owner = store.state(ROOT, flows).at("crewmates")[0];
         EXPECT_EQ(owner.at("name"), "Navigator");
         EXPECT_EQ(owner.at("prompt"), "Review voyageId");
@@ -114,6 +116,7 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
         EXPECT_EQ(dive.at("launchedAt"), 70);
         EXPECT_EQ(dive.at("sessionIds"), json::array({"s"}));
         EXPECT_EQ(dive.at("pauseReason"), "validation");
+        EXPECT_EQ(dive.at("validationId"), "pause");
         EXPECT_EQ(dive.at("turns")[0].at("revision"), 1);
         EXPECT_EQ(dive.at("navigationTurns")[0].at("revision"), 2);
         EXPECT_EQ(dive.at("memories")[0].at("text"), "Voyage note");
@@ -121,6 +124,7 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
         const auto& events = owner.at("logbook");
         ASSERT_EQ(events.size(), 6u);
         EXPECT_EQ(events[0].at("source"), "Dive");
+        EXPECT_EQ(events[0].at("action"), "Paused");
         EXPECT_EQ(events[1].at("action"), "Updated dive");
         EXPECT_EQ(events[1].at("text"), "Updated voyage");
         EXPECT_EQ(events[1].at("parentId"), "start");
@@ -133,7 +137,7 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
         EXPECT_EQ(events[5].at("text"), "Voyage memory");
         EXPECT_EQ(store.lastEvent("v"), "pause");
 
-        store.record(ROOT, "v", "resume", 2);
+        store.record(ROOT, "v", "resume", 2, dive.at("validationId").get<std::string>());
         store.log(ROOT, "owner", {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "v"}, {"text", ""}});
         store.bind(ROOT, "owner", "new", "New dive", "Session");
         store.log(ROOT, "owner", {{"source", "Session"}, {"action", "Created dive"}, {"diveId", "new"},
@@ -412,6 +416,8 @@ TEST_F(CrewmateStoreTest, DeletionHidesPendingWorkAndPurgesAllOwnedRecordsAfterR
             {"sessionId", "s"}, {"diveId", "v"}});
         store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "v"}, {"text", ""},
             {"parentId", store.lastEvent("v")}});
+        store.record(ROOT, "v", "followup", 1, {}, true);
+        ASSERT_TRUE(store.followUpAllowed("v"));
         store.log(ROOT, id, {{"source", "Routing"}, {"action", "Completed"}, {"routingId", "r"}, {"text", "No action"}});
         before = store.state(ROOT, flows);
         ASSERT_EQ(before.at("crewmates")[0].at("revision"), 2);
@@ -469,6 +475,7 @@ TEST_F(CrewmateStoreTest, DeletionHidesPendingWorkAndPurgesAllOwnedRecordsAfterR
     EXPECT_TRUE(restored.isDeleted(id));
     EXPECT_EQ(restored.ownedSessions(id).size(), 4u);
     EXPECT_FALSE(restored.lastEvent("v").empty());
+    EXPECT_TRUE(restored.followUpAllowed("v"));
     db.execute("DROP TRIGGER fail");
     restored.finishDeletion(id);
     restored.finishDeletion(id);
@@ -476,12 +483,13 @@ TEST_F(CrewmateStoreTest, DeletionHidesPendingWorkAndPurgesAllOwnedRecordsAfterR
     EXPECT_FALSE(restored.isActive(id));
     EXPECT_FALSE(restored.isDeleted(id));
     EXPECT_TRUE(restored.ownedSessions(id).empty());
+    EXPECT_FALSE(restored.followUpAllowed("v"));
     EXPECT_TRUE(restored.workspaceFor("worker").empty());
     EXPECT_EQ(CrewmateStore(directory).state(ROOT, flows), after);
     SessionDatabase::Statement remaining(db, "SELECT (SELECT count(*) FROM navigators)+(SELECT count(*) FROM voyages)+"
         "(SELECT count(*) FROM revisions)+(SELECT count(*) FROM links)+(SELECT count(*) FROM definitions)+"
         "(SELECT count(*) FROM memories)+(SELECT count(*) FROM turns)+(SELECT count(*) FROM subscriptions)+"
-        "(SELECT count(*) FROM listeners)+(SELECT count(*) FROM logbook)");
+        "(SELECT count(*) FROM listeners)+(SELECT count(*) FROM logbook)+(SELECT count(*) FROM dive_follow_ups)");
     ASSERT_TRUE(remaining.step());
     EXPECT_EQ(remaining.integer(0), 0);
 }
@@ -952,12 +960,13 @@ TEST_F(CrewmateStoreTest, NormalizesDiveOutcomesWithoutRefreshingLinkedSessionAc
         if (expected.empty()) EXPECT_FALSE(dive.contains("pauseReason"));
         else EXPECT_EQ(dive.at("pauseReason"), expected);
         EXPECT_EQ(dive.at("objective"), prefix + "...");
-        EXPECT_EQ(result.at("action"), action);
+        EXPECT_EQ(result.at("action"), action == "cOmPlEtEd" ? action : "Paused");
         EXPECT_EQ(result.at("text"), "");
         EXPECT_EQ(result.at("diveId"), "v");
         EXPECT_GT(result.at("at").get<std::int64_t>(), 0);
         EXPECT_EQ(dive.at("updatedAt"), result.at("at"));
         EXPECT_EQ(crewmate.at("sessions")[0].at("updatedAt"), 0);
+        if (expected == "validation") store.record(ROOT, "v", "decision", 1, result.at("id").get<std::string>());
     }
 }
 
@@ -998,7 +1007,51 @@ TEST_F(CrewmateStoreTest, RestartsOnlyActiveDivesAsInterruptedAndKeepsCompletedD
     }
 }
 
-TEST_F(CrewmateStoreTest, ResumesAfterInputAndClearsThePreviousPauseReasonOnANewTurn) {
+TEST_F(CrewmateStoreTest, OnlyDirectUnretractedHumanTurnsAfterCompletionEnableFollowUps) {
+    FlowStore flows(directory);
+    std::string id;
+    const json completed{{"source", "Dive"}, {"action", "Completed"}, {"diveId", "v"}, {"text", ""}};
+    {
+        CrewmateStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "v", "Dive", "You");
+        store.bindNavigation(ROOT, "v", "worker");
+        store.record(ROOT, "v", "initial", 1, {}, true);
+        store.log(ROOT, id, {{"source", "You"}, {"action", "Received message"}, {"diveId", "v"}, {"text", "Review"}});
+        store.log(ROOT, id, completed);
+        store.log(ROOT, id, {{"source", "You"}, {"action", "Received message"}, {"diveId", "v"}, {"text", "Queued"}});
+        EXPECT_FALSE(store.followUpAllowed("v"));
+        EXPECT_FALSE(store.state(ROOT, flows).at("crewmates")[0].at("dives")[0].at("followUpAllowed").get<bool>());
+        EXPECT_THROW(store.record(ROOT, "worker", "nav", 1, {}, true), std::logic_error);
+        EXPECT_THROW(store.record(ROOT, "v", "initial", 1, {}, true), std::runtime_error);
+        EXPECT_THROW(store.record(ROOT, "v", "mission", 1), std::logic_error);
+        store.record(ROOT, "v", "withdrawn", 1, {}, true);
+        EXPECT_TRUE(store.followUpAllowed("v"));
+        store.retract("v", "withdrawn");
+        EXPECT_FALSE(store.followUpAllowed("v"));
+        EXPECT_THROW(store.record(ROOT, "v", "mission", 1), std::logic_error);
+        store.record(ROOT, "v", "human", 1, {}, true);
+        store.record(ROOT, "v", "later", 1, {}, true);
+        store.retract("v", "later");
+        EXPECT_TRUE(store.diveCompleted("v"));
+    }
+    CrewmateStore restored(directory);
+    EXPECT_TRUE(restored.followUpAllowed("v"));
+    restored.record(ROOT, "v", "mission", 1);
+    EXPECT_THROW(restored.log(ROOT, id, completed), std::logic_error);
+    EXPECT_THROW(restored.log(ROOT, id, {{"source", "Dive"}, {"action", "Awaiting validation"}, {"diveId", "v"}, {"text", ""}}), std::logic_error);
+    const auto profile = restored.state(ROOT, flows).at("crewmates")[0];
+    const auto& dive = profile.at("dives")[0];
+    EXPECT_EQ(dive.at("status"), "completed");
+    EXPECT_EQ(dive.at("objective"), "Review");
+    EXPECT_EQ(dive.at("followUpAllowed"), true);
+    EXPECT_EQ(dive.at("turns").size(), 3u);
+    EXPECT_EQ(profile.at("logbook").size(), 3u);
+    restored.eraseDive("v");
+    EXPECT_FALSE(restored.followUpAllowed("v"));
+}
+
+TEST_F(CrewmateStoreTest, ResumesAfterInputButKeepsValidationPendingAcrossPlainMessagesAndRetraction) {
     FlowStore flows(directory);
     CrewmateStore store(directory);
     const auto id = store.apply(ROOT, save(), flows);
@@ -1010,13 +1063,72 @@ TEST_F(CrewmateStoreTest, ResumesAfterInputAndClearsThePreviousPauseReasonOnANew
     EXPECT_EQ(current().at("status"), "paused");
     store.setDiveRunning("v", true);
     EXPECT_EQ(current().at("status"), "running");
-    store.log(ROOT, id, {{"source", "Dive"}, {"action", "Awaiting validation"}, {"diveId", "v"}, {"text", ""}});
+    const auto request = store.log(ROOT, id, {{"source", "Dive"}, {"action", "Awaiting validation"}, {"diveId", "v"}, {"text", ""}});
     EXPECT_EQ(current().at("pauseReason"), "validation");
     store.record(ROOT, "v", "second", 1);
     EXPECT_EQ(current().at("status"), "running");
+    EXPECT_EQ(current().at("validationId"), request);
+    EXPECT_THROW(store.record(ROOT, "v", "busy", 1, request), std::logic_error);
     EXPECT_FALSE(current().contains("pauseReason"));
     store.retract("v", "second");
-    EXPECT_EQ(current().at("pauseReason"), "interrupted");
+    EXPECT_EQ(current().at("pauseReason"), "validation");
+    EXPECT_EQ(current().at("validationId"), request);
+}
+
+TEST_F(CrewmateStoreTest, OnlyConsumesTheCurrentValidationOnceWithTheRecordedTurn) {
+    FlowStore flows(directory);
+    const json validation{{"source", "Dive"}, {"action", "Awaiting validation"}, {"diveId", "v"}, {"text", ""}};
+    const json completion{{"source", "Dive"}, {"action", "Completed"}, {"diveId", "v"}, {"text", ""}};
+    std::string id, first;
+    {
+        CrewmateStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "v", "Dive", "You");
+        store.bind(ROOT, id, "other", "Other", "You");
+        first = store.log(ROOT, id, validation);
+        EXPECT_THROW(store.log(ROOT, id, completion), std::logic_error);
+        EXPECT_THROW(store.log(ROOT, id, validation), std::logic_error);
+        EXPECT_EQ(store.lastEvent("v"), first);
+        EXPECT_THROW(store.record(ROOT, "other", "wrong", 1, first), std::logic_error);
+        store.log(ROOT, id, {{"source", "You"}, {"action", "Received message"}, {"diveId", "v"}, {"text", "Approved"}});
+        for (const auto* action : {"Paused", "Cancelled", "Failed", "Waiting for input"}) {
+            store.log(ROOT, id, {{"source", "Dive"}, {"action", action}, {"diveId", "v"}, {"text", ""}});
+            EXPECT_EQ(store.validationId("v"), first);
+        }
+        store.record(ROOT, "v", "followup", 1);
+    }
+    CrewmateStore store(directory);
+    EXPECT_EQ(store.validationId("v"), first);
+    EXPECT_THROW(store.record(ROOT, "v", "followup", 1, first), std::exception);
+    EXPECT_EQ(store.validationId("v"), first);
+    store.record(ROOT, "v", "decision", 1, first);
+    EXPECT_TRUE(store.validationId("v").empty());
+    EXPECT_THROW(store.record(ROOT, "v", "duplicate", 1, first), std::logic_error);
+    const auto second = store.log(ROOT, id, validation);
+    EXPECT_NE(first, second);
+    EXPECT_THROW(store.record(ROOT, "v", "stale", 1, first), std::logic_error);
+    EXPECT_EQ(store.validationId("v"), second);
+    store.record(ROOT, "v", "second", 1, second);
+    store.log(ROOT, id, completion);
+    EXPECT_TRUE(store.diveCompleted("v"));
+    EXPECT_TRUE(store.validationId("v").empty());
+}
+
+TEST_F(CrewmateStoreTest, CanDecideLegacyValidationWithoutALogbookEntry) {
+    FlowStore flows(directory);
+    {
+        CrewmateStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        store.bind(ROOT, id, "v", "Dive", "You");
+    }
+    SessionDatabase(directory / "crewmates.sqlite").execute("UPDATE voyages SET pause_reason='validation' WHERE session='v'");
+    const auto dive = CrewmateStore(directory).state(ROOT, flows).at("crewmates")[0].at("dives")[0];
+    const auto validation = dive.at("validationId").get<std::string>();
+    EXPECT_FALSE(validation.empty());
+    CrewmateStore restored(directory);
+    EXPECT_EQ(restored.validationId("v"), validation);
+    restored.record(ROOT, "v", "decision", 1, validation);
+    EXPECT_TRUE(restored.validationId("v").empty());
 }
 
 TEST_F(CrewmateStoreTest, MigratesLegacyDiveStatesWithoutReopeningCompletedWorkOrClosingRouters) {

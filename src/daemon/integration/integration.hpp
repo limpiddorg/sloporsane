@@ -23,7 +23,6 @@
 #include <functional>
 #include <future>
 #include <map>
-#include <unordered_set>
 class Desktop;
 struct IntegrationRequest {
     std::string type;
@@ -32,6 +31,7 @@ struct IntegrationRequest {
     std::optional<std::string> expectedSessionId;
     std::string crewmateId;
     bool crewmateSession = false;
+    std::string validationId, diveDecision;
     nlohmann::json crewmateCommand;
     bool legacyCrewmateProtocol = false;
     std::string messageId, imageId;
@@ -343,7 +343,7 @@ private:
     std::string preparingCrewmateId; // First message, before a session exists.
     nlohmann::json crewmateAction(const std::string& workspace, const std::string& sessionId,
         const nlohmann::json& args);
-    int prepareDive(const std::string& workspace, bool recovering = false);
+    int prepareDive(const std::string& workspace, bool recovering = false, const std::string& decisionFor = {});
     void triggerCrewmate(const std::string& workspace, const std::string& crewmateId, const std::string& listenerId);
     void shareDive(const std::string& workspace, const std::string& sessionId,
         const std::string& peerId, const std::string& text);
@@ -356,7 +356,7 @@ private:
     bool automaticDiveTurn = false;
     enum class DiveOutcome { UNSPECIFIED, VALIDATION, COMPLETED };
     DiveOutcome diveOutcome = DiveOutcome::UNSPECIFIED;
-    std::unordered_set<std::string> reviewedDives;
+    std::map<std::string, bool> reviewedDives; // Whether the read included an eligible post-completion follow-up.
     std::string navigationParent;
     std::weak_ptr<IntegrationPeer> navigationSender;
     std::vector<NavigationResult> deferredReports;

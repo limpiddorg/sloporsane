@@ -249,6 +249,7 @@ private fun MobileContent(controller: MobileController) {
         val trimmed = text.trim()
         val first = trimmed.takeWhile { !it.isWhitespace() }
         if (first !in nativeCommands) return false
+        if (first !in live.value.discussionCommands) { controller.error("This action is unavailable on a completed dive."); return true }
         if (first != "/btw" && first != trimmed) { controller.error("This action does not accept arguments."); return true }
         if (live.value.draft.attachments.isNotEmpty()) { controller.error("Remove the attachments before running a command, or use Actions to keep the draft."); return true }
         controller.editDraft("")

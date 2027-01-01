@@ -10,13 +10,16 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -305,6 +308,29 @@ internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "ass
     !drawer && !key.startsWith("review-integrated-")
 
 @Composable
+private fun DiveDecision(accepted: Boolean, comment: String) {
+    val tone = if (accepted) Mint else Color(0xFFFF8093)
+    val icon = if (accepted) ChatIcon.CheckCircle else ChatIcon.CloseCircle
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth().background(tone.copy(alpha = .07f), CompactShape.copy(topStart = ZeroCornerSize, bottomStart = ZeroCornerSize))
+        .drawBehind { drawRect(tone, size = Size(3.dp.toPx(), size.height)) }
+        .padding(start = 17.dp, end = 14.dp, top = 11.dp, bottom = 11.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                icon.Draw(tone, Modifier.size(22.dp))
+                Text(if (accepted) "Accepted" else "Refused", color = tone, style = MaterialTheme.typography.titleMedium)
+                Text("by you", color = muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            Text("Human validation", color = muted, style = MaterialTheme.typography.bodySmall)
+        }
+        if (comment.isNotBlank()) SelectionContainer {
+            Text(comment, Modifier.padding(start = 30.dp, top = 5.dp), style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+@Composable
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
                          files: ConversationFiles? = null, openImage: ((Int) -> Unit)? = null,
@@ -325,6 +351,11 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
         record.str("role") == "system" && row.key.startsWith("background_") -> Muted(row.text)
         row.key.startsWith("review-integrated-") -> Muted("Previous review incorporated")
         record.str("role") == "user" -> {
+            val verdict = record.str("diveDecision")
+            if (verdict == "accepted" || verdict == "refused") {
+                DiveDecision(verdict == "accepted", row.text)
+                return
+            }
             val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }
             if (work != null && work.previousContext.isNotEmpty()) key(work.source.id, work.attached) {
                 PreviousContext(work.previousContext, markdown)

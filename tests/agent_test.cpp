@@ -774,7 +774,7 @@ TEST(AgentTest, DirectCrewmateCanInspectLocallyAndCoordinateButCannotExecuteOrUs
                 {"bash", {{"command", "pwd"}, {"mainCommand", "pwd"}}}, {"write", {{"filePath", "blocked"}, {"content", "no"}}},
                 {"run_flow", json::object()}, {"create_subsession", json::object()}, {"rerun_approved_action", json::object()},
                 {"memory_read", json::object()}, {"dive_memory", {{"text", "Wrong scope"}}},
-                {"dive_outcome", {{"outcome", "validation"}}},
+                {"dive_outcome", {{"outcome", "validation"}, {"message", "Wrong scope"}}},
                 {"crewmate_start", {{"title", "Schema"}, {"text", " "}}}, {"crewmate_update", {{"sessionId", "a"}, {"text", 1}}},
                 {"crewmate_start", {{"title", "Schema"}, {"text", "Review"}, {"mode", "slop"}}},
                 {"crewmate_stop", {{"sessionId", "a"}, {"action", "share"}}}, {"crewmate_list", {{"crewmateId", "other"}}},
@@ -853,10 +853,13 @@ TEST(AgentTest, DiveWorksAndDelegatesInOneConversationButCannotPilotItself) {
         for (const auto* id : {"crewmate_memory", "dive_memory", "dive_outcome", "crewmate_read", "crewmate_list",
                 "crewmate_share", "crewmate_link_flow"})
             EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), fake->calls <= 2) << id;
+        if (fake->calls == 2) return toolBatch("finish", {
+            {"dive_outcome", {{"outcome", "completed"}, {"message", "Schema verified."}}}});
         if (fake->calls != 1) return answer();
         const auto tool = std::ranges::find(definitions, "dive_outcome", &ToolDefinition::id);
         if (tool != definitions.end()) {
-            EXPECT_EQ(tool->parameters.at("required"), json::array({"outcome"}));
+            EXPECT_EQ(tool->parameters.at("required"), json::array({"outcome", "message"}));
+            EXPECT_EQ(tool->parameters.at("properties").at("message").at("minLength"), 1);
             EXPECT_EQ(tool->parameters.at("additionalProperties"), false);
             const auto& outcome = tool->parameters.at("properties").at("outcome");
             EXPECT_EQ(outcome.at("type"), "string");
@@ -864,10 +867,7 @@ TEST(AgentTest, DiveWorksAndDelegatesInOneConversationButCannotPilotItself) {
         }
         return toolBatch("work", {{"write", json::object()}, {"create_subsession", json::object()}, {"run_flow", json::object()},
             {"dynamic", json::object()}, {"crewmate_start", {{"title", "Self"}, {"text", "Recurse"}}},
-            {"crewmate_stop", {{"sessionId", "other"}}}, {"dive_memory", {{"text", "Checked schema"}}},
-            {"dive_outcome", json::object()}, {"dive_outcome", {{"outcome", "paused"}}},
-            {"dive_outcome", {{"outcome", true}}}, {"dive_outcome", {{"outcome", "completed"}, {"sessionId", "other"}}},
-            {"dive_outcome", {{"outcome", "completed"}}}});
+            {"crewmate_stop", {{"sessionId", "other"}}}, {"dive_memory", {{"text", "Checked schema"}}}});
     };
     Agent agent(std::move(provider), "model", std::move(tools));
     agent.setToolSource([&](auto) {
@@ -879,15 +879,20 @@ TEST(AgentTest, DiveWorksAndDelegatesInOneConversationButCannotPilotItself) {
     std::vector<json> requests;
     Agent::Crewmate crewmate{"role", [&](const json& args, const auto&) {
         requests.push_back(args);
-        return json::object();
+        return json{{"ok", true}};
     }, [] { return true; }, true};
     agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
     agent.run({}, false, {}, nullptr, crewmate).get();
+    EXPECT_EQ(fake->calls, 2);
     EXPECT_EQ(work, 4);
     EXPECT_EQ(requests, (std::vector<json>{{{"action", "note"}, {"scope", "dive"}, {"text", "Checked schema"}},
-        {{"action", "outcome"}, {"outcome", "completed"}}}));
+        {{"action", "outcome"}, {"outcome", "completed"}, {"message", "Schema verified."}}}));
     agent.append({"ordinary", MessageRole::USER, {TextContent{"Hello"}}});
     agent.run().get();
+    EXPECT_FALSE(fake->received.dump().contains("dive_outcome"));
+    EXPECT_EQ(std::ranges::count_if(fake->received, [](const json& item) {
+        return item.value("role", "") == "assistant" && item.at("content") == "Schema verified.";
+    }), 1);
 }
 
 TEST(AgentTest, AutomatedRoutingCanDecideAndNotifyButCannotStopWorkOrWriteMemory) {
@@ -901,7 +906,7 @@ TEST(AgentTest, AutomatedRoutingCanDecideAndNotifyButCannotStopWorkOrWriteMemory
         return toolBatch("routing", {
             {"crewmate_stop", {{"sessionId", "active"}}}, {"crewmate_share", {{"peerId", "peer"}, {"text", "Hello"}}},
             {"crewmate_memory", {{"text", "Remember"}}}, {"crewmate_skip", {{"text", " "}}},
-            {"dive_outcome", {{"outcome", "completed"}}},
+            {"dive_outcome", {{"outcome", "completed"}, {"message", "Wrong scope"}}},
             {"crewmate_notify", {{"sessionId", "direct"}, {"text", "Alert"}, {"mode", "slop"}}},
             {"crewmate_start", {{"title", "Review"}, {"text", "Read only"}}},
             {"crewmate_update", {{"sessionId", "a"}, {"text", "New evidence"}}},
@@ -935,6 +940,8 @@ TEST(AgentTest, AutomatedDiveCannotUseDiscussionToolsOrSharedMemory) {
         EXPECT_EQ(std::ranges::count(tools, "crewmate_read", &ToolDefinition::id), 1);
         EXPECT_FALSE(fake->received.dump().contains("Before delegating"));
         EXPECT_FALSE(fake->received.dump().contains("other-memory"));
+        if (fake->calls == 2) return toolBatch("validation", {
+            {"dive_outcome", {{"outcome", "validation"}, {"message", "Please confirm the schema."}}}});
         if (fake->calls != 1) return answer();
         return toolBatch("event", {{"crewmate_share", {{"peerId", "peer"}, {"text", "Hello"}}},
             {"crewmate_start", {{"title", "Test"}, {"text", "Start work"}}}, {"crewmate_stop", {{"sessionId", "other"}}},
@@ -942,7 +949,7 @@ TEST(AgentTest, AutomatedDiveCannotUseDiscussionToolsOrSharedMemory) {
             {"list_flows", json::object()},
             {"crewmate_memory", {{"text", "Remember this"}}},
             {"dive_memory", {{"text", "Remember this"}}},
-            {"crewmate_read", {{"sessionId", "prior"}}}, {"dive_outcome", {{"outcome", "validation"}}}});
+            {"crewmate_read", {{"sessionId", "prior"}}}});
     };
     Agent agent(std::move(provider), "model");
     agent.setFlowTools([](Agent::FlowAction, const auto&) {
@@ -954,19 +961,154 @@ TEST(AgentTest, AutomatedDiveCannotUseDiscussionToolsOrSharedMemory) {
     std::vector<json> requests;
     Agent::Crewmate crewmate{"role", [&](const json& args, const auto&) {
         requests.push_back(args);
-        return json::object();
+        return json{{"ok", true}};
     }, [] { return true; }, true, true};
     agent.append({"user", MessageRole::USER, {TextContent{"Event"}}});
     agent.run({}, false, {}, nullptr, crewmate).get();
+    EXPECT_EQ(fake->calls, 2);
     EXPECT_EQ(requests, (std::vector<json>{{{"action", "read"}, {"sessionId", "prior"}},
-        {{"action", "outcome"}, {"outcome", "validation"}}}));
+        {{"action", "outcome"}, {"outcome", "validation"}, {"message", "Please confirm the schema."}}}));
+}
+
+TEST(AgentTest, DiveOutcomeIsOneFinalAssistantMessageWithoutAnActivityCopy) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    provider->generateTools = [&](const auto&) {
+        if (fake->calls != 1) return answer();
+        auto response = toolBatch("final", {{"dive_outcome", {{"outcome", "validation"}, {"message", "Check this diff."}}}});
+        // A provider can include prose alongside a function call. Only the explicit message is final.
+        response["output"].push_back(answer().at("output").front());
+        return response;
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
+    std::vector<AgentEvent> events;
+    agent.setEventHandler([&](AgentEvent event) { events.push_back(std::move(event)); });
+    Agent::Crewmate dive{"role", [](const json&, const auto&) { return json{{"ok", true}}; }};
+    agent.run({}, false, {}, nullptr, dive).get();
+    EXPECT_EQ(fake->calls, 1);
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].type, AgentEventType::PROVIDER_MESSAGE_ARRIVED);
+    EXPECT_EQ(events[1].type, AgentEventType::EXECUTION_COMPLETED);
+    ASSERT_TRUE(events[1].metadata);
+    EXPECT_EQ(events[1].context.lastTurnUsedContext, 120);
+    ASSERT_EQ(events[0].messages.size(), 1u);
+    const auto& reply = events[0].messages.front();
+    EXPECT_EQ(reply.id, "final");
+    EXPECT_EQ(reply.role, MessageRole::ASSISTANT);
+    ASSERT_EQ(reply.content.size(), 1u);
+    EXPECT_EQ(std::get<TextContent>(reply.content.front()).text, "Check this diff.");
+    ASSERT_TRUE(reply.modelCall);
+    ASSERT_TRUE(reply.metadata);
+    EXPECT_EQ(reply.metadata->durationMs, events[1].metadata->durationMs);
+    const auto history = agent.getMessages();
+    ASSERT_EQ(history.size(), 2u);
+    EXPECT_EQ(json(history.back()), json(reply));
+}
+
+TEST(AgentTest, DiveRejectsMixedBatchesAndInvalidOrRefusedOutcomesWithoutEndingTheTurn) {
+    const json valid{{"outcome", "completed"}, {"message", "Verified."}};
+    const std::vector<json> invalid{
+        json::object(), {{"outcome", "completed"}}, {{"message", "No outcome"}},
+        {{"outcome", "paused"}, {"message", "Invalid"}}, {{"outcome", true}, {"message", "Invalid"}},
+        {{"outcome", "completed"}, {"message", false}}, {{"outcome", "validation"}, {"message", " \t\r\n"}},
+        {{"outcome", "completed"}, {"message", "Extra field"}, {"sessionId", "other"}}};
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    provider->generateTools = [&](const auto&) {
+        if (fake->calls == 1) return toolBatch("mixed", {{"crewmate_list", json::object()}, {"dive_outcome", valid}});
+        if (fake->calls == 2) return toolBatch("duplicate", {{"dive_outcome", valid}, {"dive_outcome", valid}});
+        const auto index = static_cast<std::size_t>(fake->calls - 3);
+        if (index > invalid.size()) return answer();
+        return toolBatch(std::to_string(index), {{"dive_outcome", index == invalid.size() ? valid : invalid[index]}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
+    int attempts = 0;
+    Agent::Crewmate dive{"role", [&](const json& args, const auto&) {
+        ++attempts;
+        EXPECT_EQ(args.at("action"), "outcome");
+        return json{{"ok", false}};
+    }};
+    agent.run({}, false, {}, nullptr, dive).get();
+    EXPECT_EQ(attempts, 1);
+    const auto history = agent.getMessages();
+    EXPECT_EQ(std::get<TextContent>(history.back().content.front()).text, "Hello");
+    std::size_t errors = 0;
+    for (const auto& message : history) if (message.role == MessageRole::TOOL) {
+        const auto& result = std::get<ToolResultContent>(message.content.front());
+        EXPECT_TRUE(result.isError);
+        EXPECT_EQ(std::ranges::count_if(fake->received, [&](const json& item) {
+            return item.value("type", "") == "function_call_output" && item.at("call_id") == result.callId;
+        }), 1);
+        ++errors;
+    }
+    EXPECT_EQ(errors, invalid.size() + 5);
+}
+
+TEST(AgentTest, CancellationDuringDiveOutcomeDoesNotPublishTheReply) {
+    auto provider = std::make_unique<FakeProvider>();
+    provider->response = toolBatch("finish", {{"dive_outcome", {{"outcome", "completed"}, {"message", "Verified."}}}});
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
+    std::vector<AgentEventType> events;
+    agent.setEventHandler([&](AgentEvent event) { events.push_back(event.type); });
+    Agent::Crewmate dive{"role", [&](const json&, const auto&) {
+        agent.cancel();
+        return json{{"ok", true}};
+    }};
+    agent.run({}, false, {}, nullptr, dive).get();
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events.back(), AgentEventType::EXECUTION_CANCELLED);
+    EXPECT_FALSE(json(agent.getMessages()).dump().contains("Verified."));
+}
+
+TEST(AgentTest, CompletedDiveFollowUpsUseOrdinaryRepliesAndCannotDeclareAnotherOutcome) {
+    for (const bool automated : {false, true}) {
+        SCOPED_TRACE(automated);
+        auto provider = std::make_unique<FakeProvider>();
+        auto* fake = provider.get();
+        provider->generateTools = [&](const auto& tools) {
+            EXPECT_EQ(std::ranges::count(tools, "dive_outcome", &ToolDefinition::id), 0);
+            EXPECT_EQ(std::ranges::count(tools, "crewmate_read", &ToolDefinition::id), 1);
+            EXPECT_TRUE(fake->received.dump().contains("already completed and stays completed"));
+            if (fake->calls == 1) return toolBatch("close", {
+                {"dive_outcome", {{"outcome", "completed"}, {"message", "Closing again"}}}});
+            if (fake->calls == 2) return toolBatch("validate", {
+                {"dive_outcome", {{"outcome", "validation"}, {"message", "Validate again"}}}});
+            return answer();
+        };
+        Agent agent(std::move(provider), "model");
+        agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+        agent.append({"followup", MessageRole::USER, {TextContent{"What did you check?"}}});
+        Agent::Crewmate dive{"role", [](const json&, const auto&) {
+            ADD_FAILURE() << "A completed dive cannot declare another outcome";
+            return json{{"ok", true}};
+        }};
+        dive.automated = automated;
+        dive.completed = true;
+        agent.run({}, false, {}, nullptr, dive).get();
+        EXPECT_EQ(fake->calls, 3);
+        const auto history = agent.getMessages();
+        EXPECT_EQ(std::get<TextContent>(history.back().content.front()).text, "Hello");
+        EXPECT_EQ(std::ranges::count_if(history, [](const auto& message) { return message.metadata.has_value(); }), 1);
+        EXPECT_FALSE(json(history).dump().contains("already completed and stays completed"));
+    }
 }
 
 TEST(AgentTest, CrewmateMustSeeTheReadResultBeforeUpdating) {
     for (const bool automated : {false, true}) {
         SCOPED_TRACE(automated);
         auto provider = std::make_unique<FakeProvider>();
-        provider->generateTools = [fake = provider.get()](const auto&) {
+        provider->generateTools = [fake = provider.get()](const auto& tools) {
+            EXPECT_TRUE(fake->received.dump().contains("followUpAllowed:true"));
+            for (const auto* name : {"crewmate_list", "crewmate_read", "crewmate_update"}) {
+                const auto tool = std::ranges::find(tools, name, &ToolDefinition::id);
+                EXPECT_TRUE(tool != tools.end() && tool->description.contains("followUpAllowed")) << name;
+            }
             if (fake->calls == 1) return toolBatch("mixed", {
                 {"crewmate_update", {{"sessionId", "a"}, {"text", "Before read"}}},
                 {"crewmate_read", {{"sessionId", "a"}}},

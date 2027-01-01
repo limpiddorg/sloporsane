@@ -200,19 +200,20 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
 }
 
 void Session::setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated, std::string notes,
-        bool coordinator, std::filesystem::path launchWorkspace) {
+        bool coordinator, std::filesystem::path launchWorkspace, bool completed) {
     if (executing) throw std::logic_error("Cannot replace Crewmate during execution");
     pendingCrewmate.reset();
     const auto& history = journal->summaries();
     if (!handler || !state.info.discussionId.empty() || state.info.flowJob || state.info.flowSwitch ||
         (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
-    context.insert(0, coordinator ? (automated ? prompts::CREWMATE_ROUTING : prompts::CREWMATE_DIRECT) : prompts::DIVE);
+    if (coordinator) context.insert(0, automated ? prompts::CREWMATE_ROUTING : prompts::CREWMATE_DIRECT);
+    else if (!completed) context.insert(0, prompts::DIVE);
     context.insert(0, prompts::CREWMATE);
     pendingCrewmate.emplace(std::move(context), std::move(handler),
         [access = memoryAccess, automated] { return !automated && access->load() == MemoryMode::READ_WRITE; },
         false, automated, [access = memoryAccess, notes = std::move(notes)] {
             return access->load() == MemoryMode::OFF ? std::string{} : notes;
-        }, coordinator, std::move(launchWorkspace));
+        }, coordinator, std::move(launchWorkspace), completed);
 }
 
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
@@ -904,7 +905,7 @@ void Session::continueTurn() {
 Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
-    std::string flowPrompt, nlohmann::json switchConditions) {
+    std::string flowPrompt, nlohmann::json switchConditions, const std::string& diveDecision) {
     auto crewmate = std::exchange(pendingCrewmate, {});
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
         throw std::logic_error("Switch jobs only accept read-only evaluations");
@@ -918,7 +919,8 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
         mode != ExecutionMode::SANE || saneRequest || implementationRequest || !loadedSkills.empty()))
         throw std::logic_error("Execution and review phases require an active Sane Implement conversation");
     if (executing) throw std::logic_error("Session is already executing");
-    if (text.find_first_not_of(" \r\n\t") == std::string::npos && images.empty()) throw std::invalid_argument("Message must not be empty");
+    if (diveDecision.empty() && text.find_first_not_of(" \r\n\t") == std::string::npos && images.empty())
+        throw std::invalid_argument("Message must not be empty");
     validateImages(images);
     ensureAgent();
     if (!preparedTurn) {
@@ -941,6 +943,12 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     const auto index = messageCount() + 1;
     Message message{"user_" + state.info.id + "_" + std::to_string(index) + "_" + std::to_string(turnId), MessageRole::USER, {TextContent{text}}};
     message.userMetadata = UserMessageMetadata{executionModeName(mode), saneRequest, implementationRequest};
+    if (!diveDecision.empty()) {
+        message.userMetadata->diveDecision = diveDecision;
+        message.providerText = "Human dive validation decision: " + diveDecision +
+            ". Continue the same objective. This decision grants no permissions.";
+        if (!text.empty()) *message.providerText += "\n\nUser comment:\n" + text;
+    }
     if (implementationRequest) message.providerText =
         "Implementation plan request. Continue from the accepted Objective Plan and all preceding exchanges. "
         "Inspect the existing code when useful and choose technical details autonomously. Do not edit files or execute the plan. "

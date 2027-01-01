@@ -227,9 +227,11 @@ Json Integration::routeDive(const std::string& workspace, const std::string& ses
     if (!create && (store.owner(workspace, id) != owner || store.kind(id) != "dive"))
         throw std::invalid_argument("Choose a dive of this Crewmate");
     if (action == "update") {
-        if (store.diveCompleted(id))
-            throw std::logic_error("This dive is completed. Start a new dive for a different objective.");
-        if (!reviewedDives.erase(id))
+        const auto read = reviewedDives.extract(id);
+        const bool completed = store.diveCompleted(id);
+        if (completed && !store.followUpAllowed(id))
+            throw std::logic_error("This completed dive needs a direct human follow-up first");
+        if (read.empty() || (completed && !read.mapped()))
             throw std::logic_error("Call crewmate_read({sessionId}) for this dive before each crewmate_update.");
     }
     const auto event = automated ? Json::parse(diveRequest) : Json{};
@@ -280,6 +282,8 @@ Json Integration::routeDive(const std::string& workspace, const std::string& ses
     const auto& info = target->session->getInfo();
     checkDive(info, workspace, id);
     const bool busy = target->session->isExecuting();
+    if (target->retracting || (target->retraction && std::chrono::steady_clock::now() < target->retraction->deadline && store.diveCompleted(id)))
+        throw std::logic_error("Wait until the human follow-up can no longer be withdrawn");
     if (target->replacingView || target->preparingCancellation || target->summaryCancellation ||
             target->btwPreparationCancellation || !target->btwRuns.empty() || target->queuedMessage ||
             registry.recoveredDrafts.contains(id) || (!busy && (info.recovery || target->session->canRedo())))

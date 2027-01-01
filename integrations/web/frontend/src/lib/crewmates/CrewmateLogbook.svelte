@@ -33,7 +33,8 @@
 
   function outcomeTone(action: string) {
     if (action === 'Completed') return 'success';
-    if (action === 'Waiting for input' || action === 'Awaiting validation' || action === 'Paused') return 'waiting';
+    if (action === 'Running') return 'running';
+    if (action === 'Waiting for input' || action === 'Paused') return 'waiting';
     if (action === 'Failed') return 'failure';
   }
 </script>

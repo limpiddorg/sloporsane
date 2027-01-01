@@ -10,7 +10,7 @@
   import CrewmateSettings from './CrewmateSettings.svelte';
   import ExchangeView from './ExchangeView.svelte';
   import RevisionHistory from './RevisionHistory.svelte';
-  import { dateLabel, updatedLabel, diveStatus, diveTitle, type Crewmate, type PanelProps, type Dive } from './types';
+  import { dateLabel, updatedLabel, diveRunning, diveStatus, diveTitle, type Crewmate, type PanelProps, type Dive } from './types';
 
   let { crewmate, state: catalog, section, busy, canChooseSession, error, unreadDives, waitingDives,
     logbookContext, oncommand, onselect, ondive, onsession, onopenflow, onback, running }: PanelProps & { crewmate: Crewmate; running: number } = $props();
@@ -94,7 +94,7 @@
     {@const pending = waitingDives.has(dive.sessionId)}
     {@const unread = unreadDives.has(dive.sessionId)}
     {@const status = diveStatus(dive, pending)}
-    {@const working = status === 'Running'}
+    {@const working = diveRunning(dive, waitingDives)}
     {@const session = origin(dive)}
     <div class="activity-row">
       <Button class="grid" variant="ghost" disabled={!canChooseSession} title={dive.objective} onclick={() => ondive(crewmate.id, dive.sessionId)}>

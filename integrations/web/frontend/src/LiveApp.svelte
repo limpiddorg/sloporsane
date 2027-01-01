@@ -50,7 +50,6 @@
   import CrewmatePicker from './lib/crewmates/CrewmatePicker.svelte';
   import CrewmateRowDialog from './lib/crewmates/CrewmateRowDialog.svelte';
   import DiveStatus from './lib/crewmates/DiveStatus.svelte';
-  import { CircleCheck, CirclePause } from '@lucide/svelte';
   import { diveRunning, diveStatus, diveTitle, type Crewmate, type Dive } from './lib/crewmates/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
@@ -90,7 +89,7 @@
   import { contextUsage } from './lib/context-usage';
   import { workspaceLabel } from './lib/workspace-label';
   import { editable, moveChoice, overlayOwnsKeys, pageScroll, type KeyHint } from './lib/keyboard';
-  import { DaemonConnection, emptyState } from './lib/daemon';
+  import { DaemonConnection, emptyState, isTurnRequest } from './lib/daemon';
   import type { LiveState, Payload, RecordMessage, WorktreeCleanup } from './lib/daemon';
   import { renderMarkdown, textContent } from './lib/markdown';
   import { ACCEPT_DOCUMENTS, annotatedDraft, imageUrl, messageWithAttachments, readAttachments, restoredDraft } from './lib/attachments';
@@ -226,8 +225,9 @@
   const crewmateSession = $derived(!!globalSession || !!newConversation?.crewmateSession);
   const dive = $derived(diveOwner?.dives.find(attachedDive));
   const navigation = $derived(!!dive?.navigationSessionId && dive.navigationSessionId === live.session?.id);
-  const completedDive = $derived(dive?.status === 'completed');
-  const readOnlyDive = $derived(navigation || completedDive);
+  // Completed dives accept direct messages, not history changes or conversation settings.
+  const diveActionsLocked = $derived(navigation || dive?.status === 'completed');
+  const unavailableCommands = $derived(diveActionsLocked ? ['btw', 'compact', 'model', 'recap', 'redo', 'undo', 'worktree'] : []);
   const diveTabs = $derived(!navigation && !!dive?.exchanges.length);
   let diveTab = $state<'discussion' | 'peers'>('discussion');
   function selectDiveTab(value: string) {
@@ -507,7 +507,7 @@
   const diveIds = $derived(new Set(dives.flatMap(v => v.navigationSessionId ? [v.sessionId, v.navigationSessionId] : [v.sessionId])));
   const catalog = $derived(live.sessions.filter(session => !session.dive && !diveIds.has(session.id)));
   const unreadDives = $derived(new Set(live.sessions.filter(s => s.unseenCompletion && diveIds.has(s.id)).map(s => s.id)));
-  const waitingDives = $derived(new Set(dives.filter(v => v.pauseReason === 'validation' || v.status === 'waiting' || v.waitingFor || v.navigationWaitingFor ||
+  const waitingDives = $derived(new Set(dives.filter(v => (v.status === 'paused' && v.validationId) || v.status === 'waiting' || v.waitingFor || v.navigationWaitingFor ||
     live.sessionActivity[v.sessionId]?.waitingFor || (v.navigationSessionId && live.sessionActivity[v.navigationSessionId]?.waitingFor))
     .map(v => v.sessionId)));
   // Streaming the current reply must not re-sort the full session catalog.
@@ -540,8 +540,10 @@
     return item.navigationSessionId && conversationStatus(item.navigationSessionId, item.navigationRunning, item.navigationWaitingFor);
   }
   const currentDiveStatus = $derived(dive && diveStatus(dive, !!live.permission || !!live.question, working));
-  const activeExecution = $derived(working && (!dive || navigation || currentDiveStatus === 'Running'));
-  const awaitingValidation = $derived(currentDiveStatus === 'Paused' && dive?.pauseReason === 'validation');
+  // Follow-up turns can run without changing a completed objective's status.
+  const activeExecution = $derived(working && (navigation || currentDiveStatus !== 'Paused'));
+  const diveValidation = $derived(!navigation && !working && !live.question && !live.permission &&
+    dive?.status === 'paused' && !dive.running && !dive.waitingFor ? dive.validationId : undefined);
   const attachedId = $derived(live.info.discussion_id || live.session?.id);
   const currentSessionId = $derived(choice ? choice.id : inChat ? attachedId : null);
   const runningId = $derived(working ? attachedId : undefined);
@@ -660,7 +662,9 @@
   let frozenDiscussion = $derived(implementing && tab === 'discussion');
   let archived = $derived(!!live.info.implementation_archive);
   let complete = $derived(live.implementation?.status === 'completed' && live.implementation.steps.every((step: Payload) => step.whole.reviewed));
-  let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.page.hasNewer ? [...live.messages, live.outgoing] : live.messages);
+  // Only the saved user record can confirm a decision, not an optimistic draft.
+  let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.outgoing.diveDecision && !live.page.hasNewer
+    ? [...live.messages, live.outgoing] : live.messages);
   const planning = $derived(implementing && tab === 'implement' && !live.implementation);
   const conversationMessages = $derived.by(() => {
     // Switch history comes entirely from flow.state, even when the work anchor
@@ -772,20 +776,21 @@
   const context = $derived(contextUsage(live.info));
   const codexRemaining = $derived(live.info.provider === 'openai' && live.info.model?.trim()
     ? live.info.codex_remaining_percent : null);
-  let canNavigateTurn = $derived(ready && !working && !implementing && !readOnlyDive && !!live.session && !readingFiles && !composer.queued &&
+  let canNavigateTurn = $derived(ready && !working && !implementing && !diveActionsLocked && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   const waiting = $derived(live.running && live.connected && !inspecting ? waitStatuses(live.messages, live.commands) : []);
   const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && (live.connected || recoveringHere));
   const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
   let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question);
-  let canSend = $derived(ready && !readOnlyDive && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  let canSend = $derived(ready && !navigation && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  const canDecideDive = $derived(diveValidation && ready && !modeChange && !readingFiles && !composer.attachments.length &&
+    !composer.queued && !frozenDiscussion && !archived);
   let help = $derived<KeyHint[]>(showPeers ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Discussion']] :
     live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
-    completedDive ? [['PgUp/PgDn', 'Scroll']] :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     currentDiveStatus === 'Paused' && live.running && !navigation ? [['PgUp/PgDn', 'Scroll']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
@@ -1072,7 +1077,7 @@
     });
     const recapTimer = setInterval(() => {
       if (idleSession !== (live.session?.id ?? '') || live.running) { idleSession = live.session?.id ?? ''; recapIdle.activity(); }
-      if (!live.session || !ready || working || implementing || readOnlyDive || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
+      if (!live.session || !ready || working || implementing || diveActionsLocked || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
       if (!live.info.last_history_is_recap && recapIdle.due(performance.now())) {
         recapIdle.markRequested(); void request('session.recap');
       }
@@ -1085,7 +1090,7 @@
     document.querySelector(`[data-btw-id="${CSS.escape(branch.id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
   $effect(() => {
-    if (queuedReady && composer.queued && ready && !readOnlyDive && !working && !dispatching) untrack(() => void dispatchQueue());
+    if (queuedReady && composer.queued && ready && !navigation && !working && !dispatching) untrack(() => void dispatchQueue());
   });
   $effect(() => {
     if (ready && update.phase === 'completed' && update.current?.replace(/^v/, '') === __SOS_VERSION__.replace(/^v/, '')) untrack(() => {
@@ -1145,12 +1150,12 @@
   // pagehide follows only a confirmed unload; a reload of this tab resumes within the server grace period.
   function pageHide() { if (switchingDaemon) connection.close(); else reconnectOnShow = connection.releaseOnUnload(); }
   function pageShow(event: PageTransitionEvent) { if (event.persisted && reconnectOnShow) start(); }
-  $effect(() => { document.title = choice ? `${choiceTitle} · SOS` : `${live.running && activeExecution ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
+  $effect(() => { document.title = choice ? `${choiceTitle} · SOS` : `${live.running && activeExecution && currentDiveStatus !== 'Completed' ? '[Running] ' : ''}${live.session?.title ?? 'New session'} · SOS`; });
   async function request(type: string, fields: Payload = {}) {
     error = '';
     // The daemon processes a session switch after the send, preserving the running turn.
     // Keep their locks independent so either acknowledgement releases only its own lock.
-    const message = type === 'message.send' || type === 'flow.resume' || type === 'flow.chat';
+    const message = isTurnRequest(type);
     if (type === 'message.send' && live.session) {
       const id = live.session.id;
       if (diveIds.has(id) || diveIds.has(live.info.discussion_id) || live.session.dive || live.sessions.some(s => s.id === id && s.dive)) {
@@ -1289,12 +1294,24 @@
     }
     if (mode === 'slop') queue.push(...groups);
   }
+  async function decideDive(accepted: boolean) {
+    if (!canDecideDive || !dive || blockSend()) return;
+    const sessionId = dive.sessionId, validationId = diveValidation, source = composer, text = source.text;
+    if (live.page.hasNewer) {
+      if (!await request('session.history', { sessionId, direction: 'latest' })) return;
+      if (!canDecideDive || dive?.sessionId !== sessionId || diveValidation !== validationId || source !== composer || source.text !== text) return;
+    }
+    // A decision comment is literal. Only ordinary sends can run commands or invoke skills.
+    const reply = await request('dive.decide', { sessionId, validationId, mode, verdict: accepted ? 'accepted' : 'refused',
+      ...(text.trim() && { text }) });
+    if (reply?.type === 'message.accepted' && source.text === text) { source.text = ''; source.literal = false; }
+  }
   async function send(quickResume = false) {
     if (modeChange) {
       const draft = composer, text = draft.text, files = draft.attachments;
       if (!await modeChange || composer !== draft || draft.text !== text || draft.attachments !== files) return;
     }
-    if (readingFiles || frozenDiscussion || archived || readOnlyDive) return;
+    if (readingFiles || frozenDiscussion || archived || navigation) return;
     if (!ready && (run || !canChooseSession)) return;
     if (quickResume && !canQuickResume) return;
     const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
@@ -1360,7 +1377,7 @@
       const refreshed = await request('session.history', { sessionId: live.session?.id, direction: 'latest' });
       if (!refreshed || source !== composer) return false;
     }
-    if (readOnlyDive) return false;
+    if (navigation) return false;
     const result = await request('message.send', { ...message, mode: implementing ? 'sane' : mode,
       ...(!live.session && newConversation),
       ...(retractable ? { retractable: true } : {}), ...(command.skills ? { skills: command.skills } : {}) });
@@ -1460,7 +1477,7 @@
     try {
       const [image] = await readAttachments([file], [], 'image');
       if (edit !== editingImage || composer !== edit.draft || (edit.previewKey && edit.previewKey !== fileKey) ||
-          draftDisabled || !inChat || run || child || archived || readOnlyDive || frozenDiscussion || inspecting || switchingSession)
+          draftDisabled || !inChat || run || child || archived || navigation || frozenDiscussion || inspecting || switchingSession)
         return 'The original conversation is unavailable. Reopen the image to try again.';
       composer.attachments = annotatedDraft(composer.text, composer.attachments, image, edit, strokes, edit.target);
       editingImage = undefined;
@@ -1536,6 +1553,7 @@
     finally { if (!switchingDaemon) daemonConnecting = false; }
   }
   async function localCommand(name: string, input = '') {
+    if (unavailableCommands.includes(name)) { error = `/${name} is not available in a completed dive.`; return false; }
     if (name === 'daemon') {
       if (managedView) { error = 'This web app is connected to your portal daemon.'; return false; }
       if (working || implementing) { error = 'Finish the current operation before switching daemons.'; return false; }
@@ -1661,7 +1679,6 @@
       return;
     }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
-    if (completedDive && !['PageUp', 'PageDown'].includes(event.key)) return;
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
       return;
@@ -2194,7 +2211,7 @@
             <strong class="recent-session-title">{globalSession?.title || title || 'New session'}</strong><Icon name="chevronDown" size="sm" />
           </button>
         {:else}<h1 class="session-title">{dive?.title || title || 'New dive'}</h1>{/if}
-        {#if !readOnlyDive}{@render memorySelector()}{/if}
+        {#if !diveActionsLocked}{@render memorySelector()}{/if}
         {#if dive || globalSession}
           {#snippet logbookLink()}
             <button type="button" class="dive-link logbook-link" onclick={() => selectCrewmate(diveHeader.id, 'logbook', dive?.sessionId ?? globalSession?.sessionId)}>
@@ -2229,7 +2246,7 @@
             <Icon name="chevronLeft" size="sm" />Back to dive
           </Button>
           <strong>Navigation history</strong>
-          {#if working && !completedDive}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
+          {#if working}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
         {:else}
           <TabBar id="dive-tab" panelId="workspace-panel" label="Dive views" value={diveTab} onselect={selectDiveTab}
             items={[
@@ -2253,7 +2270,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : diveHeader && diveTabs ? `dive-tab-${diveTab}` : undefined}
     <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab}>
-      {#if inspecting || frozenDiscussion || archived || child || completedDive || showPeers}{@render recoveryPill()}{/if}
+      {#if inspecting || frozenDiscussion || archived || child || showPeers}{@render recoveryPill()}{/if}
       {#if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
@@ -2310,7 +2327,7 @@
              <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
                crewmateName={diveOwner?.name} dive={!!diveOwner && !crewmateSession && !navigation}
                unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
-               info={live.info} {connection} threads={frozenDiscussion || readOnlyDive ? {} : live.threads} bind:expandedThreads
+               info={live.info} {connection} threads={frozenDiscussion || diveActionsLocked ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
@@ -2320,13 +2337,13 @@
                groupAssistant bundleActivities={!frozenDiscussion} generating={generating && !switchJob} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
                waiting={liveTail ? waiting : []}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
-               readonly={readOnlyDive || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
-                turnActions={!readOnlyDive && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
-                retract={!readOnlyDive && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
+               readonly={diveActionsLocked || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
+                turnActions={!diveActionsLocked && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+                retract={!navigation && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
-          {#if Object.keys(live.threads).length && !frozenDiscussion && !readOnlyDive}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
+          {#if Object.keys(live.threads).length && !frozenDiscussion && !diveActionsLocked}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
               <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
@@ -2343,20 +2360,7 @@
               </button>
             {/if}
           {/snippet}
-          {#if completedDive && diveHeader && !navigation}
-            <div class="composer-host chat-composer-host">
-              <div class="composer-notices">
-                {@render implementationStatus()}
-                <div class="dive-completed">
-                  <div>
-                    <strong><CircleCheck size={18} aria-hidden="true" />Objective reached</strong>
-                    This dive is read-only. Start a new dive for a different objective.
-                  </div>
-                  <Button variant="primary" disabled={!canChooseSession} onclick={() => openDive(diveHeader.id)}><Icon name="plus" /> New dive</Button>
-                </div>
-              </div>
-            </div>
-          {:else if run && live.question?.type !== 'bash_prompt.requested'}
+          {#if run && live.question?.type !== 'bash_prompt.requested'}
             {@const running = working && !live.permission && !live.question}
             <div class="composer-host chat-composer-host run-host">
               <div class="composer-notices" class:evaluating={switchJob && running}>
@@ -2425,11 +2429,10 @@
               <div class="composer-notices">
               {@render status()}
               {#if !run && !navigation}{@render pendingMessage()}{/if}
-              {#if !navigation && !working && currentDiveStatus === 'Paused'}
-                <div class="dive-paused">
-                  <strong><CirclePause size={15} aria-hidden="true" />{awaitingValidation ? 'Awaiting validation' : 'Dive paused'}</strong>
-                  Reply to resume this dive.
-                </div>
+              {#if diveValidation}
+                <ValidationBar withText={!!composer.text.trim()} disabled={!canDecideDive} onDecide={decideDive} />
+              {:else if !navigation && !working && currentDiveStatus === 'Paused'}
+                <div class="dive-paused">Reply to resume this dive.</div>
               {/if}
               {#if working && !live.permission && !live.question && !generating && !compaction && (live.summary || live.retry || !waiting.length)}<StatusBox inline={!live.summary && !live.retry}>
                 {#if live.summary}<strong class="recap-title">Conversation Recap</strong><div>Working{live.summary.attempt > 1 ? ` · ${live.summary.attempt} / ${live.summary.limit}` : ''}…</div>
@@ -2452,14 +2455,14 @@
                      <button type="button" class="chat-context-usage statistics" aria-label="Context usage" aria-haspopup="dialog"
                        aria-describedby="context-measurement"
                        title="Set context limit. Latest provider context / effective limit. Excludes later additions and unsent input. A dash means unavailable."
-                       disabled={!ready || !live.info.provider || !live.info.model} onclick={() => feature = 'context'}>
+                       disabled={!ready || diveActionsLocked || !live.info.provider || !live.info.model} onclick={() => feature = 'context'}>
                        <span id="context-measurement">{#if context.counts}{context.counts} <strong>[{context.percent}]</strong>{:else}-{/if}</span>
                      </button>
-                      {#if live.session && !implementing && live.info.can_redo}
+                      {#if live.session && !implementing && !diveActionsLocked && live.info.can_redo}
                        <button type="button" class="icon-control redo-turn" aria-label="Redo last turn" title="Restore the next undone turn without replaying tools" disabled={!canNavigateTurn} onclick={() => navigateTurn('redo')}><Icon name="redo" size="sm" /></button>
                      {/if}
                   </div>
-                  <CommandSuggestions bind:this={suggestions} bind:value={composer.text} bind:open={suggestionsOpen} info={live.info} target="live-draft" literal={composer.literal}
+                  <CommandSuggestions bind:this={suggestions} bind:value={composer.text} bind:open={suggestionsOpen} info={live.info} target="live-draft" literal={composer.literal} {unavailableCommands}
                     quotes={displayMessages.filter(item => ['user', 'assistant'].includes(item.role)).map(textContent).filter(Boolean)} />
                 {#if composer.attachments.length}<div class="draft-attachments" aria-label="Attachments">
                   {#each composer.attachments as attachment (attachment.id)}
@@ -2484,7 +2487,7 @@
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
-                   bind:value={composer.text} placeholder={diveOwner ? `${awaitingValidation ? 'Reply to' : 'Message'} ${diveOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
+                   bind:value={composer.text} placeholder={diveOwner ? `${diveValidation ? 'Reply to' : 'Message'} ${diveOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
@@ -2509,21 +2512,21 @@
                         </label>
                       {/if}
                       {#key live.session?.id}
-                        <ModelPicker {connection} info={live.info} {ready} onsettings={() => openSettings('providers')} />
+                        <ModelPicker {connection} info={live.info} ready={ready && !diveActionsLocked} onsettings={() => openSettings('providers')} />
                       {/key}
                     </div>
-                    {@render composerActions(working ? 'Queue message' : 'Send', !canSend, activeExecution)}
+                    {@render composerActions(working ? 'Queue message' : diveValidation ? 'Send without a decision' : 'Send', !canSend, activeExecution)}
                   </div>
                 </div>
                 {#if readingFiles}<span class="attachment-loading" role="status">Reading files…</span>{/if}
               </form>
               <div class="workspace-controls">
               <button type="button" class="chat-workspace" aria-label={`Choose workspace: ${workspace || 'Workspace unavailable'}`} aria-haspopup="dialog"
-                title={workspace} disabled={!ready || working || implementing || !workspace || !!newConversation} onclick={() => foldersOpen = true}>
+                title={workspace} disabled={!ready || working || implementing || diveActionsLocked || !workspace || !!newConversation} onclick={() => foldersOpen = true}>
                 <Icon name="folder" size="sm" /><span use:workspaceLabel={workspace || 'Workspace unavailable'}></span>
               </button>
               {#if gitLabel}<button type="button" class="chat-workspace git-workspace" aria-label={`Open worktrees: ${gitLabel}`} aria-haspopup="dialog"
-                title={gitLabel} disabled={!live.connected || live.restoring || live.navigating || archived || !!newConversation} onclick={() => worktreesOpen = true}>
+                title={gitLabel} disabled={!live.connected || live.restoring || live.navigating || archived || diveActionsLocked || !!newConversation} onclick={() => worktreesOpen = true}>
                 <Icon name="branch" size="sm" /><span>{gitLabel}</span>
               </button>{/if}
               </div>
@@ -2541,7 +2544,7 @@
             <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
               compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
-              onAnnotate={!readOnlyDive && !run && !child && fileKey ? annotatePreview : undefined}
+              onAnnotate={!navigation && !run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
         {:else if showPeers && diveHeader && dive}

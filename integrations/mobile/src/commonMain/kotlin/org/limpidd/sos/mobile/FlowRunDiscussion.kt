@@ -273,7 +273,7 @@ internal fun FlowStatus(status: String, label: String, switchNode: Boolean = fal
 }
 
 @Composable
-internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, decide: (Boolean) -> Unit) {
+internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, dive: Boolean = false, decide: (Boolean) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val button = Modifier.weight(1f).heightIn(min = 48.dp)
         val padding = PaddingValues(8.dp)
@@ -281,14 +281,24 @@ internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, deci
             colors = decisionButtonColors(approved = false)) {
             ChatIcon.Close.Draw(LocalContentColor.current)
             Spacer(Modifier.width(8.dp))
-            Text(if (withText) "Send and refuse" else "Reject")
+            Text(when {
+                dive -> if (withText) "Send and Refuse" else "Refuse"
+                else -> if (withText) "Send and refuse" else "Reject"
+            })
         }
         Button(onClick = { decide(true) }, enabled = enabled, shape = CompactShape, modifier = button, contentPadding = padding,
             colors = decisionButtonColors(approved = true)) {
             ChatIcon.Check.Draw(LocalContentColor.current)
             Spacer(Modifier.width(8.dp))
-            Text(if (withText) "Send and Accept" else "Approve")
+            Text(if (withText) "Send and Accept" else if (dive) "Accept" else "Approve")
         }
+    }
+}
+
+@Composable
+internal fun ValidationPanel(content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), shape = CompactShape, color = Slate) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
     }
 }
 
@@ -296,20 +306,18 @@ internal fun ValidationButtons(enabled: Boolean, withText: Boolean = false, deci
 internal fun ValidationActions(run: FlowRun, enabled: Boolean, withText: Boolean, decide: (Boolean) -> Unit,
                                back: () -> Unit, onInboxBack: (() -> Unit)?) {
     if (!run.waitingForDecision && run.status != "success" && run.status != "failure") return
-    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp), shape = CompactShape, color = Slate) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (run.waitingForDecision) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    JobSignal(run)
-                    Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium)
-                }
-                ValidationButtons(enabled, withText, decide)
-            } else Row(verticalAlignment = Alignment.CenterVertically) {
-                val color = flowStatusColor(run.status)
-                Text(run.statusLabel, Modifier.weight(1f).wrapContentWidth(Alignment.Start).verdictContrast(color),
-                    style = MaterialTheme.typography.titleMedium, color = color)
-                TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }
+    ValidationPanel {
+        if (run.waitingForDecision) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JobSignal(run)
+                Text("Awaiting your decision", style = MaterialTheme.typography.titleMedium)
             }
+            ValidationButtons(enabled, withText, decide = decide)
+        } else Row(verticalAlignment = Alignment.CenterVertically) {
+            val color = flowStatusColor(run.status)
+            Text(run.statusLabel, Modifier.weight(1f).wrapContentWidth(Alignment.Start).verdictContrast(color),
+                style = MaterialTheme.typography.titleMedium, color = color)
+            TextButton(onClick = onInboxBack ?: back) { Text(if (onInboxBack != null) "Back to Inbox" else "Back to jobs") }
         }
     }
 }
