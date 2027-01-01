@@ -35,16 +35,17 @@ test('a pushed catalog refreshes the sidebar without switching the active conver
   assert.equal(connection.requests[0].type, 'session.list');
 });
 
-test('Navigator snapshots survive New chat and refresh for confirmed voyages, not partial transfers', () => {
+test('Crewmate snapshots survive New chat and refresh for confirmed dives, not partial transfers', () => {
   const connection = new Connection(() => {});
-  const lists = () => connection.requests.filter(request => request.type === 'navigator.list').length;
-  const info = { navigators: true };
+  const lists = () => connection.requests.filter(request => request.type === 'crewmate.list').length;
+  const info = { crewmates: true };
   connection.receive({ type: 'daemon.ready', protocolVersion: 7, info });
   assert.equal(lists(), 1);
-  const state = { navigators: [{ id: 'marketing', voyages: [], sessions: [{ sessionId: 'talk' }], logbook: [] }], flows: [] };
-  connection.receive({ type: 'navigator.state', state });
+  const state = { crewmates: [{ id: 'marketing', dives: [], sessions: [{ sessionId: 'talk' }], logbook: [],
+    cocrewmateIds: [], listeners: [], revisions: [] }], flows: [] };
+  connection.receive({ type: 'crewmate.state', state });
   connection.receive({ type: 'session.reset', info });
-  assert.deepEqual(connection.state.navigators, state);
+  assert.deepEqual(connection.state.crewmates, state);
   connection.receive({ type: 'session.created', session: { id: 'first' }, info });
   assert.equal(lists(), 2);
   connection.receive({ ...header, type: 'session.attach_started', info });
@@ -54,8 +55,8 @@ test('Navigator snapshots survive New chat and refresh for confirmed voyages, no
   assert.equal(lists(), 3);
   connection.receive({ type: 'sessions.changed', activity: {} });
   assert.equal(lists(), 4);
-  connection.receive({ type: 'navigator.state', state: { navigators: [], flows: [] } });
-  assert.deepEqual(connection.state.navigators.navigators, []);
+  connection.receive({ type: 'crewmate.state', state: { crewmates: [], flows: [] } });
+  assert.deepEqual(connection.state.crewmates.crewmates, []);
   assert.equal(connection.state.session.id, 's');
   assert.deepEqual(connection.state.messages, [record]);
   connection.receive({ type: 'daemon.ready', protocolVersion: 7, info: {} });
@@ -63,12 +64,12 @@ test('Navigator snapshots survive New chat and refresh for confirmed voyages, no
   assert.equal(lists(), 4);
 });
 
-test('Navigator logbook preserves contiguous pages across refreshes and ignores obsolete cursors', () => {
+test('Crewmate logbook preserves contiguous pages across refreshes and ignores obsolete cursors', () => {
   const connection = new Connection(() => {});
   const history = Array.from({ length: 60 }, (_, i) => ({ id: `entry-${i}` }));
-  const receive = (logbook, before) => connection.receive({ type: 'navigator.state', navigatorId: 'marketing', before,
-    state: { navigators: [{ id: 'marketing', logbook }], flows: [] } });
-  const current = () => connection.state.navigators.navigators[0];
+  const receive = (logbook, before) => connection.receive({ type: 'crewmate.state', crewmateId: 'marketing', before,
+    state: { crewmates: [{ id: 'marketing', dives: [], logbook }], flows: [] } });
+  const current = () => connection.state.crewmates.crewmates[0];
   receive(history.slice(1, 51));
   receive(history.slice(51), history[50].id);
   assert.equal(current().logbookEnd, true);
@@ -81,6 +82,152 @@ test('Navigator logbook preserves contiguous pages across refreshes and ignores 
   receive(replacement);
   assert.deepEqual(current().logbook, replacement);
   assert.notEqual(current().logbookEnd, true);
+});
+
+test('Crewmate requests use legacy names only until a reconnect advertises both dialects', async t => {
+  const { connection, sockets } = reconnectingConnection(t);
+  const text = 'Navigator: Created voyage, crewmateId and dive';
+  const profile = { name: 'Navigator', prompt: text, revision: 1, flowIds: ['flow'] };
+  const target = { crewmateId: 'nav_07' };
+  const listener = { kind: 'dive', name: 'dive', sourceSessionId: 'dive', text };
+  const events = [];
+  connection.subscribe(event => events.push(event));
+  for (const legacy of [true, false]) {
+    const socket = sockets.at(-1);
+    const info = legacy ? { navigators: true } : { navigators: true, crewmates: true };
+    const prefix = legacy ? 'navigator' : 'crewmate';
+    const owner = legacy ? { navigatorId: 'nav_07' } : target;
+    const state = legacy ? { navigators: [], flows: [] } : { crewmates: [], flows: [] };
+    socket.emit({ type: 'daemon.ready', protocolVersion: 7, info });
+    assert.equal(connection.state.info.crewmates, true);
+    assert.deepEqual(socket.sent.map(item => item.type), ['session.list', `${prefix}.list`]);
+    socket.emit({ type: `${prefix}.state`, requestId: socket.sent.at(-1).requestId, state });
+
+    const saving = connection.request('crewmate.save', { ...target, ...profile, cocrewmateIds: ['peer'] });
+    const save = socket.sent.at(-1);
+    assert.deepEqual(save, { type: `${prefix}.save`, requestId: save.requestId, ...owner, ...profile,
+      ...(legacy ? { conavigatorIds: ['peer'] } : { cocrewmateIds: ['peer'] }) });
+    socket.emit({ type: `${prefix}.state`, requestId: save.requestId, ...owner, state });
+    const saved = await saving;
+    assert.deepEqual(saved, { type: 'crewmate.state', requestId: save.requestId, ...target, state: { crewmates: [], flows: [] } });
+    assert.deepEqual(events.at(-1), saved);
+
+    const listening = connection.request('crewmate.listen', { ...target, revision: 2, listener });
+    const listen = socket.sent.at(-1);
+    assert.deepEqual(listen, { type: `${prefix}.listen`, requestId: listen.requestId, ...owner, revision: 2,
+      listener: { ...listener, kind: legacy ? 'voyage' : 'dive' } });
+    socket.emit({ type: `${prefix}.state`, requestId: listen.requestId, state });
+    await listening;
+
+    for (const direct of [true, false]) {
+      socket.emit({ type: 'session.reset', info });
+      const sending = connection.request('message.send', { ...target, text, ...(direct && { crewmateSession: true }) });
+      const first = socket.sent.at(-1);
+      assert.deepEqual(first, { type: 'message.send', requestId: first.requestId, ...owner, text,
+        ...(direct && { [`${prefix}Session`]: true }) });
+      socket.emit({ type: 'request.failed', requestId: first.requestId, error: 'No provider' });
+      await assert.rejects(sending, /No provider/);
+    }
+    socket.end(); connection.foreground();
+  }
+  const unsupported = sockets.at(-1);
+  unsupported.emit({ type: 'daemon.ready', protocolVersion: 7, info: {} });
+  await assert.rejects(connection.request('message.send', { ...target, text }), /unavailable/);
+  assert.deepEqual(unsupported.sent.map(item => item.type), ['session.list']);
+});
+
+test('legacy Crewmate catalogs preserve links, history and user text while adapting protocol labels', () => {
+  const connection = new Connection(() => {});
+  const info = { navigators: true };
+  connection.receive({ type: 'daemon.ready', protocolVersion: 7, info });
+  const text = 'Navigator: Created voyage';
+  const definition = { navigatorId: 'untouched', name: 'Voyage' };
+  const flow = { id: 'f', navigatorId: 'owner' };
+  const listener = { kind: 'voyage', name: 'Voyage', text, sourceSessionId: 'other' };
+  const profile = { name: 'Navigator', prompt: text, conavigatorIds: ['peer'], listeners: [listener] };
+  const revision = { ...profile, revision: 1, summary: 'Created navigator', flows: [{ ...flow, definition }] };
+  const exchange = { navigatorId: 'peer', sessionId: 'other', messages: [{ navigatorId: 'owner', text }] };
+  const work = { sessionId: 'work', title: 'Voyage', sessionIds: ['direct'], navigationSessionId: 'journal',
+    turns: [{ anchor: 'm', revision: 1 }], memories: [{ id: 'note', text }] };
+  const owner = { ...profile, id: 'owner', revisions: [revision], sessions: [{ sessionId: 'direct' }],
+    voyages: [{ ...work, exchanges: [exchange] }] };
+  const receive = (logbook, before) => connection.receive({ type: 'navigator.state', navigatorId: 'owner', before,
+    state: structuredClone({ navigators: [{ ...owner, logbook }], flows: [flow] }) });
+  receive([{ id: 'end', voyageId: 'work', action: 'Completed', source: 'Voyage', text },
+    { id: 'update', voyageId: 'work', action: 'Updated voyage', source: 'Voyage', routingId: 'route', text }]);
+  receive([{ id: 'start', voyageId: 'work', action: 'Created voyage', source: 'Session', sessionId: 'direct', text }], 'update');
+  const { crewmates: [crew], flows } = connection.state.crewmates;
+  assert.equal(crew.name, 'Navigator');
+  assert.deepEqual(crew.cocrewmateIds, ['peer']);
+  assert.deepEqual(crew.listeners, [{ ...listener, kind: 'dive' }]);
+  assert.deepEqual(flows, [{ id: 'f', crewmateId: 'owner' }]);
+  assert.deepEqual(crew.revisions, [{ name: 'Navigator', prompt: text, revision: 1, summary: 'Created crewmate',
+    cocrewmateIds: ['peer'], listeners: crew.listeners, flows: [{ ...flows[0], definition }] }]);
+  assert.deepEqual(crew.sessions, owner.sessions);
+  assert.deepEqual(crew.dives, [{ ...work, exchanges: [{ crewmateId: 'peer', sessionId: 'other',
+    messages: [{ crewmateId: 'owner', text }] }] }]);
+  assert.deepEqual(crew.logbook, [
+    { id: 'end', diveId: 'work', action: 'Completed', source: 'Dive', text },
+    { id: 'update', diveId: 'work', action: 'Updated dive', source: 'Voyage', routingId: 'route', text },
+    { id: 'start', diveId: 'work', action: 'Created dive', source: 'Session', sessionId: 'direct', text },
+  ]);
+
+  const historical = { id: 'm', role: 'assistant', content: [{ type: 'tool_call', toolName: 'navigator_memory',
+    callId: 'c', arguments: { text } }] };
+  const page = { ...header, sessionId: 'work', session: { id: 'work', voyage: true } };
+  connection.receive({ ...page, type: 'session.attach_started', info });
+  connection.receive({ ...chunk, sessionId: 'work', data: JSON.stringify(historical) });
+  connection.receive({ ...page, type: 'session.attached' });
+  assert.deepEqual(connection.state.messages, [historical]);
+});
+
+test('historical log labels are projected only for the corresponding system events', () => {
+  const connection = new Connection(() => {});
+  const events = [
+    ['Added memory', 'Navigator memory', 'Crewmate memory'],
+    ['Updated memory', 'Voyage memory', 'Dive memory'],
+    ['Deleted memory', 'Navigator memory', 'Crewmate memory'],
+    ['Requested stop', 'Voyage was not running', 'Dive was not running'],
+    ['Received message', 'Navigator memory'], ['Sent message', 'Voyage memory'],
+    ['Received message', 'Voyage was not running'], ['Added memory', 'Voyage memory!'],
+    ['Requested stop', 'Voyage was not running.'],
+  ];
+  const logbook = events.map(([action, text]) => ({ action, text, source: 'Voyage', sessionId: 's', voyageId: 'd' }));
+  connection.receive({ type: 'navigator.state', state: { navigators: [{ id: 'owner', logbook }] } });
+  assert.deepEqual(connection.state.crewmates.crewmates[0].logbook, events.map(([action, text, label]) =>
+    ({ action, text: label ?? text, source: 'Voyage', sessionId: 's', diveId: 'd' })));
+});
+
+test('only a routed share proves the origin of a dive, including across logbook pages', () => {
+  const connection = new Connection(() => {});
+  const source = 'Co-navigator: Navigator Voyage';
+  const canonical = 'Co-Crewmate: Navigator Voyage';
+  const receipt = { action: 'Received message', source, routingId: 'share', text: source };
+  const created = { action: 'Created voyage', source, routingId: 'share', voyageId: 'work' };
+  const voyages = ['work', 'trigger', 'other'].map(sessionId => ({ sessionId, title: source, source }));
+  const receive = (logbook, before) => connection.receive({ type: 'navigator.state', navigatorId: 'owner', before,
+    state: { navigators: [{ id: 'owner', voyages, logbook }] } });
+  const current = () => connection.state.crewmates.crewmates[0];
+  receive([created, { ...created, routingId: 'listener', voyageId: 'trigger' },
+    { ...created, routingId: 'unknown', voyageId: 'other', id: 'cursor' }]);
+  assert.deepEqual(current().dives, voyages);
+  receive([receipt, { ...receipt, routingId: 'listener', triggerId: 't' },
+    { ...receipt, routingId: 'unknown', action: 'Received trigger' }, { ...receipt, routingId: undefined }], 'cursor');
+  assert.deepEqual(current().dives, [{ ...voyages[0], source: canonical }, ...voyages.slice(1)]);
+  assert.deepEqual(current().logbook.map(item => item.source), [canonical, source, source, canonical, source, source, source]);
+  assert.equal(current().logbook[3].text, source);
+});
+
+test('shared catalogs recognize both dive markers and flow owners without changing saved definitions', () => {
+  const connection = new Connection(() => {});
+  connection.receive({ type: 'session.listed', sessions: [{ id: 'direct', voyage: true }, { id: 'work', dive: true }, { id: 'plain' }] });
+  assert.deepEqual(connection.state.sessions.filter(item => item.dive).map(item => item.id), ['direct', 'work']);
+  const definition = { navigatorId: 'untouched', kind: 'voyage' };
+  connection.receive({ type: 'flow.state', flowRevision: 1, state: { flows: [
+    { id: 'a', navigatorId: 'owner', definition }, { id: 'b', crewmateId: 'owner' }, { id: 'c' },
+  ] } });
+  assert.deepEqual(connection.state.flows.flows, [{ id: 'a', crewmateId: 'owner', definition },
+    { id: 'b', crewmateId: 'owner' }, { id: 'c' }]);
 });
 
 test('history requires correlation, contiguous parts and exact completion count', () => {

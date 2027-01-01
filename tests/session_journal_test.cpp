@@ -2,7 +2,7 @@
 #include <daemon/session/session_history_view.hpp>
 #include <daemon/session/session.hpp>
 #include <daemon/session/session_registry.hpp>
-#include <daemon/navigators/navigator_store.hpp>
+#include <daemon/crewmates/crewmate_store.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/io_context.hpp>
 #include <asio/use_future.hpp>
@@ -79,20 +79,43 @@ TEST_F(SessionJournalTest, MemoryModePersistsAcrossReopensAndDefaultsOffForExist
     EXPECT_EQ(restored.count(), 1u);
 }
 
-TEST_F(SessionJournalTest, NavigatorRoutingJournalIsPrivateAndDeletionKeepsTheLogbook) {
+TEST_F(SessionJournalTest, LegacyRoutingJournalsStayPrivateWithoutTheCrewmateStore) {
+    SessionRegistry registry(directory / "sessions", [](const SessionInfo& info) {
+        return std::make_unique<Agent>(std::make_unique<UnusedProvider>(), info.model);
+    });
+    SessionInfo info;
+    info.workspace = directory;
+    info.crewmateRouting = true;
+    const auto id = registry.create(info)->getInfo().id;
+    const auto path = registry.storageDirectory() / id;
+    SessionDatabase(path / "session.sqlite").execute(
+        "UPDATE session_info SET data=replace(data,'crewmateRouting','navigatorRouting')");
+    auto legacy = Json(registry.inspect(id));
+    EXPECT_EQ(legacy.at("crewmateRouting"), true);
+    EXPECT_FALSE(legacy.contains("navigatorRouting"));
+    legacy.erase("crewmateRouting");
+    legacy["navigatorRouting"] = true;
+    std::ofstream(path / "info.json") << legacy;
+    EXPECT_TRUE(registry.list().empty());
+    EXPECT_TRUE(registry.list(true).empty());
+    EXPECT_THROW(registry.claimAttachment(id), std::invalid_argument);
+    EXPECT_THROW(registry.lastUserMessage(id), std::invalid_argument);
+}
+
+TEST_F(SessionJournalTest, CrewmateRoutingJournalIsPrivateAndDeletionKeepsTheLogbook) {
     SessionRegistry registry(directory / "sessions", [](const SessionInfo& info) {
         return std::make_unique<Agent>(std::make_unique<UnusedProvider>(), info.model);
     });
     SessionInfo info;
     info.workspace = directory;
     info.title = "Trigger";
-    info.navigatorRouting = true;
+    info.crewmateRouting = true;
     auto session = registry.create(info);
     const auto id = session->getInfo().id;
-    auto& store = registry.navigators();
+    auto& store = registry.crewmates();
     const auto workspace = directory.string();
-    const auto owner = store.apply(workspace, {{"type", "navigator.save"}, {"name", "Reviewer"}, {"prompt", "Review"},
-        {"flowIds", Json::array()}, {"conavigatorIds", Json::array()}}, registry.flows());
+    const auto owner = store.apply(workspace, {{"type", "crewmate.save"}, {"name", "Reviewer"}, {"prompt", "Review"},
+        {"flowIds", Json::array()}, {"cocrewmateIds", Json::array()}}, registry.flows());
     store.bind(workspace, owner, id, info.title, info.title, "routing");
     const auto event = store.log(workspace, owner, {{"source", "Routing"}, {"action", "Completed"},
         {"text", "No action needed"}, {"routingId", id}});
@@ -1017,6 +1040,7 @@ TEST_F(SessionJournalTest, MemorySquaresAreDistinctWithoutReadingBodiesOrSummari
     const std::vector<Message> history{text("user"),
         {"calls", MessageRole::ASSISTANT, {ToolCallContent{"r", "memory_read", {}}, ToolCallContent{"s", "memory_save", {}},
             ToolCallContent{"u", "memory_update", {}}, ToolCallContent{"d", "memory_delete", {}},
+            ToolCallContent{"c", "crewmate_memory", {}}, ToolCallContent{"i", "dive_memory", {}},
             ToolCallContent{"n", "navigator_memory", {}}, ToolCallContent{"v", "voyage_memory", {}}}},
         {"result", MessageRole::TOOL, {ToolResultContent{"r", "details", false}}},
         text("mixed"),
@@ -1031,12 +1055,17 @@ TEST_F(SessionJournalTest, MemorySquaresAreDistinctWithoutReadingBodiesOrSummari
     const auto page = service.page();
     const auto memory = page.record(1);
     const auto mixed = page.record(3);
-    EXPECT_EQ(memory["count"], 6);
+    EXPECT_EQ(memory["count"], 8);
     EXPECT_EQ(memory["kinds"], Json::array({"memory"}));
     EXPECT_EQ(mixed["kinds"], Json::array({"tools", "read", "memory"}));
     EXPECT_EQ(journal->summaryRowsRead(), 0);
     EXPECT_EQ(journal->bytesRead(), 0);
 
+    const auto tools = service.activity("user/activity/0").at("activities");
+    EXPECT_EQ(tools.at(4).at("toolName"), "crewmate_memory");
+    EXPECT_EQ(tools.at(5).at("toolName"), "dive_memory");
+    EXPECT_EQ(tools.at(6).at("toolName"), "navigator_memory");
+    EXPECT_EQ(tools.at(7).at("toolName"), "voyage_memory");
     const auto legacy = page.record(5);
     EXPECT_EQ(legacy["kinds"], Json::array({"tools"}));
     EXPECT_EQ(service.activity("legacy/activity/0")["activities"][0]["toolName"], "navigator_note");

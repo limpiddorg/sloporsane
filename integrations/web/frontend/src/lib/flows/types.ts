@@ -74,7 +74,7 @@ export function nodeMemoryMode(agent: Agent, fallback?: MemoryMode) {
 export interface Flow {
   id: string;
   name: string;
-  navigatorId?: string;
+  crewmateId?: string;
   version?: number;
   canDelete?: boolean;
   graph?: boolean;

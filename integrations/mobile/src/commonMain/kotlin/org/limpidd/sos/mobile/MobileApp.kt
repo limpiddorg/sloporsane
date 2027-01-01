@@ -34,19 +34,19 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 internal enum class Screen(val title: String) {
-    HOME("Discussion"), INBOX("Flow Inbox"), FLOWS("Flows"), NAVIGATOR("Navigators"),
+    HOME("Discussion"), INBOX("Flow Inbox"), FLOWS("Flows"), CREWMATE("Crewmates"),
     PROVIDERS("Providers"), MODELS("Model & reasoning"), PERMISSIONS("Permissions"), MCPS("MCP servers"),
     WORKTREES("Worktrees"), FOLDERS("Choose workspace"), WALKTHROUGH("Walkthrough"),
     BTW("Side conversations"), PARENT("Discussion preview"), ABOUT("About SOS"),
 }
 
 private data class InboxVisit(
-    val parent: Screen, val sessionId: String, val temporary: Boolean, val newNavigatorChat: NavigatorChat?,
+    val parent: Screen, val sessionId: String, val temporary: Boolean, val newCrewmateChat: CrewmateChat?,
     val jobSessionId: String? = null, val returning: Boolean = false,
 ) {
-    constructor(parent: Screen, state: MobileState) : this(parent, state.sessionId, state.info.flag("ephemeral"), state.newNavigatorChat)
+    constructor(parent: Screen, state: MobileState) : this(parent, state.sessionId, state.info.flag("ephemeral"), state.newCrewmateChat)
 
-    fun matches(state: MobileState) = sessionId == state.sessionId && newNavigatorChat == state.newNavigatorChat
+    fun matches(state: MobileState) = sessionId == state.sessionId && newCrewmateChat == state.newCrewmateChat
 }
 
 @Composable
@@ -79,11 +79,11 @@ private fun MobileContent(controller: MobileController) {
     val visit = inbox
     if (visit?.jobSessionId != null && visit.jobSessionId != state.sessionId) SideEffect { inbox = null }
     var initialFlow by remember(state.endpoint) { mutableStateOf("") }
-    var navigator by remember(state.endpoint, state.navigatorWorkspace) { mutableStateOf<NavigatorRoute?>(null) }
-    var chatOrigin by remember(state.endpoint, state.navigatorWorkspace) { mutableStateOf<NavigatorRoute?>(null) }
-    val navigatorChat = state.navigatorId.isNotBlank() && !state.implementationView
-    val journalVoyage = if (navigatorChat && state.sessionId.isNotBlank()) state.navigatorCatalog.navigators
-        .find { it.id == state.navigatorId }?.voyages?.find { it.navigationSessionId == state.sessionId } else null
+    var crewmate by remember(state.endpoint, state.crewmateWorkspace) { mutableStateOf<CrewmateRoute?>(null) }
+    var chatOrigin by remember(state.endpoint, state.crewmateWorkspace) { mutableStateOf<CrewmateRoute?>(null) }
+    val crewmateChat = state.crewmateId.isNotBlank() && !state.implementationView
+    val journalDive = if (crewmateChat && state.sessionId.isNotBlank()) state.crewmateCatalog.crewmates
+        .find { it.id == state.crewmateId }?.dives?.find { it.navigationSessionId == state.sessionId } else null
     val reading = remember(screen, state.endpoint, state.sessionId) { SubsessionNavigation() }
     var confirm by remember { mutableStateOf<ActionConfirmation?>(null) }
     var sideText by remember { mutableStateOf("") }
@@ -105,7 +105,7 @@ private fun MobileContent(controller: MobileController) {
             inbox?.copy(jobSessionId = null) ?: InboxVisit(screen, controller.state.value)
         } else null
         initialFlow = ""
-        if (page != Screen.NAVIGATOR && !(screen == Screen.NAVIGATOR && page == Screen.FLOWS)) navigator = null
+        if (page != Screen.CREWMATE && !(screen == Screen.CREWMATE && page == Screen.FLOWS)) crewmate = null
         screen = page
     }
     fun home() { go(Screen.HOME) }
@@ -116,39 +116,39 @@ private fun MobileContent(controller: MobileController) {
                 "Unsent messages stay with this conversation as a draft. Switching does not cancel the current turn.", "Switch", run = action)
         } else action()
     }
-    fun showNavigator(route: NavigatorRoute) {
+    fun showCrewmate(route: CrewmateRoute) {
         focus.clearFocus()
         closeDrawer()
-        controller.clearNavigatorError()
-        navigator = route
-        go(Screen.NAVIGATOR)
+        controller.clearCrewmateError()
+        crewmate = route
+        go(Screen.CREWMATE)
     }
-    fun leaveChat(route: NavigatorRoute) {
+    fun leaveChat(route: CrewmateRoute) {
         val current = controller.state.value
-        if (!navigatorChat) showNavigator(route)
+        if (!crewmateChat) showCrewmate(route)
         else switchConversation {
             controller.task {
                 val latest = controller.state.value
-                if (latest.endpoint != current.endpoint || latest.navigatorWorkspace != current.navigatorWorkspace ||
-                    latest.sessionId != current.sessionId || latest.navigatorId != current.navigatorId) return@task
-                controller.leaveNavigator()
-                if (controller.state.value.endpoint == current.endpoint) showNavigator(route)
+                if (latest.endpoint != current.endpoint || latest.crewmateWorkspace != current.crewmateWorkspace ||
+                    latest.sessionId != current.sessionId || latest.crewmateId != current.crewmateId) return@task
+                controller.leaveCrewmate()
+                if (controller.state.value.endpoint == current.endpoint) showCrewmate(route)
             }
         }
     }
-    fun openNavigator(owner: String, direct: Boolean, id: String) {
+    fun openCrewmate(owner: String, direct: Boolean, id: String) {
         val source = screen
-        val route = navigator
+        val route = crewmate
         val current = controller.state.value
         if (id.isNotBlank() && current.sessionId == id) { home(); return }
         switchConversation {
             controller.task {
                 val liveState = controller.state.value
-                if (liveState.endpoint != current.endpoint || liveState.navigatorWorkspace != current.navigatorWorkspace ||
-                    !liveState.navigators || screen != source || navigator !== route) return@task
-                controller.openNavigator(owner, direct, id)
-                if (screen != source || navigator !== route) return@task
-                chatOrigin = route?.takeIf { source == Screen.NAVIGATOR && it.owner == owner && !it.fromChat }
+                if (liveState.endpoint != current.endpoint || liveState.crewmateWorkspace != current.crewmateWorkspace ||
+                    !liveState.crewmates || screen != source || crewmate !== route) return@task
+                controller.openCrewmate(owner, direct, id)
+                if (screen != source || crewmate !== route) return@task
+                chatOrigin = route?.takeIf { source == Screen.CREWMATE && it.owner == owner && !it.fromChat }
                 home()
             }
         }
@@ -158,23 +158,23 @@ private fun MobileContent(controller: MobileController) {
         { if (inbox === job && !drawerVisible && reading.active == null) go(Screen.INBOX) }
     }
     fun back() {
-        if ((screen == Screen.NAVIGATOR || navigatorChat) && state.historyBusy) return
-        if (screen == Screen.NAVIGATOR) {
-            val route = navigator
+        if ((screen == Screen.CREWMATE || crewmateChat) && state.historyBusy) return
+        if (screen == Screen.CREWMATE) {
+            val route = crewmate
             when {
                 route == null || route.fromChat -> home()
-                route.page == NavigatorPage.OVERVIEW || route.page == NavigatorPage.CREATE -> { home(); openDrawer() }
-                else -> showNavigator(NavigatorRoute(route.owner))
+                route.page == CrewmatePage.OVERVIEW || route.page == CrewmatePage.CREATE -> { home(); openDrawer() }
+                else -> showCrewmate(CrewmateRoute(route.owner))
             }
             return
         }
-        if (screen == Screen.HOME && navigatorChat) {
-            if (journalVoyage != null) {
-                openNavigator(state.navigatorId, false, journalVoyage.sessionId)
+        if (screen == Screen.HOME && crewmateChat) {
+            if (journalDive != null) {
+                openCrewmate(state.crewmateId, false, journalDive.sessionId)
                 return
             }
-            val section = if (state.navigatorSession) NavigatorPage.SESSIONS else NavigatorPage.VOYAGES
-            leaveChat(chatOrigin?.takeIf { it.owner == state.navigatorId } ?: NavigatorRoute(state.navigatorId, section))
+            val section = if (state.crewmateSession) CrewmatePage.SESSIONS else CrewmatePage.DIVES
+            leaveChat(chatOrigin?.takeIf { it.owner == state.crewmateId } ?: CrewmateRoute(state.crewmateId, section))
             return
         }
         val origin = inbox
@@ -197,9 +197,9 @@ private fun MobileContent(controller: MobileController) {
                     val attached = controller.state.first { !it.historyBusy }
                     if (inbox !== leaving || !attached.connected || attached.endpoint != current.endpoint) return@task
                     if (!origin.matches(attached)) {
-                        val chat = origin.newNavigatorChat
+                        val chat = origin.newCrewmateChat
                         when {
-                            chat != null -> controller.openNavigator(chat.navigatorId, chat.direct)
+                            chat != null -> controller.openCrewmate(chat.crewmateId, chat.direct)
                             origin.sessionId.isEmpty() -> controller.restoreEmptyChat(origin.temporary)
                             else -> controller.attach(origin.sessionId)
                         }
@@ -213,7 +213,7 @@ private fun MobileContent(controller: MobileController) {
     }
     fun showChat() {
         closeDrawer()
-        if (screen == Screen.FLOWS || screen == Screen.INBOX || screen == Screen.NAVIGATOR || inbox != null) home()
+        if (screen == Screen.FLOWS || screen == Screen.INBOX || screen == Screen.CREWMATE || inbox != null) home()
     }
     fun openNew(temporary: Boolean = false) {
         if (!state.connected && state.sessionId.isEmpty() && state.unavailableSession.isEmpty()) showChat()
@@ -280,13 +280,13 @@ private fun MobileContent(controller: MobileController) {
         return true
     }
 
-    val navigatorActions = NavigatorActions(::back, { page ->
-        if (screen == Screen.HOME) showNavigator(NavigatorRoute(state.navigatorId, page, state.sessionId, fromChat = true))
-        else navigator?.let { showNavigator(NavigatorRoute(it.owner, page)) }
-    }, ::openNavigator)
-    val panel = navigator
-    val panelKey = "navigator:${state.endpoint}:${state.navigatorWorkspace}:$panel"
-    if (screen == Screen.NAVIGATOR && (panel == null || !state.navigators && !state.connecting)) SideEffect { home() }
+    val crewmateActions = CrewmateActions(::back, { page ->
+        if (screen == Screen.HOME) showCrewmate(CrewmateRoute(state.crewmateId, page, state.sessionId, fromChat = true))
+        else crewmate?.let { showCrewmate(CrewmateRoute(it.owner, page)) }
+    }, ::openCrewmate)
+    val panel = crewmate
+    val panelKey = "crewmate:${state.endpoint}:${state.crewmateWorkspace}:$panel"
+    if (screen == Screen.CREWMATE && (panel == null || !state.crewmates && !state.connecting)) SideEffect { home() }
     SosTheme {
         LaunchedEffect(controller, state.endpoint, state.connected) {
             controller.notificationTap.collect { target ->
@@ -300,7 +300,7 @@ private fun MobileContent(controller: MobileController) {
             }
         }
         LaunchedEffect(screen) { if (screen != Screen.BTW) { sideId = ""; sideText = "" } }
-        PlatformBack(screen != Screen.HOME || navigatorChat || drawerVisible || reading.active != null || onInboxBack != null) {
+        PlatformBack(screen != Screen.HOME || crewmateChat || drawerVisible || reading.active != null || onInboxBack != null) {
             if (drawerVisible) closeDrawer() else if (reading.active != null) reading.back() else back()
         }
         LaunchedEffect(screen, drawerVisible) {
@@ -338,7 +338,7 @@ private fun MobileContent(controller: MobileController) {
                 ModalDrawerSheet(modifier = Modifier.graphicsLayer(), drawerContainerColor = MaterialTheme.colorScheme.background, drawerShape = SosShapes.extraSmall) {
                     ConversationsDrawer(drawerVisible, drawer.isOpen, drawerState, controller,
                         showDaemons, { showDaemons = it }, ::showChat, ::openNew, { openSession(it.str("id"), fromDrawer = true) },
-                        navigator = { id -> leaveChat(if (id.isBlank()) NavigatorRoute("", NavigatorPage.CREATE) else NavigatorRoute(id)) }) {
+                        crewmate = { id -> leaveChat(if (id.isBlank()) CrewmateRoute("", CrewmatePage.CREATE) else CrewmateRoute(id)) }) {
                         page -> closeDrawer(); go(page)
                     }
                 }
@@ -368,7 +368,7 @@ private fun MobileContent(controller: MobileController) {
                 contentWindowInsets = if (discussion) WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                     else WindowInsets.safeDrawing,
                 topBar = {
-                    if (!discussion && !implementationWorkspace && screen != Screen.WORKTREES && screen != Screen.FLOWS && screen != Screen.NAVIGATOR) TopAppBar(
+                    if (!discussion && !implementationWorkspace && screen != Screen.WORKTREES && screen != Screen.FLOWS && screen != Screen.CREWMATE) TopAppBar(
                         title = {
                             if (screen != Screen.HOME) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         },
@@ -394,7 +394,7 @@ private fun MobileContent(controller: MobileController) {
                 Column(frame.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().clipToBounds()) {
                     if (state.failure.isNotEmpty() && !drawerVisible) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { Failure(state.failure, controller::clearError) }
                     if (state.notice.isNotEmpty()) Box(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) { Muted(state.notice) }
-                    if (screen != Screen.NAVIGATOR && journalVoyage == null && !state.historyBusy && state.bashPrompt == null &&
+                    if (screen != Screen.CREWMATE && journalDive == null && !state.historyBusy && state.bashPrompt == null &&
                         (state.permission.isNotEmpty() || state.question.isNotEmpty())) HumanRequests(state, controller)
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when (screen) {
@@ -408,7 +408,7 @@ private fun MobileContent(controller: MobileController) {
                             } else {
                                 // The font and glyph order are independent of the selected conversation.
                                 val waveAtlas = rememberWaveAtlas()
-                                val identity = state.newNavigatorChat?.let { "${state.navigatorWorkspace}:$it" } ?: state.sessionId
+                                val identity = state.newCrewmateChat?.let { "${state.crewmateWorkspace}:$it" } ?: state.sessionId
                                 saveableScreenState.SaveableStateProvider("discussion:${state.endpoint}:$identity") {
                                     DiscussionScreen(state, controller, ::invoke, onParent = { go(Screen.PARENT) }, onSide = { id -> sideId = id; go(Screen.BTW) },
                                         onConnect = ::openDaemon, onSessions = ::openDrawer, locate = locate, consumeLocate = { locate = null },
@@ -417,16 +417,16 @@ private fun MobileContent(controller: MobileController) {
                                         desktopModifier = Modifier.onGloballyPositioned { desktopButton = it },
                                         onFlow = { go(Screen.FLOWS); initialFlow = it }, onInboxBack = onInboxBack,
                                         onOpenRun = { openSession(it.sessionId) },
-                                        navigatorActions = navigatorActions.takeIf { navigatorChat },
+                                        crewmateActions = crewmateActions.takeIf { crewmateChat },
                                         currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })
                                 }
                             }
-                            Screen.NAVIGATOR -> if (panel != null && state.navigators) {
+                            Screen.CREWMATE -> if (panel != null && state.crewmates) {
                                 saveableScreenState.SaveableStateProvider(panelKey) {
-                                    NavigatorScreen(state, controller, panel, navigatorActions, onSaved = { id ->
+                                    CrewmateScreen(state, controller, panel, crewmateActions, onSaved = { id ->
                                         saveableScreenState.removeState(panelKey)
-                                        if (screen == Screen.NAVIGATOR && navigator === panel) showNavigator(NavigatorRoute(id))
+                                        if (screen == Screen.CREWMATE && crewmate === panel) showCrewmate(CrewmateRoute(id))
                                     }, onFlow = { id ->
                                         if (state.agentFlows && state.flowState.flows.any { it.id == id }) {
                                             go(Screen.FLOWS); initialFlow = id
@@ -437,7 +437,7 @@ private fun MobileContent(controller: MobileController) {
                             Screen.INBOX -> FlowInbox(state, controller) { openSession(it, visit) }
                             Screen.FLOWS -> key(state.endpoint) {
                                 FlowsScreen(state, controller, initialFlow, ::openDrawer,
-                                    onBackToProfile = panel?.let { { showNavigator(it) } }) { openSession(it) }
+                                    onBackToProfile = panel?.let { { showCrewmate(it) } }) { openSession(it) }
                             }
                             Screen.PROVIDERS -> ProvidersScreen(state, controller, ::home)
                             Screen.MODELS -> ModelsScreen(state, controller, ::home)

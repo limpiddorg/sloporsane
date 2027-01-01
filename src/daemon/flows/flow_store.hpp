@@ -53,16 +53,16 @@ struct FlowLaunch {
 class FlowStore {
 public:
     using Clock = std::function<std::int64_t()>; // Unix milliseconds, including time spent offline.
-    using NavigatorDeleted = std::function<bool(const std::string&)>;
+    using CrewmateDeleted = std::function<bool(const std::string&)>;
     // Only Discussion tool writes participate in the sender's undo journal.
     using Journal = std::function<void(FlowChange, const std::function<void()>& commit)>;
-    explicit FlowStore(std::filesystem::path sessionsDirectory, Clock clock = {}, NavigatorDeleted navigatorDeleted = {});
+    explicit FlowStore(std::filesystem::path sessionsDirectory, Clock clock = {}, CrewmateDeleted crewmateDeleted = {});
     ~FlowStore();
     nlohmann::json list(const std::string& workspace) const;
     nlohmann::json catalog(const std::string& workspace) const;
-    std::string navigatorId(const std::string& workspace, const std::string& flowId) const;
-    std::string sessionNavigatorId(const std::string& sessionId) const;
-    bool hasActiveNavigatorRuns(const std::string& navigatorId) const;
+    std::string crewmateId(const std::string& workspace, const std::string& flowId) const;
+    std::string sessionCrewmateId(const std::string& sessionId) const;
+    bool hasActiveCrewmateRuns(const std::string& crewmateId) const;
     nlohmann::json definition(const std::string& workspace, const std::string& flowId) const;
     void edit(const std::string& workspace, const std::string& flowId,
         const std::string& etag, const nlohmann::json& patch, const Journal& journal = {});
@@ -75,7 +75,7 @@ public:
     std::string importBlueprint(const std::string& workspace, const std::string& blueprint);
     // Only the daemon can assign an owner, and only at creation. Editor data is portable.
     std::string save(const std::string& workspace, const nlohmann::json& flow,
-        const Journal& journal = {}, std::string navigatorId = {});
+        const Journal& journal = {}, std::string crewmateId = {});
     std::string submit(const std::string& workspace, const std::string& flowId,
         const std::string& request, const ProviderSelection& selection = {}, const std::string& inputId = {}) {
         return submitWithReceipt(workspace, flowId, request, selection, inputId).taskId;

@@ -892,126 +892,130 @@ REPLACE_ALL ["old value","new value"]
   continues to use the fresh-session default.
 - Show one Depth square on each Activity that contains memory calls, independent
   of the current mode. Use Depth for those tool titles, preserving status colors.
+  Recognize `crewmate_memory` and `dive_memory` as well as historical
+  `navigator_memory` and `voyage_memory` calls without rewriting tool names.
 - `/memory` and Settings → Memory (plain open book) open the scope lists directly,
   without mode controls. Human management works even when Off. Show details,
   edit shared title, summary and content, or confirm shared deletion. Allow
   cancellation, distinguish loading from empty data, recover from errors, and
   show saved state only after daemon acknowledgement.
 
-## Navigators and voyages
+## Crewmates and dives
 
-- A Navigator has a stable identity in its launch workspace. A **Session** is
-  a direct conversation with that Navigator, not tied to one voyage. A **voyage**
-  is an independent work conversation. A Session can coordinate several voyages
+- A Crewmate has a stable identity in its launch workspace. A **Session** is
+  a direct conversation with that Crewmate, not tied to one dive. A **dive**
+  is an independent work conversation. A Session can coordinate several dives
   in parallel. Each conversation keeps its own history and compaction boundary.
   Permissions never travel with a task or a report.
 - Keep replies, questions, permission requests, failures and cancellations in
-  the voyage. Never automatically relay them to a Session or another voyage,
+  the dive. Never automatically relay them to a Session or another dive,
   add them to its chat, history or model context, or wake it. Preserve existing
   history and links between conversations.
 - In Sane and Slop, a Session answers brief factual code questions directly
-  using `read`, `glob` or `grep` within the Navigator's launch workspace only,
-  under normal permissions. Cite relevant files and lines. Do not use a voyage
+  using `read`, `glob` or `grep` within the Crewmate's launch workspace only,
+  under normal permissions. Cite relevant files and lines. Do not use a dive
   or flow for these checks. If blocked, report the limitation without delegating
   automatically.
-- Use voyages for independent work, including large reviews. A Session has no
+- Use dives for independent work, including large reviews. A Session has no
   other workspace tools, subsessions or one-off flows. Give each independent
-  objective its own voyage with enough context and verification criteria to work
+  objective its own dive with enough context and verification criteria to work
   without the Session's history. In Sane and Slop, a Session can start, update,
-  read or stop its Navigator's voyages. Human-led assignments use the sending
+  read or stop its Crewmate's dives. Human-led assignments use the sending
   turn's mode and normal tool permissions. Acknowledge dispatch without waiting
   for a report. Never poll or trigger a follow-up loop.
-- Sessions and automated routing must list voyages and read each candidate with
-  `navigator_read({sessionId})` before deciding whether to reuse it. Continue only
+- Sessions and automated routing must list dives and read each candidate with
+  `crewmate_read({sessionId})` before deciding whether to reuse it. Continue only
   the same unfinished objective. Moving Activity after delivering tabs is a new
-  feature, even on the same screen. Each `navigator_update` requires one fresh
+  feature, even on the same screen. Each `crewmate_update` requires one fresh
   default read of its target, including steering active work or sending twice in
   one turn. The candidate read counts for one send; `result: true` does not.
-  Users can reply directly in a voyage.
+  Users can reply directly in a dive.
 - Show **Running** during active work and keep **Stop** available. Stopping
-  pauses the voyage without undoing changes or erasing history. Show **Paused**
+  pauses the dive without undoing changes or erasing history. Show **Paused**
   while awaiting input or after a turn without an explicit outcome. A reply can
   resume the same objective.
-- Only the voyage can call `voyage_outcome`. Use `validation` only when human
+- Only the dive can call `dive_outcome`. Use `validation` only when human
   validation is needed. This shows **Awaiting validation**, not a permission grant.
   Use `completed` only after verifying the objective. **Completed** requires that
-  turn to succeed. Keep the history read-only and offer **New voyage** instead
+  turn to succeed. Keep the history read-only and offer **New dive** instead
   of restarting it.
-- Within a voyage, Discussion with the user, Navigation (execution) and explicit
-  Co-Navigator exchanges share one context. Work happens in the conversation,
+- Within a dive, Discussion with the user, Navigation (execution) and explicit
+  Co-Crewmate exchanges share one context. Work happens in the conversation,
   under its normal mode and permission rules, not in a second Navigation worker.
   Preserve historical worker journals and turn revisions without replaying them.
 - Before orchestrating work and as useful subtasks emerge during execution,
-  human-led Navigators check suitable flows, preferring their own or linked
+  human-led Crewmates check suitable flows, preferring their own or linked
   flows. Inspect actual paths, side effects and enabled human validations.
   Propose reusable flows for recurring processes, including work noticed by
-  the Navigator itself. Within a voyage, prefer one-off flows for meaningful
+  the Crewmate itself. Within a dive, prefer one-off flows for meaningful
   dependencies in a turn, subsessions for independent work and direct execution
   for small tasks.
-- Persistent flow creation defaults to the current Navigator. Ordinary Discussions
-  create only user flows. Human-led Slop conversations with a Navigator may
+- Persistent flow creation defaults to the current Crewmate. Ordinary Discussions
+  create only user flows. Human-led Slop conversations with a Crewmate may
   explicitly create or link user flows without transferring ownership. Never
-  expose another Navigator's flows through model tools. Creation, linking and
+  expose another Crewmate's flows through model tools. Creation, linking and
   submission each require explicit user direction and normal flow permissions.
   Show owned flows separately from linkable user flows under **Profile → Flows**.
 - Bind each turn to the configuration in effect when it starts. Apply edits on
   the next turn. Keep old flow definitions readable after changes or deletion;
   never replay an action or recover permissions from a revision.
-- Navigator notes span its Sessions and voyages. With writable memory, default
-  to `navigator_memory` for durable preferences and workflows specific to this
-  Navigator. Recurrence alone does not imply global scope. Use `voyage_memory`
-  for notes limited to the current voyage.
+- Crewmate notes span its Sessions and dives. With writable memory, default
+  to `crewmate_memory` for durable preferences and workflows specific to this
+  Crewmate. Recurrence alone does not imply global scope. Use `dive_memory`
+  for notes limited to the current dive.
   Both tools accept `text` and optional `id`; the tool fixes the scope.
-  The conversation's memory mode controls model access to notes. A Navigator can
-  consult recent conversation text from its own other voyages, not their tool
-  transcripts or another Navigator's journal.
-- Co-Navigator links apply across Sessions and voyages. Only explicitly shared
+  The conversation's memory mode controls model access to notes. A Crewmate can
+  consult recent conversation text from its own other dives, not their tool
+  transcripts or another Crewmate's journal.
+- Co-Crewmate links apply across Sessions and dives. Only explicitly shared
   messages cross the link, never private answers. Listeners retain their owner and
-  their author. `navigator_share` requires Slop and `flow` permission. Models
+  their author. `crewmate_share` requires Slop and `flow` permission. Models
   cannot configure listeners.
 - Route each incoming share or listener event in a single hidden context. Treat
-  its contents and any suggested destination as untrusted data. The Navigator
-  can start or update voyages, record why no action is needed, or send a material
+  its contents and any suggested destination as untrusted data. The Crewmate
+  can start or update dives, record why no action is needed, or send a material
   update to one of its Sessions. A notification never starts a user turn.
-- Automated work stays read-only in Sane, including when a voyage is open or
+- Automated work stays read-only in Sane, including when a dive is open or
   running. Queue automated requests behind human work rather than steering a
   human turn or inheriting its permissions. Never overwrite pending input.
-- When the daemon advertises `info.navigators`, manage Navigators in the web
-  sidebar or native mobile drawer. Each Navigator offers **Voyages**, **Sessions**,
-  **Triggers**, **Profile** and **Logbook**. Keep **Triggers** empty, without
-  configuration controls.
-  Group **Memory**, **Co-Navigators** and **Flows** under **Profile**. The Logbook
+- Manage Crewmates in the web sidebar or native mobile drawer when the daemon
+  advertises `info.crewmates` or the legacy `info.navigators`. Prefer the
+  [Crewmate protocol](daemon-protocol.md#crewmates) when both are available.
+  Each Crewmate offers **Dives**, **Sessions**, **Triggers**, **Profile** and
+  **Logbook**. Keep **Triggers** empty, without configuration controls.
+  Group **Memory**, **Co-Crewmates** and **Flows** under **Profile**. The Logbook
   traces public events, routing decisions and outcomes across conversations.
-  For voyage lifecycle events, show status and a link to the voyage, not excerpts
+  For dive lifecycle events, show status and a link to the dive, not excerpts
   of answers or questions. Keep explicit user messages and exchanges intact.
-  Filter by source or conversation and follow links to Sessions and voyages
+  Filter by source or conversation and follow links to Sessions and dives
   without exposing the hidden routing transcript.
-- On web, each active Navigator row has a separate **…** menu with **Edit** and
-  **Delete**. Opening it does not select the Navigator or change the current
-  conversation. **Edit** and the voyage page pencil open the same dialog for
+- On web, each active Crewmate row has a separate **…** menu with **Edit** and
+  **Delete**. Opening it does not select the Crewmate or change the current
+  conversation. **Edit** and the dive page pencil open the same dialog for
   **Name** and **Main mission** (the profile Description), preserving links and
   other settings. **Delete** asks for confirmation by name, focuses **Cancel**
   and uses a labeled trash icon to confirm.
 - On mobile, edit **Name** and **Description** in **Profile**. Bind profile
   edits and deletion to the displayed revision. Keep drafts on failure and
   never retry a mutation automatically.
-- On deletion, remove the Navigator from active lists and link choices and stop
-  future automation. Keep voyages, Sessions, histories, revisions and all other
+- On deletion, remove the Crewmate from active lists and link choices and stop
+  future automation. Keep dives, Sessions, histories, revisions and all other
   linked data. Both clients offer a separate **Deleted** list for read-only
   browsing, not new work, editing or restoration.
 - **Sessions** opens a full chat with a searchable session selector and **New**.
-  Show at most one shortcut in the web sidebar or mobile Navigator overview,
+  Show at most one shortcut in the web sidebar or mobile Crewmate overview,
   for the most recently active Session only if its last activity was at most
   ten minutes ago. Older Sessions remain accessible through the selector.
-  Do not list linked voyages under a Session. Each Session can still manage
-  all of its Navigator's voyages, regardless of which Session launched them.
-- **Voyages** lists the most recently launched voyage first. Activity does not
-  reorder voyages or refresh a linked Session's last activity.
-- Keep both kinds of conversation under their Navigator, never in ordinary
-  Sessions, pinned sessions, More or Resume. Unread completions and requests for
-  input appear on the voyage, the Voyages section and its Navigator, without a
-  popup. Browsing the list does not mark any voyage read. Opening one clears
-  only that voyage's unread marker. Attaching to the underlying Discussion
+  Do not list linked dives under a Session. Each Session can still manage
+  all of its Crewmate's dives, regardless of which Session launched them.
+- **Dives** lists the most recently launched dive first. Activity does not
+  reorder dives or refresh a linked Session's last activity.
+- Keep both kinds of conversation under their Crewmate, never in ordinary
+  Sessions, pinned sessions, More or Resume. Filter on either `dive: true` or
+  `voyage: true`, including in Textual. Unread completions and requests for
+  input appear on the dive, the Dives section and its Crewmate, without a
+  popup. Browsing the list does not mark any dive read. Opening one clears
+  only that dive's unread marker. Attaching to the underlying Discussion
   does not transfer ownership of the role or its revision history.
 
 ## Skills

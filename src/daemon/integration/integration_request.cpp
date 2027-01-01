@@ -1,10 +1,37 @@
 #include "integration.hpp"
+#include <string_view>
+
+namespace {
+std::string_view fieldName(const nlohmann::json& input, const char* name, const char* legacy) {
+    if (!input.contains(legacy)) return name;
+    if (input.contains(name) && input.at(name) != input.at(legacy))
+        throw std::invalid_argument("Conflicting Crewmate fields");
+    return legacy;
+}
+}
 
 void from_json(const nlohmann::json& json, IntegrationRequest& request) {
     json.at("type").get_to(request.type);
     request.requestId = json.value("requestId", "");
-    if (request.type.starts_with("navigator.")) {
-        request.navigatorCommand = json;
+    constexpr std::string_view LEGACY_PREFIX = "navigator.";
+    request.legacyCrewmateProtocol = request.type.starts_with(LEGACY_PREFIX);
+    if (request.legacyCrewmateProtocol) request.type.replace(0, LEGACY_PREFIX.size(), "crewmate.");
+    if (request.type.starts_with("crewmate.")) {
+        request.crewmateCommand = json;
+        auto& command = request.crewmateCommand;
+        command["type"] = request.type;
+        const auto normalize = [&](const char* name, const char* legacy) {
+            if (fieldName(command, name, legacy) == legacy) {
+                command[name] = std::move(command.at(legacy));
+                command.erase(legacy);
+            }
+        };
+        normalize("crewmateId", "navigatorId");
+        normalize("cocrewmateIds", "conavigatorIds");
+        if (request.type == "crewmate.listen" && command.contains("listener")) {
+            auto& listener = command.at("listener");
+            if (listener.contains("kind") && listener.at("kind") == "voyage") listener["kind"] = "dive";
+        }
     } else if (request.type == "flow.list") {
         if (json.contains("flowPush")) request.flowPush = FlowPush::parse(json.at("flowPush"));
         if (json.contains("flowPushReference")) request.flowPushReference = FlowPush::parseReference(json.at("flowPushReference"));
@@ -121,12 +148,14 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.afterRequestId = json.value("afterRequestId", "");
         if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
     } else if (request.type == "message.send" || request.type == "message.queue") {
-        if (json.contains("navigatorId") || json.contains("navigatorSession")) {
-            if (request.type != "message.send" || !json.contains("navigatorId") || !json.at("navigatorId").is_string() ||
-                    json.at("navigatorId").get_ref<const std::string&>().empty())
-                throw std::invalid_argument("Invalid Navigator selection");
-            request.navigatorId = json.at("navigatorId").get<std::string>();
-            request.navigatorSession = json.value("navigatorSession", false);
+        const auto id = fieldName(json, "crewmateId", "navigatorId");
+        const auto direct = fieldName(json, "crewmateSession", "navigatorSession");
+        if (json.contains(id) || json.contains(direct)) {
+            if (request.type != "message.send" || !json.contains(id) || !json.at(id).is_string() ||
+                    json.at(id).get_ref<const std::string&>().empty())
+                throw std::invalid_argument("Invalid Crewmate selection");
+            json.at(id).get_to(request.crewmateId);
+            request.crewmateSession = json.value(direct, false);
         }
         request.retractable = request.type == "message.send" && json.value("retractable", false);
         if (request.type == "message.queue") {

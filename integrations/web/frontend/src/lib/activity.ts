@@ -3,7 +3,10 @@ import { aggregateModelCalls } from './statistics';
 
 const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
 export const shellTools = ['bash', 'wait', 'bash_prompt'];
-export const memoryTools = new Set(['memory_read', 'memory_save', 'memory_update', 'memory_delete', 'navigator_memory', 'voyage_memory']);
+export const memoryTools = new Set([
+  'memory_read', 'memory_save', 'memory_update', 'memory_delete', 'crewmate_memory', 'dive_memory',
+  'navigator_memory', 'voyage_memory', // Historical calls keep their recorded names.
+]);
 
 export interface WaitLine { callId: string; status: string }
 

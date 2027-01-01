@@ -241,13 +241,13 @@ internal fun Map<String, LiveShell>.withShellEvents(messages: List<Record>): Map
     return shells
 }
 
-internal data class NavigatorChat(val navigatorId: String, val direct: Boolean)
+internal data class CrewmateChat(val crewmateId: String, val direct: Boolean)
 
-internal fun NavigatorCatalog.chat(sessionId: String): NavigatorChat? {
+internal fun CrewmateCatalog.chat(sessionId: String): CrewmateChat? {
     if (sessionId.isBlank()) return null
-    for (nav in navigators) {
-        if (nav.sessions.any { it.sessionId == sessionId }) return NavigatorChat(nav.id, true)
-        if (nav.voyages.any { it.sessionId == sessionId || it.navigationSessionId == sessionId }) return NavigatorChat(nav.id, false)
+    for (crewmate in crewmates) {
+        if (crewmate.sessions.any { it.sessionId == sessionId }) return CrewmateChat(crewmate.id, true)
+        if (crewmate.dives.any { it.sessionId == sessionId || it.navigationSessionId == sessionId }) return CrewmateChat(crewmate.id, false)
     }
     return null
 }
@@ -263,14 +263,14 @@ internal data class MobileState(
     val sessionExpiries: Map<String, TimeMark> = emptyMap(),
     val catalogRevision: Long = 0,
     val catalogUpdate: Record? = null,
-    val navigators: Boolean = false,
-    val navigatorWorkspace: String = "",
-    val navigatorCatalog: NavigatorCatalog = NavigatorCatalog(),
-    val navigatorBusy: Boolean = false,
-    val navigatorError: String? = null,
-    val navigatorChat: NavigatorChat? = null,
-    val unreadVoyages: Set<String> = emptySet(),
-    val waitingVoyages: Set<String> = emptySet(),
+    val crewmates: Boolean = false,
+    val crewmateWorkspace: String = "",
+    val crewmateCatalog: CrewmateCatalog = CrewmateCatalog(),
+    val crewmateBusy: Boolean = false,
+    val crewmateError: String? = null,
+    val crewmateChat: CrewmateChat? = null,
+    val unreadDives: Set<String> = emptySet(),
+    val waitingDives: Set<String> = emptySet(),
     val agentFlows: Boolean = false,
     val flowTriggers: Boolean = false,
     val flowTimers: Boolean = false,
@@ -332,14 +332,14 @@ internal data class MobileState(
     val changeExplanations: Map<String, String> = emptyMap(),
 ) {
     val sessionId get() = session.str("id")
-    val navigatorId get() = if (navigators) navigatorChat?.navigatorId.orEmpty() else ""
-    val navigatorSession get() = navigators && navigatorChat?.direct == true
-    val navigatorOwner get() = navigatorChat?.let { chat -> navigatorCatalog.navigators.find { it.id == chat.navigatorId } }
-    val deletedNavigator get() = navigatorOwner?.deleted == true
-    val currentVoyage get() = if (navigatorChat?.direct == false && discussionId.isNotBlank())
-        navigatorOwner?.voyages?.find { it.sessionId == discussionId } else null
-    val readOnlyNavigatorChat get() = deletedNavigator || currentVoyage?.completed == true
-    val newNavigatorChat get() = navigatorChat?.takeIf { sessionId.isEmpty() }
+    val crewmateId get() = if (crewmates) crewmateChat?.crewmateId.orEmpty() else ""
+    val crewmateSession get() = crewmates && crewmateChat?.direct == true
+    val crewmateOwner get() = crewmateChat?.let { chat -> crewmateCatalog.crewmates.find { it.id == chat.crewmateId } }
+    val deletedCrewmate get() = crewmateOwner?.deleted == true
+    val currentDive get() = if (crewmateChat?.direct == false && discussionId.isNotBlank())
+        crewmateOwner?.dives?.find { it.sessionId == discussionId } else null
+    val readOnlyCrewmateChat get() = deletedCrewmate || currentDive?.completed == true
+    val newCrewmateChat get() = crewmateChat?.takeIf { sessionId.isEmpty() }
     val flowBusy get() = flowOperation.isNotEmpty()
     val updatingFlow get() = flowBusy && flowOperation != "flow.list"
     val flowRun get() = if (sessionId.isBlank()) null else flowState.runs.firstOrNull { it.sessionId == sessionId }
@@ -349,7 +349,7 @@ internal data class MobileState(
         val chatting = flowRun?.takeIf { it.waitingForDecision } ?: return flowState
         return flowState.copy(runs = flowState.runs.map { if (it === chatting) it.copy(status = "running") else it })
     }
-    val pendingTitle get() = pendingSessionId == null && sessionId.isEmpty() && unconfirmed != null && newNavigatorChat == null
+    val pendingTitle get() = pendingSessionId == null && sessionId.isEmpty() && unconfirmed != null && newCrewmateChat == null
     val discussionId get() = info.str("discussion_id").ifEmpty { session.str("discussion_id") }.ifEmpty { sessionId }
     val selectedDiscussionId get() = pendingSessionId ?: discussionId
     val implementationView get() = info.flag("implementation_view")
@@ -390,9 +390,9 @@ internal data class MobileState(
             ?.intOrNull?.takeIf { it in 0..100 }
     }
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
-    val canCompose get() = sessionReady && flowRun == null && !archive && !readOnlyNavigatorChat && !constructing &&
+    val canCompose get() = sessionReady && flowRun == null && !archive && !readOnlyCrewmateChat && !constructing &&
         (implementationView || info.str("active_implementation_id").isEmpty())
-    val canStartNew get() = canCompose || (connected && !historyBusy && (flowRun != null || readOnlyNavigatorChat || unavailableSession.isNotEmpty()))
+    val canStartNew get() = canCompose || (connected && !historyBusy && (flowRun != null || readOnlyCrewmateChat || unavailableSession.isNotEmpty()))
     val latest get() = !page.flag("hasNewer")
     val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && !sendingChange && explainingTurn.isEmpty() && queued == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }

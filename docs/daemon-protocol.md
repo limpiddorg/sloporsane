@@ -677,198 +677,224 @@ images, but not permission grants, side conversations, or undo snapshots. The
 fork uses the existing workspace without modifying its files or starting a model
 turn.
 
-## Navigators
+## Crewmates
 
-`info.navigators` advertises the Navigator catalog for the connection's launch
-workspace. Web and mobile request `navigator.list` on connection and refresh
-on `sessions.changed`. Each successful `navigator.*` request returns
-`navigator.state` with the same `requestId` and `state: {navigators, flows}`.
-`navigator.save` also returns the stable `navigatorId`. Use `request.failed`
-for conflicts and invalid references. Do not retry mutations automatically.
+The daemon advertises both `info.crewmates` and `info.navigators` for the same
+catalog in the connection's launch workspace. Web and mobile prefer `crewmate.*`
+when `info.crewmates` is true. Use `navigator.*` only if the daemon advertises
+just `info.navigators`. Send `crewmate.list` (legacy `navigator.list`) on
+connection and refresh on `sessions.changed`.
 
-Create a Navigator and use the returned ID in either first-message request:
+Each successful request echoes `requestId` and uses the requested dialect:
+
+| Request | Reply | Catalog (`state`) | Fields | Listener kind |
+| --- | --- | --- | --- | --- |
+| `crewmate.*` | `crewmate.state` | `{crewmates, flows}` | `crewmateId`, `cocrewmateIds`, `dives`, `diveId` | `dive` |
+| `navigator.*` | `navigator.state` | `{navigators, flows}` | `navigatorId`, `conavigatorIds`, `voyages`, `voyageId` | `voyage` |
+
+`crewmate.save` also returns the stable `crewmateId` (`navigatorId` for
+`navigator.save`). The dialect changes protocol names, not IDs, user text or
+saved history. Use `request.failed` for conflicts and invalid references. Do not
+retry mutations automatically.
+
+The catalog keeps SQLite schema 6. Open an existing `navigators.sqlite` in
+place with its WAL; otherwise open or create `crewmates.sqlite`. If both files
+exist, report an explicit storage conflict rather than choosing or merging them.
+
+Create a Crewmate and use the returned ID in either first-message request:
 
 ```json
-{"type":"navigator.save","requestId":"n1","name":"Reviewer","prompt":"Review migrations","flowIds":[],"conavigatorIds":[]}
-{"type":"message.send","requestId":"m1","navigatorId":"<id>","navigatorSession":true,"text":"Coordinate the migration reviews"}
-{"type":"message.send","requestId":"m2","navigatorId":"<id>","text":"Check this migration"}
+{"type":"crewmate.save","requestId":"n1","name":"Reviewer","prompt":"Review migrations","flowIds":[],"cocrewmateIds":[]}
+{"type":"message.send","requestId":"m1","crewmateId":"<id>","crewmateSession":true,"text":"Coordinate the migration reviews"}
+{"type":"message.send","requestId":"m2","crewmateId":"<id>","text":"Check this migration"}
 ```
 
-Supply `navigatorId` only on the first message of a new persistent Discussion.
-With `navigatorSession: true` this starts a global Session with that Navigator.
-Without the flag it starts a voyage, preserving the original request format.
+Supply `crewmateId` only on the first message of a new persistent Discussion.
+With `crewmateSession: true` this starts a global Session with that Crewmate.
+Without the flag it starts a dive. With a legacy-only daemon send `navigatorId`
+and, for a Session, `navigatorSession: true` instead. Do not mix dialects. If
+neither capability is advertised, do not start a Crewmate conversation.
 The `session.created` ID identifies the new conversation. Attach by ID as for
-any other Discussion. In session listings both kinds carry `voyage: true`;
-exclude them from ordinary session lists.
+any other Discussion. Exclude both kinds from ordinary session lists if either
+`dive: true` or `voyage: true` is present.
 
-Each entry in `state.navigators` separates `sessions` (global conversations)
-from `voyages` (work conversations). Both include `sessionId`, `title`, `source`,
+Each entry in `state.crewmates` separates `sessions` (global conversations)
+from `dives` (work conversations). Both include `sessionId`, `title`, `source`,
 `updatedAt`, `running`, optional `waitingFor` and `turns` linking message `anchor`
-values to immutable `revision` numbers. Voyages also report `status`, optional
+values to immutable `revision` numbers. Dives also report `status`, optional
 `objective` and `sessionIds` (associated global Sessions). Preserve these links
-for navigation. They do not subscribe a Session to messages or add a voyage
+for navigation. They do not subscribe a Session to messages or add a dive
 list to its chat.
 
-Render `voyages` in the order sent: newest launch first, using insertion order
+Render `dives` in the order sent: newest launch first, using insertion order
 even for equal or missing timestamps. Optional `launchedAt` is the first
-`Created voyage` or `Received message` Logbook timestamp in milliseconds since
-the Unix epoch. Omit it when unavailable. Activity changes `updatedAt` and status,
-not list position or a linked Session's `updatedAt`. Sessions, `navigator_list`
-and the model's recent voyage context still prioritize recent activity.
+`Created dive`, `Created voyage` or `Received message` Logbook timestamp in
+milliseconds since the Unix epoch. Omit `launchedAt` when unavailable.
+Activity changes `updatedAt` and status, not list position or a linked Session's
+`updatedAt`. Sessions, `crewmate_list` and the model's recent dive context still
+prioritize recent activity.
 
-The Navigator's `revisions` retain its name, description (`prompt` on the wire),
+The Crewmate's `revisions` retain its name, description (`prompt` on the wire),
 links, listeners and historical flow definitions. Inspecting them never grants
 permission or starts work.
 
-Use voyage `status` for the objective, not the execution flag `running`:
+Use dive `status` for the objective, not the execution flag `running`:
 
 - `running`: work is active. Stop still uses `execution.cancel`.
-- `paused`: check `waitingFor` for live requests. For an idle voyage, `pauseReason`
-  is `interrupted` after interruption or `validation` when the voyage explicitly
+- `paused`: check `waitingFor` for live requests. For an idle dive, `pauseReason`
+  is `interrupted` after interruption or `validation` when the dive explicitly
   requests human validation. A successful turn without an outcome leaves the
-  voyage paused with no `pauseReason`. A direct reply can resume unfinished work.
-- `completed`: the voyage declared `outcome: "completed"` after verifying its
+  dive paused with no `pauseReason`. A direct reply can resume unfinished work.
+- `completed`: the dive declared `outcome: "completed"` after verifying its
   objective and that turn succeeded with no pending work. `execution.completed`
   alone is insufficient. Preserve history for read-only attachment. Reject
-  follow-ups and `navigator_update`; start a new voyage instead.
+  follow-ups and `crewmate_update`; start a new dive instead.
 
-Each Navigator's `logbook` contains up to 50 entries, newest insertion first.
+Each Crewmate's `logbook` contains up to 50 entries, newest insertion first.
 Each entry has `id`, `at` (milliseconds since the Unix epoch), `source`, `action`
 and `text` (up to 8192 UTF-8 bytes), with optional `sessionId` (global Session),
-`voyageId`, `routingId`, `triggerId` and `parentId`. A `routingId` groups public
+`diveId`, `routingId`, `triggerId` and `parentId`. A `routingId` groups public
 records of a single decision. Do not use it to open a chat.
-Voyage lifecycle entries record status and `voyageId` without answer, question
+Dive lifecycle entries record status and `diveId` without answer, question
 or error excerpts. Keep explicit user messages, assignments and exchanges as
 separate events. Preserve past entries and associations.
+New dispatches record `Created dive` or `Updated dive`. Historical entries
+stay intact on disk. Replies use those labels in `crewmate.state` and
+`Created voyage` or `Updated voyage` in `navigator.state`, even for past entries.
+Only system labels change, never message text or user-defined listener names.
 
-For older entries send `navigator.list` with `navigatorId` and `before` set to
-that Navigator's oldest loaded entry **ID**, not its timestamp. The cursor is
-exclusive. `navigator.state` echoes `navigatorId` and `before` alongside `state`.
-Only that Navigator's `logbook` is replaced by the requested page in the reply;
+For older entries send `crewmate.list` with `crewmateId` and `before` set to
+that Crewmate's oldest loaded entry **ID**, not its timestamp. The cursor is
+exclusive. `crewmate.state` echoes `crewmateId` and `before` alongside `state`.
+Only that Crewmate's `logbook` is replaced by the requested page in the reply;
 the rest of the catalog is current. An empty page means no older entries.
 
-Use the voyage's Discussion for execution, live history, subsessions, questions,
+Use the dive's Discussion for execution, live history, subsessions, questions,
 permission replies and `execution.cancel`. Discussion, Navigation and explicit
-Co-Navigator exchanges share that context. No new Navigation worker is created.
+Co-Crewmate exchanges share that context. No new Navigation worker is created.
 Preserve `navigationSessionId` and `navigationTurns` for historical workers;
-their journals are not separate voyages or sources of permission grants.
+their journals are not separate dives or sources of permission grants.
 
-These are model tools, not `navigator.*` client commands:
+These are model tools, not `crewmate.*` client commands:
 
 - In a human-led Session, `read`, `glob` and `grep` support brief factual checks
-  in the Navigator's launch workspace only. Normal permissions apply in Sane and
+  in the Crewmate's launch workspace only. Normal permissions apply in Sane and
   Slop. External access is not available. Calls and results use the Session's
-  ordinary Discussion Activity, without creating a voyage or flow. Hidden routing
+  ordinary Discussion Activity, without creating a dive or flow. Hidden routing
   decisions cannot use these tools.
-- `navigator_list({})` lists this Navigator's other voyages with their activity.
-  `navigator_read({sessionId})` returns status and `messages` (`role`, `text`):
+- `crewmate_list({})` lists this Crewmate's other dives with their activity.
+  `crewmate_read({sessionId})` returns status and `messages` (`role`, `text`):
   the first visible user message and, only if there are multiple user messages,
   up to the two latest exchanges (request and latest visible reply if any).
   Return messages once each, in chronological order. `result: true` instead
   reads recent messages for general result lookup. Both views exclude Activity
   and cap message text at 24,000 UTF-8 bytes. A Session or routing decision with
-  memory enabled can also read the voyage's notes.
-- Sessions and routing decisions can call `navigator_start({title, text})` for
-  one independent objective, `navigator_update({sessionId, text})` to steer or
-  resume that same unfinished objective, or `navigator_skip({text})` to record
+  memory enabled can also read the dive's notes.
+- Sessions and routing decisions can call `crewmate_start({title, text})` for
+  one independent objective, `crewmate_update({sessionId, text})` to steer or
+  resume that same unfinished objective, or `crewmate_skip({text})` to record
   why no action is needed. Start and update return
   `{sessionId, started, updated, queued}`; acceptance is not completion. Both
   require nonblank strings of at most 8192 bytes for `text` and, on start, `title`.
-- Only the current voyage can call `voyage_outcome({outcome: "validation" | "completed"})`
+- Only the current dive can call `dive_outcome({outcome: "validation" | "completed"})`
   before its final answer. The outcome takes effect on successful turn end.
   `validation` signals a need for human validation and grants no permission.
-- Only a Session can call `navigator_stop({sessionId})`. It requests cancellation
+- Only a Session can call `crewmate_stop({sessionId})`. It requests cancellation
   and returns `{sessionId, cancelApplied}` without undoing completed work.
-- Only routing can call `navigator_notify({sessionId, text})`. It sends a report
-  to one of this Navigator's global Sessions without starting another turn.
+- Only routing can call `crewmate_notify({sessionId, text})`. It sends a report
+  to one of this Crewmate's global Sessions without starting another turn.
   Deliver this explicit notification via `harness.message_arrived` after any
   active turn or save it to history when detached. It grants no permissions.
 
-A Session can start and update voyages in Sane or Slop without a separate
+A Session can start and update dives in Sane or Slop without a separate
 `flow` approval. The assignment uses the sending turn's mode, not a model-supplied
-mode. A new voyage inherits workspace, model settings and memory mode, not
+mode. A new dive inherits workspace, model settings and memory mode, not
 conversation history or grants. Normal permission checks apply inside the
-voyage. AI Check uses the original user request, not the generated assignment.
+dive. AI Check uses the original user request, not the generated assignment.
 
-Sessions and automated routing must call `navigator_read({sessionId})` for each
+Sessions and automated routing must call `crewmate_read({sessionId})` for each
 candidate and check its objective, latest exchanges and status before deciding
-reuse. Each `navigator_update` consumes one fresh default read of its target in
+reuse. Each `crewmate_update` consumes one fresh default read of its target in
 this turn, even for steering. The candidate read suffices for the first send.
-Never batch a read with its update. Neither `navigator_list` nor a `result: true`
+Never batch a read with its update. Neither `crewmate_list` nor a `result: true`
 lookup substitutes for this read.
 
-An update can reach an attached or detached voyage. An idle, paused voyage
+An update can reach an attached or detached dive. An idle, paused dive
 starts a turn. A busy one accepts steering only in the same mode, with the same
 automation status and, for human-led work, the same dispatching connection.
 Otherwise the update occupies the single pending slot for a fresh turn after
 the current turn succeeds. Reject updates during preparation, with pending input,
-or to idle voyages with pending recovery or redo.
+or to idle dives with pending recovery or redo.
 
-Starting or updating a voyage does not subscribe the caller to its output.
+Starting or updating a dive does not subscribe the caller to its output.
 Replies, input and permission requests, cancellations and failures stay in the
-voyage. They never automatically send `harness.message_arrived` to a Session
-or another voyage, enter its history or model context, or wake it, even on
-resume. Clients use the catalog for status and open the voyage for details.
-Models can explicitly call `navigator_read` as needed, never poll or start a
+dive. They never automatically send `harness.message_arrived` to a Session
+or another dive, enter its history or model context, or wake it, even on
+resume. Clients use the catalog for status and open the dive for details.
+Models can explicitly call `crewmate_read` as needed, never poll or start a
 feedback loop. Configured listeners and historical Navigation workers follow
 their separate delivery rules.
 
-`navigator.save.flowIds` lists linked user flows only. Owned flows are included
-automatically across the owner's Sessions and voyages. `navigator.state.state.flows`
-and `flow.state.state.flows` mark them with `navigatorId`; absence means user-owned,
-including pre-existing flows. Navigator catalog entries for owned flows also
+`crewmate.save.flowIds` lists linked user flows only. Owned flows are included
+automatically across the owner's Sessions and dives. `crewmate.state.state.flows`
+marks them with `crewmateId` (`navigatorId` in `navigator.state`). The shared
+`flow.state` response includes both `crewmateId` and `navigatorId` for the same
+owner in `state.flows`. Read either field; absence of both means user-owned,
+including pre-existing flows. Crewmate catalog entries for owned flows also
 include `humanValidationCount` (enabled nodes, not a guarantee of routing).
-The saved revision's flow entries retain `navigatorId` outside `definition`.
+In `crewmate.state`, revision flow entries carry `crewmateId` outside `definition`.
+On disk, schema 11 keeps the `navigatorId` ownership column and the same key in
+flow snapshots so undo and redo remain compatible.
 Editor saves cannot assign or change ownership. Export omits it; importing
 creates a user flow. The human editor can manage both kinds.
 
-Omit `navigatorId` and `revision` when creating a Navigator. All edits specify
-`navigatorId`. Also supply the current `revision` when replacing the name, prompt
-and link lists with `navigator.save`, adding a listener with `navigator.listen`,
-or removing one by `id` with `navigator.unlisten`.
+Omit `crewmateId` and `revision` when creating a Crewmate. All edits specify
+`crewmateId`. Also supply the current `revision` when replacing the name, prompt
+and link lists with `crewmate.save`, adding a listener with `crewmate.listen`,
+or removing one by `id` with `crewmate.unlisten`.
 
-Only the web UI offers `navigator.delete`. It also requires the current `revision`:
+Only the web UI offers `crewmate.delete`. It also requires the current `revision`:
 
 ```json
-{"type":"navigator.delete","requestId":"n2","navigatorId":"<id>","revision":3}
+{"type":"crewmate.delete","requestId":"n2","crewmateId":"<id>","revision":3}
 ```
 
-Deletion is logical. Reject it while the Navigator is preparing or running work,
-including detached voyages, hidden routing and active jobs of its own flows.
+Deletion is logical. Reject it while the Crewmate is preparing or running work,
+including detached dives, hidden routing and active jobs of its own flows.
 Do not cancel work or delete conversations. On success, the entry stays in
-`state.navigators` with `deleted: true` and a final revision. Web and mobile list
-it separately under **Deleted**. Its Sessions and voyages retain `voyage: true`
+`state.crewmates` with `deleted: true` and a final revision. Web and mobile list
+it separately under **Deleted**. Its Sessions and dives retain both markers
 and remain available through `session.attach` for read-only inspection, even
 for clients already attached at deletion. Reject new conversations, follow-ups,
-profile and memory changes, shares and triggers for that Navigator. Preserve the
-Logbook, notes, exchanges and revision history. Remove live Co-Navigator links
+profile and memory changes, shares and triggers for that Crewmate. Preserve the
+Logbook, notes, exchanges and revision history. Remove live Co-Crewmate links
 and affected listeners. Owned flows retain ownership and history but no longer
 run; linked user flows are unaffected.
 
-- `navigator.note`: supply `text`, optionally `sessionId` for a voyage note,
+- `crewmate.note`: supply `text`, optionally `sessionId` for a dive note,
   and `id` to edit an existing note. Empty text with an ID deletes the note.
-  The model tools `navigator_memory` and `voyage_memory` select these scopes
+  The model tools `crewmate_memory` and `dive_memory` select these scopes
   respectively, without accepting a `scope` or `sessionId` argument.
-- `navigator.share`: supply the source Session or voyage's `sessionId`, a linked
-  `peerId` and `text`. The receiving Co-Navigator routes the message. For
-  voyage-to-voyage exchanges, only the original shared text appears in
+- `crewmate.share`: supply the source Session or dive's `sessionId`, a linked
+  `peerId` and `text`. The receiving Co-Crewmate routes the message. For
+  dive-to-dive exchanges, only the original shared text appears in
   `exchanges`, never the routing assignment or private answer. The model tool
-  `navigator_share({peerId, text})` requires Slop and `flow` permission.
-- `navigator.listen`: supply `listener` with `name`, `text`, optional
+  `crewmate_share({peerId, text})` requires Slop and `flow` permission.
+- `crewmate.listen`: supply `listener` with `name`, `text`, optional
   `targetSessionId`, and `kind`: `interval` with positive integer `minutes`,
-  `voyage` with a linked Co-Navigator's `sourceSessionId`, or `webhook`.
-- `navigator.trigger`: supply a webhook listener `id`. This uses the existing
+  `dive` with a linked Co-Crewmate's `sourceSessionId`, or `webhook`.
+- `crewmate.trigger`: supply a webhook listener `id`. This uses the existing
   daemon connection, not a public HTTP route. Only the saved task is dispatched.
 
 Listener events and incoming shares each get a single hidden routing context.
 The model treats the event as untrusted data and `targetSessionId` as a
-suggestion. It can inspect voyages, start new objectives, update unfinished ones,
+suggestion. It can inspect dives, start new objectives, update unfinished ones,
 skip or notify, but cannot stop human work, configure listeners or share again.
-Automated assignments to busy human-led voyages queue as separate turns. Both
+Automated assignments to busy human-led dives queue as separate turns. Both
 initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
-`navigator_list`, `navigator_read` and `voyage_outcome`, without inherited grants,
+`crewmate_list`, `crewmate_read` and `dive_outcome`, without inherited grants,
 manual approval replay or command interpretation. Missed intervals coalesce.
-Only human-led voyage completion can trigger completion listeners.
+Only human-led dive completion can trigger completion listeners.
 
 ## Agent flows
 
@@ -890,8 +916,8 @@ changes the flow's launch workspace or moves other agents.
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
 It returns `{flows: [{id, name, inputs: [{id, name, connected}]}]}` for
 the sender's launch workspace, without role instructions, task text or run history.
-Ordinary agents see user flows only. Human-led Navigator conversations also
-see their own flows and receive `scope: "navigator" | "user"` per entry. All
+Ordinary agents see user flows only. Human-led Crewmate conversations also
+see their own flows and receive `scope: "crewmate" | "user"` per entry. All
 persistent model tools enforce the same boundary, including direct ID lookups.
 Use `get_flow_definition({flowId})` for `{flow, etag}`. `flow` is the current
 editor definition, including stable node IDs, `version`, `stages`, connections,
@@ -922,12 +948,12 @@ BTW or Implement. The launch workspace is fixed for the accepted turn, even
 after a workspace or worktree switch. `run_flow`, `read_flow`, `resume_flow`
 and `stop_flow` are unrelated tools for temporary Discussion graphs.
 
-In human-led Slop conversations with a Navigator, `create_flow` optionally
-accepts `scope`, defaulting to `navigator` (owner derived from the conversation,
+In human-led Slop conversations with a Crewmate, `create_flow` optionally
+accepts `scope`, defaulting to `crewmate` (owner derived from the conversation,
 never supplied by the model). Use `user` only on an explicit request for a
 personal flow. The receipt includes `scope`. Ordinary Discussions cannot supply
-`scope`. `navigator_link_flow({flowId})` adds an existing user flow to that
-Navigator without transferring ownership or replacing other links.
+`scope`. `crewmate_link_flow({flowId})` adds an existing user flow to that
+Crewmate without transferring ownership or replacing other links.
 It requires an explicit request and `flow` permission and returns `{ok:true}`.
 Neither action starts jobs or authorizes submission.
 
@@ -1595,7 +1621,7 @@ It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
 does not publish consumption or enqueue a job. On first open, schema 1 through
 9 `flows.json` stores migrate into private `flows.sqlite` (SQLite WAL, full
-synchronization and automatic page reclamation). Schema 11 adds Navigator
+synchronization and automatic page reclamation). Schema 11 adds Crewmate
 ownership to schema 10 SQLite stores, retaining user ownership for existing
 flows. Publish the schema 11 marker only after the database is ready; older
 daemons reject it.
@@ -2999,12 +3025,12 @@ configured on this connection. It is absent when that terminal has never opened
 the conversation. Listing and previewing do not count as openings. Successful
 creation and attachment refresh the opening time without changing `updatedAt`.
 In full `session.listed` and `sessions.changed` catalogs, the daemon marks both
-direct Navigator Sessions and voyages in any workspace with `voyage: true`.
-It omits the field for ordinary Discussions and never lists hidden routing
-contexts. Web, mobile and Textual exclude marked items from ordinary session
-lists without waiting for `navigator.state`, which covers only the launch
-workspace. Both kinds of Navigator conversation still support `session.attach`
-by ID.
+direct Crewmate Sessions and dives in any workspace with `dive: true` and
+`voyage: true`. It omits both fields for ordinary Discussions and never lists
+hidden routing contexts. Web, mobile and Textual exclude an item from ordinary
+session lists if either marker is true, without waiting for `crewmate.state`
+or `navigator.state`, which cover only the launch workspace. Both kinds of
+Crewmate conversation still support `session.attach` by ID.
 `unseenCompletion: true` marks a successful turn completed without an attached
 integration. It persists on the discussion until the next successful opening
 from any integration. An absent field means false.

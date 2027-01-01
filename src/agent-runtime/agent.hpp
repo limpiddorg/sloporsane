@@ -30,7 +30,7 @@ public:
     using WorkspaceHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
     void setWorkspaceHandler(WorkspaceHandler handler);
     struct FlowTask { std::string flowId, inputId, request; };
-    struct FlowCreation { std::string name; nlohmann::json inputs, agents; bool navigatorOwned = false; };
+    struct FlowCreation { std::string name; nlohmann::json inputs, agents; bool crewmateOwned = false; };
     struct FlowDefinition { std::string flowId; };
     struct FlowJobs { std::string flowId, taskId; std::size_t offset = 0, limit = 20; };
     struct FlowJob { std::string flowId, runId, taskId; };
@@ -39,15 +39,15 @@ public:
     using FlowAction = std::variant<std::monostate, FlowCreation, FlowTask, FlowDefinition, FlowJobs, FlowJob, FlowEdit, FlowDelete>;
     using FlowHandler = std::function<nlohmann::json(FlowAction, const std::function<void()>&)>;
     void setFlowTools(FlowHandler handler, bool canWrite);
-    using NavigatorHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
-    struct Navigator {
+    using CrewmateHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
+    struct Crewmate {
         std::string context;
-        NavigatorHandler handler;
+        CrewmateHandler handler;
         std::function<bool()> canNote;
         bool slop = false;
         bool automated = false;
         std::function<std::string()> notes;
-        bool coordinator = false; // Direct conversation or automated routing, never a voyage.
+        bool coordinator = false; // Direct conversation or automated routing, never a dive.
         std::filesystem::path launchWorkspace;
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
@@ -56,7 +56,7 @@ public:
     void replaceConversation(Conversation replacement);
     std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
         bool flowTurn = false, core::CancellationCheck parentCancelled = {}, nlohmann::json switchConditions = nullptr,
-        std::optional<Navigator> navigator = {});
+        std::optional<Crewmate> crewmate = {});
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);

@@ -227,11 +227,11 @@ internal fun sessionTime() = kotlin.time.Clock.System.now().toEpochMilliseconds(
 @Composable
 internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileState, controller: MobileController,
                                  showDaemons: Boolean, expandDaemons: (Boolean) -> Unit, connected: () -> Unit,
-                                 fresh: (Boolean) -> Unit, select: (Record) -> Unit, navigator: (String) -> Unit = {},
+                                 fresh: (Boolean) -> Unit, select: (Record) -> Unit, crewmate: (String) -> Unit = {},
                                  settings: (Screen) -> Unit = {}) {
     // Reuse the current daemon's index on reopen. A fresh list may be queued behind the attach.
-    val navigatorIds = state.navigatorCatalog.conversationIds
-    val listing = remember(state.endpoint, state.connected, navigatorIds) { LoadState<ConversationIndex>() }
+    val crewmateIds = state.crewmateCatalog.conversationIds
+    val listing = remember(state.endpoint, state.connected, crewmateIds) { LoadState<ConversationIndex>() }
     val endpoint = state.endpoints.saved.find { it.id == state.endpoint }
     val watch = state.info.flag("session_watch")
     var showAll by remember(listing, open) { mutableStateOf(false) }
@@ -272,7 +272,7 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 val previous = listing.value
                 withContext(Dispatchers.Default) {
                     val sessions = response.items("sessions")
-                    if (previous != null && previous.catalog == sessions) previous else ConversationIndex(sessions, navigatorIds)
+                    if (previous != null && previous.catalog == sessions) previous else ConversationIndex(sessions, crewmateIds)
                 }
             }
         }
@@ -430,8 +430,8 @@ internal fun ConversationsDrawer(visible: Boolean, open: Boolean, state: MobileS
                 }
             }
             if (!all) {
-                if (visible && !selecting && !hasFilters && state.connected && state.navigators) {
-                    navigatorRows(state, controller, !changing, navigator)
+                if (visible && !selecting && !hasFilters && state.connected && state.crewmates) {
+                    crewmateRows(state, controller, !changing, crewmate)
                 }
                 if (pinned.isNotEmpty()) {
                     item { Muted("Pinned sessions", Modifier.padding(12.dp)) }

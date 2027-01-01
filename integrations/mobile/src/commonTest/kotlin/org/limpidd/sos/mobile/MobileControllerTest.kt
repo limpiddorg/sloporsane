@@ -2882,19 +2882,20 @@ class MobileControllerTest {
     }
 
     @Test
-    fun navigatorConversationsStayOutOfPinsRecentSessionsAndSearch() {
+    fun crewmateConversationsStayOutOfPinsRecentSessionsAndSearch() {
         val hidden = listOf(
-            obj("id" to "direct", "title" to "Navigator", "voyage" to true, "pinned" to true, "tags" to listOf("private")),
-            obj("id" to "voyage", "title" to "Navigator work", "voyage" to true, "unseenCompletion" to true)
+            obj("id" to "direct", "title" to "Crewmate", "dive" to true, "voyage" to true, "pinned" to true, "tags" to listOf("private")),
+            obj("id" to "dive", "title" to "Crewmate work", "dive" to true, "unseenCompletion" to true),
+            obj("id" to "legacy", "title" to "Crewmate history", "voyage" to true, "pinned" to true)
         )
         val ordinary = obj("id" to "ordinary", "title" to "Ordinary")
         val index = ConversationIndex(hidden + ordinary)
         val selection = index.Selection("", index.pins)
-        val compact = selection.compact(obj("voyage" to obj("working" to true)), 0, selectedId = "voyage")
+        val compact = selection.compact(obj("dive" to obj("working" to true)), 0, selectedId = "dive")
         assertTrue(compact.pinned.isEmpty())
         assertEquals(listOf(ordinary), compact.rows)
         assertEquals(listOf(ordinary), selection.page().rows)
-        assertTrue(index.Selection("Navigator", index.pins).page().rows.isEmpty())
+        assertTrue(index.Selection("Crewmate", index.pins).page().rows.isEmpty())
         assertTrue(index.availableTags.isEmpty())
         assertTrue(ConversationIndex(hidden).sessions.isEmpty())
     }

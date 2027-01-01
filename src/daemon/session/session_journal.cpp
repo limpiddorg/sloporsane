@@ -530,7 +530,7 @@ std::string SessionJournal::lastUserMessage() const {
     }
     return result;
 }
-std::vector<std::size_t> SessionJournal::voyageMessagePositions(bool result) const {
+std::vector<std::size_t> SessionJournal::diveMessagePositions(bool result) const {
     // Visible anchors exclude Activity, compaction and tool-only generations, even
     // when hundreds of them separate a request from its answer.
     constexpr auto END = std::numeric_limits<std::int64_t>::max();
