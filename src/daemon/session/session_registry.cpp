@@ -4,7 +4,7 @@
 #include "implementation_worktree.hpp"
 #include "../flows/flow_store.hpp"
 #include "../integration/integration.hpp"
-#include "../navigators/navigator_store.hpp"
+#include "../crewmates/crewmate_store.hpp"
 #include "../prompts.hpp"
 #include "../transport/await_future.hpp"
 
@@ -15,30 +15,30 @@
 #include <iostream>
 #include <random>
 
-NavigatorStore& SessionRegistry::navigators() {
-    if (!navigatorStore) navigatorStore = std::make_shared<NavigatorStore>(directory);
-    return *navigatorStore;
+CrewmateStore& SessionRegistry::crewmates() {
+    if (!crewmateStore) crewmateStore = std::make_shared<CrewmateStore>(directory);
+    return *crewmateStore;
 }
 
-std::string SessionRegistry::voyageWorkspace(const std::string& sessionId) {
-    if (!navigatorStore && !std::filesystem::exists(directory / "navigators.sqlite")) return {};
-    return navigators().workspaceFor(sessionId);
+std::string SessionRegistry::diveWorkspace(const std::string& sessionId) {
+    if (!crewmateStore && !CrewmateStore::exists(directory)) return {};
+    return crewmates().workspaceFor(sessionId);
 }
 
-std::string SessionRegistry::navigatorOwner(const SessionInfo& info) {
+std::string SessionRegistry::crewmateOwner(const SessionInfo& info) {
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     // An ordinary message on a completed job has no run ID to check through flow.resume.
-    if (info.flowJob) return flows().sessionNavigatorId(family);
-    const auto workspace = voyageWorkspace(family);
+    if (info.flowJob) return flows().sessionCrewmateId(family);
+    const auto workspace = diveWorkspace(family);
     if (workspace.empty()) return {};
-    const auto parent = navigators().discussionFor(family);
-    return navigators().owner(workspace, parent.empty() ? family : parent);
+    const auto parent = crewmates().discussionFor(family);
+    return crewmates().owner(workspace, parent.empty() ? family : parent);
 }
 
-void SessionRegistry::requireNavigatorWritable(const SessionInfo& info) {
-    const auto owner = navigatorOwner(info);
-    if (!owner.empty() && navigators().isDeleted(owner))
-        throw std::logic_error("This Navigator has been deleted. Its conversations are read-only.");
+void SessionRegistry::requireCrewmateWritable(const SessionInfo& info) {
+    const auto owner = crewmateOwner(info);
+    if (!owner.empty() && crewmates().isDeleted(owner))
+        throw std::logic_error("This Crewmate has been deleted. Its conversations are read-only.");
 }
 
 namespace {
@@ -461,7 +461,7 @@ std::string SessionRegistry::renameSession(const std::string& id, std::string ti
     title.erase(0, title.find_first_not_of(' '));
     auto session = editableSession(id, current);
     session->updateLabels(title, session->getInfo().tags, session->getInfo().pinned);
-    if (!voyageWorkspace(id).empty()) navigators().renameVoyage(id, title);
+    if (!diveWorkspace(id).empty()) crewmates().renameDive(id, title);
     publishSessionActivity(true);
     return title;
 }
@@ -511,7 +511,7 @@ std::shared_ptr<Session> SessionRegistry::editableSession(const std::string& id,
         throw std::logic_error("Session is open elsewhere or busy");
     // Edit the live object even when detached so the next checkpoint keeps the changes.
     if (auto live = active.contains(id) ? active.at(id).lock() : nullptr) {
-        requireNavigatorWritable(live->getInfo());
+        requireCrewmateWritable(live->getInfo());
         return live;
     }
     // Avoid resume: editing metadata requires neither a workspace nor recovery of pending calls.
@@ -519,7 +519,7 @@ std::shared_ptr<Session> SessionRegistry::editableSession(const std::string& id,
     auto journal = std::make_shared<SessionJournal>(path);
     const auto info = journal->info();
     if (!info || info->id != id) throw std::runtime_error("Session metadata not found");
-    requireNavigatorWritable(*info);
+    requireCrewmateWritable(*info);
     return std::make_shared<Session>(*info, path, factory, std::move(journal));
 }
 
@@ -587,10 +587,10 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
         scheduleExpiry(discussion);
         return {};
     }
-    const bool voyage = !voyageWorkspace(id).empty();
-    if (!discussion.discussionId.empty() || (voyage && !navigators().discussionFor(id).empty()))
+    const bool dive = !diveWorkspace(id).empty();
+    if (!discussion.discussionId.empty() || (dive && !crewmates().discussionFor(id).empty()))
         throw std::logic_error("Delete the parent discussion instead");
-    if (voyage) requireNavigatorWritable(discussion);
+    if (dive) requireCrewmateWritable(discussion);
     const auto protectedSession = [this](const SessionInfo& info) {
         return info.unseenCompletion || info.recovery || recoveredDrafts.contains(info.id);
     };
@@ -617,8 +617,8 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
         family.push_back(parent.id);
         return true;
     };
-    if (voyage) {
-        const auto navigation = navigators().navigationFor(id);
+    if (dive) {
+        const auto navigation = crewmates().navigationFor(id);
         if (!navigation.empty()) {
             const auto info = closedSession(navigation);
             if (!info.discussionId.empty()) throw std::logic_error("Invalid navigation session");
@@ -630,9 +630,9 @@ SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic,
         if (fs::exists(directory / activeId / "worktree.sqlite")) ImplementationWorktree(directory / activeId).close();
     for (const auto& member : family) walkthrough::forget(directory, member);
     for (const auto& member : family) fs::remove_all(directory / member);
-    if (voyage) {
-        navigators().eraseVoyage(id);
-        scheduleNavigatorTimer();
+    if (dive) {
+        crewmates().eraseDive(id);
+        scheduleCrewmateTimer();
     }
     for (const auto& member : family) {
         expiryTimers.erase(member);
@@ -760,8 +760,8 @@ std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
     std::vector<SessionInfo> result;
     std::set<std::string> hidden;
     try {
-        auto store = navigatorStore;
-        if (!store && fs::exists(directory / "navigators.sqlite")) store = std::make_shared<NavigatorStore>(directory);
+        auto store = crewmateStore;
+        if (!store && CrewmateStore::exists(directory)) store = std::make_shared<CrewmateStore>(directory);
         if (store) hidden = store->navigationSessionIds();
     } catch (const std::exception& error) {
         std::cerr << "[sosd] Using journal metadata to identify Navigation sessions: " << error.what() << '\n';
@@ -784,7 +784,7 @@ std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
             try { journal.publishInfo(); } catch (const std::exception&) { /* Cache remains optional. */ }
         }
     }
-    std::erase_if(result, [](const auto& info) { return info.navigationWorker || info.navigatorRouting || !info.discussionId.empty(); });
+    std::erase_if(result, [](const auto& info) { return info.navigationWorker || info.crewmateRouting || !info.discussionId.empty(); });
     std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.updatedAt > b.updatedAt; });
     return result;
 }
@@ -809,8 +809,8 @@ void SessionRegistry::closeExecutions() {
     expiryTimers.clear();
     flowTimer.reset();
     dispatchTriggeredJobs = {};
-    navigatorTimer.reset();
-    dispatchNavigatorTimers = {};
+    crewmateTimer.reset();
+    dispatchCrewmateTimers = {};
     for (const auto& [key, context] : executions) context->close(true);
 }
 
@@ -842,7 +842,7 @@ std::chrono::milliseconds SessionRegistry::sendWait(const std::string& family,
 std::shared_ptr<SessionRegistry::Attachment> SessionRegistry::claimAttachment(const std::string& sessionId,
     const std::shared_ptr<Attachment>& current, const std::string& integrationKind) {
     const auto info = inspect(sessionId);
-    if (info.navigatorRouting) throw std::invalid_argument("Routing events are available only in the Navigator Logbook");
+    if (info.crewmateRouting) throw std::invalid_argument("Routing events are available only in the Crewmate Logbook");
     requireWorkspaceAvailable(info.workspace);
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
     std::erase_if(attachments, [](const auto& value) { return value.second.expired(); });
@@ -912,7 +912,7 @@ std::string SessionRegistry::lastUserMessage(const std::string& id, core::Cancel
     SessionJournal journal(path, std::move(cancelled));
     const auto info = journal.info();
     if (!info || info->id != id) throw std::runtime_error("Session id does not match its directory");
-    if (info->navigatorRouting) throw std::invalid_argument("Routing events are available only in the Navigator Logbook");
+    if (info->crewmateRouting) throw std::invalid_argument("Routing events are available only in the Crewmate Logbook");
     return journal.lastUserMessage();
 }
 
@@ -942,8 +942,8 @@ asio::awaitable<std::string> SessionRegistry::previewAsync(const std::string& id
     if (loading.contains(id)) throw std::logic_error("Session is loading; retry shortly");
     if (const auto found = active.find(id); found != active.end())
         if (const auto session = found->second.lock()) {
-            if (session->getInfo().navigatorRouting)
-                throw std::invalid_argument("Routing events are available only in the Navigator Logbook");
+            if (session->getInfo().crewmateRouting)
+                throw std::invalid_argument("Routing events are available only in the Crewmate Logbook");
             co_return session->lastUserMessage();
         }
     loading.insert(id);

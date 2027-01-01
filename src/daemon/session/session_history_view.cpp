@@ -333,6 +333,7 @@ std::optional<SessionHistoryView::DesktopImage> SessionHistoryView::desktopImage
 
 bool SessionHistoryView::isMemoryTool(const std::string& tool) {
     return tool == "memory_read" || tool == "memory_save" || tool == "memory_update" || tool == "memory_delete" ||
+           tool == "crewmate_memory" || tool == "dive_memory" ||
            tool == "navigator_memory" || tool == "voyage_memory";
 }
 

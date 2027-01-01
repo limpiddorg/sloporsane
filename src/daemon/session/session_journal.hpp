@@ -54,7 +54,7 @@ public:
     std::vector<Message> readAll(core::CancellationCheck cancelled = {}) const;
     std::vector<Message> readFrom(std::size_t start) const;
     std::string lastUserMessage() const;
-    std::vector<std::size_t> voyageMessagePositions(bool result) const;
+    std::vector<std::size_t> diveMessagePositions(bool result) const;
     std::optional<std::int64_t> validationBoundary(const std::string& sessionId) const;
     std::string validationDiscussion(const std::string& sessionId) const;
     bool objectivePlanReady() const;

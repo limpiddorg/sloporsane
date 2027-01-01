@@ -32,7 +32,7 @@ public:
     void setWorkspaceHandler(Agent::WorkspaceHandler handler);
     void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
     // Consumed by the next Discussion turn only, never stored in SessionInfo or the journal.
-    void setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated = false, std::string notes = {},
+    void setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated = false, std::string notes = {},
         bool coordinator = false, std::filesystem::path launchWorkspace = {});
     void recordFlow(FlowChange change, const std::function<void()>& commit) {
         if (!turnFiles) throw std::logic_error("No active Discussion turn");
@@ -136,7 +136,7 @@ private:
     std::string configureTurnTools(ExecutionMode mode, ImplementationPhase phase);
     void runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
         std::chrono::steady_clock::time_point graceUntil = {}, bool flowTurn = false, nlohmann::json switchConditions = nullptr,
-        std::optional<Agent::Navigator> navigator = {});
+        std::optional<Agent::Crewmate> crewmate = {});
     // The worker claims a revision exactly once. Until its event reaches the
     // session mailbox, neither recall nor replacement may succeed.
     struct DiscussionInput {
@@ -162,7 +162,7 @@ private:
     void publishInfo() const;
     SessionState state;
     std::shared_ptr<std::atomic<MemoryMode>> memoryAccess = std::make_shared<std::atomic<MemoryMode>>(state.info.memoryMode);
-    std::optional<Agent::Navigator> pendingNavigator;
+    std::optional<Agent::Crewmate> pendingCrewmate;
     std::shared_ptr<TurnSubsessions> subsessions;
     std::uint64_t subsessionDepth = 1;
     std::filesystem::path directory;

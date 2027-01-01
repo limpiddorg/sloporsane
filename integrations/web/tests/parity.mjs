@@ -152,11 +152,15 @@ test('approved edit replays use daemon projections, including move destinations,
 });
 
 test('only native memory calls contribute the memory marker, once per Activity', () => {
-  const calls = ['memory_read', 'memory_save', 'memory_update', 'memory_delete', 'navigator_memory', 'voyage_memory']
-    .map(toolName => ({ kind: 'tool', toolName }));
+  const names = ['memory_read', 'memory_save', 'memory_update', 'memory_delete',
+    'crewmate_memory', 'dive_memory', 'navigator_memory', 'voyage_memory'];
+  const calls = activityEntries(names.map(toolName => ({ type: 'tool_call', toolName, callId: toolName })), new Map(), {});
+  assert.deepEqual(calls.map(call => call.toolName), names);
+  for (const call of calls) assert.deepEqual(activityKinds([call]), ['memory'], call.toolName);
   assert.deepEqual(activityKinds(calls), ['memory']);
   assert.deepEqual(activityKinds([{ toolName: 'memory_other' }, { toolName: 'mcp_memory_read' }]), ['tools']);
-  assert.deepEqual(activityKinds([{ toolName: 'navigator_note' }]), ['tools']);
+  assert.deepEqual(activityKinds([{ toolName: 'crewmate_note' }, { toolName: 'navigator_note' },
+    { toolName: 'mcp_crewmate_memory' }, { toolName: 'mcp_navigator_memory' }]), ['tools']);
   assert.deepEqual(activityKinds([...calls, { toolName: 'grep' }], ['read', 'memory']), ['read', 'memory', 'tools']);
 });
 

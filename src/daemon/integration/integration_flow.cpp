@@ -1,6 +1,6 @@
 #include "integration.hpp"
 #include "../flows/flow_store.hpp"
-#include "../navigators/navigator_store.hpp"
+#include "../crewmates/crewmate_store.hpp"
 #include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
 #include <iostream>
@@ -56,7 +56,7 @@ nlohmann::json newFlowDefinition(const Agent::FlowCreation& creation) {
 FlowStore& SessionRegistry::flows() {
     if (!flowStore) {
         auto store = std::make_shared<FlowStore>(directory, FlowStore::Clock{},
-            [this](const std::string& id) { return navigators().isDeleted(id); });
+            [this](const std::string& id) { return crewmates().isDeleted(id); });
         store->initializeRetention(*this);
         flowStore = std::move(store);
     }
@@ -203,6 +203,9 @@ asio::awaitable<nlohmann::json> Integration::handleFlow(const IntegrationRequest
     nlohmann::json result = {{"type", "flow.state"}, {"requestId", request.requestId}, {"flowId", flowId},
         {"flowRevision", registry.flowRevision()}, {"state", store.list(workspace)}};
     result["state"]["defaultMemoryMode"] = memoryModeName(defaultMemory);
+    // Flow requests have no dialect. Keep the compatibility alias off model-facing catalogs.
+    for (auto& flow : result.at("state").at("flows"))
+        if (flow.contains("crewmateId")) flow["navigatorId"] = flow.at("crewmateId");
     if (deleted) result["deleted"] = *deleted;
     if (!blueprint.empty()) result["blueprint"] = std::move(blueprint);
     if (!pushRunId.empty()) {
@@ -225,16 +228,16 @@ FlowSubmission Integration::submitFlowTask(const std::string& workspace, const A
     return receipt;
 }
 
-Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, const std::string& navigatorId) {
+Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, const std::string& crewmateId) {
     // Neither the current viewer nor a workspace switch may retarget an accepted turn.
     const auto sender = request.remoteSource.lock();
     const auto launch = request.queuedLaunchWorkspace.empty() && sender ? sender->launchWorkspace : request.queuedLaunchWorkspace;
     if (launch.empty()) return {};
-    return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), navigatorId,
+    return [executor = io.get_executor(), owner = weak_from_this(), workspace = launch.string(), crewmateId,
             selection = providerConnection.selection()]
         (Agent::FlowAction operation, const std::function<void()>& check) {
         // The worker waits for the daemon's decision, including any committed ID on cancellation.
-        std::packaged_task<nlohmann::json()> action([owner, workspace, navigatorId, selection, operation = std::move(operation), check]() -> nlohmann::json {
+        std::packaged_task<nlohmann::json()> action([owner, workspace, crewmateId, selection, operation = std::move(operation), check]() -> nlohmann::json {
             auto self = owner.lock();
             if (!self || self->closing) throw core::Cancelled();
             if (check) check();
@@ -246,16 +249,16 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
                 auto result = store.catalog(workspace);
                 auto& flows = result.at("flows").get_ref<nlohmann::json::array_t&>();
                 std::erase_if(flows, [&](const auto& flow) {
-                    return flow.contains("navigatorId") && flow.at("navigatorId") != navigatorId;
+                    return flow.contains("crewmateId") && flow.at("crewmateId") != crewmateId;
                 });
-                if (!navigatorId.empty()) for (auto& flow : flows)
-                    flow["scope"] = flow.erase("navigatorId") ? "navigator" : "user";
+                if (!crewmateId.empty()) for (auto& flow : flows)
+                    flow["scope"] = flow.erase("crewmateId") ? "crewmate" : "user";
                 return result;
             }
             std::visit([&](const auto& action) {
                 if constexpr (requires { action.flowId; }) {
-                    const auto id = store.navigatorId(workspace, action.flowId);
-                    if (!id.empty() && id != navigatorId) throw std::invalid_argument("Unknown flow");
+                    const auto id = store.crewmateId(workspace, action.flowId);
+                    if (!id.empty() && id != crewmateId) throw std::invalid_argument("Unknown flow");
                 }
             }, operation);
             if (const auto* query = std::get_if<Agent::FlowDefinition>(&operation)) {
@@ -271,17 +274,17 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
             // These operations have already committed. A Logbook failure must not
             // turn a successful submission into a retry or disclose its request.
             const auto logFlow = [&](const char* action, const std::string& flowId, const std::string& taskId = {}) {
-                if (navigatorId.empty()) return;
+                if (crewmateId.empty()) return;
                 try {
-                    auto& navigators = registry.navigators();
+                    auto& crewmates = registry.crewmates();
                     const auto& id = self->navigationParent.empty() ? self->session->getInfo().id : self->navigationParent;
-                    const bool direct = navigators.kind(id) == "session";
-                    navigators.log(workspace, navigatorId, {{"source", direct ? "Session" : "Voyage"}, {"action", action},
+                    const bool direct = crewmates.kind(id) == "session";
+                    crewmates.log(workspace, crewmateId, {{"source", direct ? "Session" : "Dive"}, {"action", action},
                         {"text", taskId.empty() ? flowId : flowId + " (task " + taskId + ")"},
-                        {direct ? "sessionId" : "voyageId", id}, {"parentId", navigators.lastEvent(id)}});
+                        {direct ? "sessionId" : "diveId", id}, {"parentId", crewmates.lastEvent(id)}});
                     registry.publishSessionActivity(true);
                 } catch (const std::exception& error) {
-                    std::cerr << "[sosd] Could not log Navigator flow action: " << error.what() << '\n';
+                    std::cerr << "[sosd] Could not log Crewmate flow action: " << error.what() << '\n';
                 }
             };
             if (const auto* task = std::get_if<Agent::FlowTask>(&operation)) {
@@ -295,14 +298,14 @@ Agent::FlowHandler Integration::flowHandler(const IntegrationRequest& request, c
                 self->session->recordFlow(std::move(change), commit);
             };
             if (const auto* creation = std::get_if<Agent::FlowCreation>(&operation)) {
-                if (creation->navigatorOwned && (navigatorId.empty() || self->automaticVoyageTurn ||
+                if (creation->crewmateOwned && (crewmateId.empty() || self->automaticDiveTurn ||
                         self->session->getInfo().mode != ExecutionMode::SLOP))
-                    throw std::logic_error("Navigator flow creation requires a Slop voyage");
+                    throw std::logic_error("Crewmate flow creation requires a Slop dive");
                 const auto id = store.save(workspace, newFlowDefinition(*creation), journal,
-                    creation->navigatorOwned ? navigatorId : std::string{});
+                    creation->crewmateOwned ? crewmateId : std::string{});
                 logFlow("Created flow", id);
                 registry.publishFlows();
-                if (!navigatorId.empty()) return {{"flowId", id}, {"scope", creation->navigatorOwned ? "navigator" : "user"}};
+                if (!crewmateId.empty()) return {{"flowId", id}, {"scope", creation->crewmateOwned ? "crewmate" : "user"}};
                 return {{"flowId", id}};
             }
             if (const auto* edit = std::get_if<Agent::FlowEdit>(&operation)) {

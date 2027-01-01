@@ -27,7 +27,7 @@ differences rather than letting the two implementations drift.
 | Settings | `LiveApp.svelte`, `lib/McpsDialog.svelte`, `lib/PermissionsDialog.svelte`, `lib/ProvidersDialog.svelte` | `Settings.kt`, `PolicyScreens.kt`, `ProviderScreens.kt` |
 | Memory | `lib/MemoryMode.svelte`, `lib/MemorySettings.svelte` | `Memory.kt`, `MemoryScreens.kt` |
 | Conversation, outgoing messages and turn actions | `lib/LiveConversation.svelte`, `LiveApp.svelte` | `Timeline.kt`, `DiscussionScreen.kt`, `MobileController.kt` |
-| Navigators and voyages | `lib/navigators/`, `LiveApp.svelte` | `Navigators.kt`, `NavigatorScreens.kt`, `NavigatorProfile.kt`, `NavigatorLogbook.kt`, `NavigatorExchanges.kt` |
+| Crewmates and dives | `lib/crewmates/`, `LiveApp.svelte` | `Crewmates.kt`, `CrewmateScreens.kt`, `CrewmateProfile.kt`, `CrewmateLogbook.kt`, `CrewmateExchanges.kt` |
 | Agent flows, trigger navigation and per-agent results | `lib/flows/`, `lib/LiveConversation.svelte` | `FlowsScreen.kt`, `FlowEditor.kt`, `FlowRunDiscussion.kt`, `Timeline.kt` |
 | Activity summaries, permissions and exit codes | `lib/LiveActivity.svelte`, `lib/LiveToolTitle.svelte`, `lib/activity.ts` | `ActivityHeader.kt`, `Timeline.kt` |
 | Image annotation | `lib/AnnotationEditor.svelte`, `lib/attachments.ts` | `ImageAnnotationEditor.kt`, `DraftAnnotation.kt`, `DiscussionScreen.kt` |
@@ -41,16 +41,18 @@ Settings opens native screens, and the waves extend behind the navigation area
 while the workspace path stays tappable. Device-local drafts and saved daemon
 profiles are not synchronized through the daemon.
 
-When the daemon advertises `info.navigators`, open **Navigators** in the drawer
-to create or select a Navigator. Use **Sessions** to talk directly to it or
-**Voyages** to start or resume independent work. Both use the chat composer
+Mobile prefers `crewmate.*` when the daemon advertises `info.crewmates` and
+uses `navigator.*` for older daemons that advertise only `info.navigators`.
+Open **Crewmates** in the drawer to create or select a Crewmate.
+Use **Sessions** to talk directly to it or
+**Dives** to start or resume independent work. Both use the chat composer
 but keep separate histories and stay out of ordinary session lists.
 
 In **Profile**, edit **Name** and **Description**, manage **Memory** and link
-**Co-Navigators** or user **Flows**. The Navigator's own flows appear separately.
+**Co-Crewmates** or user **Flows**. The Crewmate's own flows appear separately.
 **Triggers** has no controls. Filter the **Logbook** by source or conversation,
-load older events or follow a link to the relevant Session or voyage.
-Only the web app can delete a Navigator; both apps keep it available for
+load older events or follow a link to the relevant Session or dive.
+Only the web app can delete a Crewmate; both apps keep it available for
 read-only browsing under **Deleted**.
 
 Tap **Flow** to expand a one-off graph in the caller's conversation. For a graph

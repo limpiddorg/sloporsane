@@ -47,7 +47,7 @@ fs::path resolve(const ToolContext& context, const std::string& path) {
 void checkExternal(const ToolContext& context, const fs::path& path, bool directory) {
     const auto actual = fs::weakly_canonical(path);
     if (context.inspectionRoot && (!context.inspectionRoot->is_absolute() || !contains(*context.inspectionRoot, actual)))
-        throw std::runtime_error("Navigator Sessions can only inspect the launch workspace");
+        throw std::runtime_error("Crewmate Sessions can only inspect the launch workspace");
     if (context.permissionRoot) {
         if (contains(fs::weakly_canonical(*context.permissionRoot), actual)) return;
     } else if (contains(fs::weakly_canonical(context.directory), actual) || contains(fs::weakly_canonical(context.worktree), actual)) return;

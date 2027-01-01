@@ -44,14 +44,14 @@
   import AgentStatus from './lib/ui/AgentStatus.svelte';
   import LoadingBuoy from './lib/ui/LoadingBuoy.svelte';
   import FlowPanel from './lib/flows/FlowPanel.svelte';
-  import NavigatorPanel from './lib/navigators/NavigatorPanel.svelte';
-  import ExchangeView from './lib/navigators/ExchangeView.svelte';
-  import NavigatorSections from './lib/navigators/NavigatorSections.svelte';
-  import NavigatorPicker from './lib/navigators/NavigatorPicker.svelte';
-  import NavigatorRowDialog from './lib/navigators/NavigatorRowDialog.svelte';
-  import VoyageStatus from './lib/navigators/VoyageStatus.svelte';
+  import CrewmatePanel from './lib/crewmates/CrewmatePanel.svelte';
+  import ExchangeView from './lib/crewmates/ExchangeView.svelte';
+  import CrewmateSections from './lib/crewmates/CrewmateSections.svelte';
+  import CrewmatePicker from './lib/crewmates/CrewmatePicker.svelte';
+  import CrewmateRowDialog from './lib/crewmates/CrewmateRowDialog.svelte';
+  import DiveStatus from './lib/crewmates/DiveStatus.svelte';
   import { CircleCheck, CirclePause } from '@lucide/svelte';
-  import { voyageRunning, voyageStatus, voyageTitle, type Navigator, type Voyage } from './lib/navigators/types';
+  import { diveRunning, diveStatus, diveTitle, type Crewmate, type Dive } from './lib/crewmates/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
@@ -206,60 +206,60 @@
   const desktopSidebar = new MediaQuery('(min-width: 701px)');
   const sidebarRail = $derived(sidebarCollapsed && desktopSidebar.current);
   let flowId = $state<string | null>(null);
-  let navigatorId = $state<string | null>(null);
-  let navigatorSection = $state('voyages');
-  let flowReturnVoyage = $state<string>();
-  let newConversation = $state<{ navigatorId: string; navigatorSession?: true }>();
-  let navigatorFocus = $state<string>();
+  let crewmateId = $state<string | null>(null);
+  let crewmateSection = $state('dives');
+  let flowReturnDive = $state<string>();
+  let newConversation = $state<{ crewmateId: string; crewmateSession?: true }>();
+  let crewmateFocus = $state<string>();
   let sessionPicker = $state('');
-  const navigators = $derived(live.navigators.navigators);
-  const activeNavigators = $derived(navigators.filter(item => !item.deleted));
-  const deletedNavigators = $derived(navigators.filter(item => item.deleted));
+  const crewmates = $derived(live.crewmates.crewmates);
+  const activeCrewmates = $derived(crewmates.filter(item => !item.deleted));
+  const deletedCrewmates = $derived(crewmates.filter(item => item.deleted));
   let showDeleted = $state(false);
-  let navigatorChange = $state.raw<{ navigator: Navigator; deleting: boolean }>();
-  const pickerOwner = $derived(navigators.find(item => item.id === sessionPicker));
-  function attachedVoyage(voyage: Voyage) {
+  let crewmateChange = $state.raw<{ crewmate: Crewmate; deleting: boolean }>();
+  const pickerOwner = $derived(crewmates.find(item => item.id === sessionPicker));
+  function attachedDive(dive: Dive) {
     const id = live.session?.id;
-    return !!id && (voyage.sessionId === id || voyage.navigationSessionId === id);
+    return !!id && (dive.sessionId === id || dive.navigationSessionId === id);
   }
-  const voyageOwner = $derived(live.info.navigators && !live.info.implementation_view ? navigators.find(item =>
-    live.session ? item.voyages.some(attachedVoyage) || item.sessions?.some(attachedVoyage) : item.id === newConversation?.navigatorId) : undefined);
-  const globalSession = $derived(voyageOwner?.sessions?.find(attachedVoyage));
-  const navigatorSession = $derived(!!globalSession || !!newConversation?.navigatorSession);
-  const voyage = $derived(voyageOwner?.voyages.find(attachedVoyage));
-  const navigation = $derived(!!voyage?.navigationSessionId && voyage.navigationSessionId === live.session?.id);
-  const deletedNavigator = $derived(!!voyageOwner?.deleted);
-  const completedVoyage = $derived(voyage?.status === 'completed');
-  const readOnlyVoyage = $derived(navigation || deletedNavigator || completedVoyage);
-  const voyageTabs = $derived(!navigation && !!voyage?.exchanges.length);
-  let voyageTab = $state<'discussion' | 'peers'>('discussion');
-  function selectVoyageTab(value: string) {
-    if (value === voyageTab) return;
+  const diveOwner = $derived(live.info.crewmates && !live.info.implementation_view ? crewmates.find(item =>
+    live.session ? item.dives.some(attachedDive) || item.sessions?.some(attachedDive) : item.id === newConversation?.crewmateId) : undefined);
+  const globalSession = $derived(diveOwner?.sessions?.find(attachedDive));
+  const crewmateSession = $derived(!!globalSession || !!newConversation?.crewmateSession);
+  const dive = $derived(diveOwner?.dives.find(attachedDive));
+  const navigation = $derived(!!dive?.navigationSessionId && dive.navigationSessionId === live.session?.id);
+  const deletedCrewmate = $derived(!!diveOwner?.deleted);
+  const completedDive = $derived(dive?.status === 'completed');
+  const readOnlyDive = $derived(navigation || deletedCrewmate || completedDive);
+  const diveTabs = $derived(!navigation && !!dive?.exchanges.length);
+  let diveTab = $state<'discussion' | 'peers'>('discussion');
+  function selectDiveTab(value: string) {
+    if (value === diveTab) return;
     filePreview = undefined;
     desktop.close();
-    voyageTab = value === 'peers' ? 'peers' : 'discussion';
+    diveTab = value === 'peers' ? 'peers' : 'discussion';
   }
   $effect.pre(() => {
-    if (voyageTabs) return;
-    voyageTab = 'discussion';
-    if (voyage && !navigation && document.activeElement?.closest('.voyage-views [role="tab"], .voyage-pane')) {
+    if (diveTabs) return;
+    diveTab = 'discussion';
+    if (dive && !navigation && document.activeElement?.closest('.dive-views [role="tab"], .dive-pane')) {
       void tick().then(() => document.querySelector<HTMLElement>('.discussion-column .reading-pane')?.focus({ preventScroll: true }));
     }
   });
-  const exchanges = $derived(voyage?.exchanges.map(exchange => ({ exchange,
-    peer: navigators.find(item => item.id === exchange.navigatorId) })) ?? []);
-  const hasLinkedVoyages = $derived.by(() => {
-    if (!globalSession || !voyageOwner) return false;
-    const links = new Set(voyageOwner.logbook?.filter(entry => entry.sessionId === globalSession.sessionId).map(entry => entry.voyageId));
-    return voyageOwner.voyages.some(v => v.sessionIds?.includes(globalSession.sessionId) || links.has(v.sessionId));
+  const exchanges = $derived(dive?.exchanges.map(exchange => ({ exchange,
+    peer: crewmates.find(item => item.id === exchange.crewmateId) })) ?? []);
+  const hasLinkedDives = $derived.by(() => {
+    if (!globalSession || !diveOwner) return false;
+    const links = new Set(diveOwner.logbook?.filter(entry => entry.sessionId === globalSession.sessionId).map(entry => entry.diveId));
+    return diveOwner.dives.some(v => v.sessionIds?.includes(globalSession.sessionId) || links.has(v.sessionId));
   });
   const linkedSessions = $derived.by(() => {
-    if (!voyage || !voyageOwner) return [];
-    const links = new Set(voyageOwner.logbook?.filter(entry => entry.voyageId === voyage.sessionId).map(entry => entry.sessionId));
-    return voyageOwner.sessions?.filter(s => voyage.sessionIds?.includes(s.sessionId) || links.has(s.sessionId)) ?? [];
+    if (!dive || !diveOwner) return [];
+    const links = new Set(diveOwner.logbook?.filter(entry => entry.diveId === dive.sessionId).map(entry => entry.sessionId));
+    return diveOwner.sessions?.filter(s => dive.sessionIds?.includes(s.sessionId) || links.has(s.sessionId)) ?? [];
   });
-  const originId = $derived(voyage && (voyageOwner?.logbook?.find(entry => entry.voyageId === voyage.sessionId && entry.action === 'Created voyage')?.sessionId
-    ?? (voyage.source === 'Session' && linkedSessions.length === 1 ? linkedSessions[0].sessionId : undefined)));
+  const originId = $derived(dive && (diveOwner?.logbook?.find(entry => entry.diveId === dive.sessionId && entry.action === 'Created dive')?.sessionId
+    ?? (dive.source === 'Session' && linkedSessions.length === 1 ? linkedSessions[0].sessionId : undefined)));
   let initialAgentId = $state('');
   let initialEditing = $state(false);
   // Keep the parent panel (including its selected node or editor draft) mounted during a visit.
@@ -278,10 +278,10 @@
   let removingFlowId = $state('');
   const removingFlow = $derived(live.flows.flows.find(flow => flow.id === removingFlowId));
   const flowPanelOpen = $derived((inboxParent || flowId !== null) && live.info.agent_flows);
-  const navigatorPanelOpen = $derived(navigatorId !== null && !inboxParent && live.info.navigators);
-  const inChat = $derived(!choice && (!!inboxVisit || (!flowPanelOpen && !navigatorPanelOpen)));
-  const selectedNavigator = $derived(inChat ? voyageOwner?.id : !choice && !inboxParent ? navigatorId : null);
-  const selectedSection = $derived(inChat ? navigatorSession ? 'sessions' : 'voyages' : navigatorSection);
+  const crewmatePanelOpen = $derived(crewmateId !== null && !inboxParent && live.info.crewmates);
+  const inChat = $derived(!choice && (!!inboxVisit || (!flowPanelOpen && !crewmatePanelOpen)));
+  const selectedCrewmate = $derived(inChat ? diveOwner?.id : !choice && !inboxParent ? crewmateId : null);
+  const selectedSection = $derived(inChat ? crewmateSession ? 'sessions' : 'dives' : crewmateSection);
   const runsById = $derived(new Map(live.flows.runs.map(item => [item.id, item])));
   const run = $derived(live.flows.runs.find(item => item.sessionId && item.sessionId === live.session?.id));
   // The local send and execution events can precede the running flow snapshot.
@@ -291,7 +291,7 @@
     return { ...state, runs: state.runs.map(item => item === run ? { ...item, status: 'running' as const } : item) };
   });
   function flowOwner(flow: Flow) {
-    return live.navigators.navigators.find(item => item.id === flow.navigatorId)?.name ?? flow.navigatorId;
+    return live.crewmates.crewmates.find(item => item.id === flow.crewmateId)?.name ?? flow.crewmateId;
   }
   const flowMenu = $derived(flowDashboard.flows.map(flow => {
     const runs = flowDashboard.runs.filter(run => run.flowId === flow.id);
@@ -327,72 +327,72 @@
     (switchJob ? { request: `Task #${switchJob.taskId}` } : undefined));
   // Execution can finish before flow.state replaces the accepted activation.
   const acceptedSwitches = new SvelteMap<string, string>();
-  function selectNavigator(id: string, section = 'voyages', focusId?: string) {
+  function selectCrewmate(id: string, section = 'dives', focusId?: string) {
     if (!canBrowse) return;
     if (section === 'sessions') {
       sessionPicker = id;
-      refreshNavigators();
+      refreshCrewmates();
       return;
     }
     selectFlow(null);
-    navigatorId = id;
-    navigatorSection = section;
-    navigatorFocus = focusId;
-    flowReturnVoyage = section === 'flows' && voyage && voyageOwner?.id === id ? live.session?.id : undefined;
+    crewmateId = id;
+    crewmateSection = section;
+    crewmateFocus = focusId;
+    flowReturnDive = section === 'flows' && dive && diveOwner?.id === id ? live.session?.id : undefined;
     // The daemon records a completion as unread only after the viewer has left.
     // Reset releases the conversation without cancelling its turn or discarding its draft.
-    if ((voyage || globalSession) && canSwitch && !readingFiles) void request('session.new');
-    refreshNavigators();
+    if ((dive || globalSession) && canSwitch && !readingFiles) void request('session.new');
+    refreshCrewmates();
   }
-  function refreshNavigators() {
-    void connection.request('navigator.list').catch(failure => {
-      if (navigatorPanelOpen || voyageOwner) error = failure.message;
+  function refreshCrewmates() {
+    void connection.request('crewmate.list').catch(failure => {
+      if (crewmatePanelOpen || diveOwner) error = failure.message;
     });
   }
-  async function navigatorCommand(action: string, fields: Record<string, unknown>) {
+  async function crewmateCommand(action: string, fields: Record<string, unknown>) {
     if (!ready) return;
-    const result = await request(`navigator.${action}`, fields);
-    if (action === 'save' && result?.navigatorId) {
-      navigatorId = result.navigatorId;
-      navigatorSection = 'voyages';
+    const result = await request(`crewmate.${action}`, fields);
+    if (action === 'save' && result?.crewmateId) {
+      crewmateId = result.crewmateId;
+      crewmateSection = 'dives';
     }
   }
-  function changeNavigator(navigator: Navigator, deleting = false) {
-    navigatorChange = { navigator, deleting };
+  function changeCrewmate(crewmate: Crewmate, deleting = false) {
+    crewmateChange = { crewmate, deleting };
   }
-  async function confirmNavigatorChange(fields: Record<string, unknown>) {
-    const { navigator, deleting } = navigatorChange!;
-    const result = await request(deleting ? 'navigator.delete' : 'navigator.save', fields);
-    if (result?.type !== 'navigator.state') {
-      const failure = error || 'The Navigator change was not confirmed.';
+  async function confirmCrewmateChange(fields: Record<string, unknown>) {
+    const { crewmate, deleting } = crewmateChange!;
+    const result = await request(deleting ? 'crewmate.delete' : 'crewmate.save', fields);
+    if (result?.type !== 'crewmate.state') {
+      const failure = error || 'The Crewmate change was not confirmed.';
       error = '';
       connection.clearError();
-      refreshNavigators();
+      refreshCrewmates();
       return failure;
     }
-    if (deleting && navigatorId === navigator.id) {
-      navigatorId = activeNavigators[0]?.id ?? '';
-      navigatorSection = 'voyages';
-      navigatorFocus = flowReturnVoyage = undefined;
+    if (deleting && crewmateId === crewmate.id) {
+      crewmateId = activeCrewmates[0]?.id ?? '';
+      crewmateSection = 'dives';
+      crewmateFocus = flowReturnDive = undefined;
     }
-    batchNotice = deleting ? `“${navigator.name}” removed from active Navigators.` : 'Changes saved.';
+    batchNotice = deleting ? `“${crewmate.name}” removed from active Crewmates.` : 'Changes saved.';
   }
-  async function openVoyage(id: string, sessionId?: string, asSession = false) {
-    if (!canChooseSession || (!sessionId && !activeNavigators.some(item => item.id === id))) return;
+  async function openDive(id: string, sessionId?: string, asSession = false) {
+    if (!canChooseSession || (!sessionId && !activeCrewmates.some(item => item.id === id))) return;
     sessionPicker = '';
     if (sessionId && sessionId === live.session?.id && !switchingSession && !live.restoring) {
       selectFlow(null);
-      refreshNavigators();
+      refreshCrewmates();
     } else if (await navigate(sessionId ?? null) && !sessionId) {
-      newConversation = asSession ? { navigatorId: id, navigatorSession: true } : { navigatorId: id };
+      newConversation = asSession ? { crewmateId: id, crewmateSession: true } : { crewmateId: id };
       await tick();
       document.getElementById('live-draft')?.focus();
     }
   }
-  function openNavigatorSession(id: string, sessionId?: string) {
-    return openVoyage(id, sessionId, true);
+  function openCrewmateSession(id: string, sessionId?: string) {
+    return openDive(id, sessionId, true);
   }
-  function openNavigatorFlow(id: string) {
+  function openCrewmateFlow(id: string) {
     if (!canBrowse) return;
     if (!live.info.agent_flows || !live.flows.flows.some(flow => flow.id === id)) {
       error = 'This flow is unavailable. Refresh to see the latest flows.';
@@ -402,8 +402,8 @@
   }
   function selectFlow(id: string | null, agentId = '', edit = false) {
     choice = undefined;
-    voyageTab = 'discussion';
-    navigatorId = null;
+    diveTab = 'discussion';
+    crewmateId = null;
     inboxParent = inboxVisit = undefined;
     if (flowId !== id) initialEditing = edit;
     error = ''; flowId = id; initialAgentId = agentId; sidebarOpen = false;
@@ -417,7 +417,7 @@
   }
   function leaveInbox() {
     if (!inboxParent) return;
-    if (navigatorId !== null) {
+    if (crewmateId !== null) {
       inboxParent = inboxVisit = undefined;
     } else if (flowId === null && (switchingSession || inboxParent.sessionId !== (live.session?.id ?? null))) {
       void navigate(inboxParent.sessionId, inboxParent.temporary);
@@ -491,11 +491,11 @@
   let importingPin = $state(false);
   // The daemon also marks conversations outside the launch workspace. Use the
   // local catalog for older daemons and for legacy worker journals.
-  const voyages = $derived(navigators.flatMap(nav => [...nav.voyages, ...(nav.sessions ?? [])]));
-  const voyageIds = $derived(new Set(voyages.flatMap(v => v.navigationSessionId ? [v.sessionId, v.navigationSessionId] : [v.sessionId])));
-  const catalog = $derived(live.sessions.filter(session => !session.voyage && !voyageIds.has(session.id)));
-  const unreadVoyages = $derived(new Set(live.sessions.filter(s => s.unseenCompletion && voyageIds.has(s.id)).map(s => s.id)));
-  const waitingVoyages = $derived(new Set(voyages.filter(v => v.pauseReason === 'validation' || v.status === 'waiting' || v.waitingFor || v.navigationWaitingFor ||
+  const dives = $derived(crewmates.flatMap(nav => [...nav.dives, ...(nav.sessions ?? [])]));
+  const diveIds = $derived(new Set(dives.flatMap(v => v.navigationSessionId ? [v.sessionId, v.navigationSessionId] : [v.sessionId])));
+  const catalog = $derived(live.sessions.filter(session => !session.dive && !diveIds.has(session.id)));
+  const unreadDives = $derived(new Set(live.sessions.filter(s => s.unseenCompletion && diveIds.has(s.id)).map(s => s.id)));
+  const waitingDives = $derived(new Set(dives.filter(v => v.pauseReason === 'validation' || v.status === 'waiting' || v.waitingFor || v.navigationWaitingFor ||
     live.sessionActivity[v.sessionId]?.waitingFor || (v.navigationSessionId && live.sessionActivity[v.navigationSessionId]?.waitingFor))
     .map(v => v.sessionId)));
   // Streaming the current reply must not re-sort the full session catalog.
@@ -524,12 +524,12 @@
     if (attached ? live.permission || live.question : waitingFor || activityById[id]?.waitingFor) return 'Waiting for you';
     return (attached ? working : running || activityById[id]?.working) ? 'Running' : undefined;
   }
-  function navigationStatus(item: Voyage) {
+  function navigationStatus(item: Dive) {
     return item.navigationSessionId && conversationStatus(item.navigationSessionId, item.navigationRunning, item.navigationWaitingFor);
   }
-  const currentVoyageStatus = $derived(voyage && voyageStatus(voyage, !!live.permission || !!live.question, working));
-  const activeExecution = $derived(working && (!voyage || navigation || currentVoyageStatus === 'Running'));
-  const awaitingValidation = $derived(currentVoyageStatus === 'Paused' && voyage?.pauseReason === 'validation');
+  const currentDiveStatus = $derived(dive && diveStatus(dive, !!live.permission || !!live.question, working));
+  const activeExecution = $derived(working && (!dive || navigation || currentDiveStatus === 'Running'));
+  const awaitingValidation = $derived(currentDiveStatus === 'Paused' && dive?.pauseReason === 'validation');
   const attachedId = $derived(live.info.discussion_id || live.session?.id);
   const currentSessionId = $derived(choice ? choice.id : inChat ? attachedId : null);
   const runningId = $derived(working ? attachedId : undefined);
@@ -667,7 +667,7 @@
   const summary = $derived(reading && reading.sessionId === discussionId && !inspecting ?
     displayMessages.find(record => record.subsessions?.turn === reading?.turn)?.subsessions : undefined);
   const child = $derived(reading && subsessionItem(summary, reading.id));
-  const showPeers = $derived(!child && voyageTabs && voyageTab === 'peers');
+  const showPeers = $derived(!child && diveTabs && diveTab === 'peers');
   // Keep the caller mounted while reading its job. Earlier turns only exist in the caller's transcript.
   const readers = $derived.by(() => {
     if (!reading || !child) return [];
@@ -707,7 +707,7 @@
     canReevaluate ? 'Re-evaluate Switch' : run?.awaitingDecision ? 'Send' : '');
   const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
     ? run.decisionText : undefined);
-  let home = $derived(!deletedNavigator && !voyage && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let home = $derived(!deletedCrewmate && !dive && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitLabel = $derived(git?.path === workspace ? git?.label : '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -724,7 +724,7 @@
     return () => { active = false; };
   });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
-    !live.session.frozen && !implementing && !archived && !deletedNavigator && !live.info.active_implementation_id ? live.fileKey : undefined);
+    !live.session.frozen && !implementing && !archived && !deletedCrewmate && !live.info.active_implementation_id ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -743,7 +743,7 @@
   }
   function viewFile(preview: TurnPreview) {
     desktop.close();
-    voyageTab = 'discussion';
+    diveTab = 'discussion';
     if (fileKey && live.session) filePreview = { ...preview, sessionId: live.session.id, workspace, fileKey };
   }
   function selectFile(index: number) {
@@ -760,22 +760,22 @@
   const context = $derived(contextUsage(live.info));
   const codexRemaining = $derived(live.info.provider === 'openai' && live.info.model?.trim()
     ? live.info.codex_remaining_percent : null);
-  let canNavigateTurn = $derived(ready && !working && !implementing && !readOnlyVoyage && !!live.session && !readingFiles && !composer.queued &&
+  let canNavigateTurn = $derived(ready && !working && !implementing && !readOnlyDive && !!live.session && !readingFiles && !composer.queued &&
     !Object.values(live.threads).some(thread => thread.branch.status === 'running'));
   const waiting = $derived(live.running && live.connected && !inspecting ? waitStatuses(live.messages, live.commands) : []);
   const liveTail = $derived(!frozenDiscussion && !archived && !page.hasNewer && (live.connected || recoveringHere));
   const compaction = $derived(live.summary?.kind === 'compaction' ? live.summary : null);
   let generating = $derived(liveTail && (!live.restoring || recoveringHere) &&
     (live.running || !!live.outgoing) && !live.summary && !live.retry && !live.permission && !live.question);
-  let canSend = $derived(ready && !readOnlyVoyage && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
+  let canSend = $derived(ready && !readOnlyDive && !frozenDiscussion && !archived && !readingFiles && (!!composer.text.trim() || !!composer.attachments.length));
   let help = $derived<KeyHint[]>(showPeers ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Discussion']] :
     live.question?.type === 'bash_prompt.requested' ? [['Enter', 'Confirm input'], ['Esc', 'Cancel']] :
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
-    deletedNavigator || completedVoyage ? [['PgUp/PgDn', 'Scroll']] :
+    deletedCrewmate || completedDive ? [['PgUp/PgDn', 'Scroll']] :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
-    currentVoyageStatus === 'Paused' && live.running && !navigation ? [['PgUp/PgDn', 'Scroll']] :
+    currentDiveStatus === 'Paused' && live.running && !navigation ? [['PgUp/PgDn', 'Scroll']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
     navigation ? [['PgUp/PgDn', 'Scroll'], ...(ready && working ? [['Esc', 'Cancel']] as KeyHint[] : [])] :
     run ? [['Tab', 'Focus'], ...(ready && canSendRun ?
@@ -930,7 +930,7 @@
     if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
     if (next.session?.id !== live.session?.id) {
-      voyageTab = 'discussion';
+      diveTab = 'discussion';
       preview = []; previewPage = {}; previewLoaded = previewFailed = false;
       if (id && next.info.implementation_view) tab = 'implement';
     }
@@ -939,7 +939,7 @@
     // Only a confirmed attachment or New session replaces the tab's restore target.
     if (next.connected && !next.restoring) {
       rememberSession(id);
-      if (id || !next.info.navigators) newConversation = undefined;
+      if (id || !next.info.crewmates) newConversation = undefined;
       if (id !== composerSession || live.recovery || !live.connected) mode = executionMode(next);
     }
     if (live.recovery && live.restoring && next.connected && !next.restoring && !id) {
@@ -1041,7 +1041,7 @@
     });
     const recapTimer = setInterval(() => {
       if (idleSession !== (live.session?.id ?? '') || live.running) { idleSession = live.session?.id ?? ''; recapIdle.activity(); }
-      if (!live.session || !ready || working || implementing || readOnlyVoyage || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
+      if (!live.session || !ready || working || implementing || readOnlyDive || composer.queued || feature || settings || overlayOwnsKeys() || document.hidden) { recapIdle.pause(); return; }
       if (!live.info.last_history_is_recap && recapIdle.due(performance.now())) {
         recapIdle.markRequested(); void request('session.recap');
       }
@@ -1054,7 +1054,7 @@
     document.querySelector(`[data-btw-id="${CSS.escape(branch.id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
   $effect(() => {
-    if (queuedReady && composer.queued && ready && !readOnlyVoyage && !working && !dispatching) untrack(() => void dispatchQueue());
+    if (queuedReady && composer.queued && ready && !readOnlyDive && !working && !dispatching) untrack(() => void dispatchQueue());
   });
   $effect(() => {
     if (ready && update.phase === 'completed' && update.current?.replace(/^v/, '') === __SOS_VERSION__.replace(/^v/, '')) untrack(() => {
@@ -1150,9 +1150,9 @@
   }
   function showConversation(state: LiveState, visit?: typeof inboxVisit) {
     if (visit && inboxParent && state.connected && state.session?.id === visit.sessionId) inboxVisit = visit;
-    else { navigatorId = flowId = null; inboxParent = inboxVisit = undefined; }
+    else { crewmateId = flowId = null; inboxParent = inboxVisit = undefined; }
     if (state.session) mode = executionMode(state);
-    voyageTab = 'discussion';
+    diveTab = 'discussion';
     tab = state.info.implementation_view ? 'implement' : 'discussion';
   }
   async function navigate(id: string | null, temporary = false, visit?: typeof inboxVisit) {
@@ -1160,7 +1160,7 @@
     if (choice?.id === id && choice.temporary === temporary) { sidebarOpen = false; return false; }
     const source = composer;
     // The per-session draft map keeps input across visits to legacy worker history.
-    const confirmDraft = !choice && !(id && voyage && (id === voyage.navigationSessionId || id === voyage.sessionId));
+    const confirmDraft = !choice && !(id && dive && (id === dive.navigationSessionId || id === dive.sessionId));
     if (confirmDraft) {
       if (source.queued && !source.queued.queueId) restoreQueued();
       if ((source.text || source.attachments.length) && !await confirmAction('Discard this unsent draft and its attachments?')) return false;
@@ -1254,7 +1254,7 @@
       const draft = composer, text = draft.text, files = draft.attachments;
       if (!await modeChange || composer !== draft || draft.text !== text || draft.attachments !== files) return;
     }
-    if (readingFiles || frozenDiscussion || archived || readOnlyVoyage) return;
+    if (readingFiles || frozenDiscussion || archived || readOnlyDive) return;
     if (!ready && (run || !canChooseSession)) return;
     if (quickResume && !canQuickResume) return;
     const source = composer, text = quickResume ? 'Resume' : source.text, submitted = source.attachments;
@@ -1320,7 +1320,7 @@
       const refreshed = await request('session.history', { sessionId: live.session?.id, direction: 'latest' });
       if (!refreshed || source !== composer) return false;
     }
-    if (readOnlyVoyage) return false;
+    if (readOnlyDive) return false;
     const result = await request('message.send', { ...message, mode: implementing ? 'sane' : mode,
       ...(!live.session && newConversation),
       ...(retractable ? { retractable: true } : {}), ...(command.skills ? { skills: command.skills } : {}) });
@@ -1420,7 +1420,7 @@
     try {
       const [image] = await readAttachments([file], [], 'image');
       if (edit !== editingImage || composer !== edit.draft || (edit.previewKey && edit.previewKey !== fileKey) ||
-          draftDisabled || !inChat || run || child || archived || readOnlyVoyage || frozenDiscussion || inspecting || switchingSession)
+          draftDisabled || !inChat || run || child || archived || readOnlyDive || frozenDiscussion || inspecting || switchingSession)
         return 'The original conversation is unavailable. Reopen the image to try again.';
       composer.attachments = annotatedDraft(composer.text, composer.attachments, image, edit, strokes, edit.target);
       editingImage = undefined;
@@ -1598,7 +1598,7 @@
       if (!busy) selectMode(false);
       return;
     }
-    if (event.key === 'Enter' && target.closest('.session-sidebar, .voyage-heading, .voyage-toolbar, .voyage-link, .voyage-pane button')) return;
+    if (event.key === 'Enter' && target.closest('.session-sidebar, .dive-heading, .dive-toolbar, .dive-link, .dive-pane button')) return;
     if (filePreview && event.key === 'Escape' && document.fullscreenElement) return;
     if (filePreview && event.key === 'Escape') { event.preventDefault(); closePreview(); return; }
     if (desktop.expanded && event.key === 'Escape') { event.preventDefault(); closeDesktop(); return; }
@@ -1613,15 +1613,15 @@
     if (showPeers && !event.ctrlKey) {
       if (event.key === 'Escape') {
         event.preventDefault();
-        voyageTab = 'discussion';
-        document.getElementById('voyage-tab-discussion')?.focus();
+        diveTab = 'discussion';
+        document.getElementById('dive-tab-discussion')?.focus();
       } else if (event.key === 'PageUp' || event.key === 'PageDown') {
-        event.preventDefault(); pageScroll(document.querySelector('.voyage-pane'), event.key === 'PageUp' ? -1 : 1);
+        event.preventDefault(); pageScroll(document.querySelector('.dive-pane'), event.key === 'PageUp' ? -1 : 1);
       }
       return;
     }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
-    if ((deletedNavigator || completedVoyage) && !['PageUp', 'PageDown'].includes(event.key)) return;
+    if ((deletedCrewmate || completedDive) && !['PageUp', 'PageDown'].includes(event.key)) return;
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
       return;
@@ -1669,7 +1669,7 @@
   {/if}
   {#if removingFlow}
     <FeatureDialog title="Delete flow?" {busy} showClose={false} onclose={() => removingFlowId = ''}>
-      {#if removingFlow.navigatorId}<p>Navigator: {flowOwner(removingFlow)}</p>{/if}
+      {#if removingFlow.crewmateId}<p>Crewmate: {flowOwner(removingFlow)}</p>{/if}
       <p>This permanently deletes “{removingFlow.name}” and all its jobs, tasks and pending triggers. Conversations are kept.</p>
       {#if !busy && removalBlock(removingFlow)}<p role="alert">{removalBlock(removingFlow)}</p>{/if}
       {#if error}<Notice title={error} tone="error" />{/if}
@@ -2020,9 +2020,9 @@
                     <span class="session-signal"><Icon name="workflow" /></span>
                   {/if}
                   <span class="recent-session-title" title={flow.name}>{flow.name}
-                    {#if flow.navigatorId}
+                    {#if flow.crewmateId}
                       {@const owner = flowOwner(flow)}
-                      <small class="flow-owner" title={owner}>Navigator: {owner}</small>
+                      <small class="flow-owner" title={owner}>Crewmate: {owner}</small>
                     {/if}
                   </span>
                 </button>
@@ -2034,51 +2034,51 @@
           </nav>
         {/if}
       {/if}
-      {#if live.info.navigators && !selecting && !hasSessionFilters}
-        <div class="flow-heading navigator-heading">
-          <h2 class="recents-heading" id="navigators-heading">Navigators</h2>
-          <button type="button" class="icon-control" disabled={!canBrowse} title="New navigator" aria-label="New navigator"
-            onclick={() => selectNavigator('', 'create')}><Icon name="plus" /></button>
+      {#if live.info.crewmates && !selecting && !hasSessionFilters}
+        <div class="flow-heading crewmate-heading">
+          <h2 class="recents-heading" id="crewmates-heading">Crewmates</h2>
+          <button type="button" class="icon-control" disabled={!canBrowse} title="New crewmate" aria-label="New crewmate"
+            onclick={() => selectCrewmate('', 'create')}><Icon name="plus" /></button>
         </div>
-        {#snippet navigatorRows(items: Navigator[])}
+        {#snippet crewmateRows(items: Crewmate[])}
           {#each items as item (item.id)}
-            {@const current = selectedNavigator === item.id}
-            {@const running = item.voyages.some(v => voyageRunning(v, waitingVoyages))}
-            {@const conversations = [...item.voyages, ...(item.sessions ?? [])]}
-            {@const unread = conversations.some(v => unreadVoyages.has(v.sessionId))}
-            {@const pending = conversations.some(v => waitingVoyages.has(v.sessionId))}
-            <div class="navigator-row">
+            {@const current = selectedCrewmate === item.id}
+            {@const running = item.dives.some(v => diveRunning(v, waitingDives))}
+            {@const conversations = [...item.dives, ...(item.sessions ?? [])]}
+            {@const unread = conversations.some(v => unreadDives.has(v.sessionId))}
+            {@const pending = conversations.some(v => waitingDives.has(v.sessionId))}
+            <div class="crewmate-row">
               <button type="button" class="recent-session" disabled={!canBrowse} aria-expanded={current} aria-current={current ? 'page' : undefined}
-                onclick={() => selectNavigator(item.id)}>
+                onclick={() => selectCrewmate(item.id)}>
                 {#if running}<FlowSignals running />{:else}<span class="session-signal"><Icon name="compass" /></span>{/if}
                 <span class="recent-session-title" title={item.name}>{item.name}</span>
                 <FlowSignals {unread} {pending} />
                 {#if !unread || !pending}<Icon name={current ? 'chevronDown' : 'chevronRight'} size="sm" />{/if}
               </button>
               {#if !item.deleted}
-                <IconMenu class="more-navigator" label={`More actions: ${item.name}`} title="More actions" align="end"
+                <IconMenu class="more-crewmate" label={`More actions: ${item.name}`} title="More actions" align="end"
                   disabled={!ready || readingFiles} items={[
-                    { label: 'Edit', icon: 'pencil', onselect: () => changeNavigator(item) },
-                    { label: 'Delete', icon: 'trash', danger: true, onselect: () => changeNavigator(item, true) },
+                    { label: 'Edit', icon: 'pencil', onselect: () => changeCrewmate(item) },
+                    { label: 'Delete', icon: 'trash', danger: true, onselect: () => changeCrewmate(item, true) },
                   ]}><Icon name="more" /></IconMenu>
               {/if}
             </div>
             {#if current}
-              <NavigatorSections navigator={item} sessionId={globalSession?.sessionId} section={selectedSection}
-                {canBrowse} {canChooseSession} {unreadVoyages} {waitingVoyages} {running}
-                onselect={selectNavigator} onsession={openNavigatorSession} />
+              <CrewmateSections crewmate={item} sessionId={globalSession?.sessionId} section={selectedSection}
+                {canBrowse} {canChooseSession} {unreadDives} {waitingDives} {running}
+                onselect={selectCrewmate} onsession={openCrewmateSession} />
             {/if}
           {/each}
         {/snippet}
-        {#if activeNavigators.length}
-          <nav class="navigator-list" aria-labelledby="navigators-heading">{@render navigatorRows(activeNavigators)}</nav>
+        {#if activeCrewmates.length}
+          <nav class="crewmate-list" aria-labelledby="crewmates-heading">{@render crewmateRows(activeCrewmates)}</nav>
         {/if}
-        {#if deletedNavigators.length}
-          <button type="button" class="recent-session deleted-navigators" aria-expanded={showDeleted} onclick={() => showDeleted = !showDeleted}>
+        {#if deletedCrewmates.length}
+          <button type="button" class="recent-session deleted-crewmates" aria-expanded={showDeleted} onclick={() => showDeleted = !showDeleted}>
             <span class="recent-session-title">Deleted</span><Icon name={showDeleted ? 'chevronDown' : 'chevronRight'} size="sm" />
           </button>
           {#if showDeleted}
-            <nav class="navigator-list" aria-label="Deleted Navigators">{@render navigatorRows(deletedNavigators)}</nav>
+            <nav class="crewmate-list" aria-label="Deleted Crewmates">{@render crewmateRows(deletedCrewmates)}</nav>
           {/if}
         {/if}
       {/if}
@@ -2117,24 +2117,24 @@
     </div>
     <Button class="sidebar-action settings-toggle" aria-label="Settings" title="Settings" aria-haspopup="dialog" onclick={() => openSettings()}><Icon name="settings" /><span class="sidebar-label">Settings</span></Button>
   </Sidebar>
-  {#if navigatorChange}
-    <NavigatorRowDialog {...navigatorChange} current={navigators.find(item => item.id === navigatorChange?.navigator.id)}
-      ready={ready && !readingFiles} onconfirm={confirmNavigatorChange} onclose={() => {
-        navigatorChange = undefined;
-        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.more-navigator, .deleted-navigators')?.focus();
+  {#if crewmateChange}
+    <CrewmateRowDialog {...crewmateChange} current={crewmates.find(item => item.id === crewmateChange?.crewmate.id)}
+      ready={ready && !readingFiles} onconfirm={confirmCrewmateChange} onclose={() => {
+        crewmateChange = undefined;
+        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.more-crewmate, .deleted-crewmates')?.focus();
       }} />
   {/if}
   {#if pickerOwner}
-    <NavigatorPicker navigator={pickerOwner} {canChooseSession} {unreadVoyages} {waitingVoyages}
-      onsession={openNavigatorSession} onclose={() => sessionPicker = ''} />
+    <CrewmatePicker crewmate={pickerOwner} {canChooseSession} {unreadDives} {waitingDives}
+      onsession={openCrewmateSession} onclose={() => sessionPicker = ''} />
   {/if}
   <div class="native-workspace" bind:clientWidth={workspaceWidth}>
-    {#if !choice && navigatorPanelOpen && navigatorId !== null}
-      <NavigatorPanel state={live.navigators} {navigatorId} section={navigatorSection}
-        {unreadVoyages} {waitingVoyages} onsession={openNavigatorSession} logbookContext={navigatorFocus}
-        onselect={selectNavigator} onedit={changeNavigator} oncommand={navigatorCommand} onvoyage={openVoyage} onMenu={() => sidebarOpen = !sidebarOpen}
-        onopenflow={openNavigatorFlow} onback={navigatorSection === 'create' ? () => selectFlow(null)
-          : flowReturnVoyage ? () => openVoyage(navigatorId!, flowReturnVoyage) : undefined}
+    {#if !choice && crewmatePanelOpen && crewmateId !== null}
+      <CrewmatePanel state={live.crewmates} {crewmateId} section={crewmateSection}
+        {unreadDives} {waitingDives} onsession={openCrewmateSession} logbookContext={crewmateFocus}
+        onselect={selectCrewmate} onedit={changeCrewmate} oncommand={crewmateCommand} ondive={openDive} onMenu={() => sidebarOpen = !sidebarOpen}
+        onopenflow={openCrewmateFlow} onback={crewmateSection === 'create' ? () => selectFlow(null)
+          : flowReturnDive ? () => openDive(crewmateId!, flowReturnDive) : undefined}
         {canChooseSession} busy={!ready || readingFiles} error={error || live.error} />
     {/if}
     {#if flowPanelOpen}
@@ -2148,34 +2148,34 @@
     {/if}
     {#if choice || inChat}
     {@const restoring = choice || (live.connected && live.recovery === 'restoring' && !recoveringHere)}
-    {@const voyageHeader = !restoring && !child && voyageOwner}
+    {@const diveHeader = !restoring && !child && diveOwner}
     {@const runHeader = run && !child && !implementing}
-    <div class="session-heading" class:voyage-heading={!!voyageHeader}>
+    <div class="session-heading" class:dive-heading={!!diveHeader}>
       <div class="mobile-toolbar">
         <button class="icon-control" type="button" aria-label="Saved sessions" aria-expanded={sidebarOpen} aria-controls="session-sidebar" onclick={() => sidebarOpen = !sidebarOpen}><Icon name="menu" /></button>
         <span>SOS</span>
       </div>
       {#if restoring}
         <h1 class="session-title">{choice ? choiceTitle : title}</h1>
-      {:else if voyageHeader}
-        <button type="button" class="recent-session voyage-crumb" aria-label="Back to voyages" onclick={() => selectNavigator(voyageHeader.id)}>
-          <Icon name="compass" /><strong class="recent-session-title">{voyageHeader.name}</strong><Icon name="chevronRight" size="sm" />
+      {:else if diveHeader}
+        <button type="button" class="recent-session dive-crumb" aria-label="Back to dives" onclick={() => selectCrewmate(diveHeader.id)}>
+          <Icon name="compass" /><strong class="recent-session-title">{diveHeader.name}</strong><Icon name="chevronRight" size="sm" />
         </button>
-        {#if navigatorSession}
-          <button type="button" class="recent-session session-picker" aria-haspopup="dialog" onclick={() => selectNavigator(voyageHeader.id, 'sessions')}>
+        {#if crewmateSession}
+          <button type="button" class="recent-session session-picker" aria-haspopup="dialog" onclick={() => selectCrewmate(diveHeader.id, 'sessions')}>
             <span>Sessions</span><Icon name="chevronRight" size="sm" />
             <strong class="recent-session-title">{globalSession?.title || title || 'New session'}</strong><Icon name="chevronDown" size="sm" />
           </button>
-        {:else}<h1 class="session-title">{voyage?.title || title || 'New voyage'}</h1>{/if}
-        {#if !readOnlyVoyage}{@render memorySelector()}{/if}
-        {#if voyage || globalSession}
+        {:else}<h1 class="session-title">{dive?.title || title || 'New dive'}</h1>{/if}
+        {#if !readOnlyDive}{@render memorySelector()}{/if}
+        {#if dive || globalSession}
           {#snippet logbookLink()}
-            <button type="button" class="voyage-link logbook-link" onclick={() => selectNavigator(voyageHeader.id, 'logbook', voyage?.sessionId ?? globalSession?.sessionId)}>
+            <button type="button" class="dive-link logbook-link" onclick={() => selectCrewmate(diveHeader.id, 'logbook', dive?.sessionId ?? globalSession?.sessionId)}>
               View in Logbook <Icon name="chevronRight" size="sm" />
             </button>
           {/snippet}
-          {#if voyage && !navigation && !voyageTabs}
-            <div class="voyage-actions">{@render voyageActions(voyageHeader.id, voyage)}{@render logbookLink()}</div>
+          {#if dive && !navigation && !diveTabs}
+            <div class="dive-actions">{@render diveActions(diveHeader.id, dive)}{@render logbookLink()}</div>
           {:else}{@render logbookLink()}{/if}
         {/if}
       {:else}
@@ -2195,21 +2195,21 @@
       <RunHeader {run} task={runTask?.request} {inputs} {outputs} {fromInbox} {canChooseSession} disabled={!ready} onOpen={openRun} onBack={backFromRun}
         onFork={run.anchor ? () => forkTurn(run!.anchor) : undefined} />
     {/if}
-    {#if voyageHeader && voyage && (navigation || voyageTabs)}
-      <header class="workspace-header voyage-toolbar" class:voyage-views={voyageTabs}>
+    {#if diveHeader && dive && (navigation || diveTabs)}
+      <header class="workspace-header dive-toolbar" class:dive-views={diveTabs}>
         {#if navigation}
-          <Button variant="ghost" disabled={!canChooseSession} onclick={() => openVoyage(voyageHeader.id, voyage?.sessionId)}>
-            <Icon name="chevronLeft" size="sm" />Back to voyage
+          <Button variant="ghost" disabled={!canChooseSession} onclick={() => openDive(diveHeader.id, dive?.sessionId)}>
+            <Icon name="chevronLeft" size="sm" />Back to dive
           </Button>
           <strong>Navigation history</strong>
-          {#if working && !deletedNavigator && !completedVoyage}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
+          {#if working && !deletedCrewmate && !completedDive}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
         {:else}
-          <TabBar id="voyage-tab" panelId="workspace-panel" label="Voyage views" value={voyageTab} onselect={selectVoyageTab}
+          <TabBar id="dive-tab" panelId="workspace-panel" label="Dive views" value={diveTab} onselect={selectDiveTab}
             items={[
               { id: 'discussion', label: 'Discussion', icon: 'review' },
-              { id: 'peers', label: 'Co-Navigators', icon: 'link' },
+              { id: 'peers', label: 'Co-Crewmates', icon: 'link' },
             ]} />
-          <div class="voyage-actions">{@render voyageActions(voyageHeader.id, voyage)}</div>
+          <div class="dive-actions">{@render diveActions(diveHeader.id, dive)}</div>
         {/if}
       </header>
     {/if}
@@ -2224,9 +2224,9 @@
     </header>{/if}
     {#if !feature && live.providerAuth}<Button onclick={() => openSettings('providers')}>Continue provider authorization</Button>{/if}
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
-    {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : voyageHeader && voyageTabs ? `voyage-tab-${voyageTab}` : undefined}
+    {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : diveHeader && diveTabs ? `dive-tab-${diveTab}` : undefined}
     <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab}>
-      {#if inspecting || frozenDiscussion || archived || child || deletedNavigator || completedVoyage || showPeers}{@render recoveryPill()}{/if}
+      {#if inspecting || frozenDiscussion || archived || child || deletedCrewmate || completedDive || showPeers}{@render recoveryPill()}{/if}
       {#if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
@@ -2245,11 +2245,11 @@
         <div class="discussion-column" class:empty-home={home} inert={!!child || showPeers} style:display={child || showPeers ? 'none' : undefined}>
           {#if home}
             <div class="home-intro">
-              {#if voyageHeader}
-                <div class="navigator-intro">
+              {#if diveHeader}
+                <div class="crewmate-intro">
                   <Icon name="compass" size="xl" />
-                  <h2>Message {voyageHeader.name}</h2>
-                  <p class="secondary">{navigatorSession ? 'Ask a question or describe a task.' : 'Describe the objective of this voyage.'}</p>
+                  <h2>Message {diveHeader.name}</h2>
+                  <p class="secondary">{crewmateSession ? 'Ask a question or describe a task.' : 'Describe the objective of this dive.'}</p>
                 </div>
               {:else}<img src={buoy} alt="" />{/if}
             </div>
@@ -2266,24 +2266,24 @@
              {#if !page.hasOlder && !run?.validationContext && previousContext.length}
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
-             {#if voyageHeader && voyage && !navigation && !page.hasOlder}
-               <dl class="voyage-details">
-                 {#if voyage.objective}<dt>Objective</dt><dd>{voyage.objective}</dd>{/if}
+             {#if diveHeader && dive && !navigation && !page.hasOlder}
+               <dl class="dive-details">
+                 {#if dive.objective}<dt>Objective</dt><dd>{dive.objective}</dd>{/if}
                  {#if !linkedSessions.some(link => link.sessionId === originId)}
-                   <dt>Origin</dt><dd>{voyage.source || voyageHeader.name}</dd>
+                   <dt>Origin</dt><dd>{dive.source || diveHeader.name}</dd>
                  {/if}
                  {#each linkedSessions as linked (linked.sessionId)}
                    <dt>{linked.sessionId === originId ? 'Origin' : 'Linked'}</dt>
-                   <dd><button type="button" class="voyage-link" disabled={!canChooseSession} onclick={() => openNavigatorSession(voyageHeader.id, linked.sessionId)}>
-                     Session: {voyageTitle(linked)} <Icon name="chevronRight" size="sm" />
+                   <dd><button type="button" class="dive-link" disabled={!canChooseSession} onclick={() => openCrewmateSession(diveHeader.id, linked.sessionId)}>
+                     Session: {diveTitle(linked)} <Icon name="chevronRight" size="sm" />
                    </button></dd>
                  {/each}
                </dl>
              {/if}
              <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
-               navigatorName={voyageOwner?.name} voyage={!!voyageOwner && !navigatorSession && !navigation}
+               crewmateName={diveOwner?.name} dive={!!diveOwner && !crewmateSession && !navigation}
                unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
-               info={live.info} {connection} threads={frozenDiscussion || readOnlyVoyage ? {} : live.threads} bind:expandedThreads
+               info={live.info} {connection} threads={frozenDiscussion || readOnlyDive ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
                 flowWork={historyRun && runTask ? { run: historyRun, inputs: workInputs, sources: workSources, request: runTask.request } : undefined}
                onresume={canQuickResume ? () => send(true) : undefined}
@@ -2293,16 +2293,16 @@
                groupAssistant bundleActivities={!frozenDiscussion} generating={generating && !switchJob} startedAt={live.startedAt} compaction={liveTail ? compaction : null}
                waiting={liveTail ? waiting : []}
               sessionId={discussionId} onread={(turn, id) => { filePreview = undefined; reading = { sessionId: discussionId, turn, id, trigger: document.activeElement }; }}
-               readonly={readOnlyVoyage || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
-                turnActions={!readOnlyVoyage && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
-                retract={!readOnlyVoyage && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
+               readonly={readOnlyDive || frozenDiscussion || archived || !ready || live.running} onobjective={objective} onsettings={() => implementationSettings = true}
+                turnActions={!readOnlyDive && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
+                retract={!readOnlyDive && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
-             {#if voyageHeader && globalSession && !page.hasNewer && !hasLinkedVoyages}
-               <button class="voyage-link" type="button" onclick={() => selectNavigator(voyageHeader.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></button>
+             {#if diveHeader && globalSession && !page.hasNewer && !hasLinkedDives}
+               <button class="dive-link" type="button" onclick={() => selectCrewmate(diveHeader.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></button>
              {/if}
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
-          {#if Object.keys(live.threads).length && !frozenDiscussion && !readOnlyVoyage}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
+          {#if Object.keys(live.threads).length && !frozenDiscussion && !readOnlyDive}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
           {#snippet jobModel()}
             {#if (live.info.model || live.info.reasoning) && (!live.info.discussion_id || live.info.discussion_id === run?.sessionId)}
               <div class="composer-model" role="group" aria-label="Job model and thinking" title={live.info.model}>
@@ -2319,18 +2319,18 @@
               </button>
             {/if}
           {/snippet}
-          {#if deletedNavigator}
-            <p class="secondary">Deleted Navigator · Read-only</p>
-          {:else if completedVoyage && voyageHeader && !navigation}
+          {#if deletedCrewmate}
+            <p class="secondary">Deleted Crewmate · Read-only</p>
+          {:else if completedDive && diveHeader && !navigation}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">
                 {@render implementationStatus()}
-                <div class="voyage-completed">
+                <div class="dive-completed">
                   <div>
                     <strong><CircleCheck size={18} aria-hidden="true" />Objective reached</strong>
-                    This voyage is read-only. Start a new voyage for a different objective.
+                    This dive is read-only. Start a new dive for a different objective.
                   </div>
-                  <Button variant="primary" disabled={!canChooseSession} onclick={() => openVoyage(voyageHeader.id)}><Icon name="plus" /> New voyage</Button>
+                  <Button variant="primary" disabled={!canChooseSession} onclick={() => openDive(diveHeader.id)}><Icon name="plus" /> New dive</Button>
                 </div>
               </div>
             </div>
@@ -2403,10 +2403,10 @@
               <div class="composer-notices">
               {@render status()}
               {#if !run && !navigation}{@render pendingMessage()}{/if}
-              {#if !navigation && !working && currentVoyageStatus === 'Paused'}
-                <div class="voyage-paused">
-                  <strong><CirclePause size={15} aria-hidden="true" />{awaitingValidation ? 'Awaiting validation' : 'Voyage paused'}</strong>
-                  Reply to resume this voyage.
+              {#if !navigation && !working && currentDiveStatus === 'Paused'}
+                <div class="dive-paused">
+                  <strong><CirclePause size={15} aria-hidden="true" />{awaitingValidation ? 'Awaiting validation' : 'Dive paused'}</strong>
+                  Reply to resume this dive.
                 </div>
               {/if}
               {#if working && !live.permission && !live.question && !generating && !compaction && (live.summary || live.retry || !waiting.length)}<StatusBox inline={!live.summary && !live.retry}>
@@ -2462,7 +2462,7 @@
                   {/each}
                 </div>{/if}
                 <CommandDraft id="live-draft" aria-label={implementing ? 'Planning draft' : 'Discussion draft'} data-composer info={live.info} literal={composer.literal}
-                   bind:value={composer.text} placeholder={voyageOwner ? `${awaitingValidation ? 'Reply to' : 'Message'} ${voyageOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
+                   bind:value={composer.text} placeholder={diveOwner ? `${awaitingValidation ? 'Reply to' : 'Message'} ${diveOwner.name}` : 'What would you like to build?'} rows={3} disabled={draftDisabled}
                    oninput={event => { if (!event.currentTarget.value) composer.literal = false; }}
                    onpaste={paste} ondragover={event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
                    ondrop={event => { if (event.dataTransfer?.files.length) { event.preventDefault(); void attachFiles(event.dataTransfer.files); } }}
@@ -2519,20 +2519,20 @@
             <FileViewer {connection} path={file.path} imageSource={file.imageSource} fileKey={filePreview.fileKey} sessionId={filePreview.sessionId}
               compact={workspaceWidth <= 700 || (filePreview.files.length === 1 && !!file.desktop)}
               index={filePreview.index} count={filePreview.files.length} onNavigate={selectFile}
-              onAnnotate={!readOnlyVoyage && !run && !child && fileKey ? annotatePreview : undefined}
+              onAnnotate={!readOnlyDive && !run && !child && fileKey ? annotatePreview : undefined}
               bind:width={previewWidth} onclose={closePreview} />
           {/key}
-        {:else if showPeers && voyageHeader && voyage}
-          <div class="voyage-pane">
+        {:else if showPeers && diveHeader && dive}
+          <div class="dive-pane">
             <section aria-label="Shared messages">
               {#each exchanges as shared (shared.exchange.sessionId)}
-                <ExchangeView navigator={voyageHeader} {voyage} {...shared} onvoyage={openVoyage} />
+                <ExchangeView crewmate={diveHeader} {dive} {...shared} ondive={openDive} />
               {/each}
             </section>
-            <button type="button" class="voyage-link" onclick={() => selectNavigator(voyageHeader.id, 'conavigators')}>
-              {deletedNavigator ? 'View' : 'Manage'} Co-Navigators <Icon name="chevronRight" size="sm" />
+            <button type="button" class="dive-link" onclick={() => selectCrewmate(diveHeader.id, 'cocrewmates')}>
+              {deletedCrewmate ? 'View' : 'Manage'} Co-Crewmates <Icon name="chevronRight" size="sm" />
             </button>
-            <p class="secondary"><Icon name="lock" /> Only shared messages are visible to Co-Navigators.</p>
+            <p class="secondary"><Icon name="lock" /> Only shared messages are visible to Co-Crewmates.</p>
           </div>
         {/if}
       {/if}
@@ -2542,20 +2542,20 @@
     {/if}
   </div>
 </main>
-{#snippet voyageActions(ownerId: string, item: Voyage)}
-  {#if showPeers && working && currentVoyageStatus === 'Running'}
-    <span class="voyage-status activity" role="status"><span class="activity-label">Activity</span><LoadingBuoy /></span>
-  {:else if currentVoyageStatus}
-    <span role="status"><VoyageStatus status={currentVoyageStatus} /></span>
+{#snippet diveActions(ownerId: string, item: Dive)}
+  {#if showPeers && working && currentDiveStatus === 'Running'}
+    <span class="dive-status activity" role="status"><span class="activity-label">Activity</span><LoadingBuoy /></span>
+  {:else if currentDiveStatus}
+    <span role="status"><DiveStatus status={currentDiveStatus} /></span>
   {/if}
   {#if item.navigationSessionId && !showPeers}
     {@const historyStatus = navigationStatus(item)}
-    <button type="button" class="voyage-link" disabled={!canChooseSession} onclick={() => openVoyage(ownerId, item.navigationSessionId)}>
+    <button type="button" class="dive-link" disabled={!canChooseSession} onclick={() => openDive(ownerId, item.navigationSessionId)}>
       Navigation history {historyStatus ? `· ${historyStatus}` : ''} <Icon name="chevronRight" size="sm" />
     </button>
   {/if}
-  <button type="button" class="voyage-link" onclick={() => selectNavigator(ownerId, 'memory', item.sessionId)}>
-    Voyage memory <Icon name="chevronRight" size="sm" />
+  <button type="button" class="dive-link" onclick={() => selectCrewmate(ownerId, 'memory', item.sessionId)}>
+    Dive memory <Icon name="chevronRight" size="sm" />
   </button>
 {/snippet}
 {#snippet desktopRow()}
@@ -2563,7 +2563,7 @@
     <div class="live-desktop">
       <button bind:this={desktopTrigger} type="button" class="ds-disclosure-toggle" aria-expanded={desktop.expanded}
         aria-controls={desktop.expanded ? desktopPanelId : undefined}
-        onclick={() => { voyageTab = 'discussion'; filePreview = undefined; if (desktop.expanded) desktop.close(); else desktop.open(); }}>
+        onclick={() => { diveTab = 'discussion'; filePreview = undefined; if (desktop.expanded) desktop.close(); else desktop.open(); }}>
         <Spyglass /><span class="disclosure-title">Desktop is open</span>
         <span class="disclosure-chevron" class:expanded={desktop.expanded}><Icon name="chevronRight" size="sm" /></span>
       </button>

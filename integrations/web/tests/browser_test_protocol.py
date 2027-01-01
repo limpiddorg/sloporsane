@@ -99,8 +99,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                     await self.emit({'type': 'integration.configured', 'requestId': request_id, 'info': ready_info}, writer)
                 elif kind == 'session.list':
                     await self.emit({'type': 'session.listed', 'requestId': request_id, 'sessions': [self.session]}, writer)
-                elif kind == 'navigator.list' and hasattr(self, 'navigator_state'):
-                    await self.emit(dict(type='navigator.state', requestId=request_id, state=self.navigator_state), writer)
+                elif kind == 'crewmate.list' and hasattr(self, 'crewmate_state'):
+                    await self.emit(dict(type='crewmate.state', requestId=request_id, state=self.crewmate_state), writer)
+                elif kind == 'navigator.list' and hasattr(self, 'legacy_state'):
+                    await self.emit(dict(type='navigator.state', requestId=request_id, state=self.legacy_state), writer)
                 elif kind == 'btw.list':
                     await self.emit({'type': 'btw.listed', 'requestId': request_id, 'branches': []}, writer)
                 elif kind == 'mode.set' and not getattr(self, 'hold_mode', False):
@@ -716,46 +718,46 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('navigation', name='Pinned sessions', exact=True).locator('.recent-session-title')).to_have_text(['Renamed'])
         self.assertFalse(any(r['type'] in ('session.attach', 'session.new') for r in self.requests))
 
-    async def create_navigator(self):
+    async def create_crewmate(self):
         page = self.page
-        info = self.attach_info = self.ready_info = dict(navigators=True)
-        start = page.get_by_role('button', name='New navigator', exact=True)
+        info = self.attach_info = self.ready_info = dict(crewmates=True)
+        start = page.get_by_role('button', name='New crewmate', exact=True)
         await expect(start).to_have_count(0)
-        self.navigator_state = dict(navigators=[], flows=[])
-        await self.emit(dict(type='navigator.state', info=info, state=self.navigator_state))
+        self.crewmate_state = dict(crewmates=[], flows=[])
+        await self.emit(dict(type='crewmate.state', info=info, state=self.crewmate_state))
         await start.click()
         await page.get_by_label('Name', exact=True).fill('Marketing')
         await page.get_by_label('Description', exact=True).fill('Prepare campaigns.')
-        await expect(page.get_by_role('region', name='Navigator', exact=True).get_by_role('textbox')).to_have_count(2)
-        await page.get_by_role('button', name='Create Navigator').click()
-        save = await self.next_request('navigator.save')
-        self.assertNotIn('navigatorId', save)
+        await expect(page.get_by_role('region', name='Crewmate', exact=True).get_by_role('textbox')).to_have_count(2)
+        await page.get_by_role('button', name='Create Crewmate').click()
+        save = await self.next_request('crewmate.save')
+        self.assertNotIn('crewmateId', save)
         self.assertNotIn('revision', save)
         self.assertEqual((save['name'], save['prompt']), ('Marketing', 'Prepare campaigns.'))
-        navigator = dict(id='nav_07', name=save['name'], prompt=save['prompt'], revision=1, listeners=[],
-                         memories=[], voyages=[], sessions=[], logbook=[], revisions=[], flowIds=[], conavigatorIds=[])
-        navigator['revisions'].append(dict(revision=1, at=10, summary='Created', prompt=save['prompt'], name=save['name'],
-                                           conavigatorIds=[], listeners=[], flows=[]))
-        self.navigator_state['navigators'].append(navigator)
-        await self.emit(dict(type='navigator.state', requestId=save['requestId'], navigatorId=navigator['id'],
-                             state=self.navigator_state))
-        return navigator
+        crewmate = dict(id='nav_07', name=save['name'], prompt=save['prompt'], revision=1, listeners=[],
+                         memories=[], dives=[], sessions=[], logbook=[], revisions=[], flowIds=[], cocrewmateIds=[])
+        crewmate['revisions'].append(dict(revision=1, at=10, summary='Created', prompt=save['prompt'], name=save['name'],
+                                           cocrewmateIds=[], listeners=[], flows=[]))
+        self.crewmate_state['crewmates'].append(crewmate)
+        await self.emit(dict(type='crewmate.state', requestId=save['requestId'], crewmateId=crewmate['id'],
+                             state=self.crewmate_state))
+        return crewmate
 
-    async def test_navigator_row_edit_preserves_links_and_cancel_discards_changes(self):
+    async def test_crewmate_row_edit_preserves_links_and_cancel_discards_changes(self):
         page = self.page
-        navigator = await self.create_navigator()
-        self.navigator_state['navigators'].append(dict(navigator, id='peer', name='Design'))
-        self.navigator_state['flows'] = [dict(id='launch', name='Launch')]
-        navigator.update(revision=2, flowIds=['launch'], conavigatorIds=['peer'])
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        sidebar = page.get_by_role('navigation', name='Navigators', exact=True)
+        crewmate = await self.create_crewmate()
+        self.crewmate_state['crewmates'].append(dict(crewmate, id='peer', name='Design'))
+        self.crewmate_state['flows'] = [dict(id='launch', name='Launch')]
+        crewmate.update(revision=2, flowIds=['launch'], cocrewmateIds=['peer'])
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        sidebar = page.get_by_role('navigation', name='Crewmates', exact=True)
         await expect(sidebar.get_by_role('button', name='More actions: Design')).to_be_visible()
         more = sidebar.get_by_role('button', name='More actions: Marketing')
         await more.click()
         await expect(page.get_by_role('menuitem')).to_have_text(['Edit', 'Delete'])
         edit = page.get_by_role('menuitem', name='Edit')
         await edit.click()
-        dialog = page.get_by_role('dialog', name='Edit Navigator')
+        dialog = page.get_by_role('dialog', name='Edit Crewmate')
         await expect(dialog.get_by_role('textbox')).to_have_count(2)
         await expect(dialog.get_by_role('checkbox')).to_have_count(0)
         name = dialog.get_by_label('Name', exact=True)
@@ -765,7 +767,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await name.fill('Discard')
         await dialog.get_by_role('button', name='Cancel').click()
         await expect(dialog).to_have_count(0)
-        self.assertFalse(any(r['type'] == 'navigator.save' and 'navigatorId' in r for r in self.requests))
+        self.assertFalse(any(r['type'] == 'crewmate.save' and 'crewmateId' in r for r in self.requests))
 
         await more.click()
         await edit.click()
@@ -773,107 +775,107 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await name.fill('Outreach')
         await mission.fill('Plan the summer launch.')
         await dialog.get_by_role('button', name='Save changes').click()
-        save = await self.next_request('navigator.save')
-        self.assertEqual(save, dict(type='navigator.save', requestId=save['requestId'], navigatorId=navigator['id'],
+        save = await self.next_request('crewmate.save')
+        self.assertEqual(save, dict(type='crewmate.save', requestId=save['requestId'], crewmateId=crewmate['id'],
                                     revision=2, name='Outreach', prompt='Plan the summer launch.',
-                                    flowIds=['launch'], conavigatorIds=['peer']))
-        navigator.update(name=save['name'], prompt=save['prompt'], revision=3)
-        await self.emit(dict(type='navigator.state', requestId=save['requestId'], navigatorId=navigator['id'],
-                             state=self.navigator_state))
+                                    flowIds=['launch'], cocrewmateIds=['peer']))
+        crewmate.update(name=save['name'], prompt=save['prompt'], revision=3)
+        await self.emit(dict(type='crewmate.state', requestId=save['requestId'], crewmateId=crewmate['id'],
+                             state=self.crewmate_state))
         await expect(dialog).to_have_count(0)
         await expect(sidebar.get_by_role('button', name='Outreach', exact=True)).to_be_visible()
 
-    async def test_navigator_row_delete_requires_confirmation_and_keeps_history(self):
+    async def test_crewmate_row_delete_requires_confirmation_and_keeps_history(self):
         page = self.page
-        navigator = await self.create_navigator()
+        crewmate = await self.create_crewmate()
         more = page.get_by_role('button', name='More actions: Marketing')
         await more.click()
         delete = page.get_by_role('menuitem', name='Delete')
         await delete.click()
         dialog = page.get_by_role('dialog', name='Delete “Marketing”?')
-        await expect(dialog).to_contain_text('Voyages, history and all other linked data will be kept.')
+        await expect(dialog).to_contain_text('Dives, history and all other linked data will be kept.')
         cancel = dialog.get_by_role('button', name='Cancel')
         await expect(cancel).to_be_focused()
-        navigator.update(revision=2, prompt='Prepare campaigns and review results.')
-        navigator['revisions'].append(dict(navigator['revisions'][0], revision=2, prompt=navigator['prompt'], summary='Updated'))
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        trash = dialog.get_by_role('button', name='Delete Navigator: Marketing')
+        crewmate.update(revision=2, prompt='Prepare campaigns and review results.')
+        crewmate['revisions'].append(dict(crewmate['revisions'][0], revision=2, prompt=crewmate['prompt'], summary='Updated'))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        trash = dialog.get_by_role('button', name='Delete Crewmate: Marketing')
         await expect(trash).to_be_disabled()
         await expect(dialog.get_by_role('alert')).to_contain_text('revision changed')
         await cancel.click()
         await expect(dialog).to_have_count(0)
-        self.assertFalse(any(r['type'] == 'navigator.delete' for r in self.requests))
+        self.assertFalse(any(r['type'] == 'crewmate.delete' for r in self.requests))
 
         await more.click()
         await delete.click()
         await expect(trash).to_have_text('')
         await expect(trash.locator('svg')).to_be_visible()
         await trash.click()
-        request = await self.next_request('navigator.delete')
-        self.assertEqual(request, dict(type='navigator.delete', requestId=request['requestId'],
-                                       navigatorId=navigator['id'], revision=navigator['revision']))
+        request = await self.next_request('crewmate.delete')
+        self.assertEqual(request, dict(type='crewmate.delete', requestId=request['requestId'],
+                                       crewmateId=crewmate['id'], revision=crewmate['revision']))
         await expect(trash).to_be_disabled()
-        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Navigator is busy'))
-        await expect(dialog.get_by_role('alert')).to_have_text('Navigator is busy')
-        self.assertEqual([r for r in self.requests if r['type'] == 'navigator.delete'], [request])
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Crewmate is busy'))
+        await expect(dialog.get_by_role('alert')).to_have_text('Crewmate is busy')
+        self.assertEqual([r for r in self.requests if r['type'] == 'crewmate.delete'], [request])
         await trash.click()
-        retry = await self.next_request('navigator.delete')
-        navigator['deleted'] = True
-        await self.emit(dict(type='navigator.state', requestId=retry['requestId'], state=self.navigator_state))
+        retry = await self.next_request('crewmate.delete')
+        crewmate['deleted'] = True
+        await self.emit(dict(type='crewmate.state', requestId=retry['requestId'], state=self.crewmate_state))
         await expect(dialog).to_have_count(0)
-        await expect(page.get_by_role('navigation', name='Navigators', exact=True)).to_have_count(0)
+        await expect(page.get_by_role('navigation', name='Crewmates', exact=True)).to_have_count(0)
         await page.get_by_role('button', name='Deleted', exact=True).click()
-        deleted = page.get_by_role('navigation', name='Deleted Navigators')
+        deleted = page.get_by_role('navigation', name='Deleted Crewmates')
         await deleted.get_by_role('button', name='Marketing', exact=True).click()
         await expect(more).to_have_count(0)
-        await expect(page.get_by_role('button', name='New voyage')).to_have_count(0)
+        await expect(page.get_by_role('button', name='New dive')).to_have_count(0)
         await deleted.get_by_role('button', name='Profile').click()
         await page.get_by_role('button', name='Review revision history').click()
         await page.get_by_role('button', name='View revision 1').click()
         await expect(page.get_by_text('Prepare campaigns.', exact=True)).to_be_visible()
 
-    async def test_voyage_flows_separate_ownership_from_links_and_open_the_owned_editor(self):
+    async def test_dive_flows_separate_ownership_from_links_and_open_the_owned_editor(self):
         page = self.page
-        navigator, voyage = await self.open_saved_voyage()
+        crewmate, dive = await self.open_saved_dive()
         self.ready_info['agent_flows'] = True
-        manage = page.get_by_role('navigation', name='Navigators').get_by_role('button', name='Flows', exact=True)
+        manage = page.get_by_role('navigation', name='Crewmates').get_by_role('button', name='Flows', exact=True)
         await manage.click()
-        await self.confirm_voyage_detach()
-        panel = page.get_by_role('region', name='Navigator', exact=True)
-        await expect(panel.get_by_text('This Navigator doesn’t own any flows yet.')).to_be_visible()
+        await self.confirm_dive_detach()
+        panel = page.get_by_role('region', name='Crewmate', exact=True)
+        await expect(panel.get_by_text('This Crewmate doesn’t own any flows yet.')).to_be_visible()
 
         personal = dict(id='flow-1', name='Feature shipping')
-        owned = dict(id='flow-2', name='Feature delivery', navigatorId=navigator['id'])
-        other = dict(id='flow-3', name='Another flow', navigatorId='nav_08')
+        owned = dict(id='flow-2', name='Feature delivery', crewmateId=crewmate['id'])
+        other = dict(id='flow-3', name='Another flow', crewmateId='nav_08')
         node = dict(id='build', name='Build', mode='slop', rules=[], instructions='Code', criterion='Done',
                     onSuccess='Ready', onFailure='Blocked')
         state = dict(flows=[dict(flow, stages=[[node]]) for flow in (personal, owned, other)], runs=[], tasks=[], queues=[])
         await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=self.ready_info))
-        self.navigator_state['flows'] = [personal, dict(owned, humanValidationCount=2), dict(other, humanValidationCount=1)]
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        self.crewmate_state['flows'] = [personal, dict(owned, humanValidationCount=2), dict(other, humanValidationCount=1)]
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(panel.get_by_text('Feature delivery', exact=True)).to_be_visible()
-        await expect(panel.get_by_role('heading', name='Owned by this Navigator')).to_be_visible()
+        await expect(panel.get_by_role('heading', name='Owned by this Crewmate')).to_be_visible()
         await expect(panel.get_by_text('2 human validations')).to_be_visible()
         await expect(panel.get_by_text('Another flow')).to_have_count(0)
         await expect(panel.get_by_role('checkbox')).to_have_count(1)
         await panel.get_by_role('checkbox', name='Feature shipping').check()
         await panel.get_by_role('button', name='Save changes').click()
-        request = await self.next_request('navigator.save')
+        request = await self.next_request('crewmate.save')
         self.assertEqual(request['flowIds'], [personal['id']])
-        navigator.update(flowIds=request['flowIds'], revision=2)
-        await self.emit(dict(type='navigator.state', requestId=request['requestId'], navigatorId=navigator['id'],
-                             state=self.navigator_state))
-        await page.get_by_text(voyage['title'], exact=True).click()
-        self.assertEqual((await self.next_request('session.attach'))['sessionId'], voyage['sessionId'])
+        crewmate.update(flowIds=request['flowIds'], revision=2)
+        await self.emit(dict(type='crewmate.state', requestId=request['requestId'], crewmateId=crewmate['id'],
+                             state=self.crewmate_state))
+        await page.get_by_text(dive['title'], exact=True).click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], dive['sessionId'])
         await expect(page.get_by_text('Private plan')).to_be_visible()
         await manage.click()
-        await self.confirm_voyage_detach()
+        await self.confirm_dive_detach()
         await expect(panel.get_by_role('checkbox')).to_be_checked()
-        await panel.get_by_role('button', name='Back to voyage').click()
-        self.assertEqual((await self.next_request('session.attach'))['sessionId'], voyage['sessionId'])
+        await panel.get_by_role('button', name='Back to dive').click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], dive['sessionId'])
         await expect(page.get_by_text('Private plan')).to_be_visible()
         await manage.click()
-        await self.confirm_voyage_detach()
+        await self.confirm_dive_detach()
         await panel.get_by_role('button', name='Open flow').click()
         name = page.get_by_label('Flow name', exact=True)
         await expect(name).to_have_value(owned['name'])
@@ -882,27 +884,27 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='Back to flow').click()
         await expect(name).to_have_value('Unsaved edit')
         listing = page.get_by_role('navigation', name='Flows', exact=True)
-        await expect(listing.get_by_role('button', name='Feature delivery Navigator: Marketing')).to_be_visible()
-        await expect(listing.get_by_role('button', name='Another flow Navigator: nav_08')).to_be_visible()
+        await expect(listing.get_by_role('button', name='Feature delivery Crewmate: Marketing')).to_be_visible()
+        await expect(listing.get_by_role('button', name='Another flow Crewmate: nav_08')).to_be_visible()
         await listing.get_by_role('button', name='Feature shipping', exact=True).click()
         await expect(page.get_by_role('button', name='Edit flow')).to_be_visible()
         self.assertFalse(any(r['type'] in ('flow.submit', 'flow.save') for r in self.requests))
 
-    async def test_navigator_profile_and_empty_triggers_preserve_removed_listeners_in_history(self):
+    async def test_crewmate_profile_and_empty_triggers_preserve_removed_listeners_in_history(self):
         page = self.page
-        navigator = await self.create_navigator()
-        menu = page.get_by_role('navigation', name='Navigators')
+        crewmate = await self.create_crewmate()
+        menu = page.get_by_role('navigation', name='Crewmates')
         await expect(menu.get_by_role('button').filter(has_text=re.compile(r'\S'))).to_have_text([
-            'Marketing', 'Voyages', 'Sessions', 'Triggers', 'Profile', 'Memory', 'Co-Navigators', 'Flows', 'Logbook'])
+            'Marketing', 'Dives', 'Sessions', 'Triggers', 'Profile', 'Memory', 'Co-Crewmates', 'Flows', 'Logbook'])
         listener = dict(kind='interval', minutes=15, name='Campaign check', text='Review pending campaigns.',
                         id='timer', addedBy='You')
-        navigator['revision'] = 3
-        original = navigator['revisions'][0]
-        navigator['revisions'].extend([
+        crewmate['revision'] = 3
+        original = crewmate['revisions'][0]
+        crewmate['revisions'].extend([
             dict(original, revision=2, summary='Added listener: Campaign check', listeners=[listener]),
             dict(original, revision=3, summary='Removed listener: Campaign check'),
         ])
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await menu.get_by_role('button', name='Triggers').click()
         await expect(page.get_by_text('No triggers yet.')).to_be_visible()
         await expect(page.get_by_role('button', name='Add listener')).to_have_count(0)
@@ -917,61 +919,85 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('button', name='View revision 3').click()
         await expect(page.get_by_role('heading', name='Revision 3')).to_be_visible()
         await expect(page.get_by_text(listener['text'], exact=True)).to_have_count(0)
-        self.assertFalse(any(r['type'] in ('navigator.listen', 'navigator.unlisten', 'navigator.trigger')
+        self.assertFalse(any(r['type'] in ('crewmate.listen', 'crewmate.unlisten', 'crewmate.trigger')
                              for r in self.requests))
 
-    async def test_navigator_session_only_binds_the_first_message_and_restores_as_a_chat(self):
+    async def start_crewmate_session(self, menu, text):
         page = self.page
-        navigator = await self.create_navigator()
-        menu = page.get_by_role('navigation', name='Navigators')
         await menu.get_by_role('button', name='Sessions', exact=True).click()
         dialog = page.get_by_role('dialog', name='Sessions / Marketing')
         await dialog.get_by_role('button', name='New', exact=True).click()
-        await self.confirm_voyage_detach()
+        await self.confirm_dive_detach()
         await expect(dialog).to_have_count(0)
         draft = page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
-        await draft.fill('What is our release policy?')
+        await draft.fill(text)
         await draft.press('Enter')
-        send = await self.next_request('message.send')
-        self.assertEqual(send['navigatorId'], navigator['id'])
+        return await self.next_request('message.send')
+
+    async def test_crewmate_session_uses_legacy_fields_with_an_older_daemon(self):
+        self.ready_info = dict(navigators=True)
+        owner = dict(id='nav_07', name='Marketing', prompt='Prepare campaigns.', revision=1, listeners=[],
+                     memories=[], voyages=[], sessions=[], logbook=[], revisions=[], flowIds=[], conavigatorIds=[])
+        self.legacy_state = dict(navigators=[owner], flows=[])
+        await self.emit(dict(type='navigator.state', info=self.ready_info, state=self.legacy_state))
+        menu = self.page.get_by_role('navigation', name='Crewmates')
+        await menu.get_by_role('button', name='Marketing', exact=True).click()
+        await self.next_request('navigator.list')
+        text = 'Review the Navigator voyage.'
+        send = await self.start_crewmate_session(menu, text)
+        self.assertEqual(send['text'], text)
+        self.assertEqual(send['navigatorId'], owner['id'])
         self.assertIs(send['navigatorSession'], True)
+        self.assertNotIn('crewmateId', send)
+        self.assertNotIn('crewmateSession', send)
+
+    async def test_crewmate_session_only_binds_the_first_message_and_restores_as_a_chat(self):
+        page = self.page
+        crewmate = await self.create_crewmate()
+        menu = page.get_by_role('navigation', name='Crewmates')
+        send = await self.start_crewmate_session(menu, 'What is our release policy?')
+        self.assertNotIn('navigatorId', send)
+        self.assertNotIn('navigatorSession', send)
+        self.assertEqual(send['crewmateId'], crewmate['id'])
+        self.assertIs(send['crewmateSession'], True)
         self.assertEqual(send['text'], 'What is our release policy?')
         chat = dict(id='b' * 32, title='Release policy', mode='sane')
         self.histories[chat['id']] = chat, [dict(id='u', role='user', content=[dict(type='text', text=send['text'])])]
-        navigator['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=10,
+        crewmate['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=10,
                                           running=False, turns=[dict(anchor='u', revision=1)], memories=[], exchanges=[]))
         await self.emit(dict(type='session.created', requestId=send['requestId'], session=chat, info=self.ready_info))
         await self.emit(dict(type='execution.completed', sessionId=chat['id']))
         await expect(menu.get_by_role('button', name='Sessions')).to_have_attribute('aria-current', 'page')
         await page.reload()
         await expect(page.get_by_text(send['text'], exact=True)).to_be_visible()
-        await expect(page.get_by_role('button', name='New voyage')).to_have_count(0)
-        await expect(page.get_by_role('tablist', name='Voyage views')).to_have_count(0)
+        await expect(page.get_by_role('button', name='New dive')).to_have_count(0)
+        await expect(page.get_by_role('tablist', name='Dive views')).to_have_count(0)
+        draft = page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
         await draft.fill('Any exceptions?')
         await draft.press('Enter')
         followup = await self.next_request('message.send')
-        self.assertNotIn('navigatorId', followup)
-        self.assertNotIn('navigatorSession', followup)
+        self.assertNotIn('crewmateId', followup)
+        self.assertNotIn('crewmateSession', followup)
         await expect(page.locator('.conversation .activity-label + .buoy-slot .loading-buoy')).to_be_visible()
 
-    async def test_navigator_session_picker_is_private_and_only_latest_shortcut_expires(self):
+    async def test_crewmate_session_picker_is_private_and_only_latest_shortcut_expires(self):
         page = self.page
-        navigator = await self.create_navigator()
+        crewmate = await self.create_crewmate()
         await page.clock.install()
         await page.clock.pause_at(await page.evaluate('new Date(Date.now() + 1000).toISOString()'))
         now = await page.evaluate('Date.now()')
-        older = dict(id='b' * 32, title='Design review', voyage=True, pinned=True, unseenCompletion=True)
+        older = dict(id='b' * 32, title='Design review', dive=True, pinned=True, unseenCompletion=True)
         recent = dict(id='c' * 32, title='Launch review')
-        other = dict(id='d' * 32, title='Other workspace session', voyage=True)
+        other = dict(id='d' * 32, title='Other workspace session', dive=True)
         for chat, age in [(recent, 60_000), (older, 180_000)]:
-            navigator['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now - age,
+            crewmate['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now - age,
                                               running=False, turns=[], memories=[], exchanges=[]))
             self.histories[chat['id']] = chat, []
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await self.emit(dict(type='sessions.changed', sessions=[self.session, older, recent, other], activity={}))
-        menu = page.get_by_role('navigation', name='Navigators')
+        menu = page.get_by_role('navigation', name='Crewmates')
         shortcut = menu.get_by_text(recent['title'], exact=True)
         await expect(shortcut).to_be_visible()
         await expect(menu.get_by_text(older['title'], exact=True)).to_have_count(0)
@@ -1001,25 +1027,25 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='sessions.changed', sessions=[self.session, older, recent, other], activity={}))
         await expect(menu.locator('.anchor')).to_have_count(0)
 
-    async def test_navigator_session_keeps_linked_work_in_voyages_in_launch_order(self):
+    async def test_crewmate_session_keeps_linked_work_in_dives_in_launch_order(self):
         page = self.page
-        navigator = await self.create_navigator()
+        crewmate = await self.create_crewmate()
         now = await page.evaluate('Date.now()')
-        chat = dict(id='b' * 32, title='Release planning', voyage=True)
-        latest = dict(id='c' * 32, title='Winter launch', voyage=True)
-        older = dict(id='d' * 32, title='Summer launch', voyage=True)
-        navigator['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now,
+        chat = dict(id='b' * 32, title='Release planning', dive=True)
+        latest = dict(id='c' * 32, title='Winter launch', dive=True)
+        older = dict(id='d' * 32, title='Summer launch', dive=True)
+        crewmate['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now,
                                           running=False, turns=[], memories=[], exchanges=[]))
         self.histories[chat['id']] = chat, [dict(id='u', role='user', content=[dict(type='text', text='Plan releases.')])]
         for session, year in [(latest, 2023), (older, 2022)]:
             launch = await page.evaluate('year => Date.UTC(year, 5, 1)', year)
-            navigator['voyages'].append(dict(sessionId=session['id'], title=session['title'], source='Session',
+            crewmate['dives'].append(dict(sessionId=session['id'], title=session['title'], source='Session',
                                               sessionIds=[chat['id']], launchedAt=launch, updatedAt=launch,
                                               running=False, status='completed', turns=[], memories=[], exchanges=[]))
             self.histories[session['id']] = session, []
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await self.emit(dict(type='sessions.changed', sessions=[self.session, chat, latest, older], activity={}))
-        menu = page.get_by_role('navigation', name='Navigators')
+        menu = page.get_by_role('navigation', name='Crewmates')
         await menu.get_by_text(chat['title'], exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], chat['id'])
         await expect(page.get_by_text('Plan releases.', exact=True)).to_be_visible()
@@ -1027,14 +1053,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for session in (latest, older):
             await expect(page.get_by_text(session['title'])).to_have_count(0)
 
-        await menu.get_by_role('button', name='Voyages', exact=True).click()
-        await self.confirm_voyage_detach()
-        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await menu.get_by_role('button', name='Dives', exact=True).click()
+        await self.confirm_dive_detach()
+        panel = page.get_by_role('region', name='Crewmate', exact=True)
         await expect(panel.get_by_text('Launched', exact=True)).to_be_visible()
         rows = panel.locator('.activity-row')
         await expect(rows).to_contain_text([latest['title'], older['title']])
-        navigator['voyages'][1].update(running=True, status='running', updatedAt=now)
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        crewmate['dives'][1].update(running=True, status='running', updatedAt=now)
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(panel.get_by_role('button', name=re.compile(latest['title']))).to_contain_text('Completed')
         running = panel.get_by_role('button', name=re.compile(older['title']))
         await expect(running).to_contain_text('Running')
@@ -1045,8 +1071,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
             await expect(page.get_by_role('heading', name=session['title'])).to_be_visible()
             await expect(page.get_by_role('button', name=f"Session: {chat['title']}", exact=True)).to_be_visible()
-            await page.get_by_role('button', name='Back to voyages').click()
-            await self.confirm_voyage_detach()
+            await page.get_by_role('button', name='Back to dives').click()
+            await self.confirm_dive_detach()
 
         await menu.get_by_text(chat['title'], exact=True).click()
         await expect(page.get_by_text('Plan releases.', exact=True)).to_be_visible()
@@ -1057,44 +1083,44 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for session in (latest, older):
             await expect(page.get_by_text(session['title'])).to_have_count(0)
 
-    async def test_navigator_logbook_links_sessions_and_voyages_without_replaying_work(self):
+    async def test_crewmate_logbook_links_sessions_and_dives_without_replaying_work(self):
         page = self.page
-        navigator, voyage = await self.open_saved_voyage()
+        crewmate, dive = await self.open_saved_dive()
         now = await page.evaluate('Date.now()')
         chat = dict(id='c' * 32, title='Launch planning', mode='sane')
         self.histories[chat['id']] = chat, [dict(id='u', role='user', content=[dict(type='text', text='Plan a campaign.')])]
-        navigator['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now,
+        crewmate['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now,
                                           running=False, turns=[], memories=[], exchanges=[]))
-        navigator['logbook'] = [
-            dict(id='start', at=now, source='Session', action='Created voyage', text='Draft the summer plan.',
-                 sessionId=chat['id'], voyageId=voyage['sessionId'], parentId='request'),
+        crewmate['logbook'] = [
+            dict(id='start', at=now, source='Session', action='Created dive', text='Draft the summer plan.',
+                 sessionId=chat['id'], diveId=dive['sessionId'], parentId='request'),
             dict(id='request', at=now - 1000, source='You', action='Received message', text='Plan a campaign.',
                  sessionId=chat['id']),
         ]
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await page.get_by_role('button', name='Session: Launch planning').click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], chat['id'])
         await expect(page.get_by_text('Plan a campaign.', exact=True)).to_be_visible()
-        await expect(page.get_by_text(voyage['title'])).to_have_count(0)
+        await expect(page.get_by_text(dive['title'])).to_have_count(0)
         await page.get_by_role('button', name='View in Logbook').click()
-        await self.confirm_voyage_detach()
-        await page.get_by_role('button', name=f"Voyage: {voyage['title']}").click()
-        self.assertEqual((await self.next_request('session.attach'))['sessionId'], voyage['sessionId'])
+        await self.confirm_dive_detach()
+        await page.get_by_role('button', name=f"Dive: {dive['title']}").click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], dive['sessionId'])
         await expect(page.get_by_text('Private plan')).to_be_visible()
         await page.get_by_role('button', name='View in Logbook').click()
-        await self.confirm_voyage_detach()
-        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await self.confirm_dive_detach()
+        panel = page.get_by_role('region', name='Crewmate', exact=True)
         await expect(panel.get_by_role('heading', name='Logbook')).to_be_visible()
         await expect(panel.get_by_text('Draft the summer plan.', exact=True)).to_be_visible()
         await panel.get_by_role('button', name=re.compile(chat['title'])).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], chat['id'])
-        self.assertFalse(any(r['type'] in ('message.send', 'navigator.share', 'navigator.trigger') for r in self.requests))
+        self.assertFalse(any(r['type'] in ('message.send', 'crewmate.share', 'crewmate.trigger') for r in self.requests))
 
-    async def test_navigator_routing_details_only_show_related_public_events(self):
+    async def test_crewmate_routing_details_only_show_related_public_events(self):
         page = self.page
-        navigator = await self.create_navigator()
+        crewmate = await self.create_crewmate()
         now = await page.evaluate('Date.now()')
-        navigator['logbook'] = [
+        crewmate['logbook'] = [
             dict(id='skip', at=now, source='Routing', action='No action', text='Already scheduled.',
                  routingId='route-a', parentId='event'),
             dict(id='other', at=now - 1000, source='Routing', action='No action', text='Unrelated decision.',
@@ -1102,9 +1128,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
             dict(id='event', at=now - 2000, source='Campaign check', action='Received trigger',
                  text='Check open campaigns.', routingId='route-a', triggerId='timer'),
         ]
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        await page.get_by_role('navigation', name='Navigators').get_by_role('button', name='Logbook').click()
-        panel = page.get_by_role('region', name='Navigator', exact=True)
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await page.get_by_role('navigation', name='Crewmates').get_by_role('button', name='Logbook').click()
+        panel = page.get_by_role('region', name='Crewmate', exact=True)
         await expect(panel.get_by_role('heading', name='Logbook')).to_have_text('Logbook 3')
         await panel.get_by_role('button', name='Source', exact=True).click()
         await page.get_by_role('option', name='Campaign check', exact=True).click()
@@ -1119,52 +1145,52 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_contain_text('Read-only')
         await dialog.get_by_role('button', name='Back to Logbook').click()
         await expect(dialog).to_have_count(0)
-        self.assertFalse(any(r['type'] in ('session.attach', 'message.send', 'navigator.trigger') for r in self.requests))
+        self.assertFalse(any(r['type'] in ('session.attach', 'message.send', 'crewmate.trigger') for r in self.requests))
 
-    async def test_voyages_use_one_chat_and_only_bind_the_first_send(self):
+    async def test_dives_use_one_chat_and_only_bind_the_first_send(self):
         page = self.page
-        navigator = await self.create_navigator()
+        crewmate = await self.create_crewmate()
         info = self.ready_info
-        await page.get_by_role('button', name='New voyage', exact=True).click()
+        await page.get_by_role('button', name='New dive', exact=True).click()
         reset = await self.next_request('session.new')
-        self.assertNotIn('navigatorId', reset)
+        self.assertNotIn('crewmateId', reset)
         await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=info))
         draft = page.get_by_label('Discussion draft', exact=True)
         await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
         await draft.fill('Plan the launch.')
         await draft.press('Enter')
         send = await self.next_request('message.send')
-        self.assertEqual(send['navigatorId'], navigator['id'])
-        self.assertNotIn('navigatorSession', send)
+        self.assertEqual(send['crewmateId'], crewmate['id'])
+        self.assertNotIn('crewmateSession', send)
         await expect(page.get_by_label('Generating title')).to_have_count(0)
         session = dict(id='b' * 32, title='Summer launch', mode='sane')
         record = dict(id='u', role='user', content=[dict(type='text', text=send['text'])])
         self.histories[session['id']] = session, [record]
-        navigator['voyages'].append(dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
+        crewmate['dives'].append(dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
                                          running=False, turns=[dict(anchor='u', revision=1)], memories=[], exchanges=[]))
         await self.emit(dict(type='session.created', requestId=send['requestId'], session=session, info=info))
         await self.emit(dict(type='harness.message_arrived', sessionId=session['id'], messages=[record]))
         await self.emit(dict(type='execution.completed', sessionId=session['id']))
         await expect(page.get_by_text(send['text'], exact=True)).to_be_visible()
-        await expect(page.get_by_role('tablist', name='Voyage views')).to_have_count(0)
-        await page.get_by_role('button', name='Back to voyages').click()
-        await self.confirm_voyage_detach()
+        await expect(page.get_by_role('tablist', name='Dive views')).to_have_count(0)
+        await page.get_by_role('button', name='Back to dives').click()
+        await self.confirm_dive_detach()
         await page.get_by_role('button', name='View memory').click()
         await page.get_by_role('button', name='Memory scope').click()
         await page.get_by_role('option', name=session['title']).click()
         await page.get_by_role('button', name='Add note').click()
         await page.get_by_label('Note', exact=True).fill('Opted-in contacts only.')
         await page.get_by_role('button', name='Save note').click()
-        note = await self.next_request('navigator.note')
-        self.assertEqual((note['navigatorId'], note['sessionId']), (navigator['id'], session['id']))
-        navigator['voyages'][0]['memories'].append(dict(id='memo', text=note['text']))
-        await self.emit(dict(type='navigator.state', requestId=note['requestId'], state=self.navigator_state))
+        note = await self.next_request('crewmate.note')
+        self.assertEqual((note['crewmateId'], note['sessionId']), (crewmate['id'], session['id']))
+        crewmate['dives'][0]['memories'].append(dict(id='memo', text=note['text']))
+        await self.emit(dict(type='crewmate.state', requestId=note['requestId'], state=self.crewmate_state))
         await expect(page.get_by_text(note['text'])).to_be_visible()
         await page.get_by_role('button', name='New session', exact=True).click()
         reset = await self.next_request('session.new')
         await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=info))
         await expect(draft).to_have_attribute('placeholder', 'What would you like to build?')
-        await page.get_by_role('navigation', name='Navigators').get_by_role('button', name='Marketing', exact=True).click()
+        await page.get_by_role('navigation', name='Crewmates').get_by_role('button', name='Marketing', exact=True).click()
         await page.get_by_text('Summer launch', exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
         await expect(page.get_by_text('Plan the launch.', exact=True)).to_be_visible()
@@ -1175,56 +1201,56 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await draft.fill('Continue.')
         await draft.press('Enter')
         followup = await self.next_request('message.send')
-        self.assertNotIn('navigatorId', followup)
-        self.assertNotIn('navigatorSession', followup)
+        self.assertNotIn('crewmateId', followup)
+        self.assertNotIn('crewmateSession', followup)
 
-    async def confirm_voyage_detach(self):
+    async def confirm_dive_detach(self):
         reset = await self.next_request('session.new')
         await self.emit(dict(type='session.reset', requestId=reset['requestId'], info=self.ready_info))
 
-    async def open_saved_voyage(self, *records):
-        navigator = await self.create_navigator()
+    async def open_saved_dive(self, *records):
+        crewmate = await self.create_crewmate()
         session = dict(id='b' * 32, title='Summer launch', mode='slop')
-        voyage = dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
+        dive = dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
                       running=False, turns=[], memories=[], exchanges=[])
-        navigator['voyages'].append(voyage)
+        crewmate['dives'].append(dive)
         request = dict(id='u', role='user', content=[dict(type='text', text='Private plan')])
         self.histories[session['id']] = session, [request, *records]
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await self.page.get_by_text(session['title'], exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
         await expect(self.page.get_by_text('Private plan')).to_be_visible()
-        return navigator, voyage
+        return crewmate, dive
 
-    async def test_voyage_validation_resumes_in_place_and_completion_requires_a_new_objective(self):
+    async def test_dive_validation_resumes_in_place_and_completion_requires_a_new_objective(self):
         page = self.page
         summary = dict(id='summary', role='activity', content=[], count=2, kinds=['read'])
-        owner, voyage = await self.open_saved_voyage(summary)
-        status = page.locator('.voyage-actions').get_by_role('status')
+        owner, dive = await self.open_saved_dive(summary)
+        status = page.locator('.dive-actions').get_by_role('status')
         draft = page.get_by_label('Discussion draft', exact=True)
         cancel = page.get_by_role('button', name='Cancel execution')
-        voyage.update(status='paused', pauseReason='validation')
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        dive.update(status='paused', pauseReason='validation')
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(status).to_have_text('Paused')
         await expect(page.get_by_text('Awaiting validation')).to_be_visible()
-        await expect(page.get_by_text('Reply to resume this voyage.')).to_be_visible()
+        await expect(page.get_by_text('Reply to resume this dive.')).to_be_visible()
         await expect(draft).to_have_attribute('placeholder', 'Reply to Marketing')
         await expect(cancel).to_have_count(0)
         await draft.fill('Looks good. Please deliver.')
         await draft.press('Enter')
         reply = await self.next_request('message.send')
-        self.assertNotIn('navigatorId', reply)
+        self.assertNotIn('crewmateId', reply)
         self.assertFalse(any(r['type'] == 'session.new' for r in self.requests))
-        voyage.update(status='running', running=True)
-        del voyage['pauseReason']
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        await self.emit(dict(type='message.accepted', requestId=reply['requestId'], sessionId=voyage['sessionId']))
+        dive.update(status='running', running=True)
+        del dive['pauseReason']
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await self.emit(dict(type='message.accepted', requestId=reply['requestId'], sessionId=dive['sessionId']))
         await expect(status).to_have_text('Running')
         await expect(cancel).to_be_visible()
         await expect(page.get_by_text('Awaiting validation')).to_have_count(0)
-        await self.emit(dict(type='execution.completed', sessionId=voyage['sessionId']))
-        voyage.update(status='completed', running=False)
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='execution.completed', sessionId=dive['sessionId']))
+        dive.update(status='completed', running=False)
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(status).to_have_text('Completed')
         await expect(page.get_by_text('Objective reached')).to_be_visible()
         await expect(page.get_by_text('Private plan')).to_be_visible()
@@ -1233,47 +1259,47 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('tab', name='Activity')).to_have_count(0)
         history = page.get_by_role('region', name='Conversation history')
         await expect(history.get_by_role('button', name='Activity · 2 steps')).to_be_visible()
-        await page.get_by_role('button', name='New voyage', exact=True).click()
-        await self.confirm_voyage_detach()
+        await page.get_by_role('button', name='New dive', exact=True).click()
+        await self.confirm_dive_detach()
         await expect(draft).to_have_value('')
         await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
         await draft.fill('Review winter campaign.')
         await draft.press('Enter')
         start = await self.next_request('message.send')
-        self.assertEqual((start['navigatorId'], start['text']), (owner['id'], 'Review winter campaign.'))
-        self.assertNotIn('navigatorSession', start)
+        self.assertEqual((start['crewmateId'], start['text']), (owner['id'], 'Review winter campaign.'))
+        self.assertNotIn('crewmateSession', start)
 
-    async def test_voyage_paused_during_input_or_after_stop_is_not_completed(self):
+    async def test_dive_paused_during_input_or_after_stop_is_not_completed(self):
         page = self.page
-        _, voyage = await self.open_saved_voyage()
-        status = page.locator('.voyage-actions').get_by_role('status')
-        await self.emit(dict(type='execution.preparing', sessionId=voyage['sessionId']))
-        voyage.update(status='paused', running=True, waitingFor='permission')
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        _, dive = await self.open_saved_dive()
+        status = page.locator('.dive-actions').get_by_role('status')
+        await self.emit(dict(type='execution.preparing', sessionId=dive['sessionId']))
+        dive.update(status='paused', running=True, waitingFor='permission')
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(status).to_have_text('Paused')
         await expect(page.get_by_role('button', name='Cancel execution')).to_have_count(0)
-        await self.emit(dict(type='execution.cancelled', sessionId=voyage['sessionId']))
-        del voyage['waitingFor']
+        await self.emit(dict(type='execution.cancelled', sessionId=dive['sessionId']))
+        del dive['waitingFor']
         for state in ('paused', 'stopped'):
-            voyage.update(status=state, running=False, pauseReason='interrupted')
-            await self.emit(dict(type='navigator.state', state=self.navigator_state))
+            dive.update(status=state, running=False, pauseReason='interrupted')
+            await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
             await expect(status).to_have_text('Paused')
             await expect(page.get_by_text('Awaiting validation')).to_have_count(0)
             await expect(page.get_by_text('Objective reached')).to_have_count(0)
             await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
 
-    async def test_voyage_activity_expands_below_the_answer_without_losing_the_draft(self):
+    async def test_dive_activity_expands_below_the_answer_without_losing_the_draft(self):
         page = self.page
         summary = dict(id='summary', role='activity', content=[], count=2, kinds=['read'])
         answer = dict(id='answer', role='assistant', content=[dict(type='text', text='Reviewed the launch.')])
-        _, voyage = await self.open_saved_voyage(summary, answer)
+        _, dive = await self.open_saved_dive(summary, answer)
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
         conversation = page.get_by_role('region', name='Conversation history')
         reply = conversation.get_by_text('Reviewed the launch.')
         toggle = conversation.get_by_role('button', name='Activity · 2 steps')
         await expect(toggle).to_have_attribute('aria-expanded', 'false')
-        await expect(page.get_by_role('tablist', name='Voyage views')).to_have_count(0)
+        await expect(page.get_by_role('tablist', name='Dive views')).to_have_count(0)
         await expect(page.locator('#workspace-panel[role="tabpanel"]')).to_have_count(0)
         await expect(toggle.locator('.loading-buoy')).to_have_count(0)
         await expect(reply).to_be_visible()
@@ -1282,10 +1308,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(r['type'] == 'session.activities' for r in self.requests))
         await toggle.click()
         request = await self.next_request('session.activities')
-        self.assertEqual((request['sessionId'], request['groupId']), (voyage['sessionId'], summary['id']))
+        self.assertEqual((request['sessionId'], request['groupId']), (dive['sessionId'], summary['id']))
         reads = [dict(kind='tool', toolName='read', arguments=dict(filePath=path), result=dict(isError=False))
                  for path in ('plan.md', 'launch.md')]
-        await self.send_history(request['requestId'], self.histories[voyage['sessionId']][0],
+        await self.send_history(request['requestId'], self.histories[dive['sessionId']][0],
                                 [dict(summary, activities=reads)], purpose='activities')
         await expect(conversation.locator('.activity-read')).to_have_text(['read · plan.md', 'read · launch.md'])
         await expect(reply).to_be_visible()
@@ -1293,21 +1319,21 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await toggle.click()
         await expect(conversation.locator('.activity-read')).to_have_count(0)
         await expect(draft).to_have_value('Keep this draft')
-        await self.emit(dict(type='execution.preparing', sessionId=voyage['sessionId']))
-        await self.emit(dict(type='permission.requested', sessionId=voyage['sessionId'], permissionId='p',
+        await self.emit(dict(type='execution.preparing', sessionId=dive['sessionId']))
+        await self.emit(dict(type='permission.requested', sessionId=dive['sessionId'], permissionId='p',
                              tool='write', permission='edit', patterns=['README.md'], details={}))
         await expect(page.get_by_role('button', name='Review permission')).to_have_count(0)
         await page.get_by_role('button', name='Allow once').click()
         self.assertEqual((await self.next_request('permission.reply'))['permissionId'], 'p')
         await expect(conversation.locator('.live-activity .loading-buoy')).to_be_visible()
-        await self.emit(dict(type='execution.completed', sessionId=voyage['sessionId']))
+        await self.emit(dict(type='execution.completed', sessionId=dive['sessionId']))
         await expect(conversation.locator('.loading-buoy')).to_have_count(0)
         await expect(toggle).to_be_visible()
         await expect(draft).to_be_visible()
         await expect(draft).to_have_value('Keep this draft')
         self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
 
-    async def check_voyage_buoy(self, parent):
+    async def check_dive_buoy(self, parent):
         await self.check_buoy(parent)
         label = parent.locator('.activity-label')
         await expect(label).to_have_css('font-size', '15px')
@@ -1317,57 +1343,57 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(slot['x'], text['x'] + text['width'])
         self.assertAlmostEqual(slot['y'] + slot['height'] / 2, text['y'] + text['height'] / 2, delta=2)
 
-    async def test_voyage_tabs_show_only_activity_status_while_reading_shared_messages(self):
+    async def test_dive_tabs_show_only_activity_status_while_reading_shared_messages(self):
         page = self.page
-        owner, voyage = await self.open_saved_voyage()
-        self.navigator_state['navigators'].append(dict(owner, id='peer', name='Design', voyages=[]))
-        owner['conavigatorIds'] = ['peer']
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        owner, dive = await self.open_saved_dive()
+        self.crewmate_state['crewmates'].append(dict(owner, id='peer', name='Design', dives=[]))
+        owner['cocrewmateIds'] = ['peer']
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(page.get_by_role('button', name='More actions: Design')).to_be_visible()
-        views = page.get_by_role('tablist', name='Voyage views')
+        views = page.get_by_role('tablist', name='Dive views')
         await expect(views).to_have_count(0)
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
-        await self.emit(dict(type='execution.preparing', sessionId=voyage['sessionId']))
+        await self.emit(dict(type='execution.preparing', sessionId=dive['sessionId']))
         call = dict(type='tool_call', toolName='read', callId='file', arguments=dict(filePath='private.md'))
         read = dict(id='read', role='assistant', content=[call])
-        await self.emit(dict(type='provider.message_arrived', sessionId=voyage['sessionId'], messages=[read]))
+        await self.emit(dict(type='provider.message_arrived', sessionId=dive['sessionId'], messages=[read]))
         activity = page.get_by_role('button', name='Activity · 1 step')
-        await self.check_voyage_buoy(activity)
+        await self.check_dive_buoy(activity)
         await expect(views).to_have_count(0)
         await activity.click()
         details = page.locator('.activity-read')
         await expect(details).to_contain_text('private.md')
-        voyage['exchanges'].append(dict(navigatorId='peer', sessionId='c' * 32,
-                                        messages=[dict(navigatorId='peer', text='Design approved.')]))
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        await expect(views.get_by_role('tab')).to_have_text(['Discussion', 'Co-Navigators'])
+        dive['exchanges'].append(dict(crewmateId='peer', sessionId='c' * 32,
+                                        messages=[dict(crewmateId='peer', text='Design approved.')]))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await expect(views.get_by_role('tab')).to_have_text(['Discussion', 'Co-Crewmates'])
         selected = views.get_by_role('tab', selected=True)
         status = page.get_by_role('status').filter(has_text='Activity')
         await expect(status).to_have_count(0)
         await expect(details).to_be_visible()
         await expect(selected).to_have_accessible_name('Discussion')
         await selected.focus()
-        for key, name in [('ArrowRight', 'Co-Navigators'), ('Home', 'Discussion'),
-                          ('End', 'Co-Navigators'), ('ArrowLeft', 'Discussion'), ('ArrowLeft', 'Co-Navigators')]:
+        for key, name in [('ArrowRight', 'Co-Crewmates'), ('Home', 'Discussion'),
+                          ('End', 'Co-Crewmates'), ('ArrowLeft', 'Discussion'), ('ArrowLeft', 'Co-Crewmates')]:
             await page.keyboard.press(key)
             await expect(selected).to_have_accessible_name(name)
             await expect(selected).to_be_focused()
             if name == 'Discussion':
                 await expect(status).to_have_count(0)
-                await self.check_voyage_buoy(activity)
+                await self.check_dive_buoy(activity)
             else:
                 await expect(status).to_have_text('Activity')
-                await self.check_voyage_buoy(status)
+                await self.check_dive_buoy(status)
                 await expect(activity).to_be_hidden()
                 await expect(details).to_be_hidden()
         await expect(page.get_by_text('Design approved.')).to_be_visible()
         reply = dict(id='answer', role='assistant', content=[dict(type='text', text='Private review complete.')])
-        _, records = self.histories[voyage['sessionId']]
+        _, records = self.histories[dive['sessionId']]
         records.extend([dict(id='summary', role='activity', content=[], count=1, kinds=['read']), reply])
-        await self.emit(dict(type='execution.completed', sessionId=voyage['sessionId'], messages=[reply]))
+        await self.emit(dict(type='execution.completed', sessionId=dive['sessionId'], messages=[reply]))
         await expect(status).to_have_count(0)
-        await expect(selected).to_have_accessible_name('Co-Navigators')
+        await expect(selected).to_have_accessible_name('Co-Crewmates')
         await expect(page.get_by_text('Design approved.')).to_be_visible()
         await expect(page.get_by_text('Private review complete.')).to_be_hidden()
         await page.keyboard.press('Escape')
@@ -1378,9 +1404,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(draft).to_have_value('Keep this draft')
         self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
 
-    async def test_voyage_legacy_navigation_history_keeps_the_original_draft(self):
+    async def test_dive_legacy_navigation_history_keeps_the_original_draft(self):
         page = self.page
-        _, voyage = await self.open_saved_voyage()
+        _, dive = await self.open_saved_dive()
         draft = page.get_by_label('Discussion draft', exact=True)
         await draft.fill('Keep this draft')
         navigation = page.get_by_role('button', name='Navigation history')
@@ -1388,12 +1414,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         work = dict(id='task', role='user', content=[dict(type='text', text='Write announcements')])
         progress = dict(id='progress', role='assistant', content=[dict(type='text', text='Preparing copy.')])
         self.histories[session['id']] = session, [work, progress]
-        voyage.update(navigationSessionId=session['id'], navigationRunning=True)
+        dive.update(navigationSessionId=session['id'], navigationRunning=True)
         await self.emit(dict(type='sessions.changed', sessions=[self.session, session]))
         await navigation.click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
-        await expect(page.get_by_role('heading', name=voyage['title'])).to_be_visible()
-        await expect(page.get_by_role('tablist', name='Voyage views')).to_have_count(0)
+        await expect(page.get_by_role('heading', name=dive['title'])).to_be_visible()
+        await expect(page.get_by_role('tablist', name='Dive views')).to_have_count(0)
         await expect(page.locator('#session-sidebar').get_by_text('Work session')).to_have_count(0)
         await expect(page.get_by_text('Preparing copy.')).to_be_visible()
         await expect(draft).to_have_count(0)
@@ -1412,12 +1438,12 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                              tool='write', permission='edit', patterns=['README.md'], details={}))
         await page.get_by_role('button', name='Allow once').click()
         self.assertEqual((await self.next_request('permission.reply'))['permissionId'], 'p')
-        await page.get_by_role('button', name='Back to voyage', exact=True).click()
-        self.assertEqual((await self.next_request('session.attach'))['sessionId'], voyage['sessionId'])
+        await page.get_by_role('button', name='Back to dive', exact=True).click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], dive['sessionId'])
         await expect(page.get_by_text('Running', exact=True)).to_be_visible()
-        voyage['navigationWaitingFor'] = 'permission'
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        await expect(page.locator('.voyage-actions').get_by_role('status')).to_have_text('Paused')
+        dive['navigationWaitingFor'] = 'permission'
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await expect(page.locator('.dive-actions').get_by_role('status')).to_have_text('Paused')
         await expect(draft).to_have_value('Keep this draft')
         await draft.press('Enter')
         self.assertEqual((await self.next_request('message.send'))['text'], 'Keep this draft')
@@ -1432,19 +1458,19 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await page.get_by_role('dialog').get_by_role('button', name='Continue').click()
         await self.next_request('execution.cancel')
 
-    async def test_voyage_exchanges_do_not_attach_or_expose_private_conversations(self):
+    async def test_dive_exchanges_do_not_attach_or_expose_private_conversations(self):
         page = self.page
-        owner, voyage = await self.open_saved_voyage()
+        owner, dive = await self.open_saved_dive()
         for key, name in [('c', 'Design'), ('d', 'QA')]:
-            session = dict(id=key * 32, title=f'{name} voyage', mode='sane')
+            session = dict(id=key * 32, title=f'{name} dive', mode='sane')
             self.histories[session['id']] = session, [dict(id='u', role='user', content=[dict(type='text', text=f'Private {name}')])]
-            peer_voyage = dict(voyage, title=session['title'], sessionId=session['id'], exchanges=[])
-            self.navigator_state['navigators'].append(dict(owner, id=key, name=name, voyages=[peer_voyage]))
-            voyage['exchanges'].append(dict(navigatorId=key, sessionId=session['id'], messages=[
-                dict(navigatorId=owner['id'], text=f'Ask {name}'), dict(navigatorId=key, text=f'Reply from {name}')]))
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        views = page.get_by_role('tablist', name='Voyage views')
-        await views.get_by_role('tab', name='Co-Navigators').click()
+            peer_dive = dict(dive, title=session['title'], sessionId=session['id'], exchanges=[])
+            self.crewmate_state['crewmates'].append(dict(owner, id=key, name=name, dives=[peer_dive]))
+            dive['exchanges'].append(dict(crewmateId=key, sessionId=session['id'], messages=[
+                dict(crewmateId=owner['id'], text=f'Ask {name}'), dict(crewmateId=key, text=f'Reply from {name}')]))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        views = page.get_by_role('tablist', name='Dive views')
+        await views.get_by_role('tab', name='Co-Crewmates').click()
         shared = page.get_by_role('region', name='Shared messages')
         await expect(shared.get_by_text('Ask QA')).to_be_visible()
         await expect(shared.get_by_text('Reply from QA')).to_be_visible()
@@ -1453,142 +1479,142 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text(re.compile('Private (Design|QA)'))).to_have_count(0)
         await expect(page.get_by_label('Discussion draft', exact=True)).to_be_hidden()
         await page.set_viewport_size(dict(width=390, height=800))
-        await expect(views.get_by_role('tab', selected=True)).to_have_accessible_name('Co-Navigators')
+        await expect(views.get_by_role('tab', selected=True)).to_have_accessible_name('Co-Crewmates')
         self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
         self.assertTrue(await page.evaluate('document.documentElement.scrollWidth === innerWidth'))
-        await page.get_by_role('button', name='Open QA’s voyage').click()
+        await page.get_by_role('button', name='Open QA’s dive').click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], 'd' * 32)
         await expect(page.get_by_text('Private QA')).to_be_visible()
         await expect(page.get_by_text('Reply from QA')).to_have_count(0)
         await expect(views).to_have_count(0)
         await expect(page.get_by_label('Discussion draft', exact=True)).to_be_visible()
 
-    async def test_voyage_management_keeps_sharing_and_navigation_revisions(self):
+    async def test_dive_management_keeps_sharing_and_navigation_revisions(self):
         page = self.page
-        owner, voyage = await self.open_saved_voyage()
+        owner, dive = await self.open_saved_dive()
         execution = dict(id='e' * 32, title='Work session', mode='slop')
         self.histories[execution['id']] = execution, [dict(id='turn', role='user', content=[dict(type='text', text='Write announcements')])]
-        voyage.update(navigationSessionId=execution['id'], navigationTurns=[dict(anchor='turn', revision=1)])
-        self.navigator_state['navigators'].append(dict(owner, id='peer', name='Design', voyages=[]))
-        owner['conavigatorIds'] = ['peer']
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        menu = page.get_by_role('navigation', name='Navigators')
-        await menu.get_by_role('button', name='Co-Navigators').click()
-        await self.confirm_voyage_detach()
+        dive.update(navigationSessionId=execution['id'], navigationTurns=[dict(anchor='turn', revision=1)])
+        self.crewmate_state['crewmates'].append(dict(owner, id='peer', name='Design', dives=[]))
+        owner['cocrewmateIds'] = ['peer']
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        menu = page.get_by_role('navigation', name='Crewmates')
+        await menu.get_by_role('button', name='Co-Crewmates').click()
+        await self.confirm_dive_detach()
         await page.get_by_role('button', name='Share message').click()
         dialog = page.get_by_role('dialog', name='Share message')
-        await dialog.get_by_role('button', name='Source voyage').click()
-        await dialog.get_by_role('option', name=voyage['title']).click()
-        await dialog.get_by_role('button', name='Co-Navigator').click()
+        await dialog.get_by_role('button', name='Source dive').click()
+        await dialog.get_by_role('option', name=dive['title']).click()
+        await dialog.get_by_role('button', name='Co-Crewmate').click()
         await dialog.get_by_role('option', name='Design').click()
         await dialog.get_by_label('Message', exact=True).fill('Only this text')
         await dialog.get_by_role('button', name='Share', exact=True).click()
-        share = await self.next_request('navigator.share')
-        self.assertEqual((share['sessionId'], share['peerId'], share['text']), (voyage['sessionId'], 'peer', 'Only this text'))
-        await self.emit(dict(type='navigator.state', requestId=share['requestId'], state=self.navigator_state))
+        share = await self.next_request('crewmate.share')
+        self.assertEqual((share['sessionId'], share['peerId'], share['text']), (dive['sessionId'], 'peer', 'Only this text'))
+        await self.emit(dict(type='crewmate.state', requestId=share['requestId'], state=self.crewmate_state))
         await page.get_by_role('button', name='Revision 1', exact=True).click()
         await page.get_by_role('button', name='Summer launch · Navigation · Turns 1').click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], execution['id'])
         await expect(page.get_by_text('Write announcements')).to_be_visible()
         await menu.get_by_role('button', name='Flows', exact=True).click()
-        await self.confirm_voyage_detach()
-        await page.get_by_role('button', name='Back to voyage', exact=True).click()
+        await self.confirm_dive_detach()
+        await page.get_by_role('button', name='Back to dive', exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], execution['id'])
         await expect(page.get_by_text('Write announcements')).to_be_visible()
 
-    async def test_voyage_buoys_follow_each_navigator_independently_of_the_open_view(self):
+    async def test_dive_buoys_follow_each_crewmate_independently_of_the_open_view(self):
         page = self.page
-        owner = await self.create_navigator()
+        owner = await self.create_crewmate()
         first = dict(sessionId='b' * 32, title='Summer launch', source='You', updatedAt=10,
                      running=True, turns=[], memories=[], exchanges=[])
         second = dict(first, sessionId='c' * 32, title='Winter launch', running=False,
                       navigationSessionId='d' * 32, navigationRunning=True)
         pending = dict(first, sessionId='e' * 32, title='Campaign review', waitingFor='permission', status='paused')
-        owner['voyages'] = [first, second, pending]
-        # A running direct Session must not light up its owner's Voyages.
-        self.navigator_state['navigators'].append(dict(owner, name='Design', id='peer', voyages=[],
+        owner['dives'] = [first, second, pending]
+        # A running direct Session must not light up its owner's Dives.
+        self.crewmate_state['crewmates'].append(dict(owner, name='Design', id='peer', dives=[],
                                                       sessions=[dict(first, sessionId='f' * 32)]))
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
-        sidebar = page.get_by_role('navigation', name='Navigators')
-        panel = page.get_by_role('region', name='Navigator', exact=True)
-        marketing = sidebar.locator('.navigator-row').filter(has_text='Marketing')
-        design = sidebar.locator('.navigator-row').filter(has_text='Design')
-        voyages = sidebar.get_by_role('button', name='Voyages')
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        sidebar = page.get_by_role('navigation', name='Crewmates')
+        panel = page.get_by_role('region', name='Crewmate', exact=True)
+        marketing = sidebar.locator('.crewmate-row').filter(has_text='Marketing')
+        design = sidebar.locator('.crewmate-row').filter(has_text='Design')
+        dives = sidebar.get_by_role('button', name='Dives')
         await expect(panel.get_by_role('status')).to_have_text('2 running')
         await expect(panel.locator('.flow-status')).to_have_text(['Running', 'Running', 'Paused'])
         await expect(panel.locator('.loading-buoy')).to_have_count(4)  # Name, section and both rows.
-        await expect(voyages.locator('.loading-buoy')).to_have_count(1)
+        await expect(dives.locator('.loading-buoy')).to_have_count(1)
         await expect(marketing.locator('.loading-buoy')).to_have_count(1)
         await expect(design.locator('.loading-buoy')).to_have_count(0)
-        await panel.get_by_role('button', name='Search voyages').click()
+        await panel.get_by_role('button', name='Search dives').click()
         await panel.get_by_role('searchbox').fill('review')
         await expect(panel.get_by_text(first['title'])).to_have_count(0)
         await expect(panel.locator('.loading-buoy')).to_have_count(2)
         await sidebar.get_by_role('button', name='Logbook').click()
         await expect(panel.get_by_role('heading', name='Logbook')).to_be_visible()
-        await expect(voyages.locator('.loading-buoy')).to_have_count(1)
+        await expect(dives.locator('.loading-buoy')).to_have_count(1)
         await expect(panel.locator('.loading-buoy')).to_have_count(1)
         await design.get_by_role('button', name='Design', exact=True).click()
         await expect(panel.get_by_role('status')).to_have_text('0 running')
-        await expect(voyages.locator('.loading-buoy')).to_have_count(0)
+        await expect(dives.locator('.loading-buoy')).to_have_count(0)
         await expect(marketing.locator('.loading-buoy')).to_have_count(1)
         first.update(running=False, status='completed')
         await self.emit(dict(type='sessions.changed', activity={}, sessions=[
-            dict(id=first['sessionId'], title=first['title'], voyage=True, unseenCompletion=True)]))
+            dict(id=first['sessionId'], title=first['title'], dive=True, unseenCompletion=True)]))
         await expect(marketing.locator('.anchor')).to_have_count(1)
         await marketing.locator('.recent-session').click()
         await expect(panel.get_by_role('status')).to_have_text('1 running')
         await expect(marketing.locator('.loading-buoy')).to_have_count(1)
-        await expect(voyages.locator('.loading-buoy')).to_have_count(1)
+        await expect(dives.locator('.loading-buoy')).to_have_count(1)
         second.update(navigationRunning=False, status='completed')
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(panel.get_by_role('status')).to_have_text('0 running')
         await expect(panel.locator('.flow-status')).to_have_text(['Completed', 'Completed', 'Paused'])
         await expect(panel.locator('.loading-buoy')).to_have_count(0)
         await expect(sidebar.locator('.loading-buoy')).to_have_count(0)
-        for item in (marketing, voyages, panel):
+        for item in (marketing, dives, panel):
             await expect(item.locator('.anchor')).to_have_count(1)
             await expect(item.get_by_role('img', name='Awaiting decision')).to_have_count(1)
 
-    async def test_voyage_alerts_stay_with_their_navigator_until_each_voyage_opens(self):
+    async def test_dive_alerts_stay_with_their_crewmate_until_each_dive_opens(self):
         page = self.page
-        navigator = await self.create_navigator()
+        crewmate = await self.create_crewmate()
         self.ready_info['session_pins'] = True
-        first = dict(id='b' * 32, title='Summer launch', voyage=True, pinned=True, unseenCompletion=True)
+        first = dict(id='b' * 32, title='Summer launch', dive=True, pinned=True, unseenCompletion=True)
         second = dict(id='c' * 32, title='Winter launch', unseenCompletion=True)  # Older daemon, no flag.
         other = dict(id='d' * 32, title='Other workspace voyage', voyage=True, unseenCompletion=True)
         sessions = [first, second, other, self.session]
         for session in (first, second):
-            navigator['voyages'].append(dict(sessionId=session['id'], title=session['title'], source='You',
+            crewmate['dives'].append(dict(sessionId=session['id'], title=session['title'], source='You',
                                               updatedAt=10, running=False, turns=[], memories=[], exchanges=[]))
             self.histories[session['id']] = session, []
-        await self.emit(dict(type='navigator.state', state=self.navigator_state, info=self.ready_info))
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state, info=self.ready_info))
         await self.emit(dict(type='sessions.changed', sessions=sessions, activity={}))
-        sidebar = page.get_by_role('navigation', name='Navigators')
-        panel = page.get_by_role('region', name='Navigator', exact=True)
+        sidebar = page.get_by_role('navigation', name='Crewmates')
+        panel = page.get_by_role('region', name='Crewmate', exact=True)
         await expect(sidebar.locator('.anchor')).to_have_count(2)
         await expect(panel.locator('.anchor')).to_have_count(2)
         await expect(page.locator('.recent-session-row .recent-session-title')).to_have_text([self.session['title']])
         await page.locator('button.sessions-more').click()
         await expect(page.get_by_role('dialog').locator('.recent-session-title')).to_have_text([self.session['title']])
         await page.keyboard.press('Escape')
-        await sidebar.get_by_role('button', name='Voyages').click()
+        await sidebar.get_by_role('button', name='Dives').click()
         self.assertFalse(any(r['type'] == 'session.attach' for r in self.requests))
         for index, session in enumerate((first, second)):
             await panel.get_by_role('button', name=re.compile(session['title'])).click()
             self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
-            await expect(page.get_by_role('button', name='Back to voyages')).to_be_visible()
+            await expect(page.get_by_role('button', name='Back to dives')).to_be_visible()
             del session['unseenCompletion']
             await self.emit(dict(type='sessions.changed', sessions=sessions, activity={}))
-            await page.get_by_role('button', name='Back to voyages').click()
-            await self.confirm_voyage_detach()
+            await page.get_by_role('button', name='Back to dives').click()
+            await self.confirm_dive_detach()
             await expect(panel.locator('.anchor')).to_have_count(1 - index)
             await expect(sidebar.locator('.anchor')).to_have_count(2 if not index else 0)
         await self.emit(dict(type='sessions.changed', activity={first['id']: dict(waitingFor='permission', working=True)}))
         await expect(sidebar.get_by_role('img', name='Awaiting decision')).to_have_count(2)
         await expect(panel.get_by_role('img', name='Awaiting decision')).to_have_count(1)
-        navigator['voyages'][1].update(navigationSessionId='e' * 32, navigationRunning=True, navigationWaitingFor='permission')
-        await self.emit(dict(type='navigator.state', state=self.navigator_state))
+        crewmate['dives'][1].update(navigationSessionId='e' * 32, navigationRunning=True, navigationWaitingFor='permission')
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(panel.get_by_role('img', name='Awaiting decision')).to_have_count(2)
         await expect(panel.get_by_role('button', name=re.compile(second['title']))).to_contain_text('Paused')
 
@@ -4186,10 +4212,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         legacy = dict(ordinary, id='legacy', activities=[dict(kind='tool', toolName='memory_read', activityIndex=0)])
         await self.send_history('legacy', self.session, [legacy])
         await expect(drawer.locator('.activity-dot')).to_have_attribute('data-kind', 'memory')
-        tools = ('memory_read', 'memory_save', 'memory_update', 'memory_delete', 'navigator_memory', 'voyage_memory')
+        tools = ('memory_read', 'memory_save', 'memory_update', 'memory_delete',
+                 'crewmate_memory', 'dive_memory', 'navigator_memory', 'voyage_memory')
         saved = dict(ordinary, id='saved', kinds=['memory'], count=len(tools))
         await self.send_history('memory', self.session, [saved])
-        await expect(drawer).to_contain_text('6 steps')
+        await expect(drawer).to_contain_text('8 steps')
         dot = drawer.locator('.activity-dot[data-kind=memory]')
         await expect(dot).to_have_css('background-color', DEPTH)
         await expect(drawer.locator('.activity-dot')).to_have_count(1)
@@ -4197,7 +4224,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await self.emit(dict(type='provider.message_arrived', messages=[dict(id='live', role='assistant', content=[
             dict(type='tool_call', toolName=tool, callId=tool, arguments={}) for tool in ('grep', 'read', 'memory_read')])]))
         await expect(drawer.locator('.activity-dot')).to_have_count(3)
-        await drawer.get_by_role('button', name='Activity · 9 steps').click()
+        await drawer.get_by_role('button', name='Activity · 11 steps').click()
         request = await self.next_request('session.activities')
         rows = [dict(kind='tool', toolName=tool, activityIndex=i, result=dict(isError=tool == 'memory_delete'))
                 for i, tool in enumerate(tools)]

@@ -1,7 +1,7 @@
 #include "legacy_flow_fixture.hpp"
 #include <daemon/flows/flow_blueprint.hpp>
 #include <daemon/flows/flow_store.hpp>
-#include <daemon/navigators/navigator_store.hpp>
+#include <daemon/crewmates/crewmate_store.hpp>
 #include <daemon/session/session_registry.hpp>
 #include <daemon/snapshots/turn_snapshot.hpp>
 #include <gtest/gtest.h>
@@ -1268,63 +1268,65 @@ TEST_F(FlowStoreTest, HumanValidationRequiresAnAgentVerdictAndNeverReceivesTechn
     EXPECT_THROW(store.resume(ROOT, source.runId, "source"), std::logic_error);
 }
 
-TEST_F(FlowStoreTest, NavigatorOwnershipComesOnlyFromCreationAndNeverTravelsWithTheDefinition) {
+TEST_F(FlowStoreTest, CrewmateOwnershipComesOnlyFromCreationAndNeverTravelsWithTheDefinition) {
     FlowStore store(directory);
     auto definition = flow({{agent("Build")}});
+    definition["crewmateId"] = "forged";
     definition["navigatorId"] = "forged";
     const auto userFlow = store.save(ROOT, definition);
-    const auto owned = store.save(ROOT, definition, {}, "navigator-a");
-    EXPECT_TRUE(store.navigatorId(ROOT, userFlow).empty());
-    EXPECT_EQ(store.navigatorId(ROOT, owned), "navigator-a");
-    EXPECT_THROW(store.navigatorId("/other", owned), std::invalid_argument);
-    EXPECT_THROW(store.navigatorId(ROOT, "missing"), std::invalid_argument);
+    const auto owned = store.save(ROOT, definition, {}, "crewmate-a");
+    EXPECT_TRUE(store.crewmateId(ROOT, userFlow).empty());
+    EXPECT_EQ(store.crewmateId(ROOT, owned), "crewmate-a");
+    EXPECT_THROW(store.crewmateId("/other", owned), std::invalid_argument);
+    EXPECT_THROW(store.crewmateId(ROOT, "missing"), std::invalid_argument);
     for (const auto& state : {store.catalog(ROOT), store.list(ROOT)}) {
-        EXPECT_FALSE(state.at("flows").at(0).contains("navigatorId"));
-        EXPECT_EQ(state.at("flows").at(1).at("navigatorId"), "navigator-a");
+        EXPECT_FALSE(state.at("flows").at(0).contains("crewmateId"));
+        EXPECT_EQ(state.at("flows").at(1).at("crewmateId"), "crewmate-a");
+        EXPECT_FALSE(state.at("flows").at(1).contains("navigatorId"));
     }
 
     definition.update({{"id", owned}, {"name", "Edited"}});
-    store.save(ROOT, definition, {}, "navigator-b");
-    EXPECT_FALSE(store.definition(ROOT, owned).at("flow").contains("navigatorId"));
+    store.save(ROOT, definition, {}, "crewmate-b");
+    EXPECT_FALSE(store.definition(ROOT, owned).at("flow").contains("crewmateId"));
     const auto blueprint = store.exportBlueprint(ROOT, owned);
-    EXPECT_FALSE(flow_blueprint::decode(blueprint).contains("navigatorId"));
+    EXPECT_FALSE(flow_blueprint::decode(blueprint).contains("crewmateId"));
     const auto copy = store.importBlueprint(ROOT, blueprint);
     FlowStore reopened(directory);
-    EXPECT_EQ(reopened.navigatorId(ROOT, owned), "navigator-a");
-    EXPECT_TRUE(reopened.navigatorId(ROOT, copy).empty());
+    EXPECT_EQ(reopened.crewmateId(ROOT, owned), "crewmate-a");
+    EXPECT_TRUE(reopened.crewmateId(ROOT, copy).empty());
 }
 
-TEST_F(FlowStoreTest, NavigatorBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheOwner) {
+TEST_F(FlowStoreTest, CrewmateBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheOwner) {
     FlowStore store(directory);
-    const auto owned = store.save(ROOT, validationGraph(false), {}, "navigator-a");
+    const auto owned = store.save(ROOT, validationGraph(false), {}, "crewmate-a");
     const auto user = store.save(ROOT, flow({{agent("Build")}}));
     store.submit(ROOT, owned, "Check");
-    EXPECT_TRUE(store.hasActiveNavigatorRuns("navigator-a"));
-    EXPECT_FALSE(store.hasActiveNavigatorRuns("navigator-b"));
+    EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
+    EXPECT_FALSE(store.hasActiveCrewmateRuns("crewmate-b"));
     const auto source = store.ready(ROOT).at(0);
     store.start(source.runId, "source");
-    EXPECT_TRUE(store.hasActiveNavigatorRuns("navigator-a"));
+    EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
     store.finish(source.runId, true, "OK");
     const auto human = store.ready(ROOT).at(0);
     store.start(human.runId, "validator");
-    EXPECT_TRUE(store.hasActiveNavigatorRuns("navigator-a"));
+    EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
     store.decide(ROOT, human.runId, "validator", true, "");
     complete(store, store.ready(ROOT).at(0));
     store.submit(ROOT, user, "Build");
-    EXPECT_FALSE(store.hasActiveNavigatorRuns("navigator-a"));
+    EXPECT_FALSE(store.hasActiveCrewmateRuns("crewmate-a"));
 }
 
-TEST_F(FlowStoreTest, DeletedNavigatorKeepsHistoryButCannotSubmitTriggerOrFireTimersAfterRestart) {
+TEST_F(FlowStoreTest, DeletedCrewmateKeepsHistoryButCannotSubmitTriggerOrFireTimersAfterRestart) {
     bool deleted = false;
-    const auto isDeleted = [&](const std::string& id) { return deleted && id == "navigator-a"; };
+    const auto isDeleted = [&](const std::string& id) { return deleted && id == "crewmate-a"; };
     const auto clock = [&] { return now; };
     FlowStore store(directory, clock, isDeleted);
-    const auto owned = store.save(ROOT, timedBatch(), {}, "navigator-a");
+    const auto owned = store.save(ROOT, timedBatch(), {}, "crewmate-a");
     const auto user = store.save(ROOT, timedBatch());
     store.submit(ROOT, owned, "Check");
     const auto source = store.ready(ROOT).at(0);
     complete(store, source);
-    ASSERT_FALSE(store.hasActiveNavigatorRuns("navigator-a"));
+    ASSERT_FALSE(store.hasActiveCrewmateRuns("crewmate-a"));
     ASSERT_EQ(store.nextDeadline(), now + 5'000);
     const auto before = store.list(ROOT);
     ASSERT_TRUE(before.at("batches").at(0).at("canTrigger"));
@@ -1351,10 +1353,10 @@ TEST_F(FlowStoreTest, DeletedNavigatorKeepsHistoryButCannotSubmitTriggerOrFireTi
     EXPECT_EQ(jobs.front().flowId, user);
 }
 
-TEST_F(FlowStoreTest, DeletedNavigatorCannotStartAQueuedJobOrResumeAFailedOne) {
+TEST_F(FlowStoreTest, DeletedCrewmateCannotStartAQueuedJobOrResumeAFailedOne) {
     bool deleted = false;
     FlowStore store(directory, {}, [&](const std::string&) { return deleted; });
-    const auto owned = store.save(ROOT, flow({{agent("Build")}}), {}, "navigator-a");
+    const auto owned = store.save(ROOT, flow({{agent("Build")}}), {}, "crewmate-a");
     store.submit(ROOT, owned, "First");
     const auto failed = store.ready(ROOT).at(0);
     store.start(failed.runId, "failed");
@@ -1371,7 +1373,7 @@ TEST_F(FlowStoreTest, DeletedNavigatorCannotStartAQueuedJobOrResumeAFailedOne) {
     EXPECT_THROW(store.resume(ROOT, failed.runId, "failed"), std::logic_error);
 }
 
-TEST_F(FlowStoreTest, CompletedJobConversationKeepsItsNavigatorGuardAfterRestart) {
+TEST_F(FlowStoreTest, CompletedJobConversationKeepsItsCrewmateGuardAfterRestart) {
     SessionInfo job, linked;
     job.flowJob = linked.flowJob = true;
     std::string owner;
@@ -1379,8 +1381,8 @@ TEST_F(FlowStoreTest, CompletedJobConversationKeepsItsNavigatorGuardAfterRestart
         SessionRegistry registry(directory, {});
         auto& store = registry.flows();
         const auto user = store.save(ROOT, flow({{agent("Build")}}));
-        owner = registry.navigators().apply(ROOT, {{"type", "navigator.save"}, {"name", "Reviewer"},
-            {"prompt", "Review builds"}, {"flowIds", {user}}, {"conavigatorIds", json::array()}}, store);
+        owner = registry.crewmates().apply(ROOT, {{"type", "crewmate.save"}, {"name", "Reviewer"},
+            {"prompt", "Review builds"}, {"flowIds", {user}}, {"cocrewmateIds", json::array()}}, store);
         const auto owned = store.save(ROOT, flow({{agent("Review")}}), {}, owner);
         store.submit(ROOT, owned, "Check");
         store.submit(ROOT, user, "Build");
@@ -1391,40 +1393,74 @@ TEST_F(FlowStoreTest, CompletedJobConversationKeepsItsNavigatorGuardAfterRestart
         }
         ASSERT_FALSE(job.id.empty());
         ASSERT_FALSE(linked.id.empty());
-        EXPECT_FALSE(store.hasActiveNavigatorRuns(owner));
-        EXPECT_EQ(registry.navigatorOwner(job), owner);
-        EXPECT_NO_THROW(registry.requireNavigatorWritable(job));
-        registry.navigators().apply(ROOT, {{"type", "navigator.delete"}, {"navigatorId", owner}, {"revision", 1}}, store);
-        EXPECT_THROW(registry.requireNavigatorWritable(job), std::logic_error);
+        EXPECT_FALSE(store.hasActiveCrewmateRuns(owner));
+        EXPECT_EQ(registry.crewmateOwner(job), owner);
+        EXPECT_NO_THROW(registry.requireCrewmateWritable(job));
+        registry.crewmates().apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", owner}, {"revision", 1}}, store);
+        EXPECT_THROW(registry.requireCrewmateWritable(job), std::logic_error);
     }
     SessionRegistry restored(directory, {});
-    EXPECT_EQ(restored.navigatorOwner(job), owner);
-    EXPECT_THROW(restored.requireNavigatorWritable(job), std::logic_error);
-    EXPECT_TRUE(restored.navigatorOwner(linked).empty());
-    EXPECT_NO_THROW(restored.requireNavigatorWritable(linked));
+    EXPECT_EQ(restored.crewmateOwner(job), owner);
+    EXPECT_THROW(restored.requireCrewmateWritable(job), std::logic_error);
+    EXPECT_TRUE(restored.crewmateOwner(linked).empty());
+    EXPECT_NO_THROW(restored.requireCrewmateWritable(linked));
 }
 
-TEST_F(FlowStoreTest, NavigatorOwnershipSurvivesUndoAndRedoAcrossRestarts) {
+TEST_F(FlowStoreTest, CrewmateOwnershipSurvivesUndoAndRedoAcrossRestarts) {
     FlowStore store(directory);
     std::vector<FlowChange> changes;
     const FlowStore::Journal journal = [&](FlowChange change, const auto& commit) {
         changes.push_back(std::move(change));
         commit();
     };
-    const auto id = store.save(ROOT, flow({{agent("A")}}), journal, "navigator-a");
+    const auto id = store.save(ROOT, flow({{agent("A")}}), journal, "crewmate-a");
     const auto etag = store.definition(ROOT, id).at("etag").get<std::string>();
     store.edit(ROOT, id, etag, json::array({{{"op", "replace"}, {"path", "/name"}, {"value", "Renamed"}}}), journal);
     ASSERT_EQ(changes.size(), 2u);
     FlowStore reopened(directory);
     reopened.navigate(ROOT, {changes[1]}, false, false);
-    EXPECT_EQ(reopened.navigatorId(ROOT, id), "navigator-a");
+    EXPECT_EQ(reopened.crewmateId(ROOT, id), "crewmate-a");
     reopened.navigate(ROOT, {changes[0]}, false, false);
-    EXPECT_THROW(reopened.navigatorId(ROOT, id), std::invalid_argument);
+    EXPECT_THROW(reopened.crewmateId(ROOT, id), std::invalid_argument);
     reopened.navigate(ROOT, changes, true, false);
-    EXPECT_EQ(FlowStore(directory).navigatorId(ROOT, id), "navigator-a");
+    EXPECT_EQ(FlowStore(directory).crewmateId(ROOT, id), "crewmate-a");
 }
 
-TEST_F(FlowStoreTest, ExistingSqliteFlowsRemainUserOwnedWhenAddingNavigatorOwnership) {
+TEST_F(FlowStoreTest, LegacyOwnerAndExactUndoSnapshotsSurviveTheCrewmateRename) {
+    FlowChange edit;
+    {
+        FlowStore store(directory);
+        auto definition = flow({{agent("A")}});
+        definition["name"] = "Navigator voyage";
+        const auto id = store.save(ROOT, definition);
+        definition.update({{"id", id}, {"name", "Renamed"}});
+        store.save(ROOT, definition, [&](FlowChange change, const auto& commit) {
+            edit = std::move(change);
+            commit();
+        });
+    }
+    // Populate the historical storage fields independently of the current owner serializer.
+    SessionDatabase(directory / "flows.sqlite").execute("UPDATE flows SET navigatorId='nav_legacy'");
+    for (auto* snapshot : {&edit.before, &edit.after}) {
+        auto data = json::parse(*snapshot);
+        data["navigatorId"] = "nav_legacy";
+        *snapshot = data.dump();
+    }
+    FlowStore reopened(directory);
+    EXPECT_EQ(reopened.catalog(ROOT).at("flows").at(0).at("crewmateId"), "nav_legacy");
+    auto conflict = edit;
+    conflict.after += ' ';
+    EXPECT_THROW(reopened.navigate(ROOT, {conflict}, false, false), std::logic_error);
+    reopened.navigate(ROOT, {edit}, false, false);
+    EXPECT_EQ(reopened.definition(ROOT, edit.flowId).at("flow").at("name"), "Navigator voyage");
+    FlowStore restored(directory);
+    restored.navigate(ROOT, {edit}, false, true);
+    restored.navigate(ROOT, {edit}, true, false);
+    EXPECT_EQ(restored.crewmateId(ROOT, edit.flowId), "nav_legacy");
+    EXPECT_EQ(restored.definition(ROOT, edit.flowId).at("flow").at("name"), "Renamed");
+}
+
+TEST_F(FlowStoreTest, ExistingSqliteFlowsRemainUserOwnedWhenAddingCrewmateOwnership) {
     const auto id = FlowStore(directory).save(ROOT, flow({{agent("A")}}));
     {
         SessionDatabase db(directory / "flows.sqlite");
@@ -1432,13 +1468,13 @@ TEST_F(FlowStoreTest, ExistingSqliteFlowsRemainUserOwnedWhenAddingNavigatorOwner
     }
     std::ofstream(directory / "flows.json") << json{{"schema", 10}};
     FlowStore migrated(directory);
-    EXPECT_TRUE(migrated.navigatorId(ROOT, id).empty());
-    const auto owned = migrated.save(ROOT, flow({{agent("B")}}), {}, "navigator-b");
+    EXPECT_TRUE(migrated.crewmateId(ROOT, id).empty());
+    const auto owned = migrated.save(ROOT, flow({{agent("B")}}), {}, "crewmate-b");
     // Retry an interrupted marker update without losing the stored owner.
     std::ofstream(directory / "flows.json") << json{{"schema", 10}};
     FlowStore reopened(directory);
-    EXPECT_TRUE(reopened.navigatorId(ROOT, id).empty());
-    EXPECT_EQ(reopened.navigatorId(ROOT, owned), "navigator-b");
+    EXPECT_TRUE(reopened.crewmateId(ROOT, id).empty());
+    EXPECT_EQ(reopened.crewmateId(ROOT, owned), "crewmate-b");
 }
 
 TEST_F(FlowStoreTest, CatalogAndSubmissionUseOnlyTheSelectedInputOfTheCurrentRevision) {

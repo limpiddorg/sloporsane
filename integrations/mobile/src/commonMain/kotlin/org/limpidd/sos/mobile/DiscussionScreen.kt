@@ -117,7 +117,7 @@ internal fun DiscussionScreen(
     onFlow: (String) -> Unit = {},
     onInboxBack: (() -> Unit)? = null,
     onOpenRun: (FlowRun) -> Unit = {},
-    navigatorActions: NavigatorActions? = null,
+    crewmateActions: CrewmateActions? = null,
 ) {
     var showStop by remember { mutableStateOf(false) }
     var showDefaults by remember(state.sessionId) { mutableStateOf(false) }
@@ -131,12 +131,12 @@ internal fun DiscussionScreen(
     val turnStart = remember(state.sessionId, state.turnRequestId, running) { kotlin.time.TimeSource.Monotonic.markNow() }
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projectedHistory = timeline.update(currentRecords())
-    val owner = if (navigatorActions != null) state.navigatorOwner else null
-    val readOnly = state.readOnlyNavigatorChat
-    val voyage = owner?.voyages?.find { it.sessionId == state.sessionId || state.sessionId.isNotBlank() && it.navigationSessionId == state.sessionId }
+    val owner = if (crewmateActions != null) state.crewmateOwner else null
+    val readOnly = state.readOnlyCrewmateChat
+    val dive = owner?.dives?.find { it.sessionId == state.sessionId || state.sessionId.isNotBlank() && it.navigationSessionId == state.sessionId }
     val session = owner?.sessions?.find { it.sessionId == state.sessionId }
-    if (owner != null && voyage != null && voyage.navigationSessionId.isNotBlank() && voyage.navigationSessionId == state.sessionId && navigatorActions != null) {
-        NavigationJournal(state, controller, owner, voyage, projectedHistory, navigatorActions)
+    if (owner != null && dive != null && dive.navigationSessionId.isNotBlank() && dive.navigationSessionId == state.sessionId && crewmateActions != null) {
+        NavigationJournal(state, controller, owner, dive, projectedHistory, crewmateActions)
         return
     }
     var showActivity by remember(state.sessionId) { mutableStateOf(false) }
@@ -177,9 +177,9 @@ internal fun DiscussionScreen(
         }
     }
     val activeActivity = if (generating) rows.activeActivity(waits.isNotEmpty()) else null
-    if (showActivity && owner != null && voyage != null && navigatorActions != null) SettingsPanel("Activity", { showActivity = false }) {
-        if (voyage.navigationSessionId.isNotBlank()) NavigatorLink("Navigation history", state.sessionReady) {
-            navigatorActions.chat(owner.id, false, voyage.navigationSessionId)
+    if (showActivity && owner != null && dive != null && crewmateActions != null) SettingsPanel("Activity", { showActivity = false }) {
+        if (dive.navigationSessionId.isNotBlank()) CrewmateLink("Navigation history", state.sessionReady) {
+            crewmateActions.chat(owner.id, false, dive.navigationSessionId)
         }
         val activities = rows.filterIsInstance<ActivityRow>()
         if (activities.isEmpty()) Muted("No activity on this page.")
@@ -201,7 +201,7 @@ internal fun DiscussionScreen(
         }
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
-    val showSessionMemory = state.latest && session != null && navigatorActions != null
+    val showSessionMemory = state.latest && session != null && crewmateActions != null
     val extras = waits.size + (if (showSessionMemory) 1 else 0) + if (state.uncertainSend) 1 else 0
     val desktop = rememberDesktop(controller, if (chatVisible && !readOnly) state.desktopTarget(reading.active, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.active == null }
@@ -262,7 +262,7 @@ internal fun DiscussionScreen(
             0.65f to background.copy(alpha = 0.72f), 1f to background.copy(alpha = 0f))
     }
     val menuHeight = when {
-        validation || voyage != null -> 0.dp
+        validation || dive != null -> 0.dp
         owner != null -> 16.dp
         else -> 72.dp
     }
@@ -302,8 +302,8 @@ internal fun DiscussionScreen(
     val open = turnFileViewer(state, controller, rows, markdown, flow, files = files, unavailable = unavailable, annotate = annotate)
     val imageSlots = files?.slots ?: remember { Semaphore(2) }
     Column(Modifier.fillMaxSize().background(gradient), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (owner != null && navigatorActions != null) Column(Modifier.widthIn(max = 832.dp)) {
-            NavigatorChatBar(state, controller, owner, session ?: voyage, navigatorActions) {
+        if (owner != null && crewmateActions != null) Column(Modifier.widthIn(max = 832.dp)) {
+            CrewmateChatBar(state, controller, owner, session ?: dive, crewmateActions) {
                 ReplyWatchAnchor(state, controller, chatVisible, Modifier)
             }
         }
@@ -318,14 +318,14 @@ internal fun DiscussionScreen(
                     val reconnect = !state.connected && !state.connecting
                     val older = evaluations.isEmpty() && state.page.flag("hasOlder")
                     val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
-                    if (owner != null && voyage != null && navigatorActions != null) {
-                        VoyageDetails(state, owner, voyage, navigatorActions) { showActivity = true }
+                    if (owner != null && dive != null && crewmateActions != null) {
+                        DiveDetails(state, owner, dive, crewmateActions) { showActivity = true }
                     }
                     if (emptyChat && owner != null && !readOnly && state.sessionId.isBlank()) {
                         Column(Modifier.fillParentMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
                             ChatIcon.Compass.Draw(Lagoon, Modifier.size(36.dp))
-                            Muted(if (state.navigatorSession) "Ask a question or describe a task." else "Describe the objective of this voyage.")
+                            Muted(if (state.crewmateSession) "Ask a question or describe a task." else "Describe the objective of this dive.")
                         }
                     } else if (emptyChat && owner == null && !temporary) Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -379,7 +379,7 @@ internal fun DiscussionScreen(
                             } else null
                             if (index == planIndex) ImplementationPlanDrawer(plan, state, controller)
                             else if (!planMessage) MessageCard(row, markdown, openFile = openFile, flow = flow,
-                                navigatorName = owner?.name,
+                                crewmateName = owner?.name,
                                 highlight = state.unseenReply?.takeIf {
                                     chatVisible && state.sessionReady && !state.busy && run == null && it.matches(state.sessionId, row)
                                 },
@@ -455,7 +455,7 @@ internal fun DiscussionScreen(
                     }
                 }
                 if (showSessionMemory) item(key = "session-memory") {
-                    NavigatorLink("View memory") { navigatorActions.show(NavigatorPage.NOTES) }
+                    CrewmateLink("View memory") { crewmateActions.show(CrewmatePage.NOTES) }
                 }
                 if (parentDesktop != null) desktopRows(parentDesktop, state.mode, desktopModifier)
                 for ((id, label) in waits) item(key = "wait:$id") {
@@ -497,9 +497,9 @@ internal fun DiscussionScreen(
         }
         if (readOnly) {
             Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-                if (state.deletedNavigator) DeletedNavigatorNotice()
-                else if (navigatorActions != null) CompletedVoyageNotice(state.canStartNew) {
-                    navigatorActions.chat(state.navigatorId, false, "")
+                if (state.deletedCrewmate) DeletedCrewmateNotice()
+                else if (crewmateActions != null) CompletedDiveNotice(state.canStartNew) {
+                    crewmateActions.chat(state.crewmateId, false, "")
                 }
             }
             return@Column
@@ -525,8 +525,8 @@ internal fun DiscussionScreen(
             if (!state.archive && (run == null || runComposer || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), chatVisible && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-                if (voyage?.voyageStatus() == "paused" && state.canCompose && !state.busy) {
-                    PausedVoyageNotice(voyage.pauseReason == "validation")
+                if (dive?.diveStatus() == "paused" && state.canCompose && !state.busy) {
+                    PausedDiveNotice(dive.pauseReason == "validation")
                 }
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
                 else if (prompt != null) key(state.endpoint, state.sessionId, prompt.str("questionId")) {
@@ -647,14 +647,14 @@ private fun WorkspacePath(path: String, state: MobileState, controller: MobileCo
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.weight(1f).clickable(enabled = state.sessionReady && !state.busy && !state.implementationView && state.newNavigatorChat == null,
+        Row(Modifier.weight(1f).clickable(enabled = state.sessionReady && !state.busy && !state.implementationView && state.newCrewmateChat == null,
             role = Role.Button, onClickLabel = "Choose workspace", onClick = onFolders).heightIn(min = 44.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             ChatIcon.Folder.Draw(color, Modifier.size(15.dp))
             LeadingEllipsisText(path, Modifier.weight(1f), style = style, color = color)
         }
         git.value?.takeIf { it.str("workspace") == path && it.str("branch").isNotEmpty() }?.let { repo ->
-            Row(Modifier.weight(1.2f).clickable(enabled = state.sessionReady && !state.archive && state.newNavigatorChat == null, role = Role.Button,
+            Row(Modifier.weight(1.2f).clickable(enabled = state.sessionReady && !state.archive && state.newCrewmateChat == null, role = Role.Button,
                 onClickLabel = "Open worktrees", onClick = onWorktrees).heightIn(min = 44.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End)) {
                 ChatIcon.Branch.Draw(color, Modifier.size(15.dp))
@@ -908,7 +908,7 @@ private fun ComposerButtons(action: String, canSend: Boolean, onSend: () -> Unit
 @Composable
 private fun Composer(state: MobileState, controller: MobileController, modeModifier: Modifier,
                      currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, annotate: ((AnnotationRequest) -> Unit)?,
-                     focusAfterSave: MutableState<Boolean>, navigatorName: String?, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
+                     focusAfterSave: MutableState<Boolean>, crewmateName: String?, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
     val draft = currentDraft()
     var input by remember(state.sessionId) { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
     var attaching by remember { mutableStateOf(false) }
@@ -1006,8 +1006,8 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
                         state.unavailableSession.isNotEmpty() -> "Resume a session to send"
                         !state.implementationView && state.info.str("active_implementation_id").isNotEmpty() -> "Finish implementation first"
                         state.busy -> "Draft next message"
-                        navigatorName != null && state.currentVoyage?.voyageStatus() == "paused" -> "Reply to $navigatorName"
-                        else -> "Message ${navigatorName ?: "SOS"}"
+                        crewmateName != null && state.currentDive?.diveStatus() == "paused" -> "Reply to $crewmateName"
+                        else -> "Message ${crewmateName ?: "SOS"}"
                     }
                     ComposerField(input, placeholder, draftFocus, draftFocused,
                         enabled = !state.archive && state.unavailableSession.isEmpty(), readOnly = !enabled,

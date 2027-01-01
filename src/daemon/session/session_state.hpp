@@ -66,8 +66,8 @@ struct SessionInfo {
     AgentWorktree::Location linkedWorktree;
     bool flowSwitch = false;
     bool flowJob = false; // Hide even if binding the new journal fails or the flow store is offline.
-    bool navigationWorker = false; // Keep Navigation private even when the Navigator store is offline.
-    bool navigatorRouting = false; // Internal, never a resumable chat or preview.
+    bool navigationWorker = false; // Keep Navigation private even when the Crewmate store is offline.
+    bool crewmateRouting = false; // Internal, never a resumable chat or preview.
     MemoryMode memoryMode = MemoryMode::OFF;
     std::filesystem::path worktreeFallback(const std::filesystem::path& launch) const;
     void moveWorkspace(const std::filesystem::path& destination, bool replacingSource, AgentWorktree::Location location = {});

@@ -23,7 +23,8 @@ from .workspace_path import WorkspacePath
 from .turn_activity import ProcessWaiting
 
 SHELL_TOOLS = ("bash", "wait", "bash_prompt")
-MEMORY_TOOLS = ("memory_read", "memory_save", "memory_update", "memory_delete", "navigator_memory", "voyage_memory")
+MEMORY_TOOLS = ("memory_read", "memory_save", "memory_update", "memory_delete",
+                "crewmate_memory", "dive_memory", "navigator_memory", "voyage_memory")
 
 
 def tool_activity_kind(tool: str, skill_script: str | None = None) -> str:

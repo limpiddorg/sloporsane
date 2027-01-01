@@ -1,0 +1,541 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package org.limpidd.sos.mobile
+
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.*
+
+class CrewmateControllerTest {
+    private val info = obj("crewmates" to true, "workspace" to "/fixture", "session_watch" to true)
+    private val reviewer = obj("id" to "nav_07", "name" to "Reviewer", "prompt" to "Review migrations", "revision" to 1,
+        "sessions" to emptyList<Record>(), "dives" to emptyList<Record>())
+    private val other = obj("id" to "nav_08", "name" to "Planner", "revision" to 1,
+        "sessions" to listOf(obj("sessionId" to "planning")), "dives" to emptyList<Record>())
+
+    private fun catalog(vararg crewmates: Record) = obj("crewmates" to crewmates.toList(), "flows" to emptyList<Record>())
+
+    private fun TestWire.initialList(sessions: List<Record> = emptyList()): Record {
+        val watch = take("session.list")
+        assertTrue(watch.flag("watch"))
+        reply(watch, "session.listed", "sessions" to sessions)
+        return take("crewmate.list")
+    }
+
+    private fun TestScope.finishAttachment(wire: TestWire, snapshot: Record) {
+        runCurrent()
+        wire.finishBtwList()
+        wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to snapshot)
+        runCurrent()
+    }
+
+    @Test
+    fun unsupportedDaemonsNeverReceiveCrewmateRequestsOrBindings() = runTest {
+        withController { controller, (wire) ->
+            assertFalse(controller.state.value.crewmates)
+            controller.listCrewmates()
+            controller.crewmateRequest("crewmate.save", "name" to "Reviewer")
+            controller.task { controller.openCrewmate("nav_07", direct = true) }
+            wire.emit("sessions.changed", "catalogChanged" to true)
+            runCurrent()
+            wire.assertNoRequest()
+            controller.editDraft("Ordinary message")
+            controller.submit()
+            runCurrent()
+            val sent = wire.take("message.send")
+            assertFalse("crewmateId" in sent || "crewmateSession" in sent)
+        }
+    }
+
+    @Test
+    fun explicitFalseForCrewmatesStillHonoursAnEnabledLegacyCatalog() = runTest {
+        val legacy = obj("crewmates" to false, "navigators" to true, "workspace" to "/fixture")
+        withController(info = legacy) { controller, (wire) ->
+            wire.reply(wire.take("session.list"), "session.listed", "sessions" to emptyList<Record>())
+            val snapshot = obj("navigators" to listOf(obj("id" to "legacy")), "flows" to emptyList<Record>())
+            wire.reply(wire.take("navigator.list"), "navigator.state", "state" to snapshot)
+            runCurrent()
+            assertTrue(controller.state.value.crewmates)
+            assertEquals("legacy", controller.state.value.crewmateCatalog.crewmates.single().id)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun legacyConnectionUsesOldKeysOnlyOnTheWireAndRenegotiatesOnReconnect() = runTest {
+        val legacy = obj("navigators" to true, "workspace" to "/fixture", "session_watch" to true)
+        withController(connectionCount = 2, info = legacy) { controller, (first, second) ->
+            val owner = obj("id" to "nav_07", "name" to "Navigator", "revision" to 1)
+            val snapshot = obj("navigators" to listOf(owner), "flows" to emptyList<Record>())
+            first.reply(first.take("session.list"), "session.listed", "sessions" to emptyList<Record>())
+            first.reply(first.take("navigator.list"), "navigator.state", "state" to snapshot)
+            runCurrent()
+            assertTrue(controller.state.value.crewmates)
+            val text = "Navigator: Created voyage, crewmateId and dive"
+            var saved = ""
+            controller.crewmateRequest("crewmate.save", "crewmateId" to "nav_07", "revision" to 1,
+                "name" to "Navigator", "prompt" to text, "flowIds" to emptyList<String>(),
+                "cocrewmateIds" to listOf("peer")) { saved = it }
+            runCurrent()
+            val save = first.take("navigator.save")
+            assertEquals("nav_07", save.str("navigatorId"))
+            assertEquals(listOf("peer"), save.words("conavigatorIds"))
+            assertEquals(text, save.str("prompt"))
+            assertFalse("crewmateId" in save || "cocrewmateIds" in save)
+            first.reply(save, "navigator.state", "navigatorId" to "nav_07", "state" to snapshot)
+            runCurrent()
+            assertEquals("nav_07", saved)
+
+            val listener = obj("kind" to "dive", "name" to "dive", "text" to text, "sourceSessionId" to "dive")
+            controller.crewmateRequest("crewmate.listen", "crewmateId" to saved, "revision" to 1, "listener" to listener)
+            runCurrent()
+            val listen = first.take("navigator.listen")
+            assertEquals(Record(listener + obj("kind" to "voyage")), listen.obj("listener"))
+            first.reply(listen, "navigator.state", "state" to snapshot)
+            runCurrent()
+            controller.task { controller.openCrewmate(saved, direct = true) }
+            runCurrent()
+            first.reply(first.take("session.new"), "session.reset", "info" to legacy)
+            runCurrent()
+            controller.editDraft(text)
+            controller.submit()
+            runCurrent()
+            val sent = first.take("message.send")
+            assertEquals(text, sent.str("text"))
+            assertEquals(saved, sent.str("navigatorId"))
+            assertTrue(sent.flag("navigatorSession"))
+            assertFalse("crewmateId" in sent || "crewmateSession" in sent)
+            first.reply(sent, "request.failed", "error" to "No provider")
+            runCurrent()
+
+            assertEquals("daemon.ready", second.receive().kind)
+            second.emit("daemon.ready", "protocolVersion" to 7, "info" to Record(info + legacy))
+            first.drop()
+            advanceTimeBy(1_000)
+            second.reply(second.initialList(), "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            assertEquals(text, controller.state.value.draft.text)
+            controller.submit()
+            runCurrent()
+            val retry = second.take("message.send")
+            assertEquals(saved, retry.str("crewmateId"))
+            assertTrue(retry.flag("crewmateSession"))
+            assertFalse("navigatorId" in retry || "navigatorSession" in retry)
+        }
+    }
+
+    @Test
+    fun creatingFromAnEmptyCatalogUsesOnlyTheConfirmedIdAndNeverRetriesARejectedSave() = runTest {
+        withController(info = info) { controller, (wire) ->
+            wire.reply(wire.initialList(), "crewmate.state", "state" to catalog())
+            runCurrent()
+            assertTrue(controller.state.value.crewmates)
+            assertTrue(controller.state.value.crewmateCatalog.crewmates.isEmpty())
+            val saved = mutableListOf<String>()
+            fun create(): Record {
+                controller.crewmateRequest("crewmate.save", "name" to "Reviewer", "prompt" to "Review migrations",
+                    "flowIds" to emptyList<String>(), "cocrewmateIds" to emptyList<String>()) { saved += it }
+                runCurrent()
+                return wire.take("crewmate.save")
+            }
+            val rejected = create()
+            assertFalse("crewmateId" in rejected || "revision" in rejected || "workspace" in rejected)
+            assertEquals("Review migrations", rejected.str("prompt"))
+            wire.reply(rejected, "request.failed", "error" to "Name conflict")
+            runCurrent()
+            assertEquals("Name conflict", controller.state.value.crewmateError)
+            assertFalse(controller.state.value.crewmateBusy)
+            assertEquals("", controller.state.value.failure)
+            wire.assertNoRequest()
+
+            val retry = create()
+            wire.reply(rejected, "crewmate.state", "crewmateId" to "nav_08", "state" to catalog(other))
+            runCurrent()
+            assertTrue(controller.state.value.crewmateBusy)
+            assertTrue(controller.state.value.crewmateCatalog.crewmates.isEmpty())
+            assertTrue(saved.isEmpty())
+            wire.reply(retry, "crewmate.state", "crewmateId" to "nav_07", "state" to catalog(other, reviewer))
+            runCurrent()
+            assertEquals(listOf("nav_07"), saved)
+            assertNull(controller.state.value.crewmateError)
+            assertEquals(setOf("nav_07", "nav_08"), controller.state.value.crewmateCatalog.crewmates.map { it.id }.toSet())
+            wire.assertNoRequest()
+        }
+    }
+
+    private fun TestScope.newConversation(controller: MobileController, wire: TestWire, owner: String, direct: Boolean) {
+        controller.task { controller.openCrewmate(owner, direct) }
+        runCurrent()
+        val reset = wire.take("session.new")
+        assertFalse("crewmateId" in reset || "crewmateSession" in reset || "ephemeral" in reset)
+        wire.reply(reset, "session.reset", "info" to info)
+        runCurrent()
+        assertEquals(owner, controller.state.value.crewmateId)
+        assertEquals(direct, controller.state.value.crewmateSession)
+        wire.assertNoRequest()
+    }
+
+    @Test
+    fun rejectedFirstMessageStaysWithItsCrewmateAndConversationKind() = runTest {
+        withController(info = info) { controller, (wire) ->
+            wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(reviewer, other))
+            runCurrent()
+            newConversation(controller, wire, "nav_07", direct = true)
+            controller.editDraft("Review policy?")
+            controller.submit()
+            runCurrent()
+            wire.reply(wire.take("message.send"), "request.failed", "error" to "No provider")
+            runCurrent()
+            assertEquals("Review policy?", controller.state.value.draft.text)
+            newConversation(controller, wire, "nav_08", direct = true)
+            assertTrue(controller.state.value.draft.blank)
+            controller.editDraft("Planner draft")
+            newConversation(controller, wire, "nav_07", direct = false)
+            assertTrue(controller.state.value.draft.blank)
+            controller.editDraft("Dive draft")
+            newConversation(controller, wire, "nav_07", direct = true)
+            assertEquals("Review policy?", controller.state.value.draft.text)
+            controller.submit()
+            runCurrent()
+            val retry = wire.take("message.send")
+            assertEquals("nav_07", retry.str("crewmateId"))
+            assertTrue(retry.flag("crewmateSession"))
+        }
+    }
+
+    @Test
+    fun directSessionBindsOnlyTheFirstMessageAndReattachesBySessionId() = runTest {
+        verifyNewConversation(direct = true, id = "direct")
+    }
+
+    @Test
+    fun diveBindsOnlyTheFirstMessageAndReattachesBySessionId() = runTest {
+        verifyNewConversation(direct = false, id = "dive")
+    }
+
+    private suspend fun TestScope.verifyNewConversation(direct: Boolean, id: String) {
+        withController(connectionCount = 2, info = info) { controller, (first, second) ->
+            first.reply(first.initialList(), "crewmate.state", "state" to catalog(other, reviewer))
+            runCurrent()
+            newConversation(controller, first, "nav_07", direct)
+
+            val prompt = if (direct) "What is the migration policy?" else "Review this migration."
+            controller.editDraft(prompt)
+            controller.submit()
+            runCurrent()
+            assertFalse(controller.state.value.pendingTitle)
+            val sent = first.take("message.send")
+            assertEquals(prompt, sent.str("text"))
+            assertEquals("nav_07", sent.str("crewmateId"))
+            if (direct) assertTrue(sent.flag("crewmateSession")) else assertFalse("crewmateSession" in sent)
+            val session = obj("id" to id, "mode" to "sane")
+            val message = textRecord("m1", "user", prompt)
+            first.reply(sent, "session.created", "session" to session, "info" to info)
+            first.emit("harness.message_arrived", "sessionId" to id, "messages" to listOf(message))
+            first.emit("execution.completed", "sessionId" to id)
+            runCurrent()
+            val key = if (direct) "sessions" else "dives"
+            val updated = Record(reviewer + obj(key to listOf(obj("sessionId" to id, "title" to "Migration"))))
+            val snapshot = catalog(updated, other)
+            first.reply(first.take("crewmate.list"), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            assertEquals("nav_07", controller.state.value.crewmateId)
+            assertEquals(direct, controller.state.value.crewmateSession)
+            assertEquals(id, controller.state.value.sessionId)
+            assertEquals(listOf(message), controller.state.value.records)
+            controller.editDraft("Continue.")
+            first.drop()
+            advanceTimeBy(1_000)
+
+            val list = second.initialList()
+            val attach = second.take("session.attach")
+            assertEquals(id, attach.str("sessionId"))
+            assertFalse("crewmateId" in attach || "crewmateSession" in attach)
+            second.reply(list, "crewmate.state", "state" to snapshot)
+            second.history(attach, session, listOf(message), info = info)
+            finishAttachment(second, snapshot)
+            with(controller.state.value) {
+                assertEquals("nav_07", crewmateId)
+                assertEquals(direct, crewmateSession)
+                assertEquals(listOf(message), records)
+                assertEquals("Continue.", draft.text)
+            }
+            second.assertNoRequest()
+            controller.submit()
+            runCurrent()
+            val followUp = second.take("message.send")
+            assertEquals("Continue.", followUp.str("text"))
+            assertFalse("crewmateId" in followUp || "crewmateSession" in followUp)
+        }
+    }
+
+    @Test
+    fun logbookAndSubscriptionLinksReopenIndependentHistoriesAndDrafts() = runTest {
+        withController(info = info) { controller, (wire) ->
+            val linked = Record(reviewer + obj(
+                "sessions" to listOf(obj("sessionId" to "direct")),
+                "dives" to listOf(obj("sessionId" to "work", "sessionIds" to listOf("direct"))),
+                "logbook" to listOf(obj("id" to "event", "diveId" to "work", "routingId" to "hidden"))))
+            val snapshot = catalog(linked, other)
+            wire.reply(wire.initialList(), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            val owner = controller.state.value.crewmateCatalog.crewmates.single { it.id == "nav_07" }
+            val work = owner.logbook.single().diveId
+            val direct = owner.dives.single().sessionIds.single()
+            fun open(id: String, asSession: Boolean, expectedDraft: String) {
+                controller.task { controller.openCrewmate(owner.id, asSession, id) }
+                runCurrent()
+                val attach = wire.take("session.attach")
+                assertEquals(id, attach.str("sessionId"))
+                val message = textRecord("m1", "user", "History for $id")
+                wire.history(attach, obj("id" to id), listOf(message), info = info)
+                finishAttachment(wire, snapshot)
+                with(controller.state.value) {
+                    assertEquals(asSession, crewmateSession)
+                    assertEquals(owner.id, crewmateId)
+                    assertEquals(listOf(message), records)
+                    assertEquals(expectedDraft, draft.text)
+                }
+            }
+            open(work, false, "")
+            controller.editDraft("Dive draft")
+            open(direct, true, "")
+            controller.editDraft("Session draft")
+            open(work, false, "Dive draft")
+            open(direct, true, "Session draft")
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun validationReplyResumesTheSameDiveButCompletionRequiresANewOne() = runTest {
+        withController(info = info) { controller, (wire) ->
+            fun snapshot(status: String, reason: String = "") = catalog(Record(reviewer + obj("dives" to listOf(
+                obj("sessionId" to "work", "status" to status, "pauseReason" to reason)))))
+            val paused = snapshot("paused", "validation")
+            wire.reply(wire.initialList(), "crewmate.state", "state" to paused)
+            runCurrent()
+            controller.task { controller.openCrewmate("nav_07", direct = false, sessionId = "work") }
+            runCurrent()
+            val message = textRecord("m1", "assistant", "Should I deliver?")
+            wire.history(wire.take("session.attach"), obj("id" to "work"), listOf(message), info = info)
+            finishAttachment(wire, paused)
+            assertEquals(setOf("work"), controller.state.value.waitingDives)
+            controller.editDraft("Yes.")
+            controller.submit()
+            runCurrent()
+            val reply = wire.take("message.send")
+            assertEquals("Yes.", reply.str("text"))
+            assertFalse("crewmateId" in reply || "crewmateSession" in reply)
+            wire.reply(reply, "message.accepted", "session" to obj("id" to "work"))
+            wire.emit("execution.completed", "sessionId" to "work")
+            wire.emit("sessions.changed", "catalogChanged" to false, "activity" to emptyRecord)
+            runCurrent()
+            wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to snapshot("completed"))
+            runCurrent()
+            with(controller.state.value) {
+                assertTrue(waitingDives.isEmpty())
+                assertTrue(message in records)
+                assertFalse(canCompose)
+                assertFalse(canNavigateTurn)
+                assertTrue(canStartNew)
+            }
+            controller.editDraft("Another goal")
+            controller.submit()
+            runCurrent()
+            wire.assertNoRequest()
+            newConversation(controller, wire, "nav_07", direct = false)
+            assertTrue(controller.state.value.draft.blank)
+            assertTrue(controller.state.value.canCompose)
+        }
+    }
+
+    @Test
+    fun deletedCrewmateRejectsNewChatsButItsDiveCanBeReadAndLeft() = runTest {
+        withController(info = info) { controller, (wire) ->
+            val snapshot = catalog(Record(reviewer + obj("deleted" to true, "dives" to listOf(obj("sessionId" to "work")))))
+            wire.reply(wire.initialList(), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            assertTrue(controller.state.value.crewmateCatalog.crewmates.single().deleted)
+            for (direct in listOf(true, false)) {
+                controller.task { controller.openCrewmate("nav_07", direct) }
+                runCurrent()
+                wire.assertNoRequest()
+            }
+
+            controller.task { controller.openCrewmate("nav_07", direct = false, sessionId = "work") }
+            runCurrent()
+            val message = textRecord("m1", "user", "Review this migration.")
+            wire.history(wire.take("session.attach"), obj("id" to "work"), listOf(message), info = info)
+            finishAttachment(wire, snapshot)
+            assertEquals(listOf(message), controller.state.value.records)
+            assertTrue(controller.state.value.deletedCrewmate)
+            assertFalse(controller.state.value.canCompose)
+            controller.editDraft("Continue.")
+            controller.submit()
+            runCurrent()
+            wire.assertNoRequest()
+
+            controller.task { controller.leaveCrewmate() }
+            runCurrent()
+            wire.reply(wire.take("session.new"), "session.reset", "info" to info)
+            runCurrent()
+            assertNull(controller.state.value.crewmateChat)
+            assertTrue(controller.state.value.canCompose)
+        }
+    }
+
+    @Test
+    fun closedDrawerTracksWorkingDivesPerCrewmateUntilTheLastOneStops() = runTest {
+        withController(info = info) { controller, (wire) ->
+            val planner = Record(other + obj("sessions" to listOf(obj("sessionId" to "planning", "running" to true)),
+                "dives" to listOf(obj("sessionId" to "blocked", "running" to true, "waitingFor" to "permission"))))
+            fun snapshot(active: Int) = catalog(Record(reviewer + obj("dives" to listOf(
+                obj("sessionId" to "first", "running" to (active == 2)),
+                obj("sessionId" to "second", "navigationRunning" to (active > 0))))), planner)
+            val first = wire.initialList(listOf(obj("id" to "first", "unseenCompletion" to true)))
+            controller.stopWatchingSessions()
+            for (active in 2 downTo 0) {
+                if (active < 2) {
+                    wire.emit("sessions.changed", "catalogChanged" to false)
+                    runCurrent()
+                }
+                wire.reply(if (active == 2) first else wire.take("crewmate.list"), "crewmate.state", "state" to snapshot(active))
+                runCurrent()
+                val state = controller.state.value
+                val (review, plan) = state.crewmateCatalog.crewmates
+                assertEquals(active > 0, review.hasWorkingDive(state.waitingDives))
+                assertFalse(plan.hasWorkingDive(state.waitingDives))
+                assertEquals(setOf("blocked"), state.waitingDives)
+                assertEquals(setOf("first"), state.unreadDives)
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
+    fun watchedChangesRefreshWaitingDivesWithoutReadingEitherCompletion() = runTest {
+        withController(info = info) { controller, (wire) ->
+            fun entry(id: String) = obj("id" to id, "dive" to true, "unseenCompletion" to true)
+            val first = entry("first")
+            val second = entry("second")
+            val owner = Record(reviewer + obj("dives" to listOf(obj("sessionId" to "first"), obj("sessionId" to "second"))))
+            val snapshot = catalog(owner, other)
+            wire.reply(wire.initialList(listOf(first, second, entry("outside"))), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            assertEquals(setOf("first", "second"), controller.state.value.unreadDives)
+            controller.stopWatchingSessions()
+            wire.emit("sessions.changed", "catalogChanged" to false,
+                "activity" to obj("second" to obj("working" to true, "waitingFor" to "permission")))
+            runCurrent()
+            wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            assertEquals(setOf("second"), controller.state.value.waitingDives)
+            assertEquals(setOf("first", "second"), controller.state.value.unreadDives)
+            wire.assertNoRequest()
+
+            controller.task { controller.openCrewmate("nav_07", direct = false, sessionId = "first") }
+            runCurrent()
+            val attach = wire.take("session.attach")
+            assertEquals("first", attach.str("sessionId"))
+            assertEquals(setOf("first", "second"), controller.state.value.unreadDives)
+            wire.history(attach, first, emptyList(), info = info)
+            finishAttachment(wire, snapshot)
+            assertEquals(setOf("second"), controller.state.value.unreadDives)
+            wire.emit("sessions.changed", "catalogChanged" to true, "sessions" to listOf(obj("id" to "first", "dive" to true), second),
+                "activity" to emptyRecord)
+            runCurrent()
+            wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            assertEquals(setOf("second"), controller.state.value.unreadDives)
+            assertTrue(controller.state.value.waitingDives.isEmpty())
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun profileEditSupersedesWatchReadAndRetainsOnlyExplicitLinks() = runTest {
+        withController(info = info) { controller, (wire) ->
+            val initial = catalog(reviewer, other)
+            wire.reply(wire.initialList(), "crewmate.state", "state" to initial)
+            runCurrent()
+            wire.emit("sessions.changed")
+            runCurrent()
+            val read = wire.take("crewmate.list")
+            assertFalse(controller.state.value.crewmateBusy)
+            controller.crewmateRequest("crewmate.save", "crewmateId" to "nav_07", "revision" to 1,
+                "name" to "Review", "prompt" to "Check", "cocrewmateIds" to listOf("nav_08"), "flowIds" to listOf("user"))
+            runCurrent()
+            val save = wire.take("crewmate.save")
+            assertEquals(1, save.int("revision"))
+            assertEquals(listOf("user"), save.words("flowIds"))
+            val changed = Record(reviewer + save + obj("revision" to 2))
+            wire.reply(save, "crewmate.state", "crewmateId" to "nav_07", "state" to catalog(changed, other))
+            wire.reply(read, "crewmate.state", "state" to initial)
+            runCurrent()
+            val crewmate = controller.state.value.crewmateCatalog.crewmates.first()
+            assertEquals(2, crewmate.revision)
+            assertEquals("Review", crewmate.name)
+            assertEquals(listOf("nav_08"), crewmate.cocrewmateIds)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun reconnectToAnotherLaunchWorkspaceDoesNotExposeThePreviousCatalogOrDraft() = runTest {
+        withController(connectionCount = 3, info = info) { controller, (first, second, third) ->
+            // Same endpoint and effective working directory, different launch workspace.
+            assertEquals("daemon.ready", second.receive().kind)
+            second.emit("daemon.ready", "protocolVersion" to 7, "info" to Record(info + obj("configuration_workspace" to "/other")))
+            first.reply(first.initialList(), "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            newConversation(controller, first, "nav_07", direct = true)
+            controller.editDraft("Unsent in fixture")
+            controller.listCrewmates()
+            runCurrent()
+            val obsolete = first.take("crewmate.list")
+            first.drop()
+            advanceTimeBy(1_000)
+            val list = second.initialList()
+            second.reply(obsolete, "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            with(controller.state.value) {
+                assertEquals("/other", crewmateWorkspace)
+                assertTrue(crewmateCatalog.crewmates.isEmpty())
+                assertTrue(draft.blank)
+                assertNull(newCrewmateChat)
+            }
+            second.reply(list, "crewmate.state", "state" to catalog(other))
+            runCurrent()
+            assertEquals("nav_08", controller.state.value.crewmateCatalog.crewmates.single().id)
+            second.drop()
+            advanceTimeBy(2_000)
+            third.reply(third.initialList(), "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            newConversation(controller, third, "nav_07", direct = true)
+            assertEquals("Unsent in fixture", controller.state.value.draft.text)
+        }
+    }
+
+    @Test
+    fun leavingNewDiveRestoresTheOrdinaryDraftWithoutSendingOrCancelling() = runTest {
+        withController(info = info) { controller, (wire) ->
+            wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            controller.editDraft("Ordinary draft")
+            newConversation(controller, wire, "nav_07", direct = false)
+            controller.editDraft("Dive draft")
+            assertFailsWith<IllegalArgumentException> { controller.ask("workspace.switch", "path" to "/other") }
+            controller.task { controller.leaveCrewmate() }
+            runCurrent()
+            wire.reply(wire.take("session.new"), "session.reset", "info" to info)
+            runCurrent()
+            assertNull(controller.state.value.crewmateChat)
+            assertEquals("Ordinary draft", controller.state.value.draft.text)
+            newConversation(controller, wire, "nav_07", direct = false)
+            assertEquals("Dive draft", controller.state.value.draft.text)
+        }
+    }
+}

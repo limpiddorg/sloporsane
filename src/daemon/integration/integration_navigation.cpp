@@ -1,5 +1,5 @@
 #include "integration.hpp"
-#include "../navigators/navigator_store.hpp"
+#include "../crewmates/crewmate_store.hpp"
 #include <asio/use_awaitable.hpp>
 #include <iostream>
 
@@ -14,8 +14,8 @@ asio::awaitable<Json> Integration::startNavigation(const NavigationMission& miss
     if (!result.is_object() || result.value("type", "") != "message.accepted") {
         preparingCancellation.reset();
         if (result.is_object() && result.value("type", "") == "request.failed")
-            co_await recordNavigatorEvent("Failed", "Voyage could not start: " + result.value("error", "Unknown error"));
-        else co_await recordNavigatorEvent("Cancelled", "Voyage cancelled before starting.");
+            co_await recordCrewmateEvent("Failed", "Dive could not start: " + result.value("error", "Unknown error"));
+        else co_await recordCrewmateEvent("Cancelled", "Dive cancelled before starting.");
         co_return nullptr;
     }
     result.erase("requestId");
@@ -23,18 +23,18 @@ asio::awaitable<Json> Integration::startNavigation(const NavigationMission& miss
     co_return result;
 }
 
-asio::awaitable<void> Integration::recordNavigatorEvent(std::string action, std::string text) {
-    if (!session || retracting || (closing && !session->getInfo().navigatorRouting)) co_return;
+asio::awaitable<void> Integration::recordCrewmateEvent(std::string action, std::string text) {
+    if (!session || retracting || (closing && !session->getInfo().crewmateRouting)) co_return;
     try {
         const auto id = session->getInfo().id;
-        const auto workspace = registry.voyageWorkspace(id);
+        const auto workspace = registry.diveWorkspace(id);
         if (workspace.empty()) co_return;
-        auto& store = registry.navigators();
+        auto& store = registry.crewmates();
         const auto kind = store.kind(id);
         const bool message = action == "Received message";
         std::optional<Message> objective;
-        // A voyage's lifecycle is public, but its replies and requests for input stay in its Discussion.
-        if (kind == "voyage" && !message) {
+        // A dive's lifecycle is public, but its replies and requests for input stay in its Discussion.
+        if (kind == "dive" && !message) {
             text.clear();
         } else if (action == "Completed") {
             text = session->navigationAnswer(objective);
@@ -53,15 +53,15 @@ asio::awaitable<void> Integration::recordNavigatorEvent(std::string action, std:
             deliverNavigationResult({navigationParent, std::move(text), std::move(objective)});
             co_return;
         }
-        const auto source = kind == "session" ? "Session" : kind == "routing" ? "Routing" : "Voyage";
+        const auto source = kind == "session" ? "Session" : kind == "routing" ? "Routing" : "Dive";
         Json entry{{"source", message ? "You" : source}, {"action", action}, {"text", text}, {kind + "Id", id}};
         if (!message) entry["parentId"] = kind == "session" ? store.sessionRequest(id) : store.lastEvent(id);
         store.log(workspace, store.owner(workspace, id), entry);
-        if (session->getInfo().navigatorRouting && kind == "routing" &&
+        if (session->getInfo().crewmateRouting && kind == "routing" &&
                 (action == "Completed" || action == "Cancelled" || action == "Failed"))
             completedRouting = id;
     } catch (const std::exception& failure) {
-        std::cerr << "[sosd] Could not record Navigator event: " << failure.what() << '\n';
+        std::cerr << "[sosd] Could not record Crewmate event: " << failure.what() << '\n';
     }
 }
 
@@ -77,7 +77,7 @@ void Integration::deliverNavigationResult(NavigationResult result) {
 }
 
 Message Integration::saveNavigationResult(Session& destination, NavigationResult& result) {
-    registry.requireNavigatorWritable(destination.getInfo());
+    registry.requireCrewmateWritable(destination.getInfo());
     return destination.saveNavigationResult(result.text, std::move(result.objective));
 }
 
