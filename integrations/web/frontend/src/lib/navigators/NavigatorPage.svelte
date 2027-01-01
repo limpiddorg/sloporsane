@@ -82,10 +82,7 @@
     {:else}<p>No shared messages yet.</p>{/each}
   {/if}
 {:else}
-  <div class="mission secondary">
-    <span>{navigator.prompt}</span>
-    <Button variant="ghost" onclick={() => onselect(navigator.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></Button>
-  </div>
+  <div class="mission secondary">{navigator.prompt}</div>
   <div class="activity-heading">
     <h2 class="type-subsection"><FlowSignals running={running > 0} />Voyages
       <span class="sub">{voyages.length}{#if voyages.length !== navigator.voyages.length} of {navigator.voyages.length}{/if}</span>
@@ -130,9 +127,7 @@
 {/if}
 
 <style>
-  .mission { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-body); }
-  .mission span { display: -webkit-box; line-clamp: 3; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-  .mission :global(button) { color: var(--color-info); }
+  .mission { display: -webkit-box; line-clamp: 3; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: var(--text-body); }
   .heading span:first-child { padding-left: calc(32px + var(--space-3)); }
   .icon-slot { display: grid; place-content: center; min-width: 32px; flex: none; color: var(--color-text-secondary); }
   .unread { font-weight: var(--font-weight-semibold); }

@@ -248,11 +248,6 @@
   });
   const exchanges = $derived(voyage?.exchanges.map(exchange => ({ exchange,
     peer: navigators.find(item => item.id === exchange.navigatorId) })) ?? []);
-  const hasLinkedVoyages = $derived.by(() => {
-    if (!globalSession || !voyageOwner) return false;
-    const links = new Set(voyageOwner.logbook?.filter(entry => entry.sessionId === globalSession.sessionId).map(entry => entry.voyageId));
-    return voyageOwner.voyages.some(v => v.sessionIds?.includes(globalSession.sessionId) || links.has(v.sessionId));
-  });
   const linkedSessions = $derived.by(() => {
     if (!voyage || !voyageOwner) return [];
     const links = new Set(voyageOwner.logbook?.filter(entry => entry.voyageId === voyage.sessionId).map(entry => entry.sessionId));
@@ -2297,9 +2292,6 @@
                 turnActions={!readOnlyVoyage && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!readOnlyVoyage && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
-             {#if voyageHeader && globalSession && !page.hasNewer && !hasLinkedVoyages}
-               <button class="voyage-link" type="button" onclick={() => selectNavigator(voyageHeader.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></button>
-             {/if}
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion && !readOnlyVoyage}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
