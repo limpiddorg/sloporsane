@@ -58,6 +58,7 @@ asio::awaitable<void> Integration::recordCrewmateEvent(std::string action, std::
         Json entry{{"source", message ? "You" : source}, {"action", action}, {"text", text}, {kind + "Id", id}};
         if (!message) entry["parentId"] = kind == "session" ? store.sessionRequest(id) : store.lastEvent(id);
         store.log(workspace, store.owner(workspace, id), entry);
+        if (kind == "dive" && action == "Waiting for input") observeDive();
         if (session->getInfo().crewmateRouting && kind == "routing" &&
                 (action == "Completed" || action == "Cancelled" || action == "Failed"))
             completedRouting = id;

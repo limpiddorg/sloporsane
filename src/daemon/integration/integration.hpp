@@ -132,6 +132,7 @@ struct IntegrationRequest {
     bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
     bool automatedDive = false; // Internal routing only, never parsed from the wire.
+    bool passiveObservation = false;
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -350,11 +351,17 @@ private:
     void finishDive(const std::string& workspace, const std::string& sessionId);
     void routeCrewmateEvent(const std::string& workspace, const std::string& crewmateId, nlohmann::json event);
     nlohmann::json routeDive(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
-    asio::awaitable<void> launchDiveTurn();
+    void observeDive(bool final = false);
+    void dispatchDiveEvents();
+    bool cancelDiveObservations(const std::string& id);
+    asio::awaitable<void> launchDiveTurn(bool passive = false);
     std::string diveRequest;
     std::string completedRouting;
     bool automaticDiveTurn = false;
-    enum class DiveOutcome { UNSPECIFIED, VALIDATION, COMPLETED };
+    bool passiveDiveTurn = false;
+    bool deferredDiveEvents = false;
+    std::string diveTurnId;
+    enum class DiveOutcome { UNSPECIFIED, WAITING, VALIDATION, COMPLETED };
     DiveOutcome diveOutcome = DiveOutcome::UNSPECIFIED;
     std::map<std::string, bool> reviewedDives; // Whether the read included an eligible post-completion follow-up.
     std::string navigationParent;

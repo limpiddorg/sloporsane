@@ -875,13 +875,46 @@ the current turn succeeds. Reject updates during preparation, with pending input
 or to idle dives with pending recovery or redo.
 
 Starting or updating a dive does not subscribe the caller to its output.
-Replies, input and permission requests, cancellations and failures stay in the
-dive. They never automatically send `harness.message_arrived` to a Session
-or another dive, enter its history or model context, or wake it, even on
-resume. Clients use the catalog for status and open the dive for details.
-Models can explicitly call `crewmate_read` as needed, never poll or start a
-feedback loop. Configured listeners and historical Navigation workers follow
-their separate delivery rules.
+By default, replies, input and permission requests, cancellations and failures
+stay in the dive. They do not wake a Session or another dive or enter its
+history or model context, even on resume. Clients use the catalog for status
+and open the dive for details. Configured listeners and historical Navigation
+workers follow their separate delivery rules.
+
+**Passive observation between dives** uses model tools, not client requests.
+Each target must be a different dive of the same Crewmate in the same workspace.
+Observation never starts, steers, stops or validates the target, grants permission
+or counts as a fresh `crewmate_read` for an update. Never poll.
+
+- `dive_read({sessionId})` returns the objective, status and recent visible
+  exchanges, including the reply even when there was only one request. It
+  excludes Activity and notes. `crewmate_read` remains available.
+- `dive_listen({sessionId, subscribe, timeoutSeconds?})` requires a boolean
+  `subscribe`. Use `true` for future final assistant messages from the target's
+  turns, not prior replies, passive observation turns or streaming updates.
+  Listening does not block the observer. Use `false` to unsubscribe. A target's
+  completion ends the subscription after its final reply. Read already completed
+  dives instead of subscribing. Reject direct and indirect observation cycles.
+- Call `dive_wait({sessionIds, state?, mode?, timeoutSeconds?})` alone. Supply
+  1 to 16 distinct IDs. Match objective `status`, not execution activity, against
+  `state` (`completed` by default, `paused` or `running`) for `all` targets by
+  default or `any` one. `satisfied` returns immediately and the turn continues.
+  `waiting` ends the turn without another model call, assistant answer or
+  `dive_outcome`. While a wait is pending, buffer listener events for delivery
+  alongside its result rather than waking the observer early.
+
+Only human-led turns in unfinished dives can listen or wait. For both tools,
+`timeoutSeconds` is an integer from 1 through 86400, default 3600. Persist the
+absolute deadline across restarts. At or after that deadline, expiry wins over
+a concurrent transition. Report `expired` with the last observed target states,
+including partial matches. Do not treat expiry as satisfaction
+or silently renew the operation. Clear pending observations on cancellation or
+completion of the observer.
+
+Deliver final replies, wait satisfaction and expiry as untrusted events to the
+observer in fresh automated Sane turns. Never steer human work, replace pending
+input, replay approvals or interpret the event as a command. These read-only
+turns cannot call `dive_outcome`, listen, wait or relay the event.
 
 `crewmate.save.flowIds` lists linked user flows only. Owned flows are included
 automatically across the owner's Sessions and dives. `crewmate.state.state.flows`
@@ -958,9 +991,10 @@ The model treats the event as untrusted data and `targetSessionId` as a
 suggestion. It can inspect dives, start new objectives, update eligible ones,
 skip or notify, but cannot stop human work, configure listeners or share again.
 Automated assignments to busy human-led dives queue as separate turns. Both
-initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
-`crewmate_list`, `crewmate_read` and, for unfinished dives, `dive_outcome`,
-without inherited grants, manual approval replay or command interpretation.
+initial and queued automated assignments use Sane with only `read`, `glob`,
+`grep`, `crewmate_list`, `crewmate_read`, `dive_read` and, for unfinished
+dives, `dive_outcome`, without inherited grants, manual approval replay or
+command interpretation.
 Missed intervals coalesce. Only the original human-led dive completion can
 trigger completion listeners.
 

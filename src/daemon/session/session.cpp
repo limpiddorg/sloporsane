@@ -200,20 +200,20 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
 }
 
 void Session::setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated, std::string notes,
-        bool coordinator, std::filesystem::path launchWorkspace, bool completed) {
+        bool coordinator, std::filesystem::path launchWorkspace, bool completed, bool passiveObservation) {
     if (executing) throw std::logic_error("Cannot replace Crewmate during execution");
     pendingCrewmate.reset();
     const auto& history = journal->summaries();
     if (!handler || !state.info.discussionId.empty() || state.info.flowJob || state.info.flowSwitch ||
         (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
     if (coordinator) context.insert(0, automated ? prompts::CREWMATE_ROUTING : prompts::CREWMATE_DIRECT);
-    else if (!completed) context.insert(0, prompts::DIVE);
+    else if (!completed && !passiveObservation) context.insert(0, prompts::DIVE);
     context.insert(0, prompts::CREWMATE);
     pendingCrewmate.emplace(std::move(context), std::move(handler),
         [access = memoryAccess, automated] { return !automated && access->load() == MemoryMode::READ_WRITE; },
         false, automated, [access = memoryAccess, notes = std::move(notes)] {
             return access->load() == MemoryMode::OFF ? std::string{} : notes;
-        }, coordinator, std::move(launchWorkspace), completed);
+        }, coordinator, std::move(launchWorkspace), completed, passiveObservation);
 }
 
 void Session::setWorkspaceHandler(Agent::WorkspaceHandler handler) {
@@ -938,8 +938,12 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     if (!state.info.discussionId.empty())
         state.discussionAgent->append(Message{"implementation_phase_" + state.info.id + "_" + std::to_string(turnId),
             MessageRole::SYSTEM, {TextContent{prompts::implementationPhaseAnnouncement(phase)}}});
-    announceManualApprovals();
-    prepareApprovedReplay();
+    if (crewmate && crewmate->passiveObservation) {
+        state.discussionAgent->setApprovedActionResolver({});
+    } else {
+        announceManualApprovals();
+        prepareApprovedReplay();
+    }
     const auto index = messageCount() + 1;
     Message message{"user_" + state.info.id + "_" + std::to_string(index) + "_" + std::to_string(turnId), MessageRole::USER, {TextContent{text}}};
     message.userMetadata = UserMessageMetadata{executionModeName(mode), saneRequest, implementationRequest};

@@ -1349,4 +1349,248 @@ TEST_F(CrewmateStoreTest, CoalescesMissedIntervalsAndRetainsHistoricalListenerMe
     ASSERT_EQ(crewmate.at("listeners").size(), 1u);
     EXPECT_EQ(crewmate.at("listeners").at(0).at("kind"), "webhook");
 }
+
+TEST_F(CrewmateStoreTest, LimitsObservationToOtherDivesOfTheSameActiveCrewmateAndRejectsLoops) {
+    FlowStore flows(directory);
+    CrewmateStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    for (const auto* key : {"a", "b", "c"}) store.bind(ROOT, id, key, key, "You");
+    store.bind(ROOT, id, "s", "Session", "You", "session");
+    store.bind(ROOT, id, "r", "Route", "Listener", "routing");
+    store.bind(ROOT, store.apply(ROOT, save("Peer"), flows), "p", "Peer", "You");
+    store.bind(OTHER, store.apply(OTHER, save(), flows), "other", "Other", "You");
+    json listen{{"action", "listen"}, {"sessionId", "b"}, {"subscribe", true}};
+    EXPECT_THROW(store.coordinateDive(OTHER, "a", listen, 0), std::invalid_argument);
+    for (const auto* key : {"a", "s", "r", "p", "other", "unknown"}) {
+        const json wait{{"action", "wait"}, {"sessionIds", {"b", key}}};
+        EXPECT_THROW(store.coordinateDive(ROOT, "a", wait, 0), std::invalid_argument);
+        if (key != std::string("a")) EXPECT_THROW(store.coordinateDive(ROOT, key, listen, 0), std::invalid_argument);
+    }
+    for (const auto& invalid : json::parse(R"([{"sessionIds":[]},{"sessionIds":["b","b"]},{"mode":"some"},
+            {"state":"idle"},{"timeoutSeconds":false},{"timeoutSeconds":1.5},{"timeoutSeconds":0},{"timeoutSeconds":86401}])")) {
+        json wait{{"action", "wait"}, {"sessionIds", {"b"}}};
+        wait.update(invalid);
+        EXPECT_THROW(store.coordinateDive(ROOT, "a", wait, 0), std::invalid_argument);
+    }
+    auto invalid = listen;
+    invalid.erase("subscribe");
+    EXPECT_THROW(store.coordinateDive(ROOT, "a", invalid, 0), std::invalid_argument);
+    invalid["subscribe"] = 1;
+    EXPECT_THROW(store.coordinateDive(ROOT, "a", invalid, 0), std::invalid_argument);
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_EQ(store.coordinateDive(ROOT, "a", listen, 10).at("deadlineMs"), 3600010);
+    listen["sessionId"] = "a";
+    EXPECT_THROW(store.coordinateDive(ROOT, "b", listen, 10), std::invalid_argument);
+    listen["sessionId"] = "c";
+    EXPECT_EQ(store.coordinateDive(ROOT, "b", listen, 10).at("status"), "subscribed");
+    const json cycle{{"action", "wait"}, {"sessionIds", {"a"}}};
+    EXPECT_THROW(store.coordinateDive(ROOT, "c", cycle, 10), std::invalid_argument);
+    store.observeDive("c", "turn", "final", 11);
+    ASSERT_FALSE(store.pendingDiveObservers().empty());
+    store.apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", id}, {"revision", 1}, {"permanent", true}}, flows);
+    EXPECT_THROW(store.coordinateDive(ROOT, "a", listen, 12), std::invalid_argument);
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+    store.finishDeletion(id);
+}
+
+TEST_F(CrewmateStoreTest, WaitsForCurrentAnyOrAllAndDeliversOnlyOnceAcrossRestart) {
+    FlowStore flows(directory);
+    json wait{{"action", "wait"}, {"sessionIds", {"b", "a"}}, {"state", "running"}};
+    {
+        CrewmateStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        for (const auto* key : {"a", "b", "all", "any"}) store.bind(ROOT, id, key, key, "You");
+        EXPECT_EQ(store.coordinateDive(ROOT, "all", wait, 0).at("status"), "waiting");
+        wait["mode"] = "any";
+        EXPECT_EQ(store.coordinateDive(ROOT, "any", wait, 0).at("status"), "waiting");
+        store.setDiveRunning("a", true);
+        store.observeDive("a", {}, {}, 1);
+        store.observeDive("a", {}, {}, 2);
+        EXPECT_EQ(store.pendingDiveObservers(), std::vector<std::string>{"any"});
+        store.setDiveRunning("a", false);
+        store.observeDive("a", {}, {}, 3);
+        store.setDiveRunning("b", true);
+        store.observeDive("b", {}, {}, 4);
+        EXPECT_TRUE(store.takeDiveEvents("all").empty());
+        store.setDiveRunning("a", true);
+        store.observeDive("a", {}, {}, 5);
+        EXPECT_FALSE(store.nextDeadline());
+    }
+    CrewmateStore store(directory);
+    store.expireDiveObservations(6);
+    const auto any = store.takeDiveEvents("any");
+    ASSERT_EQ(any.size(), 1u);
+    EXPECT_EQ(any[0].at("status"), "satisfied");
+    EXPECT_EQ(any[0].at("states"), json::parse(R"([{"sessionId":"b","status":"paused"},{"sessionId":"a","status":"running"}])"));
+    const auto all = store.takeDiveEvents("all");
+    ASSERT_EQ(all.size(), 1u);
+    EXPECT_EQ(all[0].at("mode"), "all");
+    EXPECT_EQ(all[0].at("states")[0].at("status"), "running");
+    EXPECT_TRUE(store.takeDiveEvents("any").empty());
+    wait["state"] = "paused";
+    EXPECT_EQ(store.coordinateDive(ROOT, "any", wait, 7).at("status"), "satisfied");
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+}
+
+TEST_F(CrewmateStoreTest, DeadlineWinsOverSimultaneousFinalAndKeepsPartialStatesAcrossRestart) {
+    FlowStore flows(directory);
+    std::string id;
+    {
+        CrewmateStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        for (const auto* key : {"a", "b", "watch"}) store.bind(ROOT, id, key, key, "You");
+        const json wait{{"action", "wait"}, {"sessionIds", {"a", "b"}}, {"timeoutSeconds", 1}};
+        const json listen{{"action", "listen"}, {"sessionId", "b"}, {"subscribe", true}, {"timeoutSeconds", 1}};
+        EXPECT_EQ(store.coordinateDive(ROOT, "watch", wait, 100).at("status"), "waiting");
+        store.coordinateDive(ROOT, "watch", listen, 100);
+        store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "a"}, {"text", ""}});
+        store.observeDive("a", "turn", "done", 101);
+        EXPECT_TRUE(store.pendingDiveObservers().empty());
+    }
+    {
+        CrewmateStore store(directory);
+        EXPECT_EQ(store.nextDeadline(), 1100);
+        store.expireDiveObservations(1099);
+        EXPECT_TRUE(store.pendingDiveObservers().empty());
+        store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "b"}, {"text", ""}});
+        store.observeDive("b", "turn", "too late", 1100);
+        store.expireDiveObservations(1101);
+        EXPECT_FALSE(store.nextDeadline());
+    }
+    CrewmateStore store(directory);
+    store.observeDive("b", "turn", "too late", 1102);
+    const auto events = store.takeDiveEvents("watch");
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].at("status"), "expired");
+    EXPECT_EQ(events[0].at("states"), json::parse(R"([{"sessionId":"a","status":"completed"},{"sessionId":"b","status":"paused"}])"));
+    EXPECT_EQ(events[1].at("status"), "expired");
+    EXPECT_FALSE(events[1].contains("text"));
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+}
+
+TEST_F(CrewmateStoreTest, ReconcilesInterruptedSourcesButExpiresOverdueWaitsFirstOnStartup) {
+    FlowStore flows(directory);
+    {
+        CrewmateStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        for (const auto* key : {"early", "late", "source"}) store.bind(ROOT, id, key, key, "You");
+        store.setDiveRunning("source", true);
+        json wait{{"action", "wait"}, {"state", "paused"}, {"sessionIds", {"source"}}, {"timeoutSeconds", 1}};
+        store.coordinateDive(ROOT, "early", wait, 0);
+        wait["timeoutSeconds"] = 86400;
+        store.coordinateDive(ROOT, "late", wait, 0);
+        EXPECT_EQ(store.nextDeadline(), 1000);
+    }
+    CrewmateStore store(directory);
+    store.expireDiveObservations(1001);
+    store.expireDiveObservations(1002);
+    const auto early = store.takeDiveEvents("early"), late = store.takeDiveEvents("late");
+    ASSERT_EQ(early.size(), 1u);
+    ASSERT_EQ(late.size(), 1u);
+    EXPECT_EQ(early[0].at("status"), "expired");
+    EXPECT_EQ(early[0].at("states")[0].at("status"), "running");
+    EXPECT_EQ(late[0].at("status"), "satisfied");
+    EXPECT_FALSE(store.nextDeadline());
+    const json wait{{"action", "wait"}, {"sessionIds", {"source"}}, {"timeoutSeconds", 1}};
+    store.coordinateDive(ROOT, "early", wait, 2000);
+    store.coordinateDive(ROOT, "late", wait, 2000);
+    EXPECT_TRUE(store.cancelDiveObservations("early")); // Only a registration.
+    EXPECT_FALSE(store.cancelDiveObservations("early"));
+    store.expireDiveObservations(3000);
+    EXPECT_TRUE(store.cancelDiveObservations("late")); // Only the queued timeout.
+    EXPECT_FALSE(store.cancelDiveObservations("late"));
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+}
+
+TEST_F(CrewmateStoreTest, DeliversFutureFinalsOnceAndCancelsOnlyTheRequestedObservations) {
+    FlowStore flows(directory);
+    const json listen{{"action", "listen"}, {"sessionId", "source"}, {"subscribe", true}, {"timeoutSeconds", 10}};
+    std::string id;
+    {
+        CrewmateStore store(directory);
+        id = store.apply(ROOT, save(), flows);
+        for (const auto* key : {"a", "b", "source"}) store.bind(ROOT, id, key, key, "You");
+        store.observeDive("source", "old", "not subscribed yet", 0);
+        store.coordinateDive(ROOT, "a", listen, 0);
+        store.coordinateDive(ROOT, "a", listen, 1);
+        store.coordinateDive(ROOT, "b", listen, 1);
+        store.observeDive("source", "old", "old replay", 2);
+        store.observeDive("source", {}, "state only", 2);
+        EXPECT_TRUE(store.pendingDiveObservers().empty());
+        store.observeDive("source", "first", "answer", 3);
+        store.observeDive("source", "first", "duplicate", 4);
+        auto stop = listen;
+        stop["subscribe"] = false;
+        EXPECT_EQ(store.coordinateDive(ROOT, "b", stop, 5).at("status"), "unsubscribed");
+        EXPECT_EQ(store.pendingDiveObservers(), std::vector<std::string>{"a"});
+        const auto events = store.takeDiveEvents("a");
+        ASSERT_EQ(events.size(), 1u);
+        EXPECT_EQ(events[0].at("turnId"), "first");
+        EXPECT_EQ(events[0].at("text"), "answer");
+    }
+    CrewmateStore store(directory);
+    store.observeDive("source", "first", "duplicate after restart", 6);
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+    store.coordinateDive(ROOT, "b", listen, 7);
+    store.observeDive("source", "second", "next", 8);
+    EXPECT_TRUE(store.cancelDiveObservations("a"));
+    EXPECT_FALSE(store.cancelDiveObservations("a"));
+    EXPECT_EQ(store.pendingDiveObservers(), std::vector<std::string>{"b"});
+    store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "source"}, {"text", ""}});
+    store.observeDive("source", {}, {}, 9);
+    store.observeDive("source", "third", "last", 9);
+    const auto events = store.takeDiveEvents("b");
+    ASSERT_EQ(events.size(), 2u);
+    EXPECT_EQ(events[0].at("text"), "next");
+    EXPECT_EQ(events[1].at("text"), "last");
+    store.expireDiveObservations(20000);
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+    EXPECT_FALSE(store.nextDeadline());
+}
+
+TEST_F(CrewmateStoreTest, ListenerCannotWakeAnOutstandingWaitEarly) {
+    FlowStore flows(directory);
+    CrewmateStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    for (const auto* key : {"watch", "source"}) store.bind(ROOT, id, key, key, "You");
+    store.coordinateDive(ROOT, "watch", {{"action", "listen"}, {"sessionId", "source"}, {"subscribe", true}}, 0);
+    store.coordinateDive(ROOT, "watch", {{"action", "wait"}, {"sessionIds", {"source"}}, {"timeoutSeconds", 1}}, 0);
+    store.observeDive("source", "first", "In progress", 1);
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+    store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "source"}, {"text", ""}});
+    store.observeDive("source", "last", "Done", 999);
+    store.expireDiveObservations(1000);
+    EXPECT_EQ(store.pendingDiveObservers(), std::vector<std::string>{"watch"});
+    const auto events = store.takeDiveEvents("watch");
+    ASSERT_EQ(events.size(), 3u);
+    EXPECT_EQ(events[0].at("text"), "In progress");
+    EXPECT_EQ(events[1].at("status"), "satisfied");
+    EXPECT_EQ(events[2].at("text"), "Done");
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+}
+
+TEST_F(CrewmateStoreTest, RemovesQueuedAndActiveObservationsOnCompletionOrTargetDeletion) {
+    FlowStore flows(directory);
+    CrewmateStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    for (const auto* key : {"a", "b", "source", "other"}) store.bind(ROOT, id, key, key, "You");
+    const json listen{{"action", "listen"}, {"sessionId", "source"}, {"subscribe", true}};
+    const json wait{{"action", "wait"}, {"sessionIds", {"source", "other"}}};
+    for (const auto* observer : {"a", "b"}) {
+        store.coordinateDive(ROOT, observer, listen, 0);
+        store.coordinateDive(ROOT, observer, wait, 0);
+    }
+    store.observeDive("source", "first", "answer", 1);
+    store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "a"}, {"text", ""}});
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+    EXPECT_THROW(store.coordinateDive(ROOT, "a", listen, 2), std::invalid_argument);
+    store.eraseDive("source");
+    EXPECT_FALSE(store.nextDeadline());
+    EXPECT_TRUE(store.pendingDiveObservers().empty());
+    EXPECT_TRUE(store.takeDiveEvents("a").empty());
+    EXPECT_TRUE(store.takeDiveEvents("b").empty());
+}
 }

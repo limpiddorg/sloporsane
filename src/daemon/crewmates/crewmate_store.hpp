@@ -60,6 +60,16 @@ public:
     std::string sessionRequest(const std::string& sessionId);
     nlohmann::json logbook(const std::string& workspace, const std::string& crewmateId, const std::string& before = {});
 
+    // Private to unfinished dives. These never change the Crewmate's configured listeners.
+    nlohmann::json coordinateDive(const std::string& workspace, const std::string& observer,
+        const nlohmann::json& args, std::int64_t nowMs);
+    void observeDive(const std::string& source, const std::string& turnId, const std::string& finalText, std::int64_t nowMs);
+    void expireDiveObservations(std::int64_t nowMs);
+    // True if a registration or an undelivered event was removed.
+    bool cancelDiveObservations(const std::string& observer);
+    std::vector<std::string> pendingDiveObservers();
+    nlohmann::json takeDiveEvents(const std::string& observer);
+
     std::optional<std::int64_t> nextDeadline();
     // Consume each elapsed interval once, even after downtime. Returns (workspace, listener ID).
     std::vector<std::pair<std::string, std::string>> due(std::int64_t nowMs);

@@ -24,6 +24,7 @@ constexpr int MAX_LISTENERS = 64, MAX_MEMORIES = 128, MAX_MINUTES = 525600;
 constexpr int LOGBOOK_PAGE_SIZE = 50;
 constexpr int MAX_RECENT_ROUTERS = 50;
 constexpr std::int64_t MINUTE_MS = 60000;
+constexpr int MAX_WAIT_TARGETS = 16, MAX_OBSERVATION_SECONDS = 86400, DEFAULT_OBSERVATION_SECONDS = 3600;
 
 std::int64_t nowMs() {
     using namespace std::chrono;
@@ -283,6 +284,8 @@ void removePeerListeners(SessionDatabase& db, const std::string& id, int revisio
 void beginDeletion(SessionDatabase& db, const std::string& workspace, const std::string& id, const Config& config) {
     execute(db, "UPDATE navigators SET deleted=1 WHERE id=?", id);
     execute(db, "UPDATE listeners SET deadline=NULL WHERE navigator=?", id);
+    execute(db, "DELETE FROM dive_observations WHERE observer IN (SELECT session FROM voyages WHERE navigator=?)", id);
+    execute(db, "DELETE FROM dive_events WHERE observer IN (SELECT session FROM voyages WHERE navigator=?)", id);
 
     // Keep only the survivor's foreign key. Its eventual deletion will cascade to the shared history.
     execute(db, "UPDATE messages SET peer_session=sender,peer_id=?1,peer_name=?2,sender=NULL "
@@ -611,6 +614,25 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
     )");
     if (version < 6) db.execute(R"(
         ALTER TABLE voyages ADD COLUMN pause_reason TEXT;
+    )");
+    // One row per source, grouped by observer and subscription. A listen uses its
+    // source ID as the subscription key; the single outstanding wait uses ''.
+    // Keep the last states so a late transition cannot rewrite a timeout snapshot.
+    db.execute(R"(
+        CREATE TABLE IF NOT EXISTS dive_observations(
+            observer TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            subscription TEXT NOT NULL, source TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            desired TEXT NOT NULL, mode TEXT NOT NULL, deadline INTEGER NOT NULL, status TEXT NOT NULL,
+            PRIMARY KEY(observer,subscription,source));
+        CREATE INDEX IF NOT EXISTS observation_source ON dive_observations(source);
+        CREATE INDEX IF NOT EXISTS observation_deadline ON dive_observations(deadline);
+        CREATE TABLE IF NOT EXISTS dive_events(
+            observer TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            subscription TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS event_observer ON dive_events(observer,subscription);
+        CREATE TABLE IF NOT EXISTS dive_observed_turns(
+            source TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            turn TEXT NOT NULL, PRIMARY KEY(source,turn));
     )");
     if (version < 7) {
         db.execute(R"(
@@ -967,8 +989,111 @@ void CrewmateStore::eraseDive(const std::string& sessionId) {
         execute(db, "UPDATE listeners SET removed=?,deadline=NULL WHERE navigator=? AND removed IS NULL AND (source=? OR target=?)",
             config.revision + 1, id, sessionId, sessionId);
     }
+    // Removing one target invalidates the entire wait, not just its missing member.
+    execute(db, "DELETE FROM dive_observations WHERE subscription='' AND observer IN "
+        "(SELECT observer FROM dive_observations WHERE subscription='' AND source=?)", sessionId);
+    execute(db, "DELETE FROM dive_events WHERE EXISTS (SELECT 1 FROM json_each(payload,'$.states') "
+        "WHERE value->>'sessionId'=?)", sessionId);
     execute(db, "DELETE FROM voyages WHERE session=?", sessionId);
     transaction.commit();
+}
+
+namespace {
+bool clearObservations(SessionDatabase& db, const std::string& observer) {
+    bool removed = false;
+    for (const auto* sql : {"DELETE FROM dive_observations WHERE observer=? RETURNING 1",
+                            "DELETE FROM dive_events WHERE observer=? RETURNING 1"}) {
+        Statement rows(db, sql);
+        rows.bind(1, observer);
+        while (rows.step()) removed = true;
+    }
+    return removed;
+}
+
+struct DiveObservation {
+    std::string observer, subscription, state, mode;
+    std::int64_t deadline;
+    std::vector<std::pair<std::string, std::string>> states;
+
+    bool satisfied() const {
+        const auto matches = [&](const auto& source) { return source.second == state; };
+        return mode == "any" ? std::ranges::any_of(states, matches) : std::ranges::all_of(states, matches);
+    }
+
+    json result(const std::string& status) const {
+        json value{{"status", status}, {"deadlineMs", deadline}, {"states", json::array()}};
+        for (const auto& [id, current] : states)
+            value["states"].push_back({{"sessionId", id}, {"status", current}});
+        if (subscription.empty()) value.update({{"action", "wait"}, {"state", state}, {"mode", mode}});
+        else value.update({{"action", "listen"}, {"sessionId", subscription}});
+        return value;
+    }
+};
+
+void rejectObservationCycle(SessionDatabase& db, const std::string& observer, const std::string& source) {
+    Statement cycle(db, R"(
+        WITH RECURSIVE linked(id) AS (
+            SELECT ? UNION SELECT source FROM dive_observations JOIN linked ON observer=linked.id
+        ) SELECT 1 FROM linked WHERE id=?
+    )");
+    cycle.bind(1, source);
+    cycle.bind(2, observer);
+    if (cycle.step()) throw std::invalid_argument("This would create a dive observation loop");
+}
+
+// Reconcile all sources at startup (including interrupted turns). During a turn
+// only observations of that source and expired registrations need attention.
+void advanceObservations(SessionDatabase& db, std::int64_t now, const std::string& source = {},
+        const std::string& turnId = {}, const std::string& finalText = {}) {
+    Statement rows(db, R"(
+        SELECT o.observer,o.subscription,o.desired,o.mode,o.deadline,o.source,
+            CASE WHEN o.deadline<=?1 THEN o.status ELSE v.status END
+        FROM dive_observations o JOIN voyages v ON v.session=o.source
+        WHERE ?2='' OR (o.observer,o.subscription) IN (
+            SELECT observer,subscription FROM dive_observations WHERE deadline<=?1 OR source=?2)
+        ORDER BY o.observer,o.subscription,o.rowid
+    )");
+    rows.bind(1, now);
+    rows.bind(2, source);
+    std::vector<DiveObservation> observations;
+    while (rows.step()) {
+        if (observations.empty() || observations.back().observer != rows.text(0) || observations.back().subscription != rows.text(1))
+            observations.push_back({rows.text(0), rows.text(1), rows.text(2), rows.text(3), rows.integer(4), {}});
+        observations.back().states.emplace_back(rows.text(5), rows.text(6));
+    }
+
+    bool fresh = false;
+    if (!turnId.empty() && finalText.find_first_not_of(" \t\r\n") != std::string::npos) {
+        // A replay of an old final must not reach a later subscriber. Record
+        // only its identifier, never its text, when there are no subscribers.
+        Statement seen(db, "INSERT INTO dive_observed_turns(source,turn) SELECT session,?2 "
+            "FROM voyages WHERE session=?1 AND kind='voyage' ON CONFLICT DO NOTHING RETURNING turn");
+        seen.bind(1, source);
+        seen.bind(2, turnId);
+        fresh = seen.step();
+    }
+    for (const auto& observation : observations) {
+        const auto& key = observation.subscription;
+        const bool expired = observation.deadline <= now;
+        const bool wait = key.empty();
+        const bool ready = wait ? observation.satisfied() : fresh && key == source;
+        if (expired || ready) {
+            auto event = observation.result(expired ? "expired" : wait ? "satisfied" : "message");
+            if (!expired && !wait) event.update({{"turnId", turnId}, {"text", finalText}});
+            execute(db, "INSERT INTO dive_events(observer,subscription,payload) VALUES(?,?,?)",
+                observation.observer, key, event.dump());
+        }
+        // A state-only notification can precede the final text for the same turn.
+        const bool lastReply = !wait && !turnId.empty() && observation.states.front().second == "completed";
+        if (expired || (wait && ready) || lastReply) {
+            execute(db, "DELETE FROM dive_observations WHERE observer=? AND subscription=?", observation.observer, key);
+        } else {
+            for (const auto& [id, status] : observation.states)
+                execute(db, "UPDATE dive_observations SET status=?1 WHERE observer=?2 AND subscription=?3 AND source=?4 AND status!=?1",
+                    status, observation.observer, key, id);
+        }
+    }
+}
 }
 
 std::string CrewmateStore::log(const std::string& workspace, const std::string& crewmateId, const json& entry) {
@@ -1027,6 +1152,7 @@ std::string CrewmateStore::log(const std::string& workspace, const std::string& 
             execute(db, "UPDATE voyages SET status=?, pause_reason=CASE WHEN pause_reason='validation' THEN pause_reason "
                 "ELSE nullif(?,'') END WHERE session=? AND status!='completed'",
                 status == "completed" ? "completed" : "paused", reason, dive);
+            if (status == "completed") clearObservations(db, dive);
         }
     }
     transaction.commit();
@@ -1102,8 +1228,115 @@ json CrewmateStore::logbook(const std::string& workspace, const std::string& cre
     return result;
 }
 
+json CrewmateStore::coordinateDive(const std::string& workspace, const std::string& observer, const json& args, std::int64_t now) {
+    const auto action = field(args, "action");
+    const int seconds = args.contains("timeoutSeconds") ? positive(args, "timeoutSeconds", MAX_OBSERVATION_SECONDS)
+                                                       : DEFAULT_OBSERVATION_SECONDS;
+    if (now < 0 || now > std::numeric_limits<std::int64_t>::max() - seconds * 1000)
+        throw std::invalid_argument("Invalid dive observation timestamp");
+    DiveObservation observation{observer, {}, {}, {}, now + seconds * 1000, {}};
+    Strings targets;
+    bool subscribe = false;
+    if (action == "listen") {
+        if (!args.contains("subscribe") || !args.at("subscribe").is_boolean())
+            throw std::invalid_argument("Expected boolean subscribe");
+        subscribe = args.at("subscribe").get<bool>();
+        observation.subscription = field(args, "sessionId");
+        targets.push_back(observation.subscription);
+    } else if (action == "wait") {
+        targets = ids(args, "sessionIds");
+        if (targets.empty() || targets.size() > MAX_WAIT_TARGETS)
+            throw std::invalid_argument("Expected 1 to 16 different dive IDs");
+        observation.state = args.contains("state") ? field(args, "state") : "completed";
+        observation.mode = args.contains("mode") ? field(args, "mode") : "all";
+        if (observation.state != "completed" && observation.state != "paused" && observation.state != "running")
+            throw std::invalid_argument("Expected completed, paused or running");
+        if (observation.mode != "any" && observation.mode != "all") throw std::invalid_argument("Expected any or all");
+    } else throw std::invalid_argument("Unknown dive observation action");
+
+    Transaction transaction(db);
+    const auto crewmate = owner(workspace, observer);
+    requireCrewmate(db, workspace, crewmate);
+    requireBinding(db, crewmate, observer, "dive");
+    if (diveCompleted(observer)) throw std::invalid_argument("Only unfinished dives can observe other dives");
+    for (const auto& id : targets) {
+        Statement row(db, "SELECT status FROM voyages WHERE navigator=? AND session=? AND kind='voyage'");
+        row.bind(1, crewmate);
+        row.bind(2, id);
+        if (id == observer || !row.step()) throw std::invalid_argument("Choose another dive of this Crewmate");
+        observation.states.emplace_back(id, row.text(0));
+    }
+    advanceObservations(db, now);
+    const auto& key = observation.subscription;
+    std::string status;
+    if (action == "listen" && !subscribe) {
+        execute(db, "DELETE FROM dive_observations WHERE observer=? AND subscription=?", observer, key);
+        execute(db, "DELETE FROM dive_events WHERE observer=? AND subscription=?", observer, key);
+        status = "unsubscribed";
+    } else if (action == "wait" && observation.satisfied()) {
+        status = "satisfied";
+    } else {
+        if (subscribe && observation.states.front().second == "completed")
+            throw std::invalid_argument("This dive is already completed; read its result instead");
+        if (action == "wait") {
+            Statement pending(db, "SELECT 1 FROM dive_observations WHERE observer=? AND subscription=''");
+            pending.bind(1, observer);
+            if (pending.step()) throw std::invalid_argument("This dive is already waiting");
+        }
+        for (const auto& [id, current] : observation.states) {
+            rejectObservationCycle(db, observer, id);
+            execute(db, "INSERT INTO dive_observations(observer,subscription,source,desired,mode,deadline,status) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(observer,subscription,source) DO UPDATE SET deadline=excluded.deadline",
+                observer, key, id, observation.state, observation.mode, observation.deadline, current);
+        }
+        status = subscribe ? "subscribed" : "waiting";
+    }
+    transaction.commit();
+    return observation.result(status);
+}
+
+void CrewmateStore::observeDive(const std::string& source, const std::string& turnId, const std::string& finalText, std::int64_t now) {
+    Transaction transaction(db);
+    advanceObservations(db, now, source, turnId, finalText);
+    transaction.commit();
+}
+
+void CrewmateStore::expireDiveObservations(std::int64_t now) {
+    observeDive({}, {}, {}, now);
+}
+
+bool CrewmateStore::cancelDiveObservations(const std::string& observer) {
+    Transaction transaction(db);
+    const bool removed = clearObservations(db, observer);
+    transaction.commit();
+    return removed;
+}
+
+Strings CrewmateStore::pendingDiveObservers() {
+    // Keep listener messages durable without letting them interrupt an explicit wait.
+    // When the wait settles, its result and any buffered replies share one wake-up.
+    Statement rows(db, "SELECT observer FROM dive_events e WHERE NOT EXISTS "
+        "(SELECT 1 FROM dive_observations WHERE observer=e.observer AND subscription='') "
+        "GROUP BY observer ORDER BY min(rowid)");
+    Strings observers;
+    while (rows.step()) observers.push_back(rows.text(0));
+    return observers;
+}
+
+json CrewmateStore::takeDiveEvents(const std::string& observer) {
+    Transaction transaction(db);
+    Statement rows(db, "SELECT payload FROM dive_events WHERE observer=? ORDER BY rowid");
+    rows.bind(1, observer);
+    auto events = json::array();
+    while (rows.step()) events.push_back(json::parse(rows.text(0)));
+    execute(db, "DELETE FROM dive_events WHERE observer=?", observer);
+    transaction.commit();
+    return events;
+}
+
 std::optional<std::int64_t> CrewmateStore::nextDeadline() {
-    Statement row(db, "SELECT deadline FROM listeners WHERE deadline IS NOT NULL ORDER BY deadline LIMIT 1");
+    Statement row(db, "SELECT deadline FROM listeners WHERE deadline IS NOT NULL UNION ALL "
+        "SELECT deadline FROM dive_observations ORDER BY deadline LIMIT 1");
     if (row.step()) return row.integer(0);
     return std::nullopt;
 }
