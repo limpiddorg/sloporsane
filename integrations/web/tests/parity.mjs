@@ -15,7 +15,7 @@ const { highlightLines, highlightPatch } = await load('syntax');
 const { authorizationUrl } = await load('authorization');
 const { statistics, aggregateModelCalls } = await load('statistics');
 const { activityRows, activityEntries, visibleActivity, activityKinds, toolStatus, permissionSegments,
-  changeFiles, changePath, projectedEdit, waitStatuses } = await load('activity');
+  changeFiles, changePath, memoryDiffs, projectedEdit, waitStatuses } = await load('activity');
 const { RecapIdle } = await load('recap-idle');
 const { subsessionDrawers, subsessionItem, subsessionFlows } = await load('subsessionDrawers');
 
@@ -162,6 +162,29 @@ test('only native memory calls contribute the memory marker, once per Activity',
   assert.deepEqual(activityKinds([{ toolName: 'crewmate_note' }, { toolName: 'navigator_note' },
     { toolName: 'mcp_crewmate_memory' }, { toolName: 'mcp_navigator_memory' }]), ['tools']);
   assert.deepEqual(activityKinds([...calls, { toolName: 'grep' }], ['read', 'memory']), ['read', 'memory', 'tools']);
+});
+
+test('only completed memory updates show their own recorded fields, in order', () => {
+  const field = (title, oldText, newText) => ({ title, diff: `--- ${title}\n+++ ${title}\n@@ -1 +1 @@\n-${oldText}\n+${newText}\n` });
+  const changes = [field('Test policy', 'Retry once.', 'Retry twice.'), field('Description', 'Old', 'New')];
+  const metadata = { memory_diffs: changes };
+  assert.deepEqual(memoryDiffs('memory_update', { metadata }), [
+    { title: 'Test policy', diff: '@@ -1 +1 @@\n-Retry once.\n+Retry twice.' },
+    { title: 'Description', diff: '@@ -1 +1 @@\n-Old\n+New' },
+  ]);
+  for (const [tool, title] of [['crewmate_memory', 'Crewmate memory'], ['navigator_memory', 'Crewmate memory'],
+    ['dive_memory', 'Dive memory'], ['voyage_memory', 'Dive memory']]) {
+    const note = field(title, 'Keep replies short.', 'Use one sentence.');
+    assert.deepEqual(memoryDiffs(tool, { metadata: { memory_diffs: [note] } }),
+      [{ title, diff: '@@ -1 +1 @@\n-Keep replies short.\n+Use one sentence.' }], tool);
+  }
+  for (const tool of ['memory_read', 'memory_save', 'memory_delete', 'mcp_memory_update', 'edit'])
+    assert.deepEqual(memoryDiffs(tool, { metadata }), [], tool);
+  for (const result of [undefined, {}, { isError: true, metadata }, { metadata: { ...metadata, cancelled: true } },
+    { metadata: { memory_diffs: [{ title: 'Test policy', diff: 'not a patch' }] } },
+    { metadata: { memory_diffs: [{ title: 'Test policy', diff: 'text @@ -1 +2 @@' }] } },
+    { metadata: { memory_diffs: [] } }, { metadata: { memory_diffs: [null, {}, { title: 'Empty', diff: '' }] } }])
+    assert.deepEqual(memoryDiffs('memory_update', result), []);
 });
 
 test('Sane activity bundles retain ordered tools/results, count entries and leave source history untouched', () => {

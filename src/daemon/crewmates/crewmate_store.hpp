@@ -22,6 +22,8 @@ public:
     // Select the current router explicitly when preparing a turn, even during a burst of triggers.
     nlohmann::json state(const std::string& workspace, FlowStore& flows, const std::string& routingId = {});
     std::string apply(const std::string& workspace, const nlohmann::json& request, FlowStore& flows);
+    // Only a replacement returns the previous note, for the calling tool's Activity.
+    std::optional<std::string> applyNote(const std::string& workspace, const nlohmann::json& request);
     void linkFlow(const std::string& workspace, const std::string& crewmateId, const std::string& flowId, FlowStore& flows);
 
     bool isActive(const std::string& id);

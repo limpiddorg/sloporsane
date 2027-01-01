@@ -3492,7 +3492,8 @@ additive extent fields retain the client's local-window scrollbar.
 
 Activity records use `role: "activity"`, `content: []`, a stable `id`, `count`,
 `kinds` (`tools`, `read`, `skill`, `memory`, `reasoning`, `refused`), `terminal`
-and optional generation `metadata`. The four [memory calls](#persistent-memory)
+and optional generation `metadata`. The four shared [memory calls](#persistent-memory),
+`crewmate_memory`, `dive_memory` and historical `navigator_memory` and `voyage_memory`
 contribute `memory` instead of `tools`. Older stored summaries can still report
 them as `tools` until the client sees the lightweight rows.
 An optional `activities` array contains lightweight rows with a stable, zero-based
@@ -3713,6 +3714,25 @@ before generation, not written to the journal. `memory_read(id)` loads details;
 and `memory_delete(id)` require write access. Permissions and active repository
 are checked even for fabricated calls or previously disclosed IDs. See the
 [product contract](product-contracts.md#memory) for scope and phase restrictions.
+
+Successful `memory_update` calls and replacements by `crewmate_memory` or
+`dive_memory` can carry `metadata.memory_diffs` on the live `tool_result` and
+the corresponding `session.activity_detail` result. This nonempty array contains
+one entry per changed field, in title, description, content order for shared
+memories, or a single entry for a note. For example:
+
+```json
+{"memory_diffs":[{"title":"Test policy","diff":"--- Test policy\n+++ Test policy\n@@ -1 +1 @@\n-Run smoke tests\n+Run all tests\n"}]}
+```
+
+`title` is a single-line display label, never a path. Use the updated memory
+title for content, with ` · Title` or ` · Description` appended for the other
+fields. Notes use `Crewmate memory` or `Dive memory`. Each `diff` uses the same
+unified format as file edits, with this label on both header lines. The daemon
+captures the actual replacement in one transaction and persists the resulting
+diff with the tool result, not in the model output, Activity summaries, Logbook
+or shares. Omit the field for reads, creations, deletions, unchanged values and
+errors. Its absence, including in older journals, never triggers a memory lookup.
 
 ### List and set reasoning levels
 

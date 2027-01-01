@@ -599,6 +599,18 @@ private fun RefusalCard(importedGroup: String?, item: Record, state: MobileState
     }
 }
 
+internal fun memoryDiffs(tool: String, result: Record): List<String> {
+    if (tool !in memoryUpdateTools || result.flag("isError")) return emptyList()
+    val metadata = result.obj("metadata")
+    if (metadata.flag("cancelled")) return emptyList()
+    return metadata.items("memory_diffs").mapNotNull { field ->
+        val title = field["title"] as? JsonPrimitive ?: return@mapNotNull null
+        val diff = field["diff"] as? JsonPrimitive ?: return@mapNotNull null
+        if (!title.isString || title.content.isBlank() || !diff.isString) return@mapNotNull null
+        diff.content.takeIf { it.lineSequence().any(hunkHeader::containsMatchIn) }
+    }
+}
+
 @Composable
 private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, loader: (suspend (String, Int?) -> Record)?) {
     if (item.str("kind") == "reasoning") {
@@ -639,10 +651,12 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
             val meta = recorded.obj("metadata")
             val display = meta.obj("display")
             val change = if (file == null || detail === item) file else editFiles(args, meta).getOrNull(index) ?: file
+            val patches = memoryDiffs(tool, recorded)
             if (change != null) Muted(change.description)
-            else if (tool != "read" && !(tool == "edit" && args.isBatchEdit())) CodeBlock(pretty(args), "Arguments")
+            else if (patches.isEmpty() && tool != "read" && !(tool == "edit" && args.isBatchEdit())) CodeBlock(pretty(args), "Arguments")
             when {
                 recorded.flag("isError") -> Failure(if (meta.items("permissions").any { it.str("decision") == "ai_refused" }) "Action not executed: AI Check refused or was unavailable." else renderValue(recorded["output"]))
+                patches.isNotEmpty() -> patches.forEach { CodeBlock(it, diff = true) }
                 tool == "read" && "sections" in display -> ReadSections(recorded)
                 tool == "read" && display.str("type") == "file" -> {
                     display.str("notice").takeIf { it.isNotEmpty() }?.let { Muted(it) }
@@ -656,8 +670,8 @@ private fun ToolItem(importedGroup: String?, item: Record, state: MobileState, l
                 change != null && change.patch.isNotEmpty() -> CodeBlock(change.patch, diff = true)
                 change != null -> if (recorded.isNotEmpty()) Muted("No textual changes")
                 tool == "write" && args.str("content").isNotEmpty() -> CodeBlock(args.str("content"), args.str("filePath"))
-                meta.items("files").isNotEmpty() -> EditPreview(editFiles(args, meta))
-                meta.str("diff").isNotEmpty() -> CodeBlock(meta.str("diff"), "Diff", diff = true)
+                tool !in memoryTools && meta.items("files").isNotEmpty() -> EditPreview(editFiles(args, meta))
+                tool !in memoryTools && meta.str("diff").isNotEmpty() -> CodeBlock(meta.str("diff"), "Diff", diff = true)
                 tool == "webfetch" && args.str("format") == "markdown" -> Markdown(renderValue(recorded["output"]))
                 else -> CodeBlock(renderValue(recorded["output"]).substringBefore("\n\n<shell_metadata>"), "Result")
             }

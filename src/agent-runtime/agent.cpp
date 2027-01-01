@@ -544,7 +544,18 @@ public:
         if (isMemory()) {
             request["action"] = "note";
             request["scope"] = action;
-            return {action + "_memory", crewmate.handler(request, check).dump()};
+            auto response = crewmate.handler(request, check);
+            // The previous note is private to the display diff, never part of the model's acknowledgement.
+            auto metadata = Json::object();
+            if (const auto before = response.find("previousText"); before != response.end()) {
+                if (response.value("ok", false)) {
+                    const std::string title = action == "crewmate" ? "Crewmate memory" : "Dive memory";
+                    auto diff = fs_tools::textDiff(title, before->get_ref<const std::string&>(), args.at("text").get_ref<const std::string&>());
+                    if (!diff.empty()) metadata["memory_diffs"].push_back({{"title", title}, {"diff", std::move(diff)}});
+                }
+                response.erase(before);
+            }
+            return {action + "_memory", response.dump(), std::move(metadata)};
         }
         request["action"] = action;
         const auto response = crewmate.handler(request, check);

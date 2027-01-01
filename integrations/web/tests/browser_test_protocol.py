@@ -4515,6 +4515,68 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(drawer.get_by_text('read', exact=True)).to_have_css('color', 'rgb(233, 196, 106)')
         await expect(dot).to_have_count(1)
 
+    async def test_memory_updates_show_recorded_diffs_live_and_after_reload(self):
+        calls = [dict(type='tool_call', toolName=tool, callId=str(index), arguments=dict(id='tests'))
+                 for index, tool in enumerate(('memory_read', 'memory_update', 'memory_update', 'crewmate_memory'))]
+        results = [dict(type='tool_result', callId=call['callId'], isError=False, output='Saved output') for call in calls]
+        for result, before, after in zip(results[1:3], ('Retry once.', 'Retry twice.'), ('Retry twice.', 'Do not retry.')):
+            patch = f'--- Test policy\n+++ Test policy\n@@ -1,2 +1,2 @@\n Run unit tests.\n-{before}\n+{after}\n'
+            result['metadata'] = dict(memory_diffs=[dict(title='Test policy', diff=patch)])
+        results[3]['metadata'] = dict(memory_diffs=[dict(title='Crewmate memory',
+            diff='--- Crewmate memory\n+++ Crewmate memory\n@@ -1 +1 @@\n-Keep replies short.\n+Use one sentence.\n')])
+        await self.emit(dict(type='provider.message_arrived', messages=[dict(id='calls', role='assistant', content=calls)]))
+        await self.emit(dict(type='harness.message_arrived', messages=[dict(id='results', role='tool', content=results)]))
+        drawer = self.page.locator('.live-activity')
+        titles = drawer.locator('.activity-memory .tool-title')
+        rows = [dict(kind='tool', activityIndex=i, toolName=call['toolName'], callId=call['callId'], result=dict(isError=False))
+                for i, call in enumerate(calls)]
+        group = dict(id='saved', role='activity', content=[], count=4, kinds=['memory'], activities=rows)
+        for historical in (False, True):
+            if historical:
+                self.history_records = [group]
+                await self.page.reload()
+            await drawer.get_by_role('button', name='Activity · 4 steps').click()
+            await expect(titles).to_have_text([call['toolName'] + ' · Completed' for call in calls])
+            self.assertFalse(any(r['type'] == 'session.activity_detail' for r in self.requests))
+            loaded = set()
+            for index in (1, 2, 3, 1):
+                row = drawer.locator('.activity-memory').nth(index)
+                await titles.nth(index).click()
+                if historical and index not in loaded:
+                    request = await self.next_request('session.activity_detail')
+                    self.assertEqual((request['groupId'], request['activityIndex']), ('saved', index))
+                    detail = dict(rows[index], result=results[index])
+                    await self.send_history(request['requestId'], self.session, [dict(group, activities=[detail])], purpose='detail')
+                    loaded.add(index)
+                change = results[index]['metadata']['memory_diffs'][0]
+                await expect(row.locator('.ds-code header')).to_have_text('Update · ' + change['title'])
+                await expect(row.locator('.ds-code-line')).to_have_text(change['diff'].splitlines()[2:])
+                await expect(row.locator('.removed')).to_have_count(1)
+                await expect(row.locator('.added')).to_have_count(1)
+                await expect(row.locator('.ds-disclosure-body button')).to_have_count(0)
+                await titles.nth(index).click()
+                await expect(row.locator('pre')).to_have_count(0)
+        self.assertEqual(sum(r['type'] == 'session.activity_detail' for r in self.requests), 3)
+        self.assertFalse(any(r['type'].startswith('memory.') or r['type'] == 'workspace.file' for r in self.requests))
+
+    async def test_memory_updates_without_recorded_success_keep_original_details(self):
+        calls = [dict(type='tool_call', toolName=tool, callId=str(i), arguments=dict(id='tests'))
+                 for i, tool in enumerate(('memory_read', 'memory_update', 'memory_update', 'dive_memory'))]
+        results = [dict(type='tool_result', callId=str(i), isError=i == 2, output=output)
+                   for i, output in enumerate(('Original read', 'Legacy update', 'Update failed', 'Invalid patch'))]
+        results[2]['metadata'] = dict(memory_diffs=[dict(title='Rejected', diff='@@ -1 +1 @@\n-old\n+new')])
+        results[3]['metadata'] = dict(memory_diffs=[dict(title='Dive memory', diff='not a patch')])
+        await self.emit(dict(type='provider.message_arrived', messages=[dict(id='calls', role='assistant', content=calls),
+                                                                        dict(id='results', role='tool', content=results)]))
+        drawer = self.page.locator('.live-activity')
+        await drawer.get_by_role('button', name='Activity · 4 steps').click()
+        for index, result in enumerate(results):
+            row = drawer.locator('.activity-memory').nth(index)
+            await row.locator('.tool-title').click()
+            await expect(row).to_contain_text(result['output'])
+            await expect(row).to_contain_text('Arguments')
+        await expect(drawer.locator('.ds-code-line')).to_have_count(0)
+
     async def test_memory_header_follows_acknowledgements_and_peer_changes_at_320px(self):
         page = self.page
         await page.set_viewport_size({'width': 320, 'height': 720})

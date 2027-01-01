@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 
-private val hunkHeader = Regex("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+internal val hunkHeader = Regex("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
 internal data class DiffHunk(val path: String, val index: Int, val patch: String, val source: Record, val explanation: String, val order: Long?)
 
 internal fun diffHunks(diff: Record): List<DiffHunk> {

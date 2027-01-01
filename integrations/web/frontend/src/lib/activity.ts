@@ -3,10 +3,11 @@ import { aggregateModelCalls } from './statistics';
 
 const internal = new Set(['report_implementation_progress', 'complete_implementation_step', 'submit_objective_plan', 'patch_objective_plan', 'submit_implementation_plan']);
 export const shellTools = ['bash', 'wait', 'bash_prompt'];
-export const memoryTools = new Set([
-  'memory_read', 'memory_save', 'memory_update', 'memory_delete', 'crewmate_memory', 'dive_memory',
+const memoryUpdateTools = new Set([
+  'memory_update', 'crewmate_memory', 'dive_memory',
   'navigator_memory', 'voyage_memory', // Historical calls keep their recorded names.
 ]);
+export const memoryTools = new Set(['memory_read', 'memory_save', 'memory_delete', ...memoryUpdateTools]);
 
 export interface WaitLine { callId: string; status: string }
 
@@ -91,6 +92,16 @@ export function toolStatus(tool: string, result?: Payload) {
   const status = !result ? 'Pending' : metadata.cancelled ? metadata.started ? 'Cancelled' : 'Not run' :
     (result.isError && exit === null) || (shell && metadata.timedOut) ? 'Failed' : 'Completed';
   return { status, exit };
+}
+
+export function memoryDiffs(tool: string, result?: Payload): { title: string; diff: string }[] {
+  const changes = result?.metadata?.memory_diffs;
+  if (!memoryUpdateTools.has(tool) || toolStatus(tool, result).status !== 'Completed' || !Array.isArray(changes)) return [];
+  // The label already identifies the memory. Keep the recorded hunks without file headers.
+  return changes.filter(change => typeof change?.title === 'string' && change.title.trim() &&
+    typeof change.diff === 'string' && /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m.test(change.diff)).map(({ title, diff }) => ({
+      title, diff: diff.replace(/^--- [^\n]*\n\+\+\+ [^\n]*\n(?=@@ )/, '').replace(/\n$/, ''),
+    }));
 }
 
 export function activityEntries(content: Payload[], results: Map<string, Payload>, permissions: Record<string, Payload[]>) {

@@ -413,6 +413,7 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     if (coordinator && (action == "start" || action == "update" || (action == "stop_dive" && !routing)))
         return routeDive(workspace, sessionId, args);
 
+    Json result{{"ok", true}};
     Json entry{{"source", routing ? "Routing" : coordinator ? "Session" : "Dive"},
         {"parentId", kind == "session" ? store.sessionRequest(sessionId) : store.lastEvent(sessionId)},
         {routing ? "routingId" : coordinator ? "sessionId" : "diveId", sessionId}};
@@ -434,7 +435,7 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         if (args.at("scope") == "dive" && !coordinator) note["sessionId"] = sessionId;
         else if (args.at("scope") != "crewmate") throw std::invalid_argument("Invalid Crewmate memory scope");
         if (args.contains("id")) note["id"] = args.at("id");
-        store.apply(workspace, note, registry.flows());
+        if (auto before = store.applyNote(workspace, note)) result["previousText"] = std::move(*before);
         entry.update({{"action", noteAction(note)}, {"text", note.contains("sessionId") ? "Dive memory" : "Crewmate memory"}});
     } else if (session->getInfo().mode != ExecutionMode::SLOP) {
         throw std::logic_error("Crewmate delegation requires a Slop Discussion");
@@ -446,5 +447,5 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     } else throw std::invalid_argument("Unsupported Crewmate action");
     if (action != "share") store.log(workspace, id, entry);
     registry.publishSessionActivity(true);
-    return {{"ok", true}};
+    return result;
 }

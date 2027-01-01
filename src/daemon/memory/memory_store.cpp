@@ -71,6 +71,14 @@ MemoryEntry single(Statement& query) {
     if (query.step()) throw std::logic_error("Expected a single memory entry");
     return result;
 }
+
+MemoryEntry readEntry(SessionDatabase& db, const std::string& repository, const std::string& id) {
+    Statement query(db, "SELECT id,scope_key,title,description,content,date,source_session FROM memories "
+        "WHERE id=? AND scope_key IN ('',?)");
+    query.bind(1, id);
+    query.bind(2, repository);
+    return single(query);
+}
 }
 
 MemoryStore::MemoryStore(const fs::path& workspace)
@@ -110,11 +118,7 @@ std::vector<MemoryEntry> MemoryStore::list(const std::string& scope, std::size_t
 
 MemoryEntry MemoryStore::read(const std::string& id) const {
     auto db = connect(path);
-    Statement query(db, "SELECT id,scope_key,title,description,content,date,source_session FROM memories "
-        "WHERE id=? AND scope_key IN ('',?)");
-    query.bind(1, id);
-    query.bind(2, repository);
-    return single(query);
+    return readEntry(db, repository, id);
 }
 
 MemoryEntry MemoryStore::save(const MemoryEntry& entry) {
@@ -129,14 +133,21 @@ MemoryEntry MemoryStore::save(const MemoryEntry& entry) {
     return single(query);
 }
 
-MemoryEntry MemoryStore::update(const MemoryEntry& entry) {
+MemoryUpdate MemoryStore::update(const MemoryEntry& entry, const std::function<void()>& check) {
     auto db = connect(path);
+    // Reserve the writer before reading: another conversation may edit this same entry.
+    SessionDatabase::Transaction transaction(db);
+    auto before = readEntry(db, repository, entry.id);
+    if (!entry.scope.empty() && entry.scope != before.scope) throw std::invalid_argument("Memory entry not found");
     Statement query(db, "UPDATE memories SET title=?,description=?,content=?,date=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
         "WHERE id=? AND scope_key=? RETURNING id,scope_key,title,description,content,date,source_session");
     bindFields(query, entry);
     query.bind(4, entry.id);
-    query.bind(5, scopeKey(entry.scope));
-    return single(query);
+    query.bind(5, scopeKey(before.scope));
+    if (check) check();
+    auto after = single(query);
+    transaction.commit();
+    return {std::move(before), std::move(after)};
 }
 
 void MemoryStore::remove(const std::string& id) {

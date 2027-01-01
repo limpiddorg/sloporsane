@@ -15,7 +15,7 @@ from textual.widgets import Collapsible, Rule, Static
 from .config import ALGAE_MD, BOLD_MD, DEPTH_MD, MISC_MD, MUTED_COLOR, SANE_COLOR, SLOP_COLOR, TITLE_MD
 from .chat_collapsible import ChatCollapsible
 from .response_markdown import CodeFence, ResponseMarkdown
-from .patch_diff import patch_widgets
+from .patch_diff import HUNK, diff_table, patch_widgets
 from .code_colors import highlighted_lines
 from .tool_file_paths import (FILE_TOOLS, PATCH_TOOLS, ToolPathTitle, append_title_path,
                               file_operation, file_path, file_result, tool_files)
@@ -23,8 +23,8 @@ from .workspace_path import WorkspacePath
 from .turn_activity import ProcessWaiting
 
 SHELL_TOOLS = ("bash", "wait", "bash_prompt")
-MEMORY_TOOLS = ("memory_read", "memory_save", "memory_update", "memory_delete",
-                "crewmate_memory", "dive_memory", "navigator_memory", "voyage_memory")
+MEMORY_EDIT_TOOLS = ("memory_update", "crewmate_memory", "dive_memory", "navigator_memory", "voyage_memory")
+MEMORY_TOOLS = ("memory_read", "memory_save", "memory_delete", *MEMORY_EDIT_TOOLS)
 
 
 def tool_activity_kind(tool: str, skill_script: str | None = None) -> str:
@@ -175,6 +175,18 @@ def shell_outcome(tool: str, result: dict[str, Any]) -> tuple[str | None, bool]:
     return "Finished", returned
 
 
+def memory_diffs(tool: str, result: dict[str, Any]) -> list[dict[str, str]]:
+    if tool not in MEMORY_EDIT_TOOLS or result["isError"]:
+        return []
+    metadata = result.get("metadata") or {}
+    diffs = metadata.get("memory_diffs")
+    if metadata.get("cancelled") or not isinstance(diffs, list):
+        return []
+    return [item for item in diffs if isinstance(item, dict)
+            and isinstance(item.get("title"), str) and item["title"].strip()
+            and isinstance(item.get("diff"), str) and HUNK.search(item["diff"])]
+
+
 def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any]) -> list[Widget]:
     output = plain(result["output"])
     metadata = result.get("metadata") or {}
@@ -189,6 +201,10 @@ def result_widgets(tool: str, arguments: dict[str, Any], result: dict[str, Any])
                       if refusals[-1].get("confidence") is None else
                       "Action not executed: refused by AI verification.")
         widgets.append(Static(Text(output, style=SLOP_COLOR)))
+    elif diffs := memory_diffs(tool, result):
+        for item in diffs:
+            widgets.append(Static(Text(item["title"], style=f"bold {DEPTH_MD}")))
+            widgets.append(Static(diff_table(item["diff"], path=None), classes="tool-patch-diff"))
     elif tool == "write" and isinstance(arguments.get("content"), str):
         path = metadata.get("filepath") or arguments.get("filePath", "Unknown file")
         widgets.append(WorkspacePath(Text(path, style=DEPTH_MD)))
@@ -513,6 +529,10 @@ class ToolView(ChatCollapsible):
                     self.arguments_view.update(format_arguments(self.arguments, self.tool))
         if self.tool == "skill" and self.arguments_rendered:
             self.arguments_view.update(format_arguments(self.arguments, self.tool, metadata))
+        if self.tool in MEMORY_EDIT_TOOLS:
+            show_arguments = not memory_diffs(self.tool, result)
+            for widget in self.call_headers:
+                widget.display = show_arguments
         background, command_returned = shell_outcome(self.tool, result)
         failed = (result["isError"] and not command_returned) or (self.tool in SHELL_TOOLS and metadata.get("timedOut"))
         self.update_activity_classes()

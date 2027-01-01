@@ -3,11 +3,16 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
 struct MemoryEntry {
     std::string id, scope, title, description, content, date, sourceSession;
+};
+
+struct MemoryUpdate {
+    MemoryEntry before, after;
 };
 
 void validateMemoryText(const std::string& value, const std::string& field, std::size_t limit);
@@ -24,7 +29,7 @@ public:
     std::vector<MemoryEntry> list(const std::string& scope, std::size_t limit = 100) const;
     MemoryEntry read(const std::string& id) const;
     MemoryEntry save(const MemoryEntry& entry);
-    MemoryEntry update(const MemoryEntry& entry);
+    MemoryUpdate update(const MemoryEntry& entry, const std::function<void()>& check = {});
     void remove(const std::string& id);
 
 private:

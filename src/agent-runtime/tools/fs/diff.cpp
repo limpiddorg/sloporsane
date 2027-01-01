@@ -179,8 +179,8 @@ std::string range(std::size_t start, std::size_t count) {
     return std::to_string(count ? start + 1 : start) + (count == 1 ? "" : "," + std::to_string(count));
 }
 
-std::string formatDiff(const std::filesystem::path& path, const std::vector<DiffLine>& lines) {
-    std::string result = "--- " + path.string() + "\n+++ " + path.string() + "\n";
+std::string formatDiff(const std::string& label, const std::vector<DiffLine>& lines, bool markMissingNewline) {
+    std::string result = "--- " + label + "\n+++ " + label + "\n";
     const std::span<const DiffLine> all(lines);
     LineCounts position;
     std::size_t cursor = 0;
@@ -194,7 +194,10 @@ std::string formatDiff(const std::filesystem::path& path, const std::vector<Diff
         for (const auto& line : body) {
             result += static_cast<char>(line.change);
             result += line.text;
-            if (!line.text.ends_with('\n')) result += "\n\\ No newline at end of file\n";
+            if (!line.text.ends_with('\n')) {
+                result += '\n';
+                if (markMissingNewline) result += "\\ No newline at end of file\n";
+            }
         }
         position.before += counts.before;
         position.after += counts.after;
@@ -202,15 +205,24 @@ std::string formatDiff(const std::filesystem::path& path, const std::vector<Diff
     }
     return result;
 }
-}
 
-std::string diff(const std::filesystem::path& path, const std::string& before, const std::string& after) {
+std::string unifiedDiff(const std::string& label, const std::string& before, const std::string& after, bool markMissingNewline) {
     if (before == after) return {};
     const auto oldLines = splitLines(before);
     const auto newLines = splitLines(after);
     LineDiff changes;
     changes.compare(oldLines, newLines);
     orderReplacements(changes.result);
-    return formatDiff(path, changes.result);
+    return formatDiff(label, changes.result, markMissingNewline);
+}
+}
+
+std::string diff(const std::filesystem::path& path, const std::string& before, const std::string& after) {
+    return unifiedDiff(path.string(), before, after, true);
+}
+
+std::string textDiff(const std::string& label, const std::string& before, const std::string& after) {
+    // Text fields normally lack a final newline. Annotate it only when that changes.
+    return unifiedDiff(label, before, after, before.ends_with('\n') != after.ends_with('\n'));
 }
 }

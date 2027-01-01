@@ -894,6 +894,13 @@ REPLACE_ALL ["old value","new value"]
   of the current mode. Use Depth for those tool titles, preserving status colors.
   Recognize `crewmate_memory` and `dive_memory` as well as historical
   `navigator_memory` and `voyage_memory` calls without rewriting tool names.
+- When expanding a successful memory edit in Activity, show the recorded diffs
+  for changed fields under that one call, using the updated memory title or
+  `Crewmate memory` / `Dive memory` for notes. These are text changes, not files.
+  Keep ordinary tool details when no diff was recorded, including reads,
+  creations, deletions, unchanged values, failures and historical calls. Never
+  reconstruct changes from current memory. Later edits, deletion and mode
+  changes do not alter the recorded result.
 - `/memory` and Settings → Memory (plain open book) open the scope lists directly,
   without mode controls. Human management works even when Off. Show details,
   edit shared title, summary and content, or confirm shared deletion. Allow

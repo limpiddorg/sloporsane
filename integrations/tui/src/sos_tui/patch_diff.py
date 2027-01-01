@@ -1,4 +1,4 @@
-"""Side-by-side views of the recorded unified diffs from file tools."""
+"""Side-by-side views of recorded unified diffs."""
 
 import re
 from itertools import zip_longest
@@ -14,10 +14,10 @@ from .code_colors import highlighted_lines, ADDED_BACKGROUND, REMOVED_BACKGROUND
 from .tool_file_paths import file_operation, file_path
 from .workspace_path import WorkspacePath
 
-HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", re.MULTILINE)
 
 
-def diff_rows(patch):
+def diff_rows(patch, *, lf_only=False):
     """Pair consecutive deletions/additions; retain context and original line numbers."""
     rows, removed, added = [], [], []
     before = after = None
@@ -27,7 +27,8 @@ def diff_rows(patch):
         removed.clear()
         added.clear()
 
-    for line in patch.splitlines():
+    lines = patch.split("\n") if lf_only else patch.splitlines()
+    for line in lines:
         match = HUNK.match(line)
         if match:
             flush()
@@ -85,8 +86,8 @@ def diff_table(patch, path="file.txt"):
     table = Table(box=box.SQUARE, expand=True, show_edge=False, show_header=False, padding=(0, 1))
     table.add_column(ratio=1, min_width=1, overflow="fold")
     table.add_column(ratio=1, min_width=1, overflow="fold")
-    rows = diff_rows(patch)
-    syntax = highlighted_cells(rows, path)
+    rows = diff_rows(patch, lf_only=path is None)
+    syntax = highlighted_cells(rows, path) if path is not None else None
     width = max((len(str(cell[0])) for row in rows for cell in row if cell and cell[0] is not None), default=1)
     for index, row in enumerate(rows):
         cells = []
@@ -100,6 +101,9 @@ def diff_table(patch, path="file.txt"):
                 text.append({"removed": "- ", "added": "+ "}.get(kind, "  "), style=style)
                 if number is None:
                     text.append(source, style=style)
+                elif syntax is None:
+                    # In memory diffs CR is content. Pygments turns it into LF and Rich strips it.
+                    text.append(source.replace("\r", "␍"))
                 else:
                     text.append_text(syntax[index, side])
                 background = {"removed": REMOVED_BACKGROUND, "added": ADDED_BACKGROUND}.get(kind)
