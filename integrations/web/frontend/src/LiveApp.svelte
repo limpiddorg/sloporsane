@@ -760,11 +760,14 @@
   // A historical Read is capped at its parent turn, even if the child has since been reused.
   const latestTurn = $derived(live.messages.filter(record => record.role === 'user' && !record.id.startsWith('steer_')).at(-1)?.id
     ?? live.messages[0]?.subsessions?.turn);
+  // Reader summaries refresh during capture. Only a change of identity should reset the viewer.
+  const desktopAnchor = $derived(activeReader?.turn);
+  const desktopGroupId = $derived(activeReader?.item.id);
   const desktopSession = $derived(visible && live.connected && !live.restoring && !live.recovery && !live.navigating &&
     !switchingSession && inChat && !implementing && !archived && !page.hasNewer && live.info.desktop_view === true &&
-    (!reading || activeReader?.turn === latestTurn) ? discussionId : '');
+    (!reading || (desktopAnchor && desktopGroupId && desktopAnchor === latestTurn)) ? discussionId : '');
   const desktop = watchDesktop(connection, () => desktopSession ? {
-    sessionId: desktopSession, ...(activeReader && { anchor: activeReader.turn, groupId: activeReader.item.id }),
+    sessionId: desktopSession, ...(desktopAnchor && { anchor: desktopAnchor, groupId: desktopGroupId }),
   } : undefined);
   function closeDesktop() {
     desktop.close();
