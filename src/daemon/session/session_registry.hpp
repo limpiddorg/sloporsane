@@ -46,7 +46,8 @@ public:
     // Validate the journals before marking the Crewmate deleted and releasing idle viewers.
     void purgeCrewmate(const std::string& id, const std::function<void(const std::set<std::string>&)>& begin = {});
     void startCrewmateTimers(asio::io_context& io, std::function<void()> dispatch);
-    void scheduleCrewmateTimer();
+    void scheduleCrewmateTimer(bool reconcile = false);
+    bool deferDiveWhileLoading(const std::string& id);
     FlowPushSubscriptions flowPushes;
     void startFlowTimers(asio::io_context& io, std::function<void()> dispatch);
     void publishFlows();
@@ -154,6 +155,8 @@ private:
     std::map<std::string, SessionActivity> collectSessionActivity() const;
     std::map<std::string, SessionActivity> publishedActivity;
     std::set<std::string> loading;
+    std::set<std::string> deferredDiveLoads;
+    void finishLoading(const std::string& id);
     std::set<std::string> deletingSessions;
     std::map<const void*, std::function<std::filesystem::path()>> workspaceObservers;
     std::set<std::filesystem::path> deletingWorktrees;

@@ -66,6 +66,7 @@ asio::awaitable<void> Integration::recordCrewmateEvent(std::string action, std::
             if (bind) registry.flows().resolveCheck(workspace, id, validationCheck, "validation", validationId);
         });
         if (bind) registry.publishFlows();
+        if (kind == "dive" && action == "Waiting for input") observeDive();
         if (session->getInfo().crewmateRouting && kind == "routing" &&
                 (action == "Completed" || action == "Cancelled" || action == "Failed"))
             completedRouting = id;

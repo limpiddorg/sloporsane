@@ -132,6 +132,7 @@ struct IntegrationRequest {
     bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
     bool automatedDive = false; // Internal routing only, never parsed from the wire.
+    bool passiveObservation = false;
     std::string diveEventId; // Internal delivery key from the flow store, never from clients.
     bool preparedAtIngress = false;
 };
@@ -351,13 +352,19 @@ private:
     void finishDive(const std::string& workspace, const std::string& sessionId);
     void routeCrewmateEvent(const std::string& workspace, const std::string& crewmateId, nlohmann::json event);
     nlohmann::json routeDive(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
+    void observeDive(bool final = false);
+    void dispatchDiveObservations();
+    bool cancelDiveObservations(const std::string& id);
     void dispatchDiveEvents(const std::string& destination = {});
-    asio::awaitable<void> launchDiveTurn(const std::string& eventId = {});
+    asio::awaitable<void> launchDiveTurn(std::string eventId = {}, bool passive = false);
     std::string diveRequest;
     std::string completedRouting;
     bool automaticDiveTurn = false;
+    bool passiveDiveTurn = false;
+    bool deferredDiveEvents = false;
+    std::string diveTurnId;
     std::string automaticCheck; // Only a trusted check wake can resolve work on an automated turn.
-    enum class DiveOutcome { UNSPECIFIED, VALIDATION, COMPLETED };
+    enum class DiveOutcome { UNSPECIFIED, WAITING, VALIDATION, COMPLETED };
     DiveOutcome diveOutcome = DiveOutcome::UNSPECIFIED;
     std::string validationCheck;
     std::map<std::string, bool> reviewedDives; // Whether the read included an eligible post-completion follow-up.

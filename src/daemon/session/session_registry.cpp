@@ -1034,6 +1034,18 @@ std::string SessionRegistry::lastUserMessage(const std::string& id, core::Cancel
     return journal.lastUserMessage();
 }
 
+bool SessionRegistry::deferDiveWhileLoading(const std::string& id) {
+    if (!isLoading(id)) return false;
+    deferredDiveLoads.insert(id);
+    return true;
+}
+
+void SessionRegistry::finishLoading(const std::string& id) {
+    loading.erase(id);
+    // Let the attaching caller install its mailbox before retrying delivery.
+    if (deferredDiveLoads.erase(id)) scheduleCrewmateTimer(true);
+}
+
 asio::awaitable<std::shared_ptr<Session>> SessionRegistry::loadAsync(const std::string& id,
     std::optional<ProviderSelection> selection, core::CancellationCheck cancelled, fs::path launch) {
     if (!validId(id)) throw std::invalid_argument("Invalid session id");
@@ -1050,9 +1062,9 @@ asio::awaitable<std::shared_ptr<Session>> SessionRegistry::loadAsync(const std::
         core::checkCancellation(cancelled);
         requireWorkspaceAvailable(session->getInfo().workspace);
         active[id] = session;
-        loading.erase(id);
+        finishLoading(id);
         co_return session;
-    } catch (...) { loading.erase(id); throw; }
+    } catch (...) { finishLoading(id); throw; }
 }
 
 asio::awaitable<std::string> SessionRegistry::previewAsync(const std::string& id, core::CancellationCheck cancelled) {
@@ -1070,7 +1082,7 @@ asio::awaitable<std::string> SessionRegistry::previewAsync(const std::string& id
         auto job = std::async(std::launch::async, [this, id, cancelled] { return lastUserMessage(id, cancelled); });
         co_await awaitFuture(job);
         auto text = job.get();
-        loading.erase(id);
+        finishLoading(id);
         co_return text;
-    } catch (...) { loading.erase(id); throw; }
+    } catch (...) { finishLoading(id); throw; }
 }
