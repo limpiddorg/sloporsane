@@ -97,10 +97,15 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   parent. Confirm after cleanup, without publishing an extra child report.
   Preserve changes and history so the parent can follow up using the same ID.
 - In Discussion, after a batch of only successful `create_subsession` or
-  `send_message_to_subsession` calls, wait without another model call if no
-  input or result is ready. Resume as replies arrive, not just when the last
-  child finishes. The parent may wait silently between replies. Once all
-  reports and tool results are in, it must give a final answer.
+  `send_message_to_subsession` calls, wait without another model call only if
+  nothing is ready and outstanding work can wake the parent. Resume as replies
+  arrive, not just when the last child finishes. The parent may wait silently
+  between replies. A blocked flow alone cannot wake it.
+- When the last direct child's report is ready, the runtime may interrupt a
+  stale parent generation and retry with current inputs. This is not Stop and
+  never interrupts a tool batch. Once all inputs are delivered and no work can
+  wake the parent, it must use tools, follow up, start work or give a nonempty
+  final answer. Remind it once after an empty response, then fail on another.
 - Deliver one report between generations when the child turn completes. Keep
   its text and compact Activity summaries in order, as in `read_subsession`.
   Activity IDs are stable within the child across follow-ups and restarts.

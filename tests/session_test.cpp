@@ -117,6 +117,7 @@ struct ProviderState {
     std::function<json(const json&, std::size_t)> respond;
     bool fail = false;
     bool waitForCancellation = false;
+    std::size_t waitForCancellationOnCall = 0;
     std::atomic<bool> cancellationObserved = false;
     bool waitForSummaryCancellation = false;
     std::string responseText = "Hello";
@@ -148,8 +149,8 @@ public:
         state->toolCount = tools.size();
         state->toolNames.clear();
         for (const auto& tool : tools) state->toolNames.push_back(tool.id);
-        if (state->waitForCancellation || (state->waitForSummaryCancellation &&
-            input.dump().find("You summarize a coding conversation") != std::string::npos)) {
+        if (state->waitForCancellation || state->inputs.size() == state->waitForCancellationOnCall ||
+            (state->waitForSummaryCancellation && input.dump().find("You summarize a coding conversation") != std::string::npos)) {
             state->entered.set_value();
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             while ((!cancellationCheck || !cancellationCheck()) && std::chrono::steady_clock::now() < deadline)
@@ -197,6 +198,7 @@ protected:
     std::optional<std::string> previousData, previousConfig, previousState;
     void exerciseReviewRework(const std::string& pace, bool revisePlan = false, bool activeSuccessor = false);
     void wakeWaitingParent(bool changeMode);
+    void finishChildrenDuringGeneration(bool stop);
     void exerciseFailedFlowResume(bool removeWorktree);
     void exerciseSubsessionFlow(ExecutionMode mode);
     void prepareImplementationRepository() {
@@ -7657,6 +7659,103 @@ TEST_F(SessionTest, LiveFlowForkCopiesOnlyCompleteBatchesWithoutManualApprovals)
     }
 }
 
+TEST_F(SessionTest, FinalSubsessionReportsResyncBlockedParentWithLatestPendingOnce) {
+    finishChildrenDuringGeneration(false);
+}
+
+TEST_F(SessionTest, StopCancelsBlockedParentWithPendingAndAnotherSubsessionRunning) {
+    finishChildrenDuringGeneration(true);
+}
+
+void SessionTest::finishChildrenDuringGeneration(bool stop) {
+    provider->waitForCancellationOnCall = 2;
+    auto generating = provider->entered.get_future();
+    provider->respond = [](const json&, std::size_t call) {
+        if (call == 3) return reply("done", "Checked all three");
+        if (call != 1) throw std::runtime_error("Unexpected parent generation");
+        auto start = reply("start", "Delegating");
+        for (const std::string name : {"A", "B", "C"}) {
+            const json args{{"name", name}, {"message", "Check"}};
+            start["output"].push_back({{"type", "function_call"}, {"id", "fc_" + name}, {"call_id", name},
+                {"name", "create_subsession"}, {"arguments", args.dump()}});
+        }
+        return start;
+    };
+    std::promise<void> finishB, finishC;
+    const auto child = [](std::string report, std::promise<void>* gate = nullptr) {
+        auto state = std::make_shared<ProviderState>();
+        state->responseText = report;
+        if (gate) state->respond = [ready = gate->get_future().share(), report](const json&, std::size_t) {
+            EXPECT_EQ(ready.wait_for(std::chrono::seconds(3)), std::future_status::ready);
+            return reply("checked", report);
+        };
+        return state;
+    };
+    const std::vector states{provider, child("Report A"), child("Report B", &finishB), child("Report C", &finishC)};
+    states.back()->waitForCancellation = stop;
+    auto lastEntered = states.back()->entered.get_future();
+    auto create = [&](const SessionInfo& info) {
+        auto state = states.at(constructed++);
+        state->contextLimit = 131072;
+        return std::make_unique<Agent>(std::make_unique<TestProvider>(state), info.model,
+            ToolRegistry{}, ToolContext{directory, directory});
+    };
+    std::string id;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await receiveEvent(client);
+        co_await client.send({{"type", "message.send"}, {"workspace", directory.string()}, {"mode", "sane"},
+            {"requestId", "a"}, {"text", "Start checks"}});
+        id = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await awaitFuture(generating);
+        if (stop) co_await awaitFuture(lastEntered);
+        co_await client.send({{"type", "message.queue"}, {"requestId", "b"}, {"afterRequestId", "a"}, {"text", "Discarded"}});
+        co_await discussionEvent(client, "message.queued");
+        finishB.set_value();
+        // The parent must still be generating after B, with C outstanding and Pending editable.
+        for (;;) {
+            const auto update = (co_await discussionEvent(client, "subsessions.updated")).at("subsessions");
+            if (std::ranges::any_of(update.at("items"), [](const json& item) {
+                return item.at("name") == "B" && item.at("running") == false;
+            })) break;
+        }
+        EXPECT_FALSE(provider->cancellationObserved);
+        co_await client.send({{"type", "message.queue"}, {"requestId", "c"}, {"afterRequestId", "a"},
+            {"previousQueueId", "b"}, {"text", "Summarize briefly"}});
+        co_await discussionEvent(client, "message.queued");
+        if (stop) {
+            co_await client.send({{"type", "execution.cancel"}});
+            EXPECT_TRUE((co_await discussionEvent(client, "execution.cancelled")).contains("queueError"));
+        } else {
+            finishC.set_value();
+            EXPECT_FALSE((co_await discussionEvent(client, "message.queue_changed")).contains("queued"));
+            EXPECT_FALSE((co_await discussionEvent(client, "execution.completed")).contains("continued"));
+        }
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(5), std::chrono::milliseconds(500), {}, {}, create);
+    EXPECT_TRUE(provider->cancellationObserved);
+    ASSERT_EQ(provider->inputs.size(), stop ? 2u : 3u);
+    EXPECT_TRUE(provider->inputs[1].back().at("content").get<std::string>().contains("Report A"));
+    const auto messages = SessionJournal(directory / "sessions" / id).readAll();
+    ASSERT_EQ(std::ranges::count_if(messages, &Message::startsTurn), 1);
+    EXPECT_EQ(std::ranges::count_if(messages, [](const auto& m) { return m.id.starts_with("steer_"); }), stop ? 0 : 1);
+    EXPECT_EQ(std::ranges::count_if(messages, [](const auto& m) { return m.metadata || m.turnOutcome; }), 1);
+    if (stop) {
+        EXPECT_TRUE(states.back()->cancellationObserved);
+        ASSERT_TRUE(messages.back().turnOutcome);
+        EXPECT_EQ(messages.back().turnOutcome->status, TurnOutcome::Status::CANCELLED);
+        return;
+    }
+    const auto& input = provider->inputs.back();
+    EXPECT_FALSE(input.dump().contains("Discarded"));
+    for (const auto* text : {"Report A", "Report B", "Report C", "Summarize briefly"}) {
+        EXPECT_EQ(std::ranges::count_if(input, [text](const json& item) {
+            return item.value("role", "") == "user" && item.at("content").get<std::string>().contains(text);
+        }), 1) << text;
+    }
+    EXPECT_EQ(messages.back().id, "done");
+    EXPECT_TRUE(messages.back().metadata);
+}
+
 TEST_F(SessionTest, PendingWakesParentWaitingForThreeSubsessionsAndCanStopThemByReturnedId) {
     wakeWaitingParent(false);
 }
@@ -14139,7 +14238,8 @@ TEST_F(SessionTest, DiscussionPromptAssignsParallelWorkToDelegatesAndCoordinatio
         "two or more independent parts", "maximize parallelism from the start",
         "Delegate each part to its own subsession", "including the largest or hardest",
         "coordinate only", "resolve blockers", "When nothing needs coordination, wait",
-        "resumes you automatically", "Do not poll", "verify the overall result", "report the outcome"})
+        "resumes you automatically", "resume independent work already underway", "Do not poll",
+        "do not wait silently", "verify the overall result", "report the outcome"})
         EXPECT_TRUE(prompt.contains(required)) << required;
     EXPECT_FALSE(prompt.contains("Continue while you have useful independent work"));
     EXPECT_FALSE(prompt.contains("Keep working independently or wait as for subsessions"));

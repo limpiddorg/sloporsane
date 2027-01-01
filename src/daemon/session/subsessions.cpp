@@ -739,6 +739,13 @@ bool TurnSubsessions::reportsReady() const {
     return !reports.empty() || std::ranges::any_of(jobs, [](const auto& entry) { return entry.second.ready(); });
 }
 
+bool TurnSubsessions::finalReportsReady() const {
+    std::lock_guard lock(tree->mutex);
+    // Only ordinary direct children participate. The slot count also tracks flow
+    // jobs and drops before the terminal callback and worker have returned.
+    return !jobs.empty() && std::ranges::all_of(jobs, [](const auto& entry) { return entry.second.ready(); });
+}
+
 std::vector<Message> TurnSubsessions::receive(bool wait, const std::function<void()>& check) {
     std::vector<Message> replies;
     // Destroy agents after unlocking: nested branches share the tree mutex.

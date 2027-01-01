@@ -183,7 +183,9 @@ std::optional<Json> ResponsesWebSocket::generate(const std::string& url, const c
         OpenAiResponsesApiMessageProviderTransformer transformer;
         for (const auto& item : transformer.toProviderFormat(transformer.fromProviderFormat(response)))
             state->expectedInput.push_back(item);
-        state->responseId = response.value("id", "");
+        // A caller can discard a completion when a report arrives. Without an output
+        // item, a matching prefix cannot tell us whether the caller kept this response.
+        state->responseId = state->expectedInput.size() == input.size() ? "" : response.value("id", "");
         state->lastUsed = Clock::now();
         return response;
     } catch (...) {

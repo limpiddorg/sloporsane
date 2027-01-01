@@ -19,7 +19,7 @@ protected:
     std::mutex mutex;
     std::vector<Json> requests;
     std::atomic<int> connections = 0;
-    std::atomic<bool> missing = false, stall = false, fail = false;
+    std::atomic<bool> missing = false, stall = false, fail = false, silent = false;
     std::string url;
     const cpr::Header headers{{"session-id", "test"}};
     ProviderRequestTimeouts timeouts{2s, 1s};
@@ -47,7 +47,7 @@ protected:
             const Json item = {{"type", "message"}, {"id", "message-" + std::to_string(number)},
                 {"role", "assistant"}, {"status", "completed"}, {"content", Json::array({content})}};
             const Json response = {{"id", "response-" + std::to_string(number)}, {"status", "completed"},
-                {"output", Json::array({item})}};
+                {"output", silent ? Json::array() : Json::array({item})}};
             socket.sendText(Json{{"type", "response.completed"}, {"response", response}}.dump());
         });
         ASSERT_TRUE(server.listen().first);
@@ -149,17 +149,39 @@ TEST_F(WebSocketFixture, DroppedGenerationIsNotSilentlyReplayed) {
     EXPECT_EQ(captured().size(), 1);
 }
 
+TEST_F(WebSocketFixture, DiscardedCompletionCannotAnchorTheNextRequest) {
+    auto answer = generate();
+    for (bool empty : {false, true}) {
+        appendAnswer(answer);
+        silent = empty;
+        generate(); // The response won the transport race, but the caller discards it.
+        silent = false;
+        request["input"].push_back({{"role", "user"}, {"content", "<subsession_reply>Done</subsession_reply>"}});
+        answer = generate();
+        const auto sent = captured();
+        EXPECT_FALSE(sent.back().contains("previous_response_id"));
+        EXPECT_EQ(sent.back()["input"], request["input"]);
+    }
+    EXPECT_EQ(captured().size(), 5);
+}
+
 TEST_F(WebSocketFixture, CancellationClosesInflightConnectionAndNextCallStartsFresh) {
+    appendAnswer(generate());
     stall = true;
     std::atomic<bool> cancelled = false;
     auto running = std::async(std::launch::async, [&] { return generate([&] { return cancelled.load(); }); });
-    for (int i = 0; i < 200 && captured().empty(); ++i) std::this_thread::sleep_for(5ms);
-    ASSERT_EQ(captured().size(), 1);
+    for (int i = 0; i < 200 && captured().size() == 1; ++i) std::this_thread::sleep_for(5ms);
+    ASSERT_EQ(captured().size(), 2);
+    EXPECT_EQ(captured().back()["previous_response_id"], "response-1");
     cancelled = true;
     EXPECT_THROW(running.get(), core::Cancelled);
     stall = false;
+    request["input"].push_back({{"role", "user"}, {"content", "<subsession_reply>Done</subsession_reply>"}});
     generate();
     EXPECT_EQ(connections.load(), 2);
-    EXPECT_FALSE(captured().back().contains("previous_response_id"));
+    const auto sent = captured();
+    ASSERT_EQ(sent.size(), 3);
+    EXPECT_FALSE(sent.back().contains("previous_response_id"));
+    EXPECT_EQ(sent.back()["input"], request["input"]);
 }
 }
