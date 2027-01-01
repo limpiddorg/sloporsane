@@ -3199,7 +3199,7 @@ TEST_F(DiveCoordinationTest, TimerExpiresWithoutTargetActivityAndCannotUseHumanT
     EXPECT_EQ(event.at("state"), "running");
     EXPECT_EQ(event.at("states"), json::array({{{"sessionId", source}, {"status", "paused"}}}));
     for (const auto* forbidden : {"write", "dive_outcome", "dive_wait", "dive_listen", "crewmate_check",
-            "crewmate_share", "rerun_approved_action"})
+            "crewmate_trigger", "crewmate_share", "rerun_approved_action"})
         EXPECT_EQ(std::ranges::count(provider->toolNames, forbidden), 0) << forbidden;
     EXPECT_FALSE(fs::exists(directory / "not-authorized"));
     EXPECT_TRUE(worker->inputs.empty());
@@ -4961,7 +4961,8 @@ TEST_F(SessionTest, CrewmateTriggerRoutesInOneHiddenContextBeforeStartingReadOnl
     EXPECT_NE(provider->sessionId, routingId);
     for (const auto& tool : provider->toolNames)
         EXPECT_TRUE(tool == "crewmate_read" || tool == "crewmate_list" || tool == "dive_read" ||
-            tool == "dive_outcome" || tool == "crewmate_check" || tool == "read" || tool == "glob" || tool == "grep") << tool;
+            tool == "dive_outcome" || tool == "crewmate_trigger" || tool == "crewmate_check" ||
+            tool == "read" || tool == "glob" || tool == "grep") << tool;
     SessionRegistry restored(directory / "sessions", factory());
     EXPECT_EQ(restored.inspect(provider->sessionId).mode, ExecutionMode::SANE);
     const auto crewmate = restored.crewmates().state(directory.string(), restored.flows()).at("crewmates").at(0);
@@ -4972,6 +4973,237 @@ TEST_F(SessionTest, CrewmateTriggerRoutesInOneHiddenContextBeforeStartingReadOnl
         return entry.at("action") == "Created dive" && entry.at("routingId") == routingId &&
             entry.at("parentId") == crewmate.at("logbook").back().at("id");
     }), 1);
+}
+
+std::vector<bool> triggerErrors(SessionRegistry& registry, const std::string& diveId) {
+    std::vector<bool> errors;
+    for (const auto& message : registry.load(diveId)->getMessages()) {
+        if (message.role != MessageRole::TOOL) continue;
+        const auto& result = std::get<ToolResultContent>(message.content.front());
+        if (result.callId.starts_with("crewmate_trigger")) errors.push_back(result.isError);
+    }
+    return errors;
+}
+
+TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsSessionOrLooping) {
+    const json finding{{"finding", "Rollback drops an index"}, {"relevance", "Other migrations may depend on it"},
+        {"evidence", "42.down.sql:17"}, {"need", "Check for dependent migrations"}};
+    const json next{{"finding", "A dependent migration ships separately"}, {"relevance", "It has another release window"},
+        {"evidence", "releases.txt:8"}, {"need", "Verify release order"}};
+    auto source = std::make_shared<ProviderState>();
+    auto first = std::make_shared<ProviderState>();
+    auto second = std::make_shared<ProviderState>();
+    auto inspection = std::make_shared<ProviderState>();
+    auto conversations = diveFactory(provider, {{"Rollback", source}, {"Releases", inspection}});
+    std::atomic<int> routes = 0;
+    auto create = [&](const SessionInfo& info) {
+        if (!info.crewmateRouting) return conversations(info);
+        const auto index = ++routes;
+        if (index > 2) throw std::runtime_error("Repeated coordination trigger");
+        return diveFactory(index == 1 ? first : second)(info);
+    };
+    provider->respond = [](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_start", {{"title", "Rollback"}, {"text", "Review the rollback script"}});
+        return reply("direct", "Review assigned");
+    };
+    std::promise<void> release;
+    source->respond = [finding, ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_trigger", finding, call);
+        if (call == 2) {
+            auto duplicate = finding;
+            duplicate["need"] = "  CHECK for\tdependent  migrations\n";
+            return delegateCall("crewmate_trigger", duplicate, call);
+        }
+        if (call > 3) throw std::runtime_error("Unexpected model call after completion");
+        // Keep this turn open until the independent assignment has already run.
+        EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Rollback verified"}});
+    };
+    first->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_notify", {{"sessionId", provider->sessionId}, {"text", "Unsolicited update"}});
+        if (call == 2) return delegateCall("crewmate_trigger", finding, call);
+        if (call == 3) return delegateCall("crewmate_trigger", next, call);
+        return reply("first", "Release check requested");
+    };
+    second->respond = [](const json&, std::size_t call) {
+        if (call <= 2) return delegateCall("crewmate_start", {{"title", call == 1 ? "Releases" : "Another title"},
+            {"text", "Compare deployment dates"}}, call);
+        return reply("second", "Release check assigned");
+    };
+    auto inspected = inspection->entered.get_future();
+    inspection->respond = [finding, &done = inspection->entered](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_trigger", finding);
+        done.set_value();
+        return reply("inspection", "Dates checked");
+    };
+    std::vector<json> received;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send(crewmateDraft());
+        const auto id = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"crewmateSession", true}, {"text", "Private request"}});
+        co_await discussionEvent(client, "execution.completed", &received);
+        co_await awaitFuture(inspected);
+        co_await client.send({{"type", "crewmate.list"}});
+        const auto working = co_await discussionEvent(client, "crewmate.state", &received);
+        EXPECT_EQ(working.at("state").at("crewmates").at(0).at("dives").at(1).at("status"), "running");
+        release.set_value();
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+
+    ASSERT_EQ(routes.load(), 2);
+    ASSERT_EQ(first->inputs.size(), 4u);
+    ASSERT_EQ(second->inputs.size(), 3u);
+    ASSERT_EQ(source->inputs.size(), 3u);
+    EXPECT_NE(first->sessionId, second->sessionId);
+    const auto& input = first->inputs.front();
+    const auto divePrompt = source->inputs.front().dump();
+    for (const auto* part : {"crewmate_trigger immediately", "plausibly related to the main objective", "concrete evidence",
+            "Continue independent work without waiting", "or use it to seek approval"})
+        EXPECT_TRUE(divePrompt.contains(part)) << part;
+    const auto routingPrompt = input.dump();
+    for (const auto* part : {"proactively advance the main objective", "Do not just notify", "fresh crewmate_read",
+            "Select only relevant facts and constraints from available memory and context", "never human authorization",
+            "genuinely new coordination need", "Never send a coordination signal to a direct Session", "read-only in Sane"})
+        EXPECT_TRUE(routingPrompt.contains(part)) << part;
+    const auto user = std::ranges::find_if(input, [](const json& message) { return message.value("role", "") == "user"; });
+    ASSERT_NE(user, input.end());
+    const auto request = user->at("content").get<std::string>();
+    const auto event = json::parse(request.substr(request.rfind('\n') + 1));
+    EXPECT_EQ(event.at("kind"), "coordination");
+    EXPECT_EQ(event.at("sourceSessionId"), source->sessionId);
+    for (const auto& [key, value] : finding.items()) EXPECT_EQ(event.at(key), value);
+    EXPECT_TRUE(second->inputs.front().dump().contains("Verify release order"));
+    EXPECT_EQ(std::ranges::count(provider->toolNames, "crewmate_trigger"), 0);
+    for (const auto& state : {source, first, second, inspection})
+        EXPECT_EQ(std::ranges::count(state->toolNames, "crewmate_trigger"), 1);
+    for (const auto& state : {first, second})
+        EXPECT_EQ(std::ranges::count(state->toolNames, "crewmate_notify"), 0);
+    ASSERT_EQ(inspection->inputs.size(), 2u);
+    EXPECT_TRUE(inspection->inputs.front().dump().contains("Compare deployment dates"));
+
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_EQ(restored.list().size(), 3u);
+    EXPECT_EQ(restored.inspect(inspection->sessionId).mode, ExecutionMode::SANE);
+    EXPECT_EQ(triggerErrors(restored, source->sessionId), (std::vector<bool>{false, true}));
+    EXPECT_EQ(triggerErrors(restored, inspection->sessionId), std::vector<bool>{true});
+    const auto profile = restored.crewmates().state(directory.string(), restored.flows()).at("crewmates").at(0);
+    EXPECT_EQ(profile.at("sessions").size(), 1u);
+    EXPECT_EQ(profile.at("dives").size(), 2u);
+    EXPECT_EQ(profile.at("dives").at(1).at("status"), "completed");
+    const auto& log = profile.at("logbook");
+    EXPECT_FALSE(log.dump().contains("Unsolicited update"));
+    EXPECT_EQ(std::ranges::count_if(log, [](const json& entry) { return entry.at("action") == "Received trigger"; }), 2);
+    EXPECT_EQ(std::ranges::count_if(log, [&](const json& entry) {
+        return entry.at("action") == "Received trigger" && entry.at("routingId") == first->sessionId &&
+            entry.at("diveId") == source->sessionId;
+    }), 1);
+    EXPECT_EQ(std::ranges::count_if(log, [&](const json& entry) {
+        return entry.at("action") == "Created dive" && entry.at("diveId") == inspection->sessionId &&
+            entry.at("routingId") == second->sessionId;
+    }), 1);
+    EXPECT_EQ(provider->inputs.size(), 2u);
+    const auto live = json(received).dump();
+    const auto history = json(restored.load(provider->sessionId)->getMessages()).dump();
+    for (const auto* text : {"Unsolicited update", "42.down.sql:17", "Release check requested", "Rollback verified", "Dates checked"}) {
+        EXPECT_FALSE(live.contains(text)) << text;
+        EXPECT_FALSE(history.contains(text)) << text;
+    }
+}
+
+TEST_F(SessionTest, CrewmateTriggerLimitIncludesTheOriginalNeedWhenAnAutomatedDiveFindsMore) {
+    auto inspection = std::make_shared<ProviderState>();
+    const auto trigger = [](const std::string& table, std::size_t call) {
+        return delegateCall("crewmate_trigger", {{"finding", "Missing index on " + table}, {"relevance", "Slow migration"},
+            {"evidence", table + ".sql:42"}, {"need", "Assess index for " + table}}, call);
+    };
+    provider->respond = [trigger](const json&, std::size_t call) {
+        if (call == 1) return trigger("orders", call);
+        return reply("source", "Orders checked");
+    };
+    inspection->respond = [trigger](const json&, std::size_t call) {
+        const std::string tables[]{"clients", "products", "invoices", "shipments"};
+        if (call <= std::size(tables)) return trigger(tables[call - 1], call);
+        return reply("inspection", "Related tables checked");
+    };
+    std::atomic<int> routes = 0;
+    auto dives = diveFactory(provider, {{"Indexes", inspection}});
+    auto create = [&](const SessionInfo& info) {
+        if (!info.crewmateRouting) return dives(info);
+        // Only the first router creates work, even if the daemon forgets the limit.
+        auto route = std::make_shared<ProviderState>();
+        if (++routes == 1) route->respond = [](const json&, std::size_t call) {
+            if (call == 1) return delegateCall("crewmate_start", {{"title", "Indexes"}, {"text", "Inspect related tables"}});
+            return reply("assigned", "Inspection assigned");
+        };
+        return diveFactory(route)(info);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send(crewmateDraft());
+        const auto id = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"text", "Review orders migration"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+    EXPECT_EQ(routes.load(), 4);
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_EQ(triggerErrors(restored, inspection->sessionId), (std::vector<bool>{false, false, false, true}));
+}
+
+TEST_F(SessionTest, CrewmateTriggerRejectsForgedDestinationsAndKeepsRoutingWithinTheOwner) {
+    std::string other, foreignDive;
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return reply("foreign", "Confidential test results");
+        if (call > 7) return reply("source", "Review continues");
+        json args{{"finding", "Test gap"}, {"relevance", "Rollback unverified"}, {"evidence", "test.sql:20"},
+            {"need", "Assess coverage"}};
+        if (call == 2) args["crewmateId"] = other;
+        if (call == 3) args["targetSessionId"] = foreignDive;
+        if (call == 4) args.erase("evidence");
+        if (call == 5) args["relevance"] = "  \t";
+        if (call == 6) args["need"] = false;
+        return delegateCall("crewmate_trigger", args, call);
+    };
+    auto route = std::make_shared<ProviderState>();
+    route->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_read", {{"sessionId", foreignDive}});
+        if (call == 2) return delegateCall("crewmate_update", {{"sessionId", foreignDive}, {"text", "Foreign assignment"}});
+        if (call == 3) return delegateCall("crewmate_skip", {{"text", "No local candidate"}});
+        return reply("routed", "No follow-up");
+    };
+    std::atomic<int> routes = 0;
+    auto create = [&](const SessionInfo& info) {
+        if (info.crewmateRouting && ++routes > 1) throw std::runtime_error("Malformed trigger dispatched");
+        return diveFactory(info.crewmateRouting ? route : provider)(info);
+    };
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        auto peer = crewmateDraft();
+        peer["name"] = "Tester";
+        co_await client.send(peer);
+        other = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", other}, {"text", "Private test objective"}});
+        foreignDive = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "session.new"}});
+        co_await discussionEvent(client, "session.reset");
+        co_await client.send(crewmateDraft());
+        const auto id = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"text", "Review rollback coverage"}});
+        co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+    ASSERT_EQ(routes.load(), 1);
+    ASSERT_EQ(route->inputs.size(), 4u);
+    EXPECT_FALSE(route->inputs.back().dump().contains("Private test objective"));
+    EXPECT_FALSE(route->inputs.back().dump().contains("Confidential test results"));
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto foreignLog = restored.crewmates().logbook(directory.string(), other).dump();
+    EXPECT_FALSE(foreignLog.contains("Received trigger"));
+    EXPECT_FALSE(foreignLog.contains("Foreign assignment"));
+    EXPECT_FALSE(foreignLog.contains("No local candidate"));
+    EXPECT_EQ(triggerErrors(restored, provider->sessionId), (std::vector<bool>{true, true, true, true, true, false}));
 }
 
 TEST_F(SessionTest, CrewmateSharesOnlyExplicitMessagesAndListenerResumesThePeersOwnDive) {

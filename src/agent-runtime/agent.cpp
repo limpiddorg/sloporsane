@@ -492,6 +492,12 @@ public:
             "Steer or follow up on the same objective only. Use one fresh crewmate_read({sessionId}) per send, even "
             "within a turn. A completed dive requires followUpAllowed:true. Never assign a different feature.",
             schema({{"sessionId", text}, {"text", text}}, {"sessionId", "text"})};
+        if (action == "trigger") return {"crewmate_trigger",
+            "Wake this Crewmate for a new coordination need, not a direct Session. Give a concise public finding, "
+            "its relevance to the main objective, concrete evidence and the need for coordination (8000 bytes total). "
+            "Do not repeat a signal, grant permissions or wait for a reply.",
+            schema({{"finding", text}, {"relevance", text}, {"evidence", text}, {"need", text}},
+                {"finding", "relevance", "evidence", "need"})};
         if (action == "outcome") return {"dive_outcome",
             "Call alone to end this turn immediately. Supply your complete final answer in message, without repeating it "
             "in chat. Use validation only to request human validation, or completed only when the entire objective is "
@@ -566,6 +572,15 @@ public:
                 throw std::invalid_argument("Expected a sessionId and text");
         } else if (action == "skip") {
             if (args.size() != 1 || !nonblank(args.at("text"))) throw std::invalid_argument("Expected a brief public outcome");
+        } else if (action == "trigger") {
+            std::size_t bytes = 0;
+            for (const auto* field : {"finding", "relevance", "evidence", "need"}) {
+                if (args.size() != 4 || !args.contains(field) || !nonblank(args.at(field)))
+                    throw std::invalid_argument("Expected only nonblank finding, relevance, evidence and need");
+                bytes += args.at(field).get_ref<const std::string&>().size();
+            }
+            // Leave room for labels in the 8192-byte public Logbook entry.
+            if (bytes > 8000) throw std::invalid_argument("Crewmate trigger exceeds 8000 bytes");
         } else if (action == "outcome") {
             if (args.size() != 2 + args.count("checkRunId") || !args.contains("outcome") || !args.contains("message") ||
                     !nonblank(args.at("message")) || (args.at("outcome") != "validation" && args.at("outcome") != "completed") ||
@@ -1267,8 +1282,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             // Only human-led dives borrow the ordinary registry. Other catalogues die with this turn.
                             if (!crewmate->coordinator && !crewmate->automated)
                                 for (const auto* name : {"crewmate_list", "crewmate_read", "crewmate_memory", "dive_memory",
-                                        "crewmate_share", "crewmate_link_flow", "crewmate_check", "dive_outcome", "dive_read",
-                                        "dive_listen", "dive_wait"})
+                                        "crewmate_share", "crewmate_link_flow", "crewmate_trigger", "crewmate_check",
+                                        "dive_outcome", "dive_read", "dive_listen", "dive_wait"})
                                     agent.tools.remove(name);
                             agent.conversation.setMemoryCatalog({});
                         }
@@ -1301,9 +1316,13 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 if (dive) {
                     activeTools.add(std::make_unique<CrewmateTool>(*dive, "list"));
                     activeTools.add(std::make_unique<CrewmateTool>(*dive, "read"));
+                    if (canDeclareOutcome || routing)
+                        activeTools.add(std::make_unique<CrewmateTool>(*dive, "trigger"));
                     if (coordinator) {
-                        for (const auto* action : {"start", "update", "skip", automated ? "notify" : "stop_dive"})
+                        for (const auto* action : {"start", "update", "skip"})
                             activeTools.add(std::make_unique<CrewmateTool>(*dive, action));
+                        if (!routing) activeTools.add(std::make_unique<CrewmateTool>(*dive, "stop_dive"));
+                        else if (!dive->coordinationRouting) activeTools.add(std::make_unique<CrewmateTool>(*dive, "notify"));
                     } else {
                         activeTools.add(std::make_unique<CrewmateTool>(*dive, "dive_read"));
                         if (canDeclareOutcome) {
@@ -1700,6 +1719,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                         identified.manuallyApproved = false;
                                         identified.manualApprovalConfidence.reset();
                                     }
+                                    if (identified.manuallyApproved && identified.toolName == "crewmate_trigger")
+                                        throw std::logic_error("A Crewmate trigger cannot be replayed");
                                     if (identified.manuallyApproved && identified.toolName == "crewmate_check")
                                         throw std::logic_error("A Crewmate Check cannot be replayed");
                                     if (identified.manuallyApproved)

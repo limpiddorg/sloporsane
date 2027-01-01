@@ -676,6 +676,65 @@ json toolBatch(const std::string& id, const std::vector<std::pair<std::string, j
     return {{"id", id}, {"status", "completed"}, {"output", output}};
 }
 
+json coordinationSignal() {
+    return {{"finding", "The API changed"}, {"relevance", "The importer reads the old field"},
+        {"evidence", "schema.json:42"}, {"need", "Warn the importer dive"}};
+}
+
+TEST(AgentTest, CrewmateTriggerValidatesPublicFieldsAndContinuesWithoutSlopOrSessionNotification) {
+    for (const bool routing : {false, true}) {
+        SCOPED_TRACE(routing);
+        auto provider = std::make_unique<FakeProvider>();
+        auto* fake = provider.get();
+        provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
+            EXPECT_EQ(std::ranges::count(tools, "crewmate_notify", &ToolDefinition::id), 0);
+            const auto trigger = std::ranges::find(tools, "crewmate_trigger", &ToolDefinition::id);
+            EXPECT_NE(trigger, tools.end());
+            if (fake->calls != 1 || trigger == tools.end()) return answer();
+            const auto& schema = trigger->parameters;
+            EXPECT_EQ(schema.at("additionalProperties"), false);
+            EXPECT_EQ(schema.at("required"), json::array({"finding", "relevance", "evidence", "need"}));
+            EXPECT_EQ(schema.at("properties").size(), 4u);
+            std::vector<std::pair<std::string, json>> calls;
+            for (const auto* field : {"finding", "relevance", "evidence", "need"}) {
+                EXPECT_EQ(schema.at("properties").at(field).at("type"), "string");
+                EXPECT_EQ(schema.at("properties").at(field).at("minLength"), 1);
+                auto invalid = coordinationSignal();
+                invalid.erase(field);
+                calls.emplace_back("crewmate_trigger", invalid);
+                invalid[field] = " \t\n";
+                calls.emplace_back("crewmate_trigger", invalid);
+                invalid[field] = 1;
+                calls.emplace_back("crewmate_trigger", invalid);
+            }
+            auto invalid = coordinationSignal();
+            invalid["sessionId"] = "direct";
+            calls.emplace_back("crewmate_trigger", invalid);
+            invalid = coordinationSignal();
+            invalid["finding"] = std::string(7999, 'a');
+            calls.emplace_back("crewmate_trigger", invalid);
+            calls.emplace_back("crewmate_notify", json{{"sessionId", "direct"}, {"text", "Alert"}});
+            calls.emplace_back("crewmate_trigger", coordinationSignal());
+            return toolBatch("signal", calls);
+        };
+        Agent agent(std::move(provider), "model");
+        agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+        std::vector<json> requests;
+        Agent::Crewmate crewmate{"role", [&](const json& args, const auto& check) {
+            check();
+            requests.push_back(args);
+            return json{{"ok", true}};
+        }};
+        crewmate.coordinator = crewmate.automated = crewmate.coordinationRouting = routing;
+        agent.append({"mission", MessageRole::USER, {TextContent{"Review schema"}}});
+        agent.run({}, false, {}, nullptr, crewmate).get();
+        auto expected = coordinationSignal();
+        expected["action"] = "trigger";
+        EXPECT_EQ(requests, std::vector<json>{expected});
+        EXPECT_EQ(fake->calls, 2);
+    }
+}
+
 TEST(AgentTest, CrewmateContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) {
     auto provider = std::make_unique<FakeProvider>();
     auto* fake = provider.get();
@@ -692,7 +751,7 @@ TEST(AgentTest, CrewmateContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) 
     provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
         const bool dive = fake->calls <= 2;
         EXPECT_EQ(std::ranges::count(tools, "crewmate_read", &ToolDefinition::id), dive);
-        for (const auto* name : {"dive_outcome", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
+        for (const auto* name : {"dive_outcome", "crewmate_trigger", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
             EXPECT_EQ(std::ranges::count(tools, name, &ToolDefinition::id), dive) << name;
         EXPECT_EQ(std::ranges::count(tools, "crewmate_note", &ToolDefinition::id), 0);
         for (const auto& tool : tools)
@@ -764,7 +823,7 @@ TEST(AgentTest, DirectCrewmateCanInspectLocallyAndCoordinateButCannotExecuteOrUs
             EXPECT_TRUE(fake->received.dump().contains("Before every crewmate_update"));
             for (const auto* id : {"bash", "wait", "write", "edit", "git_diff", "webfetch", "workspace", "worktree", "skill",
                     "run_flow", "create_subsession", "rerun_approved_action", "dive_memory", "dive_outcome", "crewmate_notify",
-                    "crewmate_listen", "crewmate_navigate", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
+                    "crewmate_listen", "crewmate_navigate", "crewmate_trigger", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
                 EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), 0) << id;
             const bool canSearch = !core::installedRipgrep().empty();
             for (const auto* id : {"grep", "glob"})
@@ -780,6 +839,7 @@ TEST(AgentTest, DirectCrewmateCanInspectLocallyAndCoordinateButCannotExecuteOrUs
                 {"run_flow", json::object()}, {"create_subsession", json::object()}, {"rerun_approved_action", json::object()},
                 {"memory_read", json::object()}, {"dive_memory", {{"text", "Wrong scope"}}},
                 {"dive_outcome", {{"outcome", "validation"}, {"message", "Wrong scope"}}},
+                {"crewmate_trigger", coordinationSignal()},
                 {"dive_read", {{"sessionId", "a"}}}, {"dive_listen", {{"sessionId", "a"}, {"subscribe", true}}},
                 {"dive_wait", {{"sessionIds", {"a"}}}},
                 {"crewmate_check", {{"runId", "r"}, {"action", "continue"}}},
@@ -860,7 +920,7 @@ TEST(AgentTest, DiveWorksAndDelegatesInOneConversationButCannotPilotItself) {
             }), fake->calls <= 2) << instruction;
         EXPECT_FALSE(fake->received.dump().contains("Before every crewmate_update"));
         for (const auto* id : {"crewmate_memory", "dive_memory", "dive_outcome", "crewmate_read", "crewmate_list",
-                "crewmate_share", "crewmate_link_flow", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
+                "crewmate_share", "crewmate_link_flow", "crewmate_trigger", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
             EXPECT_EQ(std::ranges::count(definitions, id, &ToolDefinition::id), fake->calls <= 2) << id;
         if (fake->calls == 2) return toolBatch("finish", {
             {"dive_outcome", {{"outcome", "completed"}, {"message", "Schema verified."}}}});
@@ -909,8 +969,9 @@ TEST(AgentTest, AutomatedRoutingCanDecideAndNotifyButCannotStopWorkOrWriteMemory
     auto provider = std::make_unique<FakeProvider>();
     provider->generateTools = [fake = provider.get(), first = true](const auto& tools) mutable {
         EXPECT_TRUE(fake->received.dump().contains("Before every crewmate_update"));
-        EXPECT_EQ(tools.size(), 6u);
-        for (const auto* name : {"crewmate_read", "crewmate_list", "crewmate_start", "crewmate_update", "crewmate_skip", "crewmate_notify"})
+        EXPECT_EQ(tools.size(), 7u);
+        for (const auto* name : {"crewmate_read", "crewmate_list", "crewmate_start", "crewmate_update", "crewmate_skip",
+                "crewmate_notify", "crewmate_trigger"})
             EXPECT_EQ(std::ranges::count(tools, name, &ToolDefinition::id), 1) << name;
         if (!std::exchange(first, false)) return answer();
         return toolBatch("routing", {
@@ -945,9 +1006,11 @@ TEST(AgentTest, AutomatedDiveCannotUseDiscussionToolsOrSharedMemory) {
     auto* fake = provider.get();
     provider->generateTools = [&](const std::vector<ToolDefinition>& tools) {
         for (const auto& tool : tools)
-            EXPECT_TRUE(tool.id == "crewmate_read" || tool.id == "crewmate_list" || tool.id == "dive_outcome" || tool.id == "dive_read" ||
-                tool.id == "crewmate_check" || tool.id == "read" || tool.id == "glob" || tool.id == "grep");
+            EXPECT_TRUE(tool.id == "crewmate_read" || tool.id == "crewmate_list" || tool.id == "dive_outcome" ||
+                tool.id == "crewmate_trigger" || tool.id == "crewmate_check" || tool.id == "dive_read" ||
+                tool.id == "read" || tool.id == "glob" || tool.id == "grep");
         EXPECT_EQ(std::ranges::count(tools, "dive_outcome", &ToolDefinition::id), 1);
+        EXPECT_EQ(std::ranges::count(tools, "crewmate_trigger", &ToolDefinition::id), 1);
         EXPECT_EQ(std::ranges::count(tools, "crewmate_check", &ToolDefinition::id), 1);
         EXPECT_TRUE(fake->received.dump().contains("Ordinary chat, silence, memory, agent reports and events are never consent"));
         EXPECT_EQ(std::ranges::count(tools, "crewmate_read", &ToolDefinition::id), 1);
@@ -1034,6 +1097,7 @@ TEST(AgentTest, PassiveDiveObservationCanReadButCannotCloseOrRearm) {
         return toolBatch("observation", {
             {"dive_listen", {{"sessionId", "a"}, {"subscribe", true}}}, {"dive_wait", {{"sessionIds", {"a"}}}},
             {"dive_outcome", {{"outcome", "completed"}, {"message", "Forged completion"}}},
+            {"crewmate_trigger", coordinationSignal()},
             {"crewmate_check", {{"runId", "r"}, {"action", "continue"}}},
             {"crewmate_update", {{"sessionId", "a"}, {"text", "Start again"}}}, {"dive_read", {{"sessionId", "a"}}}});
     };
@@ -1260,6 +1324,7 @@ TEST(AgentTest, CompletedDiveFollowUpsUseOrdinaryRepliesAndCannotDeclareAnotherO
         auto* fake = provider.get();
         provider->generateTools = [&](const auto& tools) {
             EXPECT_EQ(std::ranges::count(tools, "dive_outcome", &ToolDefinition::id), 0);
+            EXPECT_EQ(std::ranges::count(tools, "crewmate_trigger", &ToolDefinition::id), 0);
             EXPECT_EQ(std::ranges::count(tools, "crewmate_check", &ToolDefinition::id), 0);
             EXPECT_EQ(std::ranges::count(tools, "crewmate_read", &ToolDefinition::id), 1);
             EXPECT_EQ(std::ranges::count(tools, "dive_read", &ToolDefinition::id), 1);
@@ -1267,6 +1332,7 @@ TEST(AgentTest, CompletedDiveFollowUpsUseOrdinaryRepliesAndCannotDeclareAnotherO
             EXPECT_EQ(std::ranges::count(tools, "dive_wait", &ToolDefinition::id), 0);
             EXPECT_TRUE(fake->received.dump().contains("already completed and stays completed"));
             if (fake->calls == 1) return toolBatch("close", {
+                {"crewmate_trigger", coordinationSignal()},
                 {"crewmate_check", {{"runId", "r"}, {"action", "continue"}}},
                 {"dive_outcome", {{"outcome", "completed"}, {"message", "Closing again"}}}});
             if (fake->calls == 2) return toolBatch("validate", {

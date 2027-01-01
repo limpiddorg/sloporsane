@@ -3,6 +3,7 @@
 #include "../session/session_journal.hpp"
 #include <asio/post.hpp>
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <map>
 #include <set>
@@ -98,6 +99,17 @@ Json summaries(const Json& conversations, const Json& activity, const std::strin
     return result;
 }
 
+std::string coordinationNeed(const Json& args) {
+    std::size_t bytes = 0;
+    for (const auto* field : {"finding", "relevance", "evidence", "need"}) {
+        const auto& text = args.at(field).get_ref<const std::string&>();
+        bytes += text.size();
+        if (args.size() != 5 || bytes > 8000 || text.find_first_not_of(" \t\r\n\v\f") == std::string::npos)
+            throw std::invalid_argument("Expected only nonblank finding, relevance, evidence and need up to 8000 bytes total");
+    }
+    return CoordinationChain::normalized(args.at("need").get_ref<const std::string&>());
+}
+
 std::string noteAction(const Json& note) {
     if (note.at("text") == "") return "Deleted memory";
     return note.contains("id") ? "Updated memory" : "Added memory";
@@ -181,6 +193,22 @@ void legacyCrewmateReply(Json& reply) {
     }
     renameField(state, "crewmates", "navigators");
 }
+}
+
+// Keep the original text for the router and Logbook, not for duplicate detection.
+std::string CoordinationChain::normalized(const std::string& text) {
+    std::string key;
+    bool space = false;
+    for (const unsigned char c : text) {
+        if (std::isspace(c)) {
+            space = !key.empty();
+        } else {
+            if (space) key += ' ';
+            key += static_cast<char>(std::tolower(c));
+            space = false;
+        }
+    }
+    return key;
 }
 
 void Integration::resetDeletedCrewmate() {
@@ -330,7 +358,7 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
         }
     }
     const auto activity = registry.sessionActivity();
-    if (routing) context["directSessions"] = summaries(nav.at("sessions"), activity);
+    if (routing && !coordinationRouting) context["directSessions"] = summaries(nav.at("sessions"), activity);
     for (const auto& flow : config.at("flows")) {
         // Use the turn's saved revision, not a live definition that may have changed during recovery.
         auto inputs = Json::array();
@@ -368,8 +396,8 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
         auto result = task.get_future();
         asio::post(executor, std::move(task));
         return result.get();
-    }, automaticDiveTurn, "\n" + notes.dump(), kind != "dive", workspace, kind == "dive" && dive.at("status") == "completed",
-        passiveDiveTurn);
+    }, automaticDiveTurn, "\n" + notes.dump(), kind != "dive", workspace,
+        kind == "dive" && dive.at("status") == "completed", passiveDiveTurn, coordinationRouting);
     return revision;
 }
 
@@ -383,6 +411,23 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     if (id.empty() || !session || (coordinator && (session->getInfo().id != sessionId || routing != automaticDiveTurn)))
         throw std::logic_error("Crewmate conversation unavailable");
     const auto action = args.at("action").get<std::string>();
+    if (action == "trigger") {
+        const auto& info = session->getInfo();
+        if (passiveDiveTurn || info.id != sessionId || info.navigationWorker || routing != info.crewmateRouting ||
+                (!routing && (kind != "dive" || store.diveCompleted(sessionId))))
+            throw std::logic_error("Only an unfinished dive or routing decision can request coordination");
+        constexpr std::size_t MAX_TRIGGERS = 4;
+        const auto need = coordinationNeed(args);
+        if (!coordination) coordination = std::make_shared<CoordinationChain>();
+        if (coordination->needs.contains(need)) throw std::logic_error("This coordination need was already sent. Do not retry.");
+        if (coordination->needs.size() >= MAX_TRIGGERS) throw std::logic_error("Coordination trigger limit reached. Do not retry.");
+        Json event{{"kind", "coordination"}, {"name", "Coordination"}, {"sourceSessionId", sessionId},
+            {"finding", args.at("finding")}, {"relevance", args.at("relevance")},
+            {"evidence", args.at("evidence")}, {"need", args.at("need")}};
+        routeCrewmateEvent(workspace, id, std::move(event));
+        coordination->needs.insert(need);
+        return {{"ok", true}};
+    }
     if (action == "listen" || action == "wait") {
         if (kind != "dive" || session->getInfo().id != sessionId || automaticDiveTurn || store.diveCompleted(sessionId))
             throw std::logic_error("Only a human-led unfinished dive can observe other dives");
@@ -480,7 +525,7 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         {routing ? "routingId" : coordinator ? "sessionId" : "diveId", sessionId}};
     if (coordinator && action == "skip") {
         entry.update({{"action", "No action"}, {"text", args.at("text")}});
-    } else if (routing && action == "notify") {
+    } else if (routing && !coordinationRouting && action == "notify") {
         const auto target = args.at("sessionId").get<std::string>();
         if (store.owner(workspace, target) != id || store.kind(target) != "session" || registry.isLoading(target))
             throw std::invalid_argument("Choose an available direct session of this Crewmate");

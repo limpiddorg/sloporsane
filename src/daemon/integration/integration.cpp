@@ -946,6 +946,8 @@ void Integration::detachSession() {
     navigationParent.clear();
     navigationSender.reset();
     automaticDiveTurn = false;
+    coordination.reset();
+    coordinationRouting = false;
     passiveDiveTurn = false;
     diveTurnId.clear();
     diveOutcome = DiveOutcome::UNSPECIFIED;
@@ -1759,6 +1761,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
                 registry.crewmates().kind(request.sessionId) != "dive")
             throw std::logic_error("Invalid automated dive destination");
         diveRequest = request.text;
+        coordination = request.coordination;
         co_await launchDiveTurn(request.diveEventId, request.passiveObservation);
         if (!session->isExecuting()) throw std::runtime_error("Could not start automated dive");
         co_return nlohmann::json{{"type", "message.accepted"}, {"requestId", request.requestId}, {"session", session->getInfo()}};
@@ -1902,6 +1905,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     }
     Session::SentTurn turn;
     automaticDiveTurn = false;
+    coordination.reset();
     passiveDiveTurn = false;
     const int diveRevision = diveWorkspace.empty() ? 0 : prepareDive(diveWorkspace, false, request.validationId);
     try {
