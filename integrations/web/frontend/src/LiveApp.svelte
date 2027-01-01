@@ -248,11 +248,6 @@
   });
   const exchanges = $derived(dive?.exchanges.map(exchange => ({ exchange,
     peer: crewmates.find(item => item.id === exchange.crewmateId) })) ?? []);
-  const hasLinkedDives = $derived.by(() => {
-    if (!globalSession || !diveOwner) return false;
-    const links = new Set(diveOwner.logbook?.filter(entry => entry.sessionId === globalSession.sessionId).map(entry => entry.diveId));
-    return diveOwner.dives.some(v => v.sessionIds?.includes(globalSession.sessionId) || links.has(v.sessionId));
-  });
   const linkedSessions = $derived.by(() => {
     if (!dive || !diveOwner) return [];
     const links = new Set(diveOwner.logbook?.filter(entry => entry.diveId === dive.sessionId).map(entry => entry.sessionId));
@@ -2297,9 +2292,6 @@
                 turnActions={!readOnlyDive && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!readOnlyDive && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
-             {#if diveHeader && globalSession && !page.hasNewer && !hasLinkedDives}
-               <button class="dive-link" type="button" onclick={() => selectCrewmate(diveHeader.id, 'memory')}>View memory <Icon name="chevronRight" size="sm" /></button>
-             {/if}
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion && !readOnlyDive}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}

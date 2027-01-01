@@ -97,8 +97,14 @@ class CrewmateUiTest {
                 "session.attach" -> {
                     val id = request.str("sessionId")
                     val chat = sessions.single { it.str("id") == id }
-                    reply("session.attach_started", "sessionId" to id, "session" to chat, "messageCount" to 0, "purpose" to "page")
-                    reply("session.attached", "sessionId" to id, "messageCount" to 0, "info" to info)
+                    val messages = if (id == "build-1") listOf(obj("id" to "reply", "role" to "assistant",
+                        "content" to listOf(obj("type" to "text", "text" to "The build passed.")))) else emptyList()
+                    reply("session.attach_started", "sessionId" to id, "session" to chat, "messageCount" to messages.size, "purpose" to "page")
+                    messages.forEachIndexed { index, message ->
+                        reply("session.history_chunk", "sessionId" to id, "messageIndex" to index, "partIndex" to 0,
+                            "last" to true, "data" to message.toString())
+                    }
+                    reply("session.attached", "sessionId" to id, "messageCount" to messages.size, "info" to info)
                     sessions[sessions.indexOf(chat)] = Record(chat - "unseenCompletion")
                     wire.replies.trySend(obj("type" to "sessions.changed", "sessions" to sessions, "catalogChanged" to true))
                 }
@@ -232,11 +238,25 @@ class CrewmateUiTest {
     }
 
     @Test
-    fun sessionChatKeepsMemoryAndLogbookWithoutLinkedDives() = withDrawer {
+    fun sessionEndsWithTheReplyAndKeepsHeaderActions() = withDrawer {
+        action("Product quality").performClick()
+        action("Sessions").performClick()
+        action("Build notes 1").performClick()
+        awaitRow(hasText("The build passed."))
+        compose.onNodeWithText("The build passed.").assertIsDisplayed()
+        compose.onNodeWithText("View memory").assertDoesNotExist()
+        compose.onNodeWithText("Message Product quality").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Memory: Off").assertIsDisplayed().assert(hasClickAction())
+        action("Logbook").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Dive or session").assertIsDisplayed()
+    }
+
+    @Test
+    fun emptySessionShowsNeitherMemoryShortcutNorLinkedDives() = withDrawer {
         action("Product quality").performClick()
         action("Product discussion").performClick()
-        awaitRow(hasText("View memory"))
-        action("View memory").assertIsDisplayed()
+        awaitRow(hasText("Message Product quality"))
+        compose.onNodeWithText("View memory").assertDoesNotExist()
         action("Logbook").assertIsDisplayed()
         action("Startup latency").assertDoesNotExist()
         action("Loading screen").assertDoesNotExist()
@@ -282,6 +302,8 @@ class CrewmateUiTest {
         action("Dives").performClick()
         action("Startup latency").assert(hasText("Completed")).performClick()
         compose.onNodeWithContentDescription("Send message").assertDoesNotExist()
+        action("Dive memory").assertIsDisplayed()
+        compose.onNodeWithText("View memory").assertDoesNotExist()
         action("New dive").assertIsDisplayed().performClick()
         val request = send("Product quality", "Measure warm starts.")
         assertEquals("quality", request.str("crewmateId"))
@@ -341,7 +363,9 @@ class CrewmateUiTest {
         compose.onNode(hasSetTextAction() and hasText("Product quality")).assertExists()
         compose.onNode(hasSetTextAction() and hasText("Catch regressions.")).assertExists()
         action("Save changes").assertIsNotEnabled()
-        action("Memory").assertExists()
+        action("Memory").performScrollTo().performClick()
+        compose.onNodeWithText("Crewmate notes").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
         action("Co-Crewmates").assertExists()
         action("Flows").performScrollTo().assertIsDisplayed()
         back()
