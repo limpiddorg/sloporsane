@@ -1,16 +1,20 @@
 package org.limpidd.sos.mobile
 
 internal data class FlowJobTabKey(val flowId: String, val nodeId: String, val filter: String)
-internal data class FlowJobTab(val key: FlowJobTabKey, val label: String, val runs: List<FlowRun>)
+internal data class FlowJobTab(val key: FlowJobTabKey, val label: String, val runs: List<FlowRun>, val initial: Boolean = false)
 
 internal fun FlowActivityIndex.jobTabs(node: FlowAgent?): List<FlowJobTab> {
     if (node == null || node.input) return emptyList()
-    val all = byAgent[node.id].orEmpty().sortedByDescending { it.awaitingDecision || it.status == "running" }
-    fun tab(filter: String, label: String, jobs: List<FlowRun>) = FlowJobTab(FlowJobTabKey(flow.id, node.id, filter), label, jobs)
+    val all = byAgent[node.id].orEmpty().sortedByDescending { it.awaitingDecision || it.taskPaused || it.status == "running" }
+    fun tab(filter: String, label: String, jobs: List<FlowRun>) = FlowJobTab(FlowJobTabKey(flow.id, node.id, filter), label, jobs,
+        initial = node.crewmateCheck && filter == "all")
     return buildList {
         if (node.humanValidation) add(tab("awaiting", "Awaiting decision", all.filter { it.awaitingDecision }))
         else add(tab("running", "Running", all.filter { it.status == "running" }))
-        for (output in node.outputs) {
+        if (node.crewmateCheck) {
+            add(tab("success", "Success", all.filter { it.status == "success" }))
+            add(tab("failure", "Failure", all.filter { it.status == "failure" }))
+        } else for (output in node.outputs) {
             val label = node.outputLabel(output)
             if (node.switchNode) {
                 add(tab("condition:${output.conditionId}", label, all.filter { run ->
@@ -25,7 +29,7 @@ internal fun FlowActivityIndex.jobTabs(node: FlowAgent?): List<FlowJobTab> {
 internal data class FlowJobSelection(
     val key: FlowJobTabKey? = null, val ids: Set<String>? = null, val confirming: Boolean = false,
 ) {
-    fun active(tabs: List<FlowJobTab>) = tabs.find { it.key == key } ?: tabs.firstOrNull()
+    fun active(tabs: List<FlowJobTab>) = tabs.find { it.key == key } ?: tabs.find { it.initial } ?: tabs.firstOrNull()
 
     // A delete reply can move the next job out of this tab before Compose redraws it.
     fun visibleRuns(state: FlowState): List<FlowRun> {

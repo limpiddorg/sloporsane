@@ -28,6 +28,8 @@ public:
     // Failed detached follow-ups are drafts, never part of model history.
     struct Draft { std::string text; std::vector<Image> images; bool interpretCommands; std::string error; };
     std::map<std::string, Draft> recoveredDrafts;
+    // Busy or loading destinations retry delivery on their next idle mailbox boundary.
+    std::set<std::string> deferredFlowDives;
     SessionRegistry(std::filesystem::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout = {});
     struct InterruptedTurn { std::string sessionId; bool construction; };
     std::vector<InterruptedTurn> takeInterruptedTurns(std::string epoch);

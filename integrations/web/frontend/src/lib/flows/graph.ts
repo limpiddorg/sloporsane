@@ -1,3 +1,4 @@
+import { isAgent } from './types';
 import type { Agent, DiscussionNode, Rule, SwitchCondition, TriggerCondition, TriggerGroup, TriggerLeaf, TriggerTimer } from './types';
 
 export type Output = 'input' | 'success' | 'failure' | 'condition';
@@ -5,6 +6,7 @@ export type Port = { source: Agent; event: Output; conditionId?: string };
 
 export function outputs(source: Agent): Port[] {
   if (source.switchNode) return (source.conditions ?? []).map(({ id }) => ({ source, event: 'condition', conditionId: id }));
+  if (source.crewmateCheck) return [{ source, event: 'success' }];
   return source.input ? [{ source, event: 'input' }] : [{ source, event: 'success' }, { source, event: 'failure' }];
 }
 
@@ -14,7 +16,8 @@ export function conditionName(source?: Agent, conditionId?: string) {
   return index < 0 ? 'Condition' : rows[index].name.trim() || `Condition ${index + 1}`;
 }
 
-export function outputLabel(event: Rule['event'], humanValidation = false) {
+export function outputLabel(event: Rule['event'], humanValidation = false, crewmateCheck = false) {
+  if (crewmateCheck) return 'Continue';
   if (event === 'input') return 'Output';
   if (event === 'success') return humanValidation ? 'Approved' : 'Success';
   if (event === 'failure') return humanValidation ? 'Rejected' : 'Failure';
@@ -51,6 +54,13 @@ export function newHumanValidation(): Agent {
   return {
     ...baseNode(), humanValidation: true, name: 'Human validation', icon: 'user-round-check',
     humanValidationEnabled: true, notifyArrival: false, criterion: '', onSuccess: '', onFailure: '',
+  };
+}
+
+export function newCrewmateCheck(): Agent {
+  return {
+    ...baseNode(), crewmateCheck: true, name: 'Crewmate Check', icon: 'compass', color: 'cyan',
+    criterion: '', onSuccess: '', onFailure: '',
   };
 }
 
@@ -227,7 +237,7 @@ export function disconnect(agent: Agent, source: string, conditionId?: string) {
 
 export function canConnect(agent: Agent, { source, event, conditionId }: Port) {
   return !agent.input && outputs(source).some(port => port.event === event && port.conditionId === conditionId) &&
-    (!agent.humanValidation || (!source.input && !source.humanValidation && !source.switchNode));
+    (!(agent.humanValidation || agent.crewmateCheck) || isAgent(source));
 }
 
 export function toggleConnection(agent: Agent, port: Port, triggers = true) {
@@ -237,8 +247,8 @@ export function toggleConnection(agent: Agent, port: Port, triggers = true) {
   const rule = agent.rules.find(item => item.agentId === source && item.conditionId === conditionId);
   if (!rule) {
     const condition = event === 'condition' ? { conditionId } : {};
-    // Validation and Switch jobs take each matching input without batching.
-    if (event !== 'input' && !agent.humanValidation && !agent.switchNode) {
+    // Only agents can batch matching results.
+    if (event !== 'input' && isAgent(agent)) {
       if (!agent.rules.some(item => item.event !== 'input')) {
         agent.policy = 'any';
         if (triggers && !agent.trigger) replacePolicy(agent);
@@ -270,9 +280,9 @@ function ranks(agents: Agent[]) {
     order.push(agent);
     return true;
   }
-  // Match graphStarts: a cycle starts with an agent, never a validation.
+  // Match graphStarts: a cycle never starts at a validation or check.
   // Disconnected draft nodes still need a position before they can be linked.
-  const candidates = agents.filter(node => (!node.humanValidation || !node.rules.length) && visit(node));
+  const candidates = agents.filter(node => (!(node.humanValidation || node.crewmateCheck) || !node.rules.length) && visit(node));
   seen.clear();
   const entries = candidates.reverse().filter(visit).reverse();
   seen.clear();
@@ -312,8 +322,10 @@ export function layout(agents: Agent[], width: number, { discussion = false, ver
   const columns = ranks(agents);
   const rows = Math.max(...columns.map(column => column.length));
   // Read-only Discussion nodes have no outer ports or port labels. Keep four stages within chat.
-  const start = vertical ? 30 : discussion ? 12 : 42;
-  const gap = vertical ? 64 : discussion ? 54 : 84, spacing = vertical ? 12 : 32;
+  // Fit Input → Agent → Check → Agent in the desktop panel without shrinking ports.
+  const compact = !discussion && agents.some(node => node.crewmateCheck);
+  const start = vertical ? 30 : discussion ? 12 : compact ? 36 : 42;
+  const gap = vertical ? 64 : discussion ? 54 : compact ? 50 : 84, spacing = vertical ? 12 : 32;
   const available = vertical ? (width - 56 - (rows - 1) * spacing) / rows
     : (width - 2 * start - (columns.length - 1) * gap) / columns.length;
   const cardWidth = vertical ? Math.max(140, Math.min(196, available)) : Math.max(discussion ? 142 : 174, Math.min(204, available));
@@ -354,7 +366,8 @@ export function layout(agents: Agent[], width: number, { discussion = false, ver
         const { event, conditionId } = port;
         source.used.add(conditionId ?? event);
         const x = source.x + source.length + 11;
-        const y = source.y + (vertical || event === 'condition' ? source.size * (index + .5) / source.ports.length : outputOffset[event]);
+        const y = source.y + (vertical || event === 'condition' ? source.size * (index + .5) / source.ports.length :
+          source.agent.crewmateCheck ? 88 : outputOffset[event]);
         let d = `M${x} ${y}`;
         if (target.i === source.i + 1) {
           const mid = (x + end) / 2;

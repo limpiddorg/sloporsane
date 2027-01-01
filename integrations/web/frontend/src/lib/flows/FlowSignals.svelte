@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { CirclePause } from '@lucide/svelte';
   import Icon from '../ui/Icon.svelte';
   import LoadingBuoy from '../ui/LoadingBuoy.svelte';
   import { loop } from '../ui/motion';
@@ -17,6 +18,7 @@
     {#if status && !(status === 'queued' && run?.humanValidation)}
       <span class="session-signal" role="img" aria-label={run ? runStatusLabel(run) : statusLabel(status)}>
         {#if status === 'running'}<LoadingBuoy />
+        {:else if status === 'waiting' && run?.crewmateCheck}<CirclePause color="var(--color-attention)" size={15} strokeWidth={1.8} />
         {:else if status === 'queued' || status === 'waiting'}<Icon name="clock" />
         {:else if run?.switchNode && status === 'success'}<AgentIcon icon="diamond" color="mist" />
         {:else if status === 'cancelled'}<Icon name="close" />

@@ -26,6 +26,7 @@ class SessionHistoryView {
   static nlohmann::json fileMetadata(const nlohmann::json& metadata);
   // Only for serialized UI copies. Journal and approval targets keep the native call.
   static void projectEditArguments(const std::string& tool, nlohmann::json& record);
+  static void projectDiveMessage(nlohmann::json& message);
   static void projectEditMessage(nlohmann::json& message);
   static void projectEditStep(nlohmann::json& step);
   static BackgroundResult backgroundSummary(const BackgroundResult& result);

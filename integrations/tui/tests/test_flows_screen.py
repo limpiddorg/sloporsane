@@ -85,6 +85,25 @@ class FlowsScreenTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.screen.modes.highlighted, 2)
         self.assertEqual(self.app.runtime_info["memoryMode"], "read_write")
 
+    async def test_crewmate_check_is_read_only_and_preserved_on_memory_save(self):
+        flow = deepcopy(FLOW)
+        flow["stages"][0][3] = {
+            "id": "check", "name": "Startup review", "crewmateCheck": True,
+            "instructions": "Check Linux cold start times with me.",
+            "rules": [{"agentId": "a", "event": "success"}],
+        }
+        flow["stages"][0][4]["rules"] = [{"agentId": "check", "event": "success"}]
+        self.app.update_agent_info({"flow_crewmate_check": True})
+        await self.open()
+        await self.reply(state=dict(STATE, flows=[dict(flow, crewmateId="quality")]))
+        await self.pilot.press("enter")
+        self.assertTrue(self.screen.listing.options[3].disabled)
+        await self.pilot.press("down", "enter", "down", "enter", "ctrl+s")
+        expected = deepcopy(flow)
+        expected["stages"][0][4]["memoryMode"] = "read_write"
+        self.assertEqual(self.send.call_args.args[0]["flow"], dict(
+            expected, switchSupport=True, memorySupport=True, crewmateCheckSupport=True))
+
     async def test_inherited_mode_is_not_saved_until_explicit_even_when_equal(self):
         await self.open()
         state = dict(STATE, defaultMemoryMode="read_only")

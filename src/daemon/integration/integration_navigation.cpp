@@ -13,6 +13,8 @@ asio::awaitable<Json> Integration::startNavigation(const NavigationMission& miss
     auto result = co_await handleRequest(mission.request);
     if (!result.is_object() || result.value("type", "") != "message.accepted") {
         preparingCancellation.reset();
+        // A second queued report must not spin on an undeliverable first one.
+        if (!mission.request.diveEventId.empty()) registry.deferredFlowDives.erase(mission.request.sessionId);
         if (result.is_object() && result.value("type", "") == "request.failed")
             co_await recordCrewmateEvent("Failed", "Dive could not start: " + result.value("error", "Unknown error"));
         else co_await recordCrewmateEvent("Cancelled", "Dive cancelled before starting.");
@@ -57,7 +59,13 @@ asio::awaitable<void> Integration::recordCrewmateEvent(std::string action, std::
         const auto source = kind == "session" ? "Session" : kind == "routing" ? "Routing" : "Dive";
         Json entry{{"source", message ? "You" : source}, {"action", action}, {"text", text}, {kind + "Id", id}};
         if (!message) entry["parentId"] = kind == "session" ? store.sessionRequest(id) : store.lastEvent(id);
-        store.log(workspace, store.owner(workspace, id), entry);
+        const bool bind = kind == "dive" && action == "Awaiting validation" && !validationCheck.empty();
+        // Commit the hold before making a human decision available. If binding fails the
+        // validation rolls back; a partial write in the other direction cannot authorize work.
+        store.log(workspace, store.owner(workspace, id), entry, [&](const std::string& validationId) {
+            if (bind) registry.flows().resolveCheck(workspace, id, validationCheck, "validation", validationId);
+        });
+        if (bind) registry.publishFlows();
         if (session->getInfo().crewmateRouting && kind == "routing" &&
                 (action == "Completed" || action == "Cancelled" || action == "Failed"))
             completedRouting = id;

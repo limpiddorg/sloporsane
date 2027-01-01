@@ -30,6 +30,34 @@ class FlowJobTabsTest {
     }
 
     @Test
+    fun pausedChecksOpenOnlyTheirOriginalDiveAndNeverRequestAJobDecision() {
+        val check = FlowAgent(id = "check", crewmateCheck = true)
+        val job = obj("flowId" to flow.id, "agentId" to check.id, "status" to "waiting", "crewmateCheck" to true,
+            "diveId" to "original", "checkState" to "validation")
+        val state = obj("flows" to listOf(flow.payload()), "tasks" to emptyList<Record>(),
+            "runs" to listOf(job), "queues" to emptyList<Record>()).flowState()
+        val run = state.runs.single()
+        assertTrue(run.sessionId.isEmpty())
+        assertEquals("original", run.conversationId)
+        assertTrue(run.canOpenOrRead)
+        assertFalse(run.copy(diveId = "").canOpenOrRead)
+        assertFalse(run.waitingForDecision)
+        assertEquals("Task paused", run.statusLabel)
+        assertEquals("Waiting for your approval", run.checkDetail)
+        assertEquals(Sand, run.verdictColor)
+        assertTrue(state.inbox.isEmpty())
+        assertFalse(flowIndicators(state.runs).awaitingDecision)
+        assertNull(MobileState(Endpoints(), session = obj("id" to "original"), flowState = state).flowRun)
+        val continued = run.copy(id = "old", status = "success", checkState = "continued")
+        val stopped = run.copy(id = "halt", status = "cancelled", checkState = "stopped")
+        val tabs = tabs(check, run, continued, stopped)
+        assertEquals(listOf("Running", "Success", "Failure", "All"), tabs.map { it.label })
+        assertEquals(listOf(run, stopped, continued), FlowJobSelection().active(tabs)?.runs)
+        assertEquals("Continued", continued.statusLabel)
+        assertEquals("Stopped", stopped.statusLabel)
+    }
+
+    @Test
     fun validationStaysPendingThroughoutChatThenMovesToTheDecision() {
         val waiting = running.copy(agentId = validation.id, humanValidation = true, awaitingDecision = true, status = "waiting")
         val chat = waiting.copy(status = "running")

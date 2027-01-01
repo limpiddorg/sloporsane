@@ -147,6 +147,9 @@ internal fun DiscussionScreen(
     val flow = remember(state.flowState, state.sessionId, projectedHistory) { state.runDiscussion(projectedHistory) }
     val evaluations = flow?.evaluations.orEmpty()
     val projected = remember(flow, projectedHistory, state.latest) { flow?.visibleRows(projectedHistory, state.latest) ?: projectedHistory }
+    val checks = remember(state.flowState.runs, dive?.sessionId, projected) {
+        dive?.let { DiveChecks(state.flowState.runs, it.sessionId, projected) }
+    }
     val resumeRun = state.resumableFlowRun
     val resumeActivity = if (resumeRun?.status == "error" && !resumeRun.switchNode) projected.lastVisibleActivityIndex() else -1
     val planning = state.implementationView && !state.constructing
@@ -319,7 +322,7 @@ internal fun DiscussionScreen(
                     val older = evaluations.isEmpty() && state.page.flag("hasOlder")
                     val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
                     if (owner != null && dive != null && crewmateActions != null) {
-                        DiveDetails(state, owner, dive, crewmateActions) { showActivity = true }
+                        DiveDetails(state, owner, dive, crewmateActions, checks?.header.orEmpty()) { showActivity = true }
                     }
                     if (emptyChat && owner != null && state.sessionId.isBlank()) {
                         Column(Modifier.fillParentMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
@@ -379,7 +382,7 @@ internal fun DiscussionScreen(
                             } else null
                             if (index == planIndex) ImplementationPlanDrawer(plan, state, controller)
                             else if (!planMessage) MessageCard(row, markdown, openFile = openFile, flow = flow,
-                                crewmateName = owner?.name,
+                                crewmateName = owner?.name, pausedCheck = checks?.byMessage?.get(row.key),
                                 highlight = state.unseenReply?.takeIf {
                                     chatVisible && state.sessionReady && !state.busy && run == null && it.matches(state.sessionId, row)
                                 },

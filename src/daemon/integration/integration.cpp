@@ -188,6 +188,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["flow_timers"] = true;
     result["flow_message_queue"] = true;
     result["flow_human_validation"] = true;
+    result["flow_crewmate_check"] = true;
     result["flow_decision_text"] = true;
     result["flow_switch"] = true;
     result["flow_sharing"] = true;
@@ -416,7 +417,7 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
     }
 }
 
-void Integration::subscribe() {
+void Integration::subscribe(bool journalStart) {
     permissions->setImplementationPhase(ImplementationPhase::PLANNING);
     if (!session->getInfo().discussionId.empty()) ensureImplementationRun();
     const auto root = executionPermissionRoot();
@@ -447,11 +448,12 @@ void Integration::subscribe() {
         return policy->ask(request, check);
     }, root);
     session->setEventHandler([executor = io.get_executor(), queue = events, owner = std::weak_ptr(session),
-                              durable = !registry.recoveryEpoch().empty(), evaluating = session->getInfo().flowSwitch](AgentEvent event) {
+                              durable = !registry.recoveryEpoch().empty(),
+                              journalStart = journalStart || session->getInfo().flowSwitch](AgentEvent event) {
         // Agent::append runs on the IO thread. Commit the request and its
         // recovery marker before acknowledging it or starting the worker.
-        // A Switch must also journal its original task before publishing the work anchor.
-        const bool journaled = (durable || evaluating) && event.subsessionTurn.empty() && executor.running_in_this_thread();
+        // A Switch and a flow wake must also commit their anchor before publication or acknowledgement.
+        const bool journaled = (durable || journalStart) && event.subsessionTurn.empty() && executor.running_in_this_thread();
         if (journaled) {
             auto active = owner.lock();
             if (!active) return;
@@ -1434,6 +1436,7 @@ asio::awaitable<void> Integration::sendHistory(const IntegrationRequest& request
         {"info", runtimeInfo()}});
     for (std::size_t index = 0; index < count && peer; ++index) {
         auto record = child ? nlohmann::json(messages[index]) : draft && index == 0 ? nlohmann::json(*draft) : activities ? std::move(group) : page.record(index - (draft ? 1 : 0));
+        if (draft && index == 0) SessionHistoryView::projectDiveMessage(record);
         if (child) {
             if (auto prior = transcript.priorFlows.find(index); prior != transcript.priorFlows.end())
                 record["subsessions"] = std::move(prior->second);
@@ -1746,7 +1749,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
                 registry.crewmates().kind(request.sessionId) != "dive")
             throw std::logic_error("Invalid automated dive destination");
         diveRequest = request.text;
-        co_await launchDiveTurn();
+        co_await launchDiveTurn(request.diveEventId);
         if (!session->isExecuting()) throw std::runtime_error("Could not start automated dive");
         co_return nlohmann::json{{"type", "message.accepted"}, {"requestId", request.requestId}, {"session", session->getInfo()}};
     }
@@ -1903,8 +1906,20 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         throw;
     }
     if (diveRevision) {
-        try { registry.crewmates().record(diveWorkspace, previous.id, turn.userId, diveRevision, request.validationId, directHuman); }
-        catch (...) { session->cancel(); throw; }
+        try {
+            registry.crewmates().record(diveWorkspace, previous.id, turn.userId, diveRevision, request.validationId, directHuman);
+            if (!request.diveDecision.empty()) {
+                // Only a verified, consumed dive.decide can record a verdict. The flow remains held
+                // until the dive explicitly decides what to do with this exact check.
+                auto& flows = registry.flows();
+                const auto run = flows.validationRun(previous.id, request.validationId);
+                if (!run.empty()) {
+                    flows.resolveCheck(diveWorkspace, previous.id, run, request.diveDecision, request.validationId);
+                    registry.publishFlows();
+                }
+                registry.deferredFlowDives.insert(previous.id);
+            }
+        } catch (...) { session->cancel(); throw; }
         if (!request.navigationUserRequest && request.diveDecision.empty()) co_await recordCrewmateEvent("Received message", request.text);
     }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
@@ -2094,7 +2109,7 @@ asio::awaitable<void> Integration::finishCrewmateTurn(const AgentEvent& event) {
             // Progress alone does not imply a request for validation or a finished objective.
             const bool settled = !queuedMessage && flowRunId.empty() && waitingFor().empty() &&
                 deferredReports.empty() && btwRuns.empty() && !btwPreparationCancellation;
-            if (!dive || (settled && outcome == DiveOutcome::COMPLETED)) {
+            if (!dive || (settled && outcome == DiveOutcome::COMPLETED && !registry.flows().hasDiveWork(id))) {
                 co_await recordCrewmateEvent("Completed");
                 if (dive && store.diveCompleted(id)) finishDive(workspace, id);
             } else {
@@ -2163,7 +2178,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         }
         if (outcome) reply["messages"].push_back(*outcome);
         for (auto& message : reply["messages"]) {
-            if (message.contains("diveDecision")) message.erase("provider_text");
+            SessionHistoryView::projectDiveMessage(message);
             SessionHistoryView::projectEditMessage(message);
             for (auto& part : message["content"]) {
                 if (part.value("type", "") != "tool_call") continue;
@@ -2480,6 +2495,9 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
             struct Reset { bool& flag; ~Reset() { flag = false; } } reset{dispatching};
             reply = co_await dispatch(event);
         }
+        // Deliver deferred flow work only after the active turn and any user queue have drained.
+        if (!closing && session && workingSessionFamily().empty() && registry.deferredFlowDives.erase(session->getInfo().id))
+            dispatchDiveEvents(session->getInfo().id);
         registry.publishSessionActivity();
         co_await sendReply(std::move(reply));
     }
