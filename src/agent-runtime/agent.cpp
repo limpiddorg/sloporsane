@@ -1371,7 +1371,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 bool loadModelInfo = true;
                 bool waiting = false;
                 bool canSteer = false;
-                bool receivedReport = false;
+                bool needsParentAnswer = false;
                 bool requestedSummary = false;
                 BackgroundResult background;
                 BashJob shell([&] {
@@ -1381,6 +1381,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     event.slowCallId = callId;
                     notify(std::move(event));
                 });
+                const auto canWait = [&] { return shell.pending() || (children && children->canWait()); };
                 const auto waitForGrace = [&] {
                     if (graceUntil == std::chrono::steady_clock::time_point{}) return;
                     while (std::chrono::steady_clock::now() < graceUntil) {
@@ -1401,9 +1402,9 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     checkCancelled();
                     const auto before = conversation.getMessages().size();
                     if (children) {
-                        const bool block = waiting && !discussionPending && !shell.pending();
+                        const bool block = waiting && !discussionPending && !shell.pending() && children->canWait();
                         for (auto& reply : children->receive(block, checkCancelled)) {
-                            receivedReport = true;
+                            needsParentAnswer = true;
                             deliver(std::move(reply));
                         }
                     }
@@ -1430,7 +1431,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 for (;;) {
                     do {
                         deliverInputs();
-                        if (waiting) std::this_thread::sleep_for(20ms);
+                        // A wake source can disappear without producing a report.
+                        if (waiting && !canWait()) waiting = false;
+                        if (waiting && !shell.ready() && !(children && children->reportsReady()))
+                            std::this_thread::sleep_for(20ms);
                     } while (waiting);
                     if (!evaluating) refreshProjectContext();
                     if (!restricted && toolSource) {
@@ -1549,21 +1553,49 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         }
                     };
                     std::chrono::steady_clock::time_point modelStarted;
-                    auto response = generateWithRetry([&] {
-                        // Resolve memory at the last boundary, including retries after a mode change.
-                        refreshMemory();
-                        // Reports and steering may arrive during preparation or retry delays.
-                        // Budget them together and recheck after any further compaction.
-                        while (deliverInputs()) {
-                            prepareRequest();
-                            refreshMemory(); // Compaction can replace the conversation.
+                    const auto stopped = [this] { return cancelled(); };
+                    const auto attempt = [&]() -> std::optional<Json> {
+                        const auto generate = [&] {
+                            modelStarted = std::chrono::steady_clock::now();
+                            return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
+                        };
+                        if (!children || flowTurn) return generate();
+                        // Only the provider request can be superseded, never compaction,
+                        // tools, the parent turn or any of its children.
+                        struct RestoreCheck {
+                            Provider& provider;
+                            core::CancellationCheck check;
+                            ~RestoreCheck() { provider.setCancellationCheck(std::move(check)); }
+                        } restore{*provider, stopped};
+                        provider->setCancellationCheck([stopped, children] {
+                            return stopped() || children->finalReportsReady();
+                        });
+                        // Only this worker drains reports. Readiness stays true from
+                        // the last completion until the next delivery boundary.
+                        if (children->finalReportsReady()) return std::nullopt;
+                        checkCancelled();
+                        try {
+                            auto result = generate();
+                            // Accept the whole response or none of it, including tool calls.
+                            if (!children->finalReportsReady()) return result;
+                        } catch (const Cancelled&) {
+                            if (stopped() || !children->finalReportsReady()) throw;
                         }
-                        // The first attempt owns the original input. A failed attempt
-                        // no longer has a generation in flight, so its retry can steer.
-                        canSteer = !evaluating && discussionPending;
-                        modelStarted = std::chrono::steady_clock::now();
-                        return provider->generate(conversation.getProviderFormat(), model, definitions, reasoningEffort);
-                    }, [this] { return cancelled(); }, notifyRetry);
+                        return std::nullopt;
+                    };
+                    auto response = generateWithRetry([&] {
+                        refreshMemory();
+                        // A superseded attempt neither consumes nor resets the network retry budget.
+                        for (;;) {
+                            while (deliverInputs()) {
+                                prepareRequest();
+                                refreshMemory(); // Compaction can replace the conversation.
+                            }
+                            // The first attempt owns the original input. Later attempts can steer.
+                            canSteer = !evaluating && discussionPending;
+                            if (auto result = attempt()) return std::move(*result);
+                        }
+                    }, stopped, notifyRetry);
                     const auto modelDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - modelStarted).count();
                     std::vector<ToolCallContent> calls;
@@ -1596,8 +1628,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         if (evaluating && calls.empty()) arrived.flowResult = FlowResult::parse(message, switchConditions);
                         if (evaluating && calls.empty() && !arrived.flowResult)
                             throw std::runtime_error("Switch requires exactly one boolean decision and a nonblank reason for each condition.");
-                        waiting = calls.empty() && !arrived.flowResult && (shell.pending() || (children && children->canWait()));
-                        if (calls.empty() && !waiting && !flowTurn && receivedReport) {
+                        waiting = calls.empty() && !arrived.flowResult && (canWait() || (children && children->reportsReady()));
+                        if (calls.empty() && !waiting && !flowTurn && needsParentAnswer) {
                             missingSummary = std::ranges::none_of(message.content, [](const auto& part) {
                                 const auto* text = std::get_if<TextContent>(&part);
                                 return text && text->text.find_first_not_of(" \t\r\n\v\f") != std::string::npos;
@@ -1625,10 +1657,11 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     if (waiting) continue;
                     if (missingSummary) {
                         checkCancelled();
-                        if (requestedSummary) throw std::runtime_error("No final answer after subsession reports, even after a reminder.");
+                        if (requestedSummary) throw std::runtime_error("No final answer after delegation, even after a reminder.");
                         requestedSummary = true;
                         deliver({"subsession_summary_" + responseId, MessageRole::SYSTEM, {TextContent{
-                            "The last response was empty. Provide a nonempty final answer summarizing the results for this turn."}}});
+                            "The last response was empty. No work remains that can wake you. Continue with tools or delegate "
+                            "more work if needed. Otherwise provide a nonempty final answer summarizing the results."}}});
                         continue;
                     }
                     if (calls.empty()) {
@@ -1805,8 +1838,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         Message message{"tool_" + responseId + "_" + call.callId, MessageRole::TOOL, {std::move(result)}};
                         message.images = std::move(images);
                         auto& storedResult = std::get<ToolResultContent>(message.content.front());
-                        delegationOnly = delegationOnly && !storedResult.isError && activeTools.isBuiltin(call.toolName) &&
+                        const bool delegated = children && !storedResult.isError && activeTools.isBuiltin(call.toolName) &&
                             (call.toolName == "create_subsession" || call.toolName == "send_message_to_subsession");
+                        delegationOnly &= delegated;
+                        needsParentAnswer |= delegated; // A targeted stop can leave no report to deliver.
                         stepSubmitted |= implementationExecution && call.toolName == "complete_implementation_step" &&
                             !storedResult.isError && storedResult.metadata.contains("implementation_completion");
                         // A pending dive wait closes this turn with the normal call/result pair, not a synthetic reply.
@@ -1836,7 +1871,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         checkCancelled();
                         break;
                     }
-                    if (delegationOnly && children->canWait()) waiting = true;
+                    if (delegationOnly && canWait()) waiting = true;
                 }
             } catch (const Cancelled&) {
                 if (subsessions) subsessions->stop();

@@ -50,7 +50,7 @@ struct Environment {
 class AuthHttpServer {
 public:
     using Chunk = std::pair<std::chrono::milliseconds, std::string>;
-    explicit AuthHttpServer(std::vector<std::string> replies, std::vector<int> statuses = {}, bool stall = false,
+    explicit AuthHttpServer(std::vector<std::string> replies, std::vector<int> statuses = {}, bool stallFirst = false,
         std::vector<Chunk> chunks = {}, std::string extraHeaders = "") {
         listener = ::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{};
@@ -61,7 +61,7 @@ public:
             ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size)) throw std::runtime_error("Test HTTP bind failed");
         port = ntohs(address.sin_port);
         url = "http://127.0.0.1:" + std::to_string(port);
-        worker = std::async(std::launch::async, [this, replies, statuses, stall, chunks, extraHeaders] {
+        worker = std::async(std::launch::async, [this, replies, statuses, stallFirst, chunks, extraHeaders] {
             std::vector<std::string> requests;
             for (const auto& body : replies) {
                 pollfd ready{listener, POLLIN, 0};
@@ -88,10 +88,10 @@ public:
                 }
                 requests.push_back(request);
                 if (requests.size() == 1) entered.set_value();
-                if (stall) {
+                if (stallFirst && requests.size() == 1) {
                     char ignored;
                     ::recv(client, &ignored, 1, 0);
-                    return requests;
+                    continue;
                 }
                 const auto status = statuses.empty() ? 200 : statuses.at(requests.size() - 1);
                 auto length = body.size();
@@ -1539,18 +1539,29 @@ TEST_P(ProviderTransportTest, TotalLimitStillAppliesToAnActiveResponse) {
     EXPECT_EQ(server.worker.get().size(), 1);
 }
 
-TEST_P(ProviderTransportTest, CancellationRemainsDistinctFromTimeouts) {
+TEST_P(ProviderTransportTest, CancellationDoesNotRetryAndNextGenerationUsesUpdatedInput) {
     using namespace std::chrono_literals;
-    AuthHttpServer server({""}, {}, true);
+    AuthHttpServer server({"", complete()}, {}, true);
     auto provider = providerFor(server.url, {.total = 5s, .idle = 3s});
     std::atomic<bool> cancelled = false;
     provider->setCancellationCheck([&] { return cancelled.load(); });
-    auto result = std::async(std::launch::async, [&] { return provider->generate(Json::array(), "gpt-6-astra"); });
+    auto input = Json::array({{{"role", "user"}, {"content", "Hello"}}});
+    auto result = std::async(std::launch::async, [&] {
+        return generateWithRetry([&] { return provider->generate(input, "gpt-6-astra"); }, {},
+            [](const auto&) { FAIL() << "Request cancellation must not retry"; });
+    });
     ASSERT_EQ(server.entered.get_future().wait_for(2s), std::future_status::ready);
     cancelled = true;
     ASSERT_EQ(result.wait_for(2s), std::future_status::ready);
     EXPECT_THROW(result.get(), core::Cancelled);
-    EXPECT_EQ(server.worker.get().size(), 1);
+    cancelled = false;
+    input.push_back({{"role", "user"}, {"content", "<subsession_reply>Done</subsession_reply>"}});
+    EXPECT_EQ(provider->generate(input, "gpt-6-astra").at("id"), "done");
+    const auto requests = server.worker.get();
+    ASSERT_EQ(requests.size(), 2);
+    const auto resumed = Json::parse(requests.back().substr(requests.back().find("\r\n\r\n") + 4));
+    EXPECT_EQ(resumed.at("input"), input);
+    EXPECT_FALSE(resumed.contains("previous_response_id"));
 }
 
 TEST_P(ProviderTransportTest, NetworkFailuresExposeOnlyTheirCategory) {

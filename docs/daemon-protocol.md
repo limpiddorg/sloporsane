@@ -2168,12 +2168,22 @@ briefly explain the situation and make the request in the parent's own words.
 Delegates do not see the parent's transcript.
 A follow-up requires an idle delegate. After recording the results of a batch
 consisting only of successful creation or follow-up calls, the Discussion
-parent waits without a model call unless a reply, eligible Pending input or
-background result is ready. Mixed batches and errors return to the model
+parent waits without a model call only while outstanding work can wake it
+and no reply, eligible Pending input or background result is ready. A blocked
+flow alone does not count. Mixed batches and errors return to the model
 normally. Deliver ready replies between generations, not as Activity entries,
-without waiting for all children. While work remains, a tool-free response
-can be silent. A normal Discussion turn still needs a final answer after all
-reports and tool results arrive. Flow jobs retain their verdict rules.
+without waiting for all children.
+
+If the last direct child's report becomes ready during a parent generation,
+the runtime may discard that stale generation and retry with current inputs
+in the same turn. This internal interruption is not Stop and never interrupts
+a tool batch. Pending input alone does not interrupt generation; the usual
+eligibility checks apply before retrying.
+
+While work can still wake the parent, a tool-free response can be silent.
+Once all results are delivered and nothing can wake it, the parent must use
+tools, follow up, start work or give a nonempty final answer. An empty response
+triggers one reminder; another fails the turn. Flow jobs retain their verdict rules.
 
 `stop_subsession` takes the ID returned by creation or follow-up. It stops only
 that running direct child and its descendants. After cleanup the tool returns

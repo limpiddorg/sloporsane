@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <future>
 #include <stdexcept>
@@ -48,6 +49,7 @@ public:
     std::promise<void> entered;
     std::shared_future<void> release;
     std::function<json(const std::vector<ToolDefinition>&)> generateTools;
+    bool cancelled() const { return cancellationCheck(); }
 
     ProviderFormat getFormat() const override { return ProviderFormat::OPENAI_RESPONSES; }
     std::optional<std::uint64_t> getContextLimit(const std::string&) override { return contextLimit; }
@@ -1721,6 +1723,7 @@ struct ScriptedChildren : Agent::Subsessions {
         ready.push_back({"subsession_reply_" + id, MessageRole::SYSTEM, {TextContent{id}}});
     }
     bool reportsReady() const override { return !ready.empty(); }
+    bool finalReportsReady() const override { return jobs.empty() && reportsReady(); }
     bool pending() const override { return !jobs.empty() || reportsReady(); }
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override {
         EXPECT_FALSE(generating.load());
@@ -1744,6 +1747,7 @@ protected:
     const std::pair<std::string, json> beta{"send_message_to_subsession", {{"id", "Beta"}, {"message", "Check again"}}};
     const std::pair<std::string, json> gamma{"create_subsession", {{"name", "Gamma"}, {"message", "Review"}}};
     const std::pair<std::string, json> read{"read_subsession", {{"id", "Earlier"}}};
+    std::vector<int> retries;
 
     struct Generation {
         std::vector<std::string> reports;
@@ -1753,6 +1757,11 @@ protected:
     void run(const std::vector<Generation>& script, AgentEventType expected = AgentEventType::EXECUTION_COMPLETED) {
         model->generateTools = [&](const auto&) {
             EXPECT_FALSE(children->generating.exchange(true));
+            struct EndGeneration {
+                std::atomic_bool& generating;
+                ~EndGeneration() { generating = false; }
+            } end{children->generating};
+            EXPECT_FALSE(model->cancelled());
             SCOPED_TRACE(model->calls);
             const auto& step = script.at(model->calls - 1);
             std::vector<std::string> reports;
@@ -1765,11 +1774,11 @@ protected:
             for (const auto& id : step.reports) wanted.push_back("<subsession_reply>\n" + id + "\n</subsession_reply>");
             EXPECT_EQ(reports, wanted);
             if (step.during) step.during(model->received);
-            children->generating = false;
             return step.response;
         };
         std::vector<AgentEventType> terminal;
         agent.setEventHandler([&](auto event) {
+            if (event.retry) retries.push_back(event.retry->attempt);
             if (event.isTerminal()) terminal.push_back(event.type);
         });
         agent.setSubsessions(children);
@@ -1786,6 +1795,8 @@ protected:
         EXPECT_EQ(model->calls, script.size());
         EXPECT_FALSE(children->pending());
         const auto messages = agent.getMessages();
+        EXPECT_EQ(std::ranges::count_if(messages, [](const auto& m) { return m.id.starts_with("interruption_"); }),
+            expected == AgentEventType::EXECUTION_CANCELLED ? 1 : 0);
         EXPECT_EQ(std::ranges::count_if(messages, [](const auto& m) { return m.metadata.has_value(); }),
             expected == AgentEventType::EXECUTION_COMPLETED ? 1 : 0);
         if (expected == AgentEventType::EXECUTION_COMPLETED) {
@@ -1794,7 +1805,56 @@ protected:
                 script.back().response.at("output").at(0).at("content").at(0).at("text").get<std::string>());
         }
     }
+
+    void expectLastReplyInterrupt(bool withPending) {
+        bool pending = false;
+        int claims = 0;
+        agent.setDiscussionInput([&] { return pending; }, [&] {
+            ++claims;
+            pending = false;
+            return std::vector<Message>{{"steer_test", MessageRole::USER, {TextContent{"Change scope"}}}};
+        }, {});
+        children->onTool = [&] {
+            if (children->jobs.size() == 3) children->finishNext();
+        };
+        run({{{}, toolBatch("delegate", {alpha, beta, gamma})},
+             {{"Alpha"}, {}, [&](const json&) {
+                 // Serialize the mock's queue updates with the provider's cancellation checks.
+                 std::barrier handoff{2};
+                 std::jthread completions([&] {
+                     children->finishNext();
+                     handoff.arrive_and_wait();
+                     handoff.arrive_and_wait();
+                     children->finishNext();
+                     handoff.arrive_and_wait();
+                 });
+                 handoff.arrive_and_wait();
+                 pending = withPending;
+                 EXPECT_FALSE(model->cancelled()); // Neither Beta nor Pending interrupts generation.
+                 handoff.arrive_and_wait();
+                 handoff.arrive_and_wait();
+                 // Only the provider callback can release this request. run() guards a missed wake.
+                 while (!model->cancelled() && !agent.cancelled()) std::this_thread::yield();
+                 EXPECT_FALSE(agent.cancelled());
+                 throw core::Cancelled();
+             }},
+             {{"Alpha", "Beta", "Gamma"}, answer(), [&](const json& input) {
+                 EXPECT_EQ(std::ranges::count_if(input, [](const auto& item) {
+                     return item.value("role", "") == "user" && item.at("content") == "Change scope";
+                 }), withPending ? 1 : 0);
+             }}});
+        EXPECT_EQ(claims, withPending ? 1 : 0);
+        EXPECT_TRUE(retries.empty());
+    }
 };
+
+TEST_F(SubsessionParentTest, LastReplyInterruptsBlockedGenerationAndResumesOnce) {
+    expectLastReplyInterrupt(false);
+}
+
+TEST_F(SubsessionParentTest, LastReplyInterruptsBlockedGenerationAndIncludesPendingOnce) {
+    expectLastReplyInterrupt(true);
+}
 
 TEST_F(SubsessionParentTest, WaitsAfterDelegationAndSilentUpdatesButRequiresAFinalAnswer) {
     auto blank = answer();
@@ -1823,28 +1883,82 @@ TEST_F(SubsessionParentTest, CollectsSimultaneousReportsBeforeWaitingAndAgainDur
             children->finishNext();
         }
     };
-    agent.setContextPreparation([&](const CompactionContext& context, Provider&, core::CancellationCheck) -> std::optional<Conversation> {
-        if (context.conversation.getMessages().back().id == "subsession_reply_Beta") children->finishNext();
+    agent.setContextPreparation([&](const CompactionContext& context, Provider&, core::CancellationCheck cancelled) -> std::optional<Conversation> {
+        if (context.conversation.getMessages().back().id == "subsession_reply_Beta") {
+            children->finishNext();
+            EXPECT_FALSE(cancelled());
+            EXPECT_FALSE(model->cancelled());
+        }
         return std::nullopt;
     });
     run({{{}, toolBatch("delegate", {alpha, beta, gamma})},
          {{"Alpha", "Beta", "Gamma"}, answer()}});
 }
 
-TEST_F(SubsessionParentTest, LastReplyDuringGenerationWakesExactlyOnceAfterItReturns) {
-    run({{{}, toolBatch("delegate", {alpha, beta})},
-         {{"Alpha"}, toolBatch("silent", {}), [&](const json&) { children->finishNext(); }},
-         {{"Alpha", "Beta"}, answer()}});
+TEST_F(SubsessionParentTest, LastReplyAfterInputCheckSkipsTheObsoleteRequest) {
+    bool prepared = false;
+    agent.setContextPreparation([&](const CompactionContext&, Provider&, core::CancellationCheck) -> std::optional<Conversation> {
+        prepared = !children->jobs.empty();
+        return std::nullopt;
+    });
+    // The Pending check runs after collecting replies but before entering generate().
+    agent.setDiscussionInput([&] {
+        if (std::exchange(prepared, false)) children->finishNext();
+        return false;
+    }, [] { return std::vector<Message>{}; }, {});
+    run({{{}, toolBatch("mixed", {read, alpha})}, {{"Alpha"}, answer()}});
 }
 
-TEST_F(SubsessionParentTest, LastReplyDuringAToolJoinsItsResult) {
+TEST_F(SubsessionParentTest, DiscardsStaleToolsEvenWhenGenerationReturnsNormally) {
     run({{{}, toolBatch("delegate", {alpha, beta})},
-         {{"Alpha"}, toolBatch("inspect", {read}), [&](const json&) {
-             children->onTool = [&] { children->finishNext(); };
+         {{"Alpha"}, toolBatch("stale", {read}), [&](const json&) {
+             children->onTool = [] { ADD_FAILURE() << "Stale tool executed"; };
+             children->finishNext(); // The provider returns before its next cancellation check.
          }},
          {{"Alpha", "Beta"}, answer(), [](const json& input) {
+             EXPECT_FALSE(input.dump().contains("stale0"));
+         }}});
+    EXPECT_EQ(std::ranges::count(agent.getMessages(), "stale", &Message::id), 0);
+}
+
+TEST_F(SubsessionParentTest, RetryAndLaterFollowupCanEachBeInterruptedByTheLastReply) {
+    const auto finish = [&](const json&) {
+        children->finishNext();
+        EXPECT_TRUE(model->cancelled());
+        throw core::Cancelled();
+    };
+    run({{{}, toolBatch("delegate", {alpha, gamma})},
+         {{"Alpha"}, {}, [](const json&) { throw RetryableGenerationError("stream interrupted"); }},
+         {{"Alpha"}, {}, finish},
+         {{"Alpha", "Gamma"}, toolBatch("followup", {read, beta})},
+         {{"Alpha", "Gamma"}, {}, finish},
+         {{"Alpha", "Gamma", "Beta"}, answer()}});
+    EXPECT_EQ(retries, (std::vector{1, 0}));
+}
+
+TEST_F(SubsessionParentTest, LastReplyDoesNotMaskAPermanentProviderFailure) {
+    run({{{}, toolBatch("delegate", {alpha, beta})},
+         {{"Alpha"}, {}, [&](const json&) {
+             children->finishNext();
+             throw std::runtime_error("Invalid credentials");
+         }}}, AgentEventType::EXECUTION_FAILED);
+    EXPECT_TRUE(retries.empty());
+}
+
+TEST_F(SubsessionParentTest, LastReplyDuringAToolJoinsTheCompleteBatch) {
+    int reads = 0;
+    run({{{}, toolBatch("delegate", {alpha, beta})},
+         {{"Alpha"}, toolBatch("inspect", {read, read}), [&](const json&) {
+             children->onTool = [&] {
+                 if (++reads == 1) children->finishNext();
+                 EXPECT_FALSE(model->cancelled());
+             };
+         }},
+         {{"Alpha", "Beta"}, answer(), [](const json& input) {
+             EXPECT_EQ(input.at(input.size() - 3).at("output"), "Child history");
              EXPECT_EQ(input.at(input.size() - 2).at("output"), "Child history");
          }}});
+    EXPECT_EQ(reads, 2);
 }
 
 TEST_F(SubsessionParentTest, MixedToolResultsAndFailedDelegationDoNotWaitForChildren) {
@@ -1869,8 +1983,27 @@ TEST_F(SubsessionParentTest, PendingInputWakesTheParentBeforeAnyReply) {
          {{}, toolBatch("silent", {}), [&](const json& input) {
              EXPECT_EQ(input.back().at("content"), "Change scope");
              children->finishNext();
+             EXPECT_TRUE(model->cancelled());
          }},
          {{"Alpha"}, answer()}});
+}
+
+TEST_F(SubsessionParentTest, StopsWaitingWhenTheLastWakeSourceDisappearsWithoutAReport) {
+    children->onWait = [&] { children->jobs.clear(); };
+    run({{{}, toolBatch("delegate", {alpha})}, {{}, toolBatch("silent", {})},
+         {{}, answer(), [](const json& input) {
+             EXPECT_EQ(input.back().at("role"), "system");
+         }}});
+}
+
+TEST_F(SubsessionParentTest, StopWinsOverSimultaneousFinalReport) {
+    run({{{}, toolBatch("delegate", {alpha, beta})},
+         {{"Alpha"}, {}, [&](const json&) {
+             children->finishNext();
+             EXPECT_TRUE(model->cancelled());
+             agent.cancel();
+             throw core::Cancelled();
+         }}}, AgentEventType::EXECUTION_CANCELLED);
 }
 
 TEST_F(SubsessionParentTest, CancellationDuringTheFirstWaitStopsChildrenWithoutGenerating) {

@@ -80,6 +80,9 @@ public:
         virtual bool canWait() const { return pending(); }
         // A foreground shell can yield to a report without consuming it mid-batch.
         virtual bool reportsReady() const { return false; }
+        // Non-consuming provider cancellation check, true until receive(). Multi-child
+        // sources must distinguish the last direct reports from partial or flow progress.
+        virtual bool finalReportsReady() const { return reportsReady(); }
         virtual std::vector<Message> receive(bool wait, const std::function<void()>& check) = 0;
         virtual void stop() = 0;
     };

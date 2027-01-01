@@ -21,6 +21,7 @@ public:
     bool pending() const override;
     bool canWait() const override;
     bool reportsReady() const override;
+    bool finalReportsReady() const override;
     std::vector<Message> receive(bool wait, const std::function<void()>& check) override;
     void stop() override;
     std::unique_lock<std::mutex> lockJournal() const { return std::unique_lock(tree->mutex); }
