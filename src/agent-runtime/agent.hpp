@@ -50,6 +50,7 @@ public:
         bool coordinator = false; // Direct conversation or automated routing, never a dive.
         std::filesystem::path launchWorkspace;
         bool completed = false; // Follow-ups do not reopen a completed dive.
+        bool coordinationRouting = false; // Internal signals must not reach direct Sessions.
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;

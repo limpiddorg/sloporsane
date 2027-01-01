@@ -23,7 +23,15 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <set>
 class Desktop;
+// Shared by the originating turn, its routers and their automated assignments.
+// Only the daemon owner thread mutates this budget, never the model or a client.
+struct CoordinationChain {
+    std::set<std::string> needs;
+    std::set<std::pair<std::string, std::string>> assignments;
+    static std::string normalized(const std::string& text);
+};
 struct IntegrationRequest {
     std::string type;
     std::string requestId;
@@ -132,6 +140,7 @@ struct IntegrationRequest {
     bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
     bool automatedDive = false; // Internal routing only, never parsed from the wire.
+    std::shared_ptr<CoordinationChain> coordination;
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -352,6 +361,8 @@ private:
     nlohmann::json routeDive(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
     asio::awaitable<void> launchDiveTurn();
     std::string diveRequest;
+    std::shared_ptr<CoordinationChain> coordination;
+    bool coordinationRouting = false;
     std::string completedRouting;
     bool automaticDiveTurn = false;
     enum class DiveOutcome { UNSPECIFIED, VALIDATION, COMPLETED };

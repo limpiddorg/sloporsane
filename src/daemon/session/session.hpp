@@ -33,7 +33,7 @@ public:
     void setFlowTools(Agent::FlowHandler handler, ExecutionMode mode);
     // Consumed by the next Discussion turn only, never stored in SessionInfo or the journal.
     void setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated = false, std::string notes = {},
-        bool coordinator = false, std::filesystem::path launchWorkspace = {}, bool completed = false);
+        bool coordinator = false, std::filesystem::path launchWorkspace = {}, bool completed = false, bool coordinationRouting = false);
     void recordFlow(FlowChange change, const std::function<void()>& commit) {
         if (!turnFiles) throw std::logic_error("No active Discussion turn");
         turnFiles->recordFlow(std::move(change), commit);

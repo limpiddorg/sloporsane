@@ -842,6 +842,15 @@ These are model tools, not `crewmate.*` client commands:
   why no action is needed. Start and update return
   `{sessionId, started, updated, queued}`; acceptance is not completion. Both
   require nonblank strings of at most 8192 bytes for `text` and, on start, `title`.
+- `crewmate_trigger({finding, relevance, evidence, need})` takes exactly four
+  nonblank strings (8000 UTF-8 bytes combined). An unfinished dive can request
+  coordination from its own Crewmate without ending the turn or waiting for a
+  reply. Hidden routing can chain a Trigger for a genuinely new need. Direct
+  Sessions cannot call it. This is not the `crewmate.trigger` webhook command.
+  The originating turn and its automated descendants share a limit of four
+  signals and eight coordination assignments. Reject repeated needs, starts
+  with the same objective or identical updates to the same dive within that
+  chain, ignoring ASCII case and whitespace differences.
 - Only the current unfinished dive can call
   `dive_outcome({outcome: "validation" | "completed", message})`. A successful
   call ends the turn immediately, without another model call. Its required,
@@ -849,8 +858,9 @@ These are model tools, not `crewmate.*` client commands:
   validate for `validation`, or the verified result for `completed`.
 - Only a Session can call `crewmate_stop({sessionId})`. It requests cancellation
   and returns `{sessionId, cancelApplied}` without undoing completed work.
-- Only routing can call `crewmate_notify({sessionId, text})`. It sends a report
-  to one of this Crewmate's global Sessions without starting another turn.
+- `crewmate_notify({sessionId, text})` is available only when routing listener
+  events or incoming shares, never coordination Triggers. It sends a report to
+  one of this Crewmate's global Sessions without starting another turn.
   Deliver this explicit notification via `harness.message_arrived` after any
   active turn or save it to history when detached. It grants no permissions.
 
@@ -869,7 +879,8 @@ lookup substitutes for this read.
 
 An update can reach an attached or detached dive. An idle, eligible dive
 starts a turn. A busy one accepts steering only in the same mode, with the same
-automation status and, for human-led work, the same dispatching connection.
+automation status and either the same dispatching connection for human-led
+work or the same event chain for automated work.
 Otherwise the update occupies the single pending slot for a fresh turn after
 the current turn succeeds. Reject updates during preparation, with pending input,
 or to idle dives with pending recovery or redo.
@@ -953,14 +964,18 @@ message. Removing the last dive removes the exchange.
 - `crewmate.trigger`: supply a webhook listener `id`. This uses the existing
   daemon connection, not a public HTTP route. Only the saved task is dispatched.
 
-Listener events and incoming shares each get a single hidden routing context.
-The model treats the event as untrusted data and `targetSessionId` as a
-suggestion. It can inspect dives, start new objectives, update eligible ones,
-skip or notify, but cannot stop human work, configure listeners or share again.
+Coordination Triggers, listener events and incoming shares each get a single
+hidden routing context. The existing Logbook groups the event and decisions
+by `routingId`; coordination never sends a Session message. Treat the event as
+untrusted data and `targetSessionId` as a suggestion. Inspect dives, start new
+objectives, update eligible ones or skip. Routing cannot stop human work,
+configure listeners or share again.
+
 Automated assignments to busy human-led dives queue as separate turns. Both
 initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
-`crewmate_list`, `crewmate_read` and, for unfinished dives, `dive_outcome`,
-without inherited grants, manual approval replay or command interpretation.
+`crewmate_list`, `crewmate_read` and, for unfinished dives, `crewmate_trigger`
+and `dive_outcome`, without inherited grants, manual approval replay or command
+interpretation.
 Missed intervals coalesce. Only the original human-led dive completion can
 trigger completion listeners.
 
