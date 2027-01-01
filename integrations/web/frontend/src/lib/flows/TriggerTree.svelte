@@ -41,7 +41,7 @@
     for (const leaf of missingConditions(rules, leaves)) {
       const source = agents.get(leaf.agentId);
       if (!source) continue;
-      const outcome = leaf.event === 'condition' ? conditionName(source, leaf.conditionId) : outputLabel(leaf.event, source.humanValidation);
+      const outcome = leaf.event === 'condition' ? conditionName(source, leaf.conditionId) : outputLabel(leaf.event, source.humanValidation, source.crewmateCheck);
       items.push({ label: `${source.name.trim() || 'Unnamed'} / ${outcome}`, source, event: leaf.event, outcome, onselect: () => append(leaf) });
     }
     return items;
@@ -131,13 +131,15 @@
           {:else if 'timerId' in child}
             <TimerSelect bind:seconds={child.durationSeconds} />
           {:else if 'received' in child}
-            <span class="secondary outcome" data-verdict={child.event}>{child.event === 'condition' ? child.conditionName : outputLabel(child.event, human)}</span>
+            <span class="secondary outcome" data-verdict={child.event}>{child.event === 'condition' ? child.conditionName : outputLabel(child.event, human, source?.crewmateCheck)}</span>
             <span class="progress" class:satisfied={child.satisfied}>
               {child.received}/{child.count} · {child.skipped ? 'Skipped' : child.satisfied ? 'Satisfied' : 'Waiting'}
             </span>
           {:else}
             {#if child.event === 'condition'}
               <span class="secondary outcome">{conditionName(agents?.get(child.agentId), child.conditionId)}</span>
+            {:else if source?.crewmateCheck}
+              <span class="secondary outcome" data-verdict={child.event}>Continue</span>
             {:else}
               {@const port = rules?.find(rule => rule.agentId === child.agentId)?.event}
               <Select verdicts label="Verdict from {name}: {outputLabel(child.event, human)}"

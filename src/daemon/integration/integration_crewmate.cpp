@@ -324,6 +324,7 @@ Json Integration::handleCrewmate(const IntegrationRequest& request) {
 int Integration::prepareDive(const std::string& workspace, bool recovering, const std::string& decisionFor) {
     reviewedDives.clear();
     diveOutcome = DiveOutcome::UNSPECIFIED;
+    validationCheck.clear();
     auto& store = registry.crewmates();
     // Only an interrupted legacy worker can resume against its original dive revision.
     const auto current = session->getInfo().id;
@@ -349,6 +350,11 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
     if (kind == "dive") {
         context["diveId"] = sessionId;
         if (decisionFor.empty() && dive.contains("validationId")) context["validationPending"] = true;
+        if (automaticDiveTurn && !automaticCheck.empty()) context["checkRunId"] = automaticCheck;
+        if (!decisionFor.empty()) {
+            const auto run = registry.flows().validationRun(sessionId, decisionFor);
+            if (!run.empty()) context["checkRunId"] = run;
+        }
     }
     const auto activity = registry.sessionActivity();
     if (routing && !coordinationRouting) context["directSessions"] = summaries(nav.at("sessions"), activity);
@@ -421,17 +427,55 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         coordination->needs.insert(need);
         return {{"ok", true}};
     }
+    if (automaticDiveTurn && (action == "check" || (action == "outcome" && args.contains("checkRunId")))) {
+        if (automaticCheck.empty() || args.at(action == "check" ? "runId" : "checkRunId") != automaticCheck)
+            throw std::logic_error("An automated turn can only review the check that woke it");
+    }
+    if (action == "check") {
+        if (kind != "dive" || session->getInfo().id != sessionId || store.diveCompleted(sessionId))
+            throw std::logic_error("Only the original unfinished dive can resolve this check");
+        if (queuedMessage || !store.validationId(sessionId).empty() || diveOutcome != DiveOutcome::UNSPECIFIED)
+            throw std::logic_error("Resolve pending input or human validation before acting on a check");
+        const auto decision = args.at("checkAction").get<std::string>();
+        // Never allow the model to dispatch the store's trusted validation or verdict actions.
+        if (decision != "continue" && decision != "correct" && decision != "stop")
+            throw std::invalid_argument("Expected continue, correct or stop");
+        auto& flows = registry.flows();
+        const auto flowId = flows.resolveCheck(workspace, sessionId, args.at("runId"), decision, args.value("instructions", ""));
+        // Continuing a check is not authorization to start unrelated submissions.
+        if (decision != "stop") dispatchJobs(flows.readyTriggeredJobs(workspace, flowId));
+        registry.publishFlows();
+        return {{"ok", true}};
+    }
     if (action == "outcome") {
         if (kind != "dive" || session->getInfo().id != sessionId)
             throw std::logic_error("Only the current dive can declare its outcome");
         if (store.diveCompleted(sessionId)) throw std::logic_error("This dive is already completed");
         if (queuedMessage) throw std::logic_error("Cannot declare an outcome with pending input");
         const auto outcome = args.value("outcome", "");
-        if (args.size() != 3 || (outcome != "validation" && outcome != "completed") ||
+        if (args.size() != 3 + args.count("checkRunId") || (outcome != "validation" && outcome != "completed") ||
                 args.value("message", "").find_first_not_of(" \t\r\n\v\f") == std::string::npos)
             throw std::invalid_argument("Expected a dive outcome of validation or completed and a nonblank final message");
         if (!store.validationId(sessionId).empty())
             throw std::logic_error("Human validation is still pending. Discuss the work without declaring another outcome.");
+        if (outcome == "completed" && registry.flows().hasDiveWork(sessionId))
+            throw std::logic_error("This dive still has outstanding flow work. Wait for its result without polling.");
+        if (outcome == "validation") {
+            // An omitted checkRunId must never turn a check's approval into an unrelated
+            // dive decision: refusal would otherwise leave the check free to continue.
+            const auto reviews = registry.flows().pendingReviews(workspace, sessionId);
+            auto run = args.value("checkRunId", automaticDiveTurn ? automaticCheck : std::string{});
+            if (run.empty() && !reviews.empty()) {
+                if (automaticDiveTurn || reviews.size() != 1)
+                    throw std::invalid_argument("Specify the pending Crewmate Check to validate with checkRunId");
+                run = *reviews.begin();
+            }
+            if (!run.empty() && !reviews.contains(run))
+                throw std::invalid_argument("Select a pending Crewmate Check in this dive");
+            validationCheck = std::move(run);
+        } else if (args.contains("checkRunId")) {
+            throw std::invalid_argument("Only validation accepts checkRunId");
+        }
         diveOutcome = outcome == "validation" ? DiveOutcome::VALIDATION : DiveOutcome::COMPLETED;
         return {{"ok", true}};
     }

@@ -9,14 +9,19 @@ import kotlin.math.abs
 internal data class FlowOutput(val source: String, val event: String, val conditionId: String = "")
 internal data class FlowLink(val output: FlowOutput, val target: String)
 
-internal fun FlowAgent.accepts(source: FlowAgent) = !input && (!humanValidation || !source.input && !source.humanValidation && !source.switchNode)
+internal fun FlowAgent.accepts(source: FlowAgent) = !input && (!gate || source.ordinaryAgent)
 
 private val agentVerdicts = mapOf("success" to "Success", "failure" to "Failure", "finished" to "Either")
 private val humanVerdicts = mapOf("success" to "Approved", "failure" to "Rejected", "finished" to "Either")
-internal fun verdictLabels(humanValidation: Boolean) = if (humanValidation) humanVerdicts else agentVerdicts
+private val checkVerdicts = mapOf("success" to "Continue")
+internal fun verdictLabels(humanValidation: Boolean, crewmateCheck: Boolean = false) = when {
+    crewmateCheck -> checkVerdicts
+    humanValidation -> humanVerdicts
+    else -> agentVerdicts
+}
 internal fun FlowAgent.outputLabel(output: FlowOutput): String {
     if (input) return "Output"
-    if (!switchNode) return verdictLabels(humanValidation)[output.event] ?: output.event
+    if (!switchNode) return verdictLabels(humanValidation, crewmateCheck)[output.event] ?: output.event
     val index = conditions.indexOfFirst { it.id == output.conditionId }
     return conditions.getOrNull(index)?.name?.trim()?.ifBlank { "Condition ${index + 1}" } ?: "Condition"
 }
@@ -43,7 +48,7 @@ internal class FlowGraphLayout(agents: List<FlowAgent>) {
 
     init {
         // A cycle must start with an agent, never with a validation waiting for its result.
-        val ids = agents.filterNot { it.humanValidation }.map { it.id }
+        val ids = agents.filterNot { it.gate }.map { it.id }
         val next = links.groupBy({ it.output.source }, { it.target })
         val seen = mutableSetOf<String>()
         val order = mutableListOf<String>()

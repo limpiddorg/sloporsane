@@ -14,9 +14,11 @@
   import InboxResult from './InboxResult.svelte';
   import JobOutput from './JobOutput.svelte';
   import TaskHistory from './TaskHistory.svelte';
-  import { flowVersionLabel, isUnreadResult, jobTabs, needsDecision, runNumberLabel, runStatusLabel, runStatusTone, type Flow, type FlowBatch, type FlowRun, type FlowState, type FlowTask } from './types';
+  import { checkDetail, flowVersionLabel, isUnreadResult, jobTabs, needsDecision, pausedCheck, runDestination, runNumberLabel,
+    runStatusLabel, runStatusTone, type Flow, type FlowBatch, type FlowRun, type FlowState, type FlowTask } from './types';
 
-  let { state: live, flowId, initialAgentId, initialEditing, inbox, hidden, ready, canChooseSession, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
+  let { state: live, flowId, initialAgentId, initialEditing, inbox, hidden, ready, canChooseSession, canDecide, onDecide, connection, modelSelection, triggers, timers, humanValidation, crewmateCheckSupport, switchSupport, onRequest, onExport, onOpenRun, onSelect, onBack, onMenu, error }: {
+    crewmateCheckSupport: boolean;
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; initialAgentId: string;
     initialEditing: boolean;
     state: FlowState; flowId: string | null; inbox?: { flow: Flow; alerts: FlowRun[] }[];
@@ -42,6 +44,8 @@
   const inputNames = $derived(new Map(nodes.filter(node => node.input).map(node => [node.id, node.name.trim() || 'Unnamed'])));
   const selected = $derived(agents.get(agentId));
   const selectedAgentId = $derived(selected?.id);
+  const defaultJobTab = $derived(selected?.crewmateCheck ? 'all' : 'current');
+  const requiresDive = $derived(nodes.some(node => node.crewmateCheck));
   const tasks = $derived(live.tasks.filter(task => task.flowId === flowId).reverse());
   const runs = $derived(live.runs.filter(run => run.flowId === flowId).reverse());
   const notifyRunning = $derived(runs.some(run => run.status === 'running' && agents.get(run.agentId)?.notify));
@@ -119,7 +123,7 @@
   });
 
   $effect.pre(() => { flowId; editing = initialEditing; adding = false; agentId = initialAgentId; request = ''; confirming = undefined; });
-  $effect.pre(() => { flowId; selectedAgentId; jobTab = 'current'; });
+  $effect.pre(() => { flowId; selectedAgentId; jobTab = defaultJobTab; });
   $effect.pre(() => { if (!activeTab) jobTab = 'current'; });
   $effect.pre(() => { flowId; selectedAgentId; jobTab; editing; expandedTask = ''; cancelSelection(); });
   $effect.pre(() => {
@@ -134,14 +138,16 @@
     return `${input ? `${input} ` : ''}#${number} ${request}`;
   }
   function activitySignal(items: FlowRun[]) {
-    return items.find(needsDecision) ?? items.find(run => run.status === 'running') ?? items.find(run => run.status === 'queued');
+    return items.find(needsDecision) ?? items.find(pausedCheck) ?? items.find(run => run.status === 'running') ?? items.find(run => run.status === 'queued');
   }
   function runSummary(run: FlowRun) {
     const source = run.humanValidation ? ` · ${run.sourceName} ·` : '';
     return `${runNumberLabel(run)}${run.manual ? ' · Manual ·' : ''}${source} ${requests.get(run.taskId) ?? ''}`;
   }
   function runTitle(run: FlowRun) { return `${run.agentName} · ${runSummary(run)}`; }
-  function runLabel(run: FlowRun) { return `${runTitle(run)} · ${runStatusLabel(run)}`; }
+  function runLabel(run: FlowRun) {
+    return [runTitle(run), runStatusLabel(run), checkDetail(run), run.crewmateCheck && run.diveId && 'Open original dive'].filter(Boolean).join(' · ');
+  }
   function batchLabel(batch: FlowBatch) {
     return `${batch.taskId ? `Task #${batch.taskId}` : 'Across tasks'} · Version ${batch.version} · ${batch.provider}`;
   }
@@ -162,9 +168,9 @@
       if (!await send('flow.read', { runId: run.id, status: run.status })) break;
     }
   }
-  function canOpenJob(run: FlowRun) { return run.sessionId ? canChooseSession : ready && !busy && canClear(run); }
+  function canOpenJob(run: FlowRun) { return runDestination(run) ? canChooseSession : ready && !busy && canClear(run); }
   function openJob(run: FlowRun) {
-    if (run.sessionId) onOpenRun(run);
+    if (runDestination(run)) onOpenRun(run);
     else if (canClear(run)) void clearNotifications([run]);
   }
   function cancelSelection() { selecting = deleting = false; marked = []; selectionError = ''; }
@@ -232,7 +238,7 @@
     {/if}
     {#if flowId === '' || (flow && editing)}
       <div hidden={!!inbox}>
-        <FlowEditor flow={flow ?? null} {menu} {ready} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation} {switchSupport}
+        <FlowEditor flow={flow ?? null} {menu} {ready} {runs} {agentId} {connection} {modelSelection} {triggers} {timers} {humanValidation} {crewmateCheckSupport} {switchSupport}
           defaultMemoryMode={live.defaultMemoryMode}
           onSave={save} onCancel={() => { if (!flowId) onSelect(null); else editing = false; }} />
       </div>
@@ -249,7 +255,7 @@
           <Button disabled={busy || !ready} aria-haspopup="dialog" onclick={() => onExport?.(flow.id)}>Export</Button>
         {/if}
         <Button disabled={busy} onclick={() => editing = true}><Icon name="pencil" size="sm" />Edit flow</Button>
-        {#if !selected}
+        {#if !selected && !requiresDive}
           <Button variant="primary" disabled={busy || !ready} aria-haspopup="dialog" onclick={() => adding = true}><Icon name="plus" />Add task</Button>
         {/if}
       </header>
@@ -298,7 +304,7 @@
                     {/snippet}
                     {#snippet actions()}
                       <Button variant="ghost" title={runLabel(run)} aria-label="Open conversation: {runLabel(run)}"
-                         disabled={!canChooseSession || !run.sessionId} onclick={() => onOpenRun(run)}>Conversation</Button>
+                          disabled={!canChooseSession || !runDestination(run)} onclick={() => onOpenRun(run)}>{run.crewmateCheck ? 'Open original dive' : 'Conversation'}</Button>
                     {/snippet}
                     <JobOutput {run} />
                   </Disclosure>
@@ -347,7 +353,7 @@
                       {@const run = pendingById.get(id)}
                       {#if run}
                         <Button variant="ghost" title={runLabel(run)} aria-label={runLabel(run)}
-                          disabled={!canChooseSession || !run.sessionId} onclick={() => onOpenRun(run)}><FlowSignals {run} />{runNumberLabel(run)}</Button>
+                           disabled={!canChooseSession || !runDestination(run)} onclick={() => onOpenRun(run)}><FlowSignals {run} />{runNumberLabel(run)}</Button>
                       {/if}
                     {/each}
                   </div>
@@ -372,7 +378,13 @@
                       <span class="clip sub">{runSummary(run)}</span>
                     </span>
                   {/if}
-                  <span class="decision flow-status" data-status={runStatusTone(run)}>{runStatusLabel(run)}</span>
+                  <span class="decision flow-status" class:check={run.crewmateCheck} data-status={runStatusTone(run)}>
+                    {runStatusLabel(run)}
+                    {#if checkDetail(run)}<span class="sub">{checkDetail(run)}</span>{/if}
+                  </span>
+                  {#if !selecting && run.crewmateCheck && run.diveId}
+                    <span class="original">Open original dive <Icon name="chevronRight" size="sm" /></span>
+                  {/if}
                 {/snippet}
                 {#if selecting}
                   <label class="control ghost run" title={runLabel(run)}>
@@ -387,7 +399,7 @@
                   </Button>
                 {/if}
               </div>
-              {#if !run.sessionId}
+              {#if !run.sessionId && !run.crewmateCheck}
                 {#if run.switchNode && run.results?.length}<JobOutput {run} />
                 {:else if run.output}<Notice tone="error" title={run.output} />{/if}
               {/if}
@@ -422,7 +434,7 @@
               onclick={deleteJobs}><Icon name="trash" /></button>
           {/snippet}
         </FeatureDialog>
-      {:else if adding}
+      {:else if adding && !requiresDive}
         <FeatureDialog title="Add task" {busy} showClose={false} onclose={closeTask}>
           <form id="flow-task" onsubmit={event => { event.preventDefault(); void submit(); }}>
             <label>What needs to be done?<textarea bind:value={request} disabled={busy} rows="4" required></textarea></label>
@@ -455,6 +467,8 @@
   .sub, .empty-list { color: var(--color-text-secondary); font-size: var(--text-control); font-weight: var(--font-weight-regular); }
   .empty-list { padding: var(--panel-padding); }
   .decision { font-size: var(--text-control); max-width: 35%; text-align: right; white-space: normal; }
+  .decision.check { display: grid; text-align: left; gap: var(--space-1); }
+  .original { display: flex; align-items: center; gap: var(--space-1); color: var(--color-info); margin-left: var(--space-5); flex: none; }
   .activity-heading { margin-block: var(--space-5) var(--space-3); gap: var(--space-3); flex-wrap: wrap; min-height: var(--control-height); }
   .count { margin-left: auto; flex: none; }
   .activity :global(.ds-tabbar) { flex-wrap: wrap; row-gap: var(--space-1); }
@@ -498,5 +512,6 @@
     .row label.run:has(.decision) { grid-template-columns: auto auto minmax(0, 1fr); }
     .row .summary:has(+ .decision) { width: 100%; }
     .decision { grid-column: -2; text-align: left; max-width: none; }
+    .original { grid-column: -2; margin-left: 0; }
   }
 </style>

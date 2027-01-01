@@ -39,6 +39,7 @@ export interface Agent {
   input?: boolean;
   humanValidation?: boolean;
   humanValidationEnabled?: boolean;
+  crewmateCheck?: boolean;
   switchNode?: boolean;
   conditions?: SwitchCondition[];
   notifyArrival?: boolean;
@@ -66,8 +67,12 @@ export interface Agent {
   trigger?: TriggerGroup;
 }
 
+export function isAgent(node: Agent) {
+  return !node.input && !node.humanValidation && !node.crewmateCheck && !node.switchNode;
+}
+
 export function nodeMemoryMode(agent: Agent, fallback?: MemoryMode) {
-  if (!fallback || agent.input || agent.humanValidation || agent.switchNode) return undefined;
+  if (!fallback || !isAgent(agent)) return undefined;
   return agent.memoryMode ?? fallback;
 }
 
@@ -79,6 +84,7 @@ export interface Flow {
   canDelete?: boolean;
   graph?: boolean;
   switchSupport?: boolean;
+  crewmateCheckSupport?: boolean;
   memorySupport?: boolean;
   stages: Agent[][];
 }
@@ -129,6 +135,9 @@ export interface FlowRun {
   agentName: string;
   humanValidation?: boolean;
   humanValidationEnabled?: boolean;
+  crewmateCheck?: boolean;
+  checkState?: 'review' | 'validation' | 'refused' | 'accepted' | 'correction' | 'continued' | 'stopped';
+  diveId?: string;
   switchNode?: boolean;
   results?: { id: string; name: string; satisfied: boolean; reason: string }[];
   canReevaluate?: boolean;
@@ -170,12 +179,37 @@ export function conditionSuffix(sources: FlowRun['conditionSources'], parentId: 
   return names?.length ? ` / ${names.join(', ')}` : '';
 }
 
-export function runStatusTone(run: Pick<FlowRun, 'status' | 'switchNode' | 'awaitingDecision'>) {
+export function runDestination(run: FlowRun) {
+  return run.crewmateCheck ? run.diveId : run.sessionId;
+}
+
+export function pausedCheck(run: Pick<FlowRun, 'status' | 'crewmateCheck'>) {
+  return run.crewmateCheck && run.status === 'waiting';
+}
+
+export function checkDetail(run: FlowRun) {
+  if (!pausedCheck(run)) return '';
+  switch (run.checkState) {
+    case 'review': return 'Under review';
+    case 'validation': return 'Waiting for your approval';
+    case 'refused': return 'Refused';
+    case 'accepted': return 'Accepted';
+    case 'correction': return 'Correction in progress';
+    default: return '';
+  }
+}
+
+export function runStatusTone(run: Pick<FlowRun, 'status' | 'crewmateCheck' | 'switchNode' | 'awaitingDecision'>) {
+  if (pausedCheck(run)) return 'paused';
   if (run.awaitingDecision) return 'waiting';
   return run.switchNode && run.status === 'success' ? 'evaluated' : run.status;
 }
 
-export function runStatusLabel(run: Pick<FlowRun, 'status' | 'switchNode' | 'humanValidation' | 'humanValidationEnabled' | 'awaitingDecision'>) {
+export function runStatusLabel(run: Pick<FlowRun, 'status' | 'crewmateCheck' | 'checkState' | 'switchNode' | 'humanValidation' | 'humanValidationEnabled' | 'awaitingDecision'>) {
+  if (pausedCheck(run)) return 'Task paused';
+  if (run.crewmateCheck && run.checkState === 'correction') return 'Correction requested';
+  if (run.crewmateCheck && run.checkState === 'continued') return 'Continued';
+  if (run.crewmateCheck && run.checkState === 'stopped') return 'Stopped';
   if (run.switchNode && run.status === 'success') return 'Evaluated';
   if (run.humanValidation) {
     if (run.awaitingDecision) return 'Awaiting decision';
@@ -233,6 +267,7 @@ export interface FlowQueue { flowId: string; agentId: string; sourceId: string; 
 
 export interface TriggerProgressLeaf extends TriggerLeaf {
   humanValidation?: boolean;
+  crewmateCheck?: boolean;
   conditionName?: string;
   skipped?: boolean;
   name: string;

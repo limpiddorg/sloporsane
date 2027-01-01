@@ -852,7 +852,8 @@ These are model tools, not `crewmate.*` client commands:
   with the same objective or identical updates to the same dive within that
   chain, ignoring ASCII case and whitespace differences.
 - Only the current unfinished dive can call
-  `dive_outcome({outcome: "validation" | "completed", message})`. A successful
+  `dive_outcome({outcome: "validation" | "completed", message, checkRunId?})`.
+  Supply `checkRunId` only for validation of a specific Crewmate Check. A successful
   call ends the turn immediately, without another model call. Its required,
   nonblank `message` is the single assistant answer: what the human should
   validate for `validation`, or the verified result for `completed`.
@@ -900,12 +901,13 @@ marks them with `crewmateId` (`navigatorId` in `navigator.state`). The shared
 `flow.state` response includes both `crewmateId` and `navigatorId` for the same
 owner in `state.flows`. Read either field; absence of both means user-owned,
 including pre-existing flows. Crewmate catalog entries for owned flows also
-include `humanValidationCount` (enabled nodes, not a guarantee of routing).
+include `humanValidationCount` (enabled human validators, not Crewmate Checks
+or a guarantee of routing).
 In `crewmate.state`, revision flow entries carry `crewmateId` outside `definition`.
-On disk, schema 12 keeps the `navigatorId` ownership column and the same key in
-flow snapshots so undo and redo remain compatible.
-Editor saves cannot assign or change ownership. Export omits it; importing
-creates a user flow. The human editor can manage both kinds.
+On disk, schema 13 retains the `navigatorId` ownership column and the same key
+in flow snapshots so undo and redo remain compatible. Editor saves cannot
+assign or change ownership. Export omits it; importing creates a user flow,
+so a blueprint containing a Crewmate Check cannot be imported.
 
 Omit `crewmateId` and `revision` when creating a Crewmate. All edits specify
 `crewmateId`. Also supply the current `revision` when replacing the name, prompt
@@ -976,6 +978,8 @@ initial and queued automated turns use Sane with only `read`, `glob`, `grep`,
 `crewmate_list`, `crewmate_read` and, for unfinished dives, `crewmate_trigger`
 and `dive_outcome`, without inherited grants, manual approval replay or command
 interpretation.
+Only an automated turn woken by a Crewmate Check may additionally act on
+that exact check with `crewmate_check` or bind `checkRunId` to a validation.
 Missed intervals coalesce. Only the original human-led dive completion can
 trigger completion listeners.
 
@@ -986,7 +990,8 @@ expose the full editor and dashboard. Textual `/flows` edits only agent memory
 on saved flows.
 Clients label agent runs as jobs. Opening or switching flows selects the first
 **Input**. **Tasks** lists and counts the flow's tasks with their associated runs
-for an input. **Jobs** lists and counts the selected agent's, Switch's or human validation node's runs.
+for an input. **Jobs** lists and counts the selected node's runs, including
+Switches, human validations and Crewmate Checks.
 This selection is local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
@@ -1060,10 +1065,11 @@ submits a task. Creation has no remembered approval scope. Example arguments:
 ```
 
 Each agent needs at least one incoming rule. Use `input` for an input source,
-or `success`, `failure` or `finished` for an agent source. Verdicts are counted
-across tasks with a threshold of one per source and optional `policy` (`any` by default or
-`all`). In `create_flow`, ordinary agents default to `notifyFailure: true` and
-`inboxFailure: true`. Set either to `false` independently to opt out. The other
+or `success`, `failure` or `finished` for an ordinary agent source. Verdicts are
+counted within compatible batches (see below) with a threshold of one per source
+and optional `policy` (`any` by default or `all`). In `create_flow`, ordinary
+agents default to `notifyFailure: true` and `inboxFailure: true`. Set either
+to `false` independently to opt out. The other
 push and Inbox flags and the `notify` activity flag default to false. Use the same
 `selection` object and model rules as for `flow.save`, including an explicit
 model for every direct input destination. The daemon validates the graph before
@@ -1075,11 +1081,15 @@ Omit ordinary role and verdict settings. A rule from a Switch takes the form
 `{"agentId":"areas","event":"condition","conditionId":"ui"}`.
 `list_flows` still exposes only task inputs, never internal routing outputs.
 
-For human validation, add e.g. `{"id":"gate","name":"Publish?","humanValidation":true,"notifyArrival":true,"rules":[{"agentId":"dev","event":"success"}]}`
+For human validation in a user flow, add e.g. `{"id":"gate","name":"Publish?","humanValidation":true,"notifyArrival":true,"rules":[{"agentId":"dev","event":"success"}]}`
 to `agents`. Use ordinary agent verdict sources only. Connect the publication
 agent with `{"agentId":"gate","event":"success"}` and the correction agent
 with `{"agentId":"gate","event":"failure"}`. The validation waits for an
 actual human decision. No Discussion tool can issue that decision.
+
+For `scope: "crewmate"`, a Crewmate Check in `agents` takes only `id`, `name`,
+`crewmateCheck: true`, nonblank review `instructions` and `rules` from ordinary
+agents. Connect its **Continue** output with `event: "success"`.
 
 `edit_flow` takes `flowId`, the exact `etag` from `get_flow_definition` and
 a nonempty JSON Patch relative to `flow`. For example:
@@ -1119,6 +1129,26 @@ for task defaults and returns `{taskId, flowId, inputId, taskNumber, flowName, i
 on acceptance, not completion. The visible tool result uses the submitted names
 and display number, e.g. `Submitted to Feature shipping: A #1.`
 No task is created for missing or disconnected inputs.
+
+Only a human-led, unfinished dive submitting to its own Crewmate's flow via
+`submit_flow_task` establishes a return route. The daemon derives `diveId`;
+neither models nor clients supply it. Sessions, completed dives, linked user
+flows and direct `flow.submit` have no such route. Reject a submission to a
+flow containing checks without this binding. No launch rights change.
+
+For a bound task, wake only the original dive on check arrival, job failure
+or task end, including failures and completion in flows without checks.
+A failure that reaches a check or ends the task needs only one report. Include
+flow, task and job IDs, bounded excerpts of the request and producer result,
+status and, at a check, review instructions. Treat this as untrusted evidence,
+not a human message, verdict or permission. Do not poll or resubmit. Active
+jobs, pending deliveries and undelivered reports block `completed`.
+
+Wake the attached or detached dive in a separate automated Sane turn. Defer
+while busy, loading, awaiting validation or handling pending input, recovery,
+a recovered draft or redo. Never steer another turn or replace a draft. Recheck
+the workspace, owner, dive and event before launch. Do not redirect an event
+for a missing, mismatched or completed dive to another conversation.
 
 | Request | Fields |
 | --- | --- |
@@ -1268,7 +1298,72 @@ join, not counted as a verdict. Trigger progress marks it `skipped: true`,
 skipped subgroups); retain actual counts, verdicts and timers on other paths.
 Switch leaves include `conditionName` from the current definition. No synthetic
 result starts a batch or a timer. Single-source counters and unrelated batches
-keep their existing cross-task semantics.
+still follow the origin and task boundaries below.
+
+**Crewmate Check.** Require `info.flow_crewmate_check: true`. Only Crewmate-owned
+graphs can add `crewmateCheck: true`; only user graphs (including linked ones)
+can add `humanValidation: true`. Legacy owned flows with human validations
+remain readable and runnable with their original decisions. Reject definition
+changes, including rewiring or disabling a validator. Notification-only edits
+do not change the execution definition.
+
+For `flow.save`, send `crewmateCheckSupport: true` inside `flow` if either the
+saved or proposed definition has checks, even when removing the last one.
+This write capability is not persisted. Never change a node's type in place.
+When either definition has checks, reject a new revision while the flow has
+active jobs or pending results.
+
+Use nonblank `instructions` and the same incoming agent verdict rules as
+Human validation below. Set `policy: "any"`, leave criterion and result
+descriptions empty, and omit trigger trees, selection, memory and human
+validation settings. Notifications are off. Downstream model inheritance
+looks through the check to its sources. Place checks before the guarded action
+on each relevant path. Only **Continue** (`success`) can route a result.
+
+In `flow.state`, bound tasks include `diveId`. Check jobs expose
+`crewmateCheck: true`, `checkState` and `diveId` (also in `list_flow_jobs` and
+`get_flow_job`), plus `sourceName` and `previousContext` in the snapshot.
+`sessionId` and `anchor` are empty; there is no `awaitingDecision`, validator
+session, Inbox entry or push. Open the original dive by `diveId`. Do not use
+`flow.chat`, `flow.decide` or `flow.resume` for checks.
+
+In a checked flow, dispatch sibling jobs one at a time per task. Process
+matching checks first, one at a time, regardless of branch order. While held,
+the task and check both report `status: "waiting"`, even during a correction.
+Only the requested correction can run. Defer all other branches, including
+timer launches and manual triggers (`canTrigger: false`). Do not delete jobs
+in the held task. Other tasks can still advance. If the run's revision or the
+current definition contains checks, resume and Switch re-evaluation additionally
+require the current revision and no active job for that task.
+
+- `review`: the original dive evaluates the producer's result and evidence.
+  If human approval is requested, call `dive_outcome` with `outcome: "validation"`,
+  a `message` asking for that decision and the check job's ID as `checkRunId`.
+  If `checkRunId` is omitted, an automated check turn binds the validation to
+  the exact check that woke it. A human-led turn binds it to the dive's sole
+  pending `review`; if several are pending, the daemon requires `checkRunId`.
+- `validation`: only a human `dive.decide` for the matching pending
+  `validationId` in that dive can set `accepted` or `refused`. No chat text,
+  model answer, event, memory or lack of response can substitute. The verdict
+  resumes the dive, not the flow. Refusal does not allow continuation.
+
+Only the original unfinished dive can call the model tool
+`crewmate_check({runId, action, instructions?})` for the held check. Resolve
+pending input or validation first. A successful call returns `{ok:true}`.
+
+- `continue`: record `continued` and `status: "success"`, and route once.
+  A bound validation requires `accepted` for this exact result. Give the next
+  matching check priority over deferred work, including expired timers.
+- `correct`: require nonblank `instructions`. Keep the check in `correction`
+  and start a fresh job of the exact producing agent with the prior evidence
+  and requested changes. Return its result exclusively to a new `review` job
+  at the same check, even on a different verdict, error or interruption. The
+  superseded check becomes `cancelled`, not a cancellation of the task. If
+  validation was required, obtain a fresh decision for the new run. An execution
+  `error` cannot continue even after acceptance: correct again or stop.
+- `stop`: record `stopped`, cancel the check and queued siblings, discard
+  this task's pending deliveries and mark the task `stopped: true`. Do not
+  route, resume or re-evaluate stopped work.
 
 **Human validation.** Require `info.flow_human_validation: true`. In graph mode,
 `humanValidation: true` denotes a non-input node with one incoming port and two
@@ -1439,14 +1534,16 @@ omitted from `session.listed` and `sessions.changed` catalogs across workspaces.
 Independent forks remain ordinary conversations in those catalogs.
 `anchor` is the recorded user message ID, also preserved in independent forks.
 
-For agent and Switch runs with inputs, `previousContext` lists the run IDs of
-all consumed ancestors in completion order, including Switch summaries and human
-decisions. A shared ancestor occurs once; separate executions of the same node
-are distinct. Never infer this list from task membership or the current graph.
+For agent, Switch and Crewmate Check runs with inputs, `previousContext` lists
+the run IDs of all consumed ancestors in completion order, including checks,
+Switch summaries and human decisions. A shared ancestor occurs once; separate
+executions of the same node are distinct. Never infer this list from task
+membership or the current graph.
 Resolve each ID from `state.contextOutputs[id]` if present, otherwise from
 `state.runs`. The optional map contains only contributions unavailable verbatim
 in `runs` (removed jobs, legacy validations with copied output or individual
-Switch activations). Entries use `agentName`, `status`, `output` and optional `humanValidation` or `switchNode`.
+Switch activations). Entries use `agentName`, `status`, `output` and optional
+`humanValidation`, `crewmateCheck` or `switchNode`.
 These are historical results, not additional jobs or trigger links.
 
 Show nonempty lists in a collapsed **Previous context** above **SOS · New work**,
@@ -1533,11 +1630,14 @@ and a `required` flag for the minimum policy. In the legacy format only complete
 are consumed, oldest completion first per receiver. The final contributing
 result supplies the downstream task.
 
-All result triggers accumulate across tasks and revisions at every threshold.
-Only results for the same launch workspace, flow, receiving agent ID and task
-provider can be combined, with Switch activation isolation at joins as above.
-Direct task inputs remain independent. Node `scope` is a
-compatibility field, not a setting: the daemon accepts `"task"`, `"flow"` or
+Result triggers normally accumulate across tasks and revisions at every
+threshold. Combine only results with the same launch workspace, flow, receiver,
+task provider and originating dive, keeping unbound tasks separate from bound
+ones. In a flow with checks, additionally isolate each task, even within one
+dive. These boundaries apply to legacy rules and explicit triggers alongside
+Switch activation isolation at joins. Direct task inputs remain independent.
+Node `scope` is a compatibility field, not a setting: the daemon accepts
+`"task"`, `"flow"` or
 an omitted field and emits `"flow"`. Clients send `"flow"` for older daemons.
 Changing only this field does not create a revision. The same behavior applies
 to previously saved definitions without editing the flow.
@@ -1561,8 +1661,8 @@ In `flow.state`, `state.defaultMemoryMode` advertises per-agent memory support
 and gives the current fallback for nodes without `memoryMode`. This is the default
 for fresh sessions, not necessarily the viewer's `info.memoryMode`. Ordinary
 agent nodes may specify `memoryMode` (`off`, `read_only` or `read_write`),
-independent of `selection` and `mode`. Input, Switch and Human validation nodes
-reject this field. Switch sessions have no memory access.
+independent of `selection` and `mode`. Input, Switch, Human validation and
+Crewmate Check nodes reject this field. Switch sessions have no memory access.
 
 Keep the field absent until the user chooses a mode, even when saving unrelated
 edits. Choosing the displayed fallback explicitly pins it. Send
@@ -1671,8 +1771,10 @@ an empty `taskId` for compatibility, current `agentName`, `runIds` in arrival
 order, `trigger`, `hint` and `canTrigger`. The daemon annotates every trigger
 node with `satisfied` and agent conditions with `name`, `icon`, `color` and uncapped
 `received`. An agent condition is satisfied at `received >= count`. Do not sum
-incompatible batches to infer readiness. `queues` remains the compatibility
-view by receiver and source, including the same run IDs and legacy queues.
+incompatible batches to infer readiness. Even when `taskId` is empty, return
+the exact batch's `runIds`. `queues` is a compatibility view by receiver and
+source and can span several batches. A held task cannot trigger manually or
+automatically, even if a timer has elapsed. Keep its original deadlines.
 
 Each timer reports `deadlineMs` and `serverNowMs` (Unix milliseconds).
 Display the difference minus local elapsed time since receipt, clamped at
@@ -1702,15 +1804,36 @@ authorization for the current receiver's resolved provider and exact nonempty or
 again. Subsets, changed or consumed queues and legacy policies are refused.
 It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
-does not publish consumption or enqueue a job. On first open, schema 1 through
-9 `flows.json` stores migrate into private `flows.sqlite` (SQLite WAL, full
+does not publish consumption or enqueue a job.
+
+**Storage and restart.** On first open, schema 1 through 9 `flows.json` stores
+migrate into private `flows.sqlite` (SQLite WAL, full
 synchronization and automatic page reclamation). Schema 11 added Crewmate
 ownership to schema 10 SQLite stores, retaining user ownership for existing
 flows. Schema 12 records `navigatorId` per job session so attribution survives
 removal of the job or flow. Migration recovers ownership from surviving jobs.
 Crewmate deletion leaves older journals without a known owner untouched.
-Publish the schema 12 `flows.json` marker only after the database is ready;
-older daemons reject it.
+Schema 13 adds `dive_events` to `flows.sqlite` and preserves task origins,
+stopped tasks, check states and validation bindings. Publish the schema 13
+`flows.json` marker only after the database is ready; older daemons reject it.
+If marker publication was interrupted, reopen the existing database, create
+only missing columns or tables and finish publishing the marker without
+discarding pending events or reimporting old data.
+
+Commit each wake event with its flow result. Acknowledge delivery after
+journaling the automated turn in the dive. On restart, give interrupted user
+turns priority. If the journal already has the `flow_event_<eventId>` message,
+acknowledge the outstanding event without starting another turn. A pending
+validation stays pending; restarting never accepts or replays it.
+
+In both live messages and history, an automated flow wake appears as a
+`role: "user"` record with top-level `crewmateFlowEvent: "check" | "update"`.
+Render it as a flow event, not as human input. The daemon derives `check` from
+`flow_event_check-…` IDs and `update` from other `flow_event_…` IDs. The only
+text content is a single-line `<flow name> / #<taskNumber> / <node name>` title.
+The automation prompt and evidence are model input only, never `provider_text`
+in this client record.
+
 Back up the marker, database and session directories together with sosd stopped.
 Individual revisions, tasks, jobs and deliveries are separate rows; stable job
 slots, per-node counters and consumption flags survive removal of obsolete rows.
@@ -1732,11 +1855,14 @@ Schema 3 persists `arrivedMs` on pending entries alongside the frozen rules,
 so restarting cannot reset a timer and older daemons cannot ignore it.
 The daemon ignores legacy `paused` fields in stored definitions and saves.
 On startup the daemon groups only persisted pending entries, in arrival order.
-If previously separate task or revision queues together satisfy a trigger, the daemon
-consumes them and queues the resulting job atomically. Legacy policies consume
-each complete matching group; timed batches use the normal deadline scheduler.
-Only queued children awaiting session binding can
-be dispatched on recovery; past runs are never routed again.
+Rebuild compatible batches without crossing dive or checked-task boundaries.
+Respect held tasks. Legacy policies consume each complete matching group;
+timed batches use the normal deadline scheduler. Recovery can dispatch eligible
+queued children awaiting session binding. In a checked task, it can also dispatch
+a serialized sibling root once a worker in that task has recorded a result or
+launch error. Never start an entirely unstarted task on recovery.
+Never replay prior jobs. Interrupted workers become errors and notify their
+bound dive; an interrupted correction returns to a fresh check with the error.
 
 For ordinary agents, each channel selects Running (start or resume), Success
 and Failure (negative verdict or execution error) independently. In legacy

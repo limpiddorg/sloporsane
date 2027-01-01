@@ -39,7 +39,7 @@ internal data class FlowRunDiscussion(
 
     fun triggerLabel(link: FlowRun): String {
         val suffix = if (link.id in source.parents) source.conditionSuffix(link.id) else link.conditionSuffix(source.id)
-        return link.label + suffix + if (link.switchNode) " · ${link.statusLabel}" else ""
+        return link.label + suffix + if (link.switchNode || link.crewmateCheck) " · ${link.statusLabel}" else ""
     }
 }
 
@@ -171,8 +171,8 @@ internal fun FlowRunHeader(discussion: FlowRunDiscussion, enabled: Boolean, onFl
                             val tint = if (link.switchNode && enabled && link.sessionId.isNotBlank()) link.verdictColor else null
                             Text(verdictSuffix(discussion.triggerLabel(link), link.statusLabel, tint), style = MaterialTheme.typography.titleMedium)
                         },
-                        trailingIcon = { if (link.sessionId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant) },
-                        enabled = enabled && link.sessionId.isNotBlank(),
+                        trailingIcon = { if (link.conversationId.isNotBlank()) ChatIcon.Right.Draw(MaterialTheme.colorScheme.onSurfaceVariant) },
+                        enabled = enabled && link.conversationId.isNotBlank(),
                         onClick = { expanded = false; onOpen(link) },
                     )
                 }
@@ -251,7 +251,7 @@ internal fun flowVerdictColor(status: String, switchNode: Boolean = false) = whe
     else -> null
 }
 
-internal val FlowRun.verdictColor get() = flowVerdictColor(status, switchNode)
+internal val FlowRun.verdictColor get() = if (taskPaused) Sand else flowVerdictColor(status, switchNode)
 
 internal fun flowStatusColor(status: String, switchNode: Boolean = false) = when (status) {
     "running" -> Lagoon
@@ -262,7 +262,8 @@ internal fun flowStatusColor(status: String, switchNode: Boolean = false) = when
 @Composable
 internal fun FlowStatus(run: FlowRun) {
     val status = if (run.awaitingDecision) "waiting" else run.status
-    FlowStatus(status, run.statusLabel, run.switchNode)
+    if (run.taskPaused) Text(run.statusLabel, style = MaterialTheme.typography.labelLarge, color = Sand)
+    else FlowStatus(status, run.statusLabel, run.switchNode)
 }
 
 @Composable

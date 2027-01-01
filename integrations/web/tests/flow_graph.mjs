@@ -9,7 +9,7 @@ const require = createRequire(resolve(root, 'build-ai/web-frontend/package.json'
 const outfile = resolve(root, 'build-ai/web-unit/flow_graph.mjs');
 require('esbuild').buildSync({ entryPoints: [resolve(root, 'integrations/web/frontend/src/lib/flows/graph.ts')],
   outfile, platform: 'node', format: 'esm', bundle: true });
-const { canGroup, canInheritModel, conditionName, disconnect, discussionAgents, groupBoth, hasTimer, layout, newCondition, newHumanValidation,
+const { canGroup, canInheritModel, conditionName, disconnect, discussionAgents, groupBoth, hasTimer, layout, newCondition, newCrewmateCheck, newHumanValidation,
   missingConditions, newNode, newSwitch, newTimer, outputLabel, outputs, placeCondition, removeCondition, replacePolicy, toggleConnection,
   triggerLeaves, ungroup, withInput } = await import(pathToFileURL(outfile));
 
@@ -123,6 +123,36 @@ test('human validation accepts individual agent verdicts only, even when flow tr
   disconnect(validation, implement.id);
   disconnect(validation, review.id);
   assert.deepEqual(validation, original);
+});
+
+test('Crewmate Check consumes individual agent verdicts and only routes Continue', () => {
+  const check = newCrewmateCheck(), source = newNode(), next = newNode(), validation = newHumanValidation();
+  assert.equal(check.crewmateCheck, true);
+  assert.equal(check.name, 'Crewmate Check');
+  for (const key of ['selection', 'memoryMode', 'humanValidation', 'humanValidationEnabled', 'notifyArrival']) {
+    assert.equal(check[key], undefined);
+  }
+  for (const node of [newNode(true), newSwitch(), validation, check]) toggleConnection(check, outputs(node)[0]);
+  connect(check, validation);
+  assert.deepEqual(check.rules, []);
+  assert.deepEqual(validation.rules, []);
+  connect(source, check, 'failure');
+  connect(source, check);
+  assert.deepEqual(check.rules, [{ agentId: source.id, event: 'finished', count: 1, match: '', required: false }]);
+  assert.equal(check.trigger, undefined);
+  assert.deepEqual(outputs(check), [{ source: check, event: 'success' }]);
+  connect(check, next, 'failure');
+  assert.deepEqual(next.rules, []);
+  connect(check, next);
+  assert.deepEqual(next.trigger.children, [{ agentId: check.id, event: 'success', count: 1 }]);
+  for (const vertical of [false, true]) {
+    const graph = layout([source, check, next], 320, { vertical });
+    const { x, y, length, size } = graph.nodes[1];
+    assert.equal(graph.lines.at(-1).d.split(' C')[0], `M${x + length + 11} ${y + (vertical ? size / 2 : 88)}`);
+  }
+  const input = newNode(true);
+  connect(input, source, 'input');
+  assert.ok(layout([input, source, check, next], 922).width <= 922);
 });
 
 test('approved and rejected outputs feed ordinary downstream triggers in both graph orientations', () => {

@@ -17,7 +17,7 @@ from .turn_activity import reasoning_label
 
 
 def agent_node(node):
-    return not any(node.get(key) for key in ("input", "humanValidation", "switchNode"))
+    return not any(node.get(key) for key in ("input", "humanValidation", "crewmateCheck", "switchNode"))
 
 
 def node_row(name, model, thinking, memory, *, heading=False):
@@ -220,4 +220,6 @@ class FlowsScreen(DialogScreen):
         flow["memorySupport"] = True
         if any(node.get("switchNode") for node in self.nodes):
             flow["switchSupport"] = True
+        if any(node.get("crewmateCheck") for node in self.nodes):
+            flow["crewmateCheckSupport"] = True
         await self.request("save", flow=flow)

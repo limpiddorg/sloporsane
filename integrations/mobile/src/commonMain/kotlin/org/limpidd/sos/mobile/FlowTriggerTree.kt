@@ -149,7 +149,8 @@ private fun Modifier.bracket(indent: Dp) = drawBehind {
 @Composable
 private fun TriggerRow(leaf: TriggerLeaf, name: String, source: FlowAgent?, rules: List<FlowRule>, enabled: Boolean,
                        handle: @Composable () -> Unit, change: ((TriggerLeaf) -> Unit)?, remove: (() -> Unit)?) {
-    val verdicts = verdictLabels(source?.humanValidation ?: ((leaf as? TriggerCondition)?.humanValidation == true))
+    val verdicts = verdictLabels(source?.humanValidation ?: ((leaf as? TriggerCondition)?.humanValidation == true),
+        source?.crewmateCheck ?: ((leaf as? TriggerCondition)?.crewmateCheck == true))
     val condition = leaf is TriggerCondition && leaf.event == "condition"
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, itemVerticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).widthIn(min = if (change == null) 72.dp else 88.dp).padding(end = 4.dp),

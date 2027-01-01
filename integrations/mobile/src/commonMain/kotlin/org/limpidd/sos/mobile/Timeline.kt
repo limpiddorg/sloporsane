@@ -307,6 +307,14 @@ private fun MessageFooter(metadata: Record, explanation: ChangeExplanation? = nu
 internal val MessageRow.rendersWorkspaceLinks get() = record.str("role") == "assistant" && !record.flag("recap") &&
     !drawer && !key.startsWith("review-integrated-")
 
+// Automation starts a turn like user input but has no human author or turn actions.
+internal val MessageRow.crewmateFlowLabel: String?
+    get() = if (record.str("role") != "user") null else when (record.str("crewmateFlowEvent")) {
+        "check" -> FlowNodeKind.CREWMATE_CHECK.title
+        "update" -> "Flow update"
+        else -> null
+    }
+
 @Composable
 private fun DiveDecision(accepted: Boolean, comment: String) {
     val tone = if (accepted) Mint else Color(0xFFFF8093)
@@ -334,7 +342,7 @@ private fun DiveDecision(accepted: Boolean, comment: String) {
 internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openFile: WorkspaceLinks? = null,
                          child: Boolean = false, explanation: ChangeExplanation? = null, flow: FlowRunDiscussion? = null,
                          files: ConversationFiles? = null, openImage: ((Int) -> Unit)? = null,
-                         highlight: UnseenReply? = null, crewmateName: String? = null,
+                         highlight: UnseenReply? = null, crewmateName: String? = null, pausedCheck: FlowRun? = null,
                          actions: @Composable () -> Unit = {}, objective: @Composable () -> Unit = {}) {
     val record = row.record
     when {
@@ -354,6 +362,21 @@ internal fun MessageCard(row: MessageRow, markdown: MarkdownCache? = null, openF
             val verdict = record.str("diveDecision")
             if (verdict == "accepted" || verdict == "refused") {
                 DiveDecision(verdict == "accepted", row.text)
+                return
+            }
+            val event = row.crewmateFlowLabel
+            if (event != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ChatIcon.Compass.Draw(Lagoon, Modifier.size(16.dp))
+                        Text(event, style = MaterialTheme.typography.titleSmall)
+                        if (pausedCheck != null) {
+                            Spacer(Modifier.weight(1f))
+                            FlowStatus(pausedCheck)
+                        }
+                    }
+                    Muted(row.text)
+                }
                 return
             }
             val work = flow?.takeIf { it.source.validationContext == null && it.source.anchor.isNotBlank() && it.source.anchor == row.key }

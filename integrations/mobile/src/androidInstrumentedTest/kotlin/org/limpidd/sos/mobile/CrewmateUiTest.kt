@@ -440,6 +440,25 @@ class CrewmateUiTest {
     }
 
     @Test
+    fun automationUsesCompactLabelsWithoutUserActions() {
+        val title = "Feature shipping / #4 / Startup review"
+        val check = FlowRun(id = "a", crewmateCheck = true, status = "waiting", diveId = "work")
+        compose.activity.setContent {
+            androidx.compose.foundation.layout.Column(Modifier.requiredWidth(320.dp)) {
+                for (event in listOf("check", "update")) {
+                    val row = MessageRow(event, title, obj("role" to "user", "crewmateFlowEvent" to event))
+                    MessageCard(row, pausedCheck = check.takeIf { event == "check" }, actions = { error("Unexpected turn actions") })
+                }
+            }
+        }
+        compose.onNodeWithText("Crewmate Check").assertIsDisplayed()
+        compose.onNodeWithText("Task paused").assertIsDisplayed()
+        compose.onNodeWithText("Flow update").assertIsDisplayed()
+        compose.onNodeWithText("You").assertDoesNotExist()
+        assertEquals(2, compose.onAllNodes(hasText(title)).fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun validationKeepsTheOrdinarySendArrowSeparate() = withDrawer(compact = true) {
         openValidation()
         compose.onNode(hasSetTextAction()).performTextInput("Looks good.")

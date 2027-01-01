@@ -902,10 +902,14 @@ void Session::continueTurn() {
     runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id, {}, false, nullptr, std::move(crewmate));
 }
 
+bool Session::receivedDiveEvent(const std::string& eventId) const {
+    return std::ranges::contains(journal->summaries(), "flow_event_" + eventId, &Message::id);
+}
+
 Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
-    std::string flowPrompt, nlohmann::json switchConditions, const std::string& diveDecision) {
+    std::string flowPrompt, nlohmann::json switchConditions, const std::string& diveDecision, const std::string& diveEventId) {
     auto crewmate = std::exchange(pendingCrewmate, {});
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
         throw std::logic_error("Switch jobs only accept read-only evaluations");
@@ -942,6 +946,12 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     prepareApprovedReplay();
     const auto index = messageCount() + 1;
     Message message{"user_" + state.info.id + "_" + std::to_string(index) + "_" + std::to_string(turnId), MessageRole::USER, {TextContent{text}}};
+    // A restart between persisting the wake and acknowledging the flow must not replay the turn.
+    if (!diveEventId.empty()) {
+        message.id = "flow_event_" + diveEventId;
+        message.content = {TextContent{text.substr(0, text.find('\n'))}};
+        message.providerText = text;
+    }
     message.userMetadata = UserMessageMetadata{executionModeName(mode), saneRequest, implementationRequest};
     if (!diveDecision.empty()) {
         message.userMetadata->diveDecision = diveDecision;

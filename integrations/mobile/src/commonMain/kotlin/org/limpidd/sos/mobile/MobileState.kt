@@ -277,6 +277,7 @@ internal data class MobileState(
     val flowTimers: Boolean = false,
     val flowModelSelection: Boolean = false,
     val flowHumanValidation: Boolean = false,
+    val flowCrewmateCheck: Boolean = false,
     val flowDecisionText: Boolean = false,
     val flowSwitch: Boolean = false,
     val flowRetention: Boolean = false,
