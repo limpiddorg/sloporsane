@@ -2823,6 +2823,7 @@ asio::awaitable<void> configureCrewmateClient(ConnectionSocket& client, std::str
     co_await client.send({{"type", "integration.configure"}, {"workspace", workspace}, {"mode", "sane"}, {"kind", "web"}});
     const auto configured = co_await discussionEvent(client, "integration.configured");
     EXPECT_EQ(configured.at("info").at("crewmates"), true);
+    EXPECT_EQ(configured.at("info").at("crewmate_permanent_delete"), true);
 }
 
 json crewmateDraft() {
@@ -2859,6 +2860,9 @@ TEST_F(SessionTest, LegacyCrewmateCommandsShareTheCatalogWithoutTranslatingUserC
         EXPECT_EQ(legacy.at("prompt"), text);
         co_await client.send({{"type", "navigator.note"}, {"navigatorId", id}, {"text", text}});
         co_await discussionEvent(client, "navigator.state");
+        co_await client.send({{"type", "navigator.delete"}, {"requestId", "legacy-delete"},
+            {"navigatorId", id}, {"revision", legacy.at("revision")}});
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "legacy-delete");
         co_await client.send({{"type", "crewmate.list"}});
         const auto listed = co_await discussionEvent(client, "crewmate.state");
         const auto& profile = listed.at("state").at("crewmates").at(0);
@@ -3521,7 +3525,7 @@ TEST_F(SessionTest, CrewmateDiveLinksUserFlowsAndCreatesPrivateFlowsInOneDiscuss
     EXPECT_EQ(provider->inputs.size(), 3u);
 }
 
-TEST_F(SessionTest, LegacyStoreKeepsDeletedCrewmateDivesReadOnlyBeforeCatalogAccess) {
+TEST_F(SessionTest, LegacyStorePurgesDeletedCrewmateDivesInPlaceBeforeCatalogAccess) {
     const auto sessions = directory / "sessions";
     const auto workspace = directory.string();
     std::string id, owner;
@@ -3530,14 +3534,19 @@ TEST_F(SessionTest, LegacyStoreKeepsDeletedCrewmateDivesReadOnlyBeforeCatalogAcc
         id = writer.create(info())->getInfo().id;
         owner = writer.crewmates().apply(workspace, crewmateDraft(), writer.flows());
         writer.crewmates().bind(workspace, owner, id, "Review", "You");
-        writer.crewmates().apply(workspace, {{"type", "crewmate.delete"}, {"crewmateId", owner}, {"revision", 1}}, writer.flows());
+        writer.crewmates().apply(workspace, {{"type", "crewmate.delete"}, {"crewmateId", owner}, {"revision", 1},
+            {"permanent", true}}, writer.flows());
     }
+    ASSERT_TRUE(fs::is_regular_file(sessions / id / "session.sqlite"));
     fs::rename(sessions / "crewmates.sqlite", sessions / "navigators.sqlite");
     SessionRegistry restored(sessions, factory());
-    const auto metadata = restored.inspect(id);
-    EXPECT_THROW(restored.requireCrewmateWritable(metadata), std::logic_error);
-    EXPECT_EQ(restored.crewmateOwner(metadata), owner);
-    EXPECT_EQ(restored.diveWorkspace(id), workspace);
+    EXPECT_FALSE(fs::exists(sessions / id));
+    EXPECT_THROW(restored.inspect(id), std::runtime_error);
+    EXPECT_TRUE(restored.diveWorkspace(id).empty());
+    EXPECT_TRUE(restored.crewmates().pendingDeletions().empty());
+    EXPECT_FALSE(restored.crewmates().isDeleted(owner));
+    EXPECT_TRUE(fs::is_regular_file(sessions / "navigators.sqlite"));
+    EXPECT_FALSE(fs::exists(sessions / "crewmates.sqlite"));
 }
 
 TEST_F(SessionTest, SessionCatalogMarksStoredDivesAcrossWorkspacesBeforeCrewmateList) {
@@ -3634,7 +3643,8 @@ TEST_F(SessionTest, CrewmateDiveResumesTheDiscussionWithTheCurrentRoleAndKeepsEa
         co_await configureCrewmateClient(client, directory.string());
         co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
         co_await discussionEvent(client, "session.attached");
-        co_await client.send({{"type", "message.send"}, {"requestId", "continue"}, {"text", "Check again"}});
+        co_await client.send({{"type", "message.send"}, {"requestId", "continue"}, {"expectedSessionId", sessionId},
+            {"text", "Check again"}});
         co_await discussionEvent(client, "message.accepted");
         co_await discussionEvent(client, "execution.completed");
         co_await client.send({{"type", "crewmate.list"}, {"requestId", "list"}});
@@ -3670,59 +3680,310 @@ TEST_F(SessionTest, CrewmateDiveResumesTheDiscussionWithTheCurrentRoleAndKeepsEa
     EXPECT_EQ(turns, json::array({{{"anchor", anchors[0]}, {"revision", 1}}, {{"anchor", anchors[1]}, {"revision", 2}}}));
 }
 
-TEST_F(SessionTest, CrewmateDeletionWaitsForWorkAndLeavesReadOnlyConversationsAfterRestart) {
+TEST_F(SessionTest, CrewmateDeletionRequiresConfirmationAndIdleWorkThenPurgesConversations) {
     std::promise<void> release;
     provider->contextLimit = 100000;
     provider->respond = [ready = release.get_future().share()](const json&, std::size_t call) {
         if (call == 1) EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
         return reply("done_" + std::to_string(call), "Review finished");
     };
-    std::string id, direct, dive;
+    const auto sessions = directory / "sessions";
+    std::ofstream(directory / "project.txt") << "Keep this change";
+    std::string id, direct, dive, ordinary;
+    {
+        SessionRegistry writer(sessions, factory());
+        ordinary = writer.create(info())->getInfo().id;
+    }
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureCrewmateClient(client, directory.string());
         co_await client.send(crewmateDraft());
         id = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
         co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"crewmateSession", true}, {"text", "Discuss"}});
         direct = (co_await discussionEvent(client, "session.created")).at("session").at("id");
-        const json remove{{"type", "crewmate.delete"}, {"requestId", "remove"}, {"crewmateId", id}, {"revision", 1}};
+        const json remove{{"type", "crewmate.delete"}, {"requestId", "remove"}, {"crewmateId", id},
+            {"revision", 1}, {"permanent", true}};
         co_await client.send(remove);
         EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "remove");
         release.set_value();
         co_await discussionEvent(client, "execution.completed");
+        auto legacy = remove;
+        legacy.erase("permanent");
+        auto unconfirmed = remove;
+        unconfirmed["permanent"] = false;
+        auto wrongType = remove;
+        wrongType["permanent"] = "true";
+        auto missingRevision = remove;
+        missingRevision.erase("revision");
+        auto conflict = remove;
+        conflict["revision"] = 2;
+        for (const auto& invalid : {legacy, unconfirmed, wrongType, missingRevision, conflict}) {
+            co_await client.send(invalid);
+            EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "remove") << invalid;
+        }
+        co_await client.send({{"type", "crewmate.list"}});
+        const auto unchanged = (co_await discussionEvent(client, "crewmate.state")).at("state").at("crewmates").at(0);
+        EXPECT_EQ(unchanged.at("revision"), 1);
+        EXPECT_EQ(unchanged.at("sessions").at(0).at("sessionId"), direct);
         co_await client.send({{"type", "session.new"}});
         co_await discussionEvent(client, "session.reset");
         co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"text", "Inspect"}});
         dive = (co_await discussionEvent(client, "session.created")).at("session").at("id");
         co_await discussionEvent(client, "execution.completed");
+        for (const auto& sessionId : {direct, dive}) EXPECT_TRUE(fs::exists(sessions / sessionId / "session.sqlite"));
         co_await client.send(remove);
         const auto removed = co_await discussionEvent(client, "crewmate.state");
         EXPECT_EQ(removed.at("requestId"), "remove");
-        const auto& crewmate = removed.at("state").at("crewmates").at(0);
-        EXPECT_EQ(crewmate.at("deleted"), true);
-        EXPECT_EQ(crewmate.at("sessions").at(0).at("sessionId"), direct);
-        EXPECT_EQ(crewmate.at("dives").at(0).at("sessionId"), dive);
-        co_await client.send({{"type", "message.send"}, {"text", "Still attached"}});
-        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        EXPECT_TRUE(removed.at("state").at("crewmates").empty());
+        for (const auto& sessionId : {direct, dive}) {
+            EXPECT_FALSE(fs::exists(sessions / sessionId));
+            co_await client.send({{"type", "session.attach"}, {"requestId", sessionId}, {"sessionId", sessionId}});
+            EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), sessionId);
+        }
+        co_await client.send({{"type", "session.list"}});
+        const auto remaining = (co_await discussionEvent(client, "session.listed")).at("sessions");
+        EXPECT_EQ(remaining.size(), 1u);
+        EXPECT_EQ(remaining.at(0).at("id"), ordinary);
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureCrewmateClient(client, directory.string());
+        co_await client.send({{"type", "crewmate.list"}});
+        EXPECT_TRUE((co_await discussionEvent(client, "crewmate.state")).at("state").at("crewmates").empty());
         co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"text", "Another dive"}});
         EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
-        co_await client.send({{"type", "session.delete"}, {"sessionId", dive}});
-        EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", ordinary}});
+        co_await discussionEvent(client, "session.attached");
         for (const auto& sessionId : {direct, dive}) {
-            co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
-            const auto history = co_await discussionEvent(client, "session.attached");
-            EXPECT_TRUE(history.at("messages").dump().contains("Review finished"));
-            co_await client.send({{"type", "message.send"}, {"text", "Continue"}});
-            EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
-            co_await client.send({{"type", "session.undo"}});
-            EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
+            co_await client.send({{"type", "session.attach"}, {"requestId", sessionId}, {"sessionId", sessionId}});
+            EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), sessionId);
         }
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
     EXPECT_EQ(provider->inputs.size(), 2u);
+    EXPECT_EQ(fs_tools::readText(directory / "project.txt"), "Keep this change");
+}
+
+TEST_F(SessionTest, CrewmateDeletionWaitsForActiveJobsAndOnlyPurgesOwnedFlowsAndJournals) {
+    const auto sessions = directory / "sessions";
+    const auto workspace = directory.string();
+    std::string linked, kept, removed;
+    {
+        SessionRegistry registry(sessions, factory());
+        auto& flows = registry.flows();
+        linked = flows.save(workspace, buildFlow("User build"));
+        auto draft = crewmateDraft();
+        draft["flowIds"] = json::array({linked});
+        const auto id = registry.crewmates().apply(workspace, draft, flows);
+        const auto owned = flows.save(workspace, buildFlow("Private build"), {}, id);
+        const auto start = [&](const std::string& flow, std::string& sessionId) {
+            flows.submit(workspace, flow, "Build this change");
+            const auto launch = flows.ready(workspace).at(0);
+            sessionId = registry.create(info(), launch.instructions)->getInfo().id;
+            flows.start(launch.runId, sessionId);
+            return launch.runId;
+        };
+        const auto userRun = start(linked, kept);
+        flows.finish(userRun, true, "User build passed");
+        const auto privateRun = start(owned, removed);
+        ASSERT_TRUE(flows.hasActiveCrewmateRuns(id));
+        ASSERT_TRUE(fs::is_regular_file(sessions / removed / "session.sqlite"));
+        ASSERT_TRUE(fs::is_regular_file(sessions / kept / "session.sqlite"));
+
+        // Share the live registry: reopening the store would recover the running job as interrupted.
+        asio::io_context io;
+        asio::local::stream_protocol::socket server(io), browser(io);
+        asio::local::connect_pair(server, browser);
+        ConnectionSocket web(std::move(browser));
+        auto tab = std::make_shared<Integration>(io, ConnectionSocket(std::move(server)), registry);
+        auto run = asio::co_spawn(io, tab->run(), asio::use_future);
+        auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+            co_await configureCrewmateClient(web, workspace);
+            co_await web.send({{"type", "crewmate.list"}});
+            const auto crewmate = (co_await discussionEvent(web, "crewmate.state")).at("state").at("crewmates").at(0);
+            EXPECT_EQ(crewmate.at("flowIds"), json::array({linked}));
+            const json remove{{"type", "crewmate.delete"}, {"requestId", "remove"}, {"crewmateId", id},
+                {"revision", crewmate.at("revision")}, {"permanent", true}};
+            co_await web.send(remove);
+            EXPECT_EQ((co_await discussionEvent(web, "request.failed")).at("requestId"), "remove");
+            EXPECT_TRUE(registry.crewmates().isActive(id));
+            EXPECT_TRUE(fs::is_regular_file(sessions / removed / "session.sqlite"));
+            flows.finish(privateRun, true, "Private build passed");
+            co_await web.send(remove);
+            const auto state = (co_await discussionEvent(web, "crewmate.state")).at("state");
+            EXPECT_TRUE(state.at("crewmates").empty());
+            EXPECT_EQ(state.at("flows").size(), 1u);
+            EXPECT_EQ(state.at("flows").at(0).at("id"), linked);
+            EXPECT_FALSE(fs::exists(sessions / removed));
+            EXPECT_TRUE(fs::is_regular_file(sessions / kept / "session.sqlite"));
+            co_await web.send({{"type", "integration.close"}});
+        }, asio::use_future);
+        io.run_for(std::chrono::seconds(5));
+        for (auto* result : {&interaction, &run}) {
+            ASSERT_EQ(result->wait_for(std::chrono::seconds(0)), std::future_status::ready);
+            result->get();
+        }
+    }
+    SessionRegistry restored(sessions, factory());
+    const auto state = restored.flows().list(workspace);
+    ASSERT_EQ(state.at("flows").size(), 1u);
+    EXPECT_EQ(state.at("flows").at(0).at("id"), linked);
+    ASSERT_EQ(state.at("runs").size(), 1u);
+    EXPECT_EQ(state.at("runs").at(0).at("sessionId"), kept);
+    EXPECT_TRUE(restored.flows().ownsSession(kept));
+    EXPECT_TRUE(restored.inspect(kept).flowJob);
+    EXPECT_FALSE(restored.flows().ownsSession(removed));
+    EXPECT_FALSE(fs::exists(sessions / removed));
+}
+
+TEST_F(SessionTest, CrewmateDeletionResetsAllIdleViewersWithoutDisconnectingThem) {
+    SessionRegistry registry(directory / "sessions", factory());
+    const auto id = registry.crewmates().apply(directory.string(), crewmateDraft(), registry.flows());
+    const auto dive = registry.create(info())->getInfo().id;
+    registry.crewmates().bind(directory.string(), id, dive, "Review", "You");
+    asio::io_context io;
+    asio::local::stream_protocol::socket first(io), second(io), browser(io), viewer(io);
+    asio::local::connect_pair(first, browser);
+    asio::local::connect_pair(second, viewer);
+    ConnectionSocket web(std::move(browser)), other(std::move(viewer));
+    SessionTitleGenerator title = [](const std::string&, const std::string& text, core::CancellationCheck) {
+        EXPECT_EQ(text, "Fresh topic");
+        return "Fresh chat";
+    };
+    auto tab = std::make_shared<Integration>(io, ConnectionSocket(std::move(first)), registry, title);
+    auto observer = std::make_shared<Integration>(io, ConnectionSocket(std::move(second)), registry, title);
+    auto tabRun = asio::co_spawn(io, tab->run(), asio::use_future);
+    auto observerRun = asio::co_spawn(io, observer->run(), asio::use_future);
+    auto interaction = asio::co_spawn(io, [&]() -> asio::awaitable<void> {
+        for (auto* client : {&web, &other}) {
+            co_await configureCrewmateClient(*client, directory.string());
+            co_await client->send({{"type", "session.attach"}, {"sessionId", dive}});
+            co_await discussionEvent(*client, "session.attached");
+        }
+        co_await web.send({{"type", "crewmate.delete"}, {"requestId", "remove"}, {"crewmateId", id},
+            {"revision", 1}, {"permanent", true}});
+        for (auto* client : {&web, &other}) {
+            co_await discussionEvent(*client, "session.reset");
+            co_await client->send({{"type", "session.list"}});
+            EXPECT_TRUE((co_await discussionEvent(*client, "session.listed")).at("sessions").empty());
+        }
+        // A follow-up composed before the other viewer deleted the dive must not start a chat.
+        co_await other.send({{"type", "message.send"}, {"requestId", "late"}, {"expectedSessionId", dive},
+            {"text", "Private dive follow-up"}});
+        EXPECT_EQ((co_await discussionEvent(other, "request.failed")).at("requestId"), "late");
+        EXPECT_TRUE(registry.list().empty());
+        co_await other.send({{"type", "message.send"}, {"text", "Fresh topic"}});
+        const auto created = (co_await discussionEvent(other, "session.created")).at("session").at("id").get<std::string>();
+        EXPECT_NE(created, dive);
+        EXPECT_TRUE(registry.diveWorkspace(created).empty());
+        co_await discussionEvent(other, "execution.completed");
+        co_await web.send({{"type", "integration.close"}});
+        co_await other.send({{"type", "integration.close"}});
+    }, asio::use_future);
+    io.run_for(std::chrono::seconds(5));
+    for (auto* run : {&interaction, &tabRun, &observerRun}) {
+        ASSERT_EQ(run->wait_for(std::chrono::seconds(0)), std::future_status::ready);
+        run->get();
+    }
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    EXPECT_TRUE(provider->inputs.front().dump().contains("Fresh topic"));
+    EXPECT_FALSE(provider->inputs.front().dump().contains("Private dive follow-up"));
+}
+
+static void recordOpenCheckout(const fs::path& session, const std::string& workspace, const fs::path& checkout) {
+    fs::create_directory(checkout);
+    std::ofstream(checkout / "work.txt") << "Unpublished changes";
+    // Only persist the checkout metadata. No Git repository or linked worktree is needed.
+    ImplementationWorktree initial(session);
+    SessionDatabase db(session / "worktree.sqlite");
+    const json state{{"version", 1}, {"root", workspace}, {"workspace", workspace}, {"worktree", checkout.string()},
+        {"branch", "private"}, {"head", ""}, {"private_repository", ""}, {"ready", true}, {"closed", false}};
+    SessionDatabase::Statement write(db, "INSERT INTO checkout(id,payload) VALUES(1,?)");
+    write.bind(1, state.dump());
+    write.step();
+}
+
+TEST_F(SessionTest, CrewmateDeletionPurgesTheDiveButLeavesAnIdleImplementationCheckoutIntact) {
+    const auto sessions = directory / "sessions";
+    const auto workspace = directory.string();
+    const auto checkout = configurationDirectory / "private-checkout";
+    std::string id, dive, branch;
+    {
+        SessionRegistry writer(sessions, factory());
+        id = writer.crewmates().apply(workspace, crewmateDraft(), writer.flows());
+        auto discussion = writer.create(info());
+        dive = discussion->getInfo().id;
+        writer.crewmates().bind(workspace, id, dive, "Review", "You");
+        Message plan{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+        plan.objectivePlan = true;
+        discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {plan}, {}, {}});
+        auto implementation = writer.createImplementation(*discussion);
+        branch = implementation->getInfo().id;
+        implementation->setExecutionWorkspace(checkout);
+        recordOpenCheckout(sessions / branch, workspace, checkout);
+    }
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, workspace);
+        co_await client.send({{"type", "crewmate.delete"}, {"requestId", "remove"}, {"crewmateId", id},
+            {"revision", 1}, {"permanent", true}});
+        const auto removed = co_await discussionEvent(client, "crewmate.state");
+        EXPECT_EQ(removed.at("requestId"), "remove");
+        EXPECT_TRUE(removed.at("state").at("crewmates").empty());
+        co_await client.send({{"type", "integration.close"}});
+    });
+    EXPECT_FALSE(fs::exists(sessions / dive));
+    EXPECT_FALSE(fs::exists(sessions / branch));
+    EXPECT_EQ(fs_tools::readText(checkout / "work.txt"), "Unpublished changes");
+}
+
+TEST_F(SessionTest, CrewmateDeletionMigratesLegacyTombstonesOnceAtRegistryStartup) {
+    const auto sessions = directory / "sessions";
+    const auto workspace = directory.string();
+    const auto checkout = configurationDirectory / "private-checkout";
+    std::string survivor, kept, dive, branch, worker, router;
+    {
+        SessionRegistry writer(sessions, factory());
+        auto& store = writer.crewmates();
+        const auto id = store.apply(workspace, crewmateDraft(), writer.flows());
+        auto discussion = writer.create(info());
+        dive = discussion->getInfo().id;
+        store.bind(workspace, id, dive, "Review", "You");
+        Message plan{"objective", MessageRole::ASSISTANT, {TextContent{"Objective"}}};
+        plan.objectivePlan = true;
+        discussion->record({AgentEventType::HARNESS_MESSAGE_ARRIVED, {plan}, {}, {}});
+        branch = writer.createImplementation(*discussion)->getInfo().id;
+        recordOpenCheckout(sessions / branch, workspace, checkout);
+        auto navigation = info();
+        navigation.navigationWorker = true;
+        worker = writer.create(navigation)->getInfo().id;
+        store.bindNavigation(workspace, dive, worker);
+        auto routing = info();
+        routing.crewmateRouting = true;
+        router = writer.create(routing)->getInfo().id;
+        store.bind(workspace, id, router, "Routing", "Trigger", "routing");
+        survivor = store.apply(workspace, crewmateDraft(), writer.flows());
+        kept = writer.create(info())->getInfo().id;
+        store.bind(workspace, survivor, kept, "Other review", "You");
+        // Stop at the legacy deleted=1 marker, before Integration can purge the journals.
+        store.apply(workspace, {{"type", "crewmate.delete"}, {"crewmateId", id}, {"revision", 1}, {"permanent", true}},
+            writer.flows());
+        ASSERT_TRUE(store.isDeleted(id));
+    }
+    for (const auto& sessionId : {dive, branch, worker, router}) ASSERT_TRUE(fs::exists(sessions / sessionId / "session.sqlite"));
+    for (int startup = 0; startup < 2; ++startup) {
+        SessionRegistry restored(sessions, factory());
+        EXPECT_TRUE(fs::is_regular_file(sessions / "crewmates.sqlite"));
+        EXPECT_FALSE(fs::exists(sessions / "navigators.sqlite"));
+        for (const auto& sessionId : {dive, branch, worker, router}) EXPECT_FALSE(fs::exists(sessions / sessionId));
+        EXPECT_EQ(fs_tools::readText(checkout / "work.txt"), "Unpublished changes");
+        auto& store = restored.crewmates();
+        EXPECT_TRUE(store.pendingDeletions().empty());
+        EXPECT_TRUE(store.owner(workspace, dive).empty());
+        EXPECT_EQ(store.owner(workspace, kept), survivor);
+        const auto remaining = store.state(workspace, restored.flows()).at("crewmates");
+        ASSERT_EQ(remaining.size(), 1u);
+        EXPECT_EQ(remaining.at(0).at("id"), survivor);
+        EXPECT_EQ(restored.load(kept)->getInfo().id, kept);
+    }
 }
 
 TEST_F(SessionTest, CrewmateRejectsConflictingEditsAndDivesOutsideTheLaunchWorkspace) {
@@ -3908,7 +4169,7 @@ TEST_F(SessionTest, CrewmateTriggerRoutesInOneHiddenContextBeforeStartingReadOnl
         EXPECT_TRUE((co_await discussionEvent(client, "session.listed")).at("sessions").empty());
         co_await client.send({{"type", "session.attach"}, {"requestId", "hidden"}, {"sessionId", routingId}});
         EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "hidden");
-        co_await client.send({{"type", "crewmate.delete"}, {"requestId", "busy"}, {"crewmateId", id}, {"revision", 2}});
+        co_await client.send({{"type", "crewmate.delete"}, {"requestId", "busy"}, {"crewmateId", id}, {"revision", 2}, {"permanent", true}});
         EXPECT_EQ((co_await receiveWebEvent(client)).at("type"), "request.failed");
         release.set_value();
         co_await client.send({{"type", "integration.close"}});

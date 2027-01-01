@@ -910,7 +910,7 @@ struct Record {
     json validationContext(const Run& run) const;
     std::string parentContext(const Run& run, const std::vector<std::size_t>& inputs) const;
     FlowLaunch launch(const Run& run, bool oneOff = false) const;
-    void appendTo(json& result, std::int64_t now, bool runnable) const;
+    void appendTo(json& result, std::int64_t now) const;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pending)
 
@@ -1303,7 +1303,7 @@ struct TaskStatus {
     }
 };
 
-void Record::appendTo(json& result, std::int64_t now, bool runnable) const {
+void Record::appendTo(json& result, std::int64_t now) const {
     const auto& flow = revisions.back();
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
@@ -1335,14 +1335,14 @@ void Record::appendTo(json& result, std::int64_t now, bool runnable) const {
         result["runs"].push_back({{"id", jobRun.id}, {"runNumber", run.runNumber}, {"flowId", flow.id},
             {"flowVersion", run.version}, {"taskId", task.id}, {"agentId", run.agentId},
             {"agentName", run.agentName}, {"sessionId", run.sessionId}, {"anchor", run.anchor}, {"parents", parents}, {"status", run.status},
-            {"output", run.output}, {"unread", run.unread && delivery(run).inbox}, {"canResume", runnable && actions[i].canResume},
+            {"output", run.output}, {"unread", run.unread && delivery(run).inbox}, {"canResume", actions[i].canResume},
             {"canDelete", actions[i].canDelete}, {"manual", run.manual}});
         auto& job = result["runs"].back();
         if (!sources.empty()) job["conditionSources"] = std::move(sources);
         const auto& agent = *revision(run).find(run.agentId);
         if (agent.isSwitch()) {
             job.update({{"switchNode", true}, {"results", run.results}, {"switchActivation", run.id},
-                {"canReevaluate", runnable && canReevaluate(jobRun)}});
+                {"canReevaluate", canReevaluate(jobRun)}});
             if (run.switchJob) job["switchMessage"] = run.switchMessage;
             for (auto index : jobRun.activations) {
                 const auto& previous = runs.at(index);
@@ -1388,7 +1388,7 @@ void Record::appendTo(json& result, std::int64_t now, bool runnable) const {
         result["batches"].push_back({{"flowId", flow.id}, {"agentId", agent.id}, {"agentName", agent.name},
             {"version", revisions.size()}, {"provider", key.provider}, {"taskId", ""}, {"runIds", ids},
             {"trigger", std::move(progress)}, {"hint", evaluation.satisfied ? "Ready." : "Need " + evaluation.missing + "."},
-            {"canTrigger", runnable && !evaluation.satisfied}});
+            {"canTrigger", !evaluation.satisfied}});
     }
     for (const auto& [key, ids] : queues)
         result["queues"].push_back({{"flowId", flow.id}, {"agentId", key.first}, {"sourceId", key.second}, {"runIds", ids}});
@@ -1439,7 +1439,8 @@ json jobSummary(const Record& record, const Run& run) {
 struct FlowStore::State {
     std::uint64_t sequence = 0;
     std::vector<Record> records;
-    std::unordered_set<std::string> sessionIds;
+    // A job journal outlives compaction of its run and deletion of its flow.
+    std::unordered_map<std::string, std::string> sessionOwners;
     FlowRetention retention;
     CrewmateDeleted crewmateDeleted;
     bool runnable(const Record& record) const {
@@ -1447,6 +1448,15 @@ struct FlowStore::State {
     }
     void requireRunnable(const Record& record) const {
         if (!runnable(record)) throw std::logic_error("This flow's Crewmate was deleted");
+    }
+    // Older stores identify the Crewmate only through surviving jobs or an undo snapshot.
+    bool indexSession(const Record& record, const Run& run) {
+        if (run.sessionId.empty()) return false;
+        const auto [it, added] = sessionOwners.try_emplace(run.sessionId, record.crewmateId);
+        if (it->second == record.crewmateId) return added;
+        if (!it->second.empty()) throw std::logic_error("Conflicting flow session ownership");
+        it->second = record.crewmateId;
+        return true;
     }
     void load(SessionDatabase& db);
     void persist(SessionDatabase& db, const State& previous) const;
@@ -1459,6 +1469,12 @@ struct FlowStore::State {
         if (it == records.end()) throw std::invalid_argument("Unknown flow");
         if (std::find_if(it + 1, records.end(), matches) != records.end()) throw std::invalid_argument("Ambiguous flow ID");
         return it;
+    }
+    // Keep ownership discoverable for cleanup, but never expose pending deletions to clients.
+    const Record& visibleFlow(const std::string& workspace, const std::string& flowId) {
+        const auto& record = *findFlow(workspace, flowId);
+        if (!runnable(record)) throw std::invalid_argument("Unknown flow");
+        return record;
     }
     void removeFlow(const std::string& workspace, const std::string& flowId) {
         const auto record = findFlow(workspace, flowId);
@@ -1602,7 +1618,7 @@ void initialize(const std::filesystem::path& path, const auto& initial) {
                     consumed INTEGER, data TEXT, PRIMARY KEY(flow, slot));
                 CREATE TABLE deliveries(flow TEXT REFERENCES flows ON DELETE CASCADE, receiver TEXT, slot INTEGER,
                     arrived INTEGER, UNIQUE(flow, receiver, slot));
-                CREATE TABLE sessions(id TEXT PRIMARY KEY);
+                CREATE TABLE sessions(id TEXT PRIMARY KEY, navigatorId TEXT NOT NULL DEFAULT '');
             )");
             SessionDatabase::Transaction transaction(db);
             initial.persist(db, {});
@@ -1639,7 +1655,8 @@ void saveJob(SessionDatabase& db, const Record& record, const Run& run) {
 void commitJob(const std::filesystem::path& path, Record& record, std::size_t index, Run&& next) {
     auto& previous = record.runs.at(index);
     writeStore(path, [&](SessionDatabase& db) {
-        if (previous.sessionId != next.sessionId) execute(db, "INSERT INTO sessions VALUES(?)", next.sessionId);
+        if (previous.sessionId != next.sessionId)
+            execute(db, "INSERT INTO sessions VALUES(?,?)", next.sessionId, record.crewmateId);
         saveJob(db, record, next);
     });
     previous = std::move(next);
@@ -1700,10 +1717,13 @@ void FlowStore::State::persist(SessionDatabase& db, const State& previous) const
         saveRecord(db, record, found.empty() ? empty : *found.mapped());
     }
     for (const auto& [id, _] : old) execute(db, "DELETE FROM flows WHERE id=?", id);
-    for (const auto& id : sessionIds)
-        if (!previous.sessionIds.contains(id)) execute(db, "INSERT INTO sessions VALUES(?)", id);
-    for (const auto& id : previous.sessionIds)
-        if (!sessionIds.contains(id)) execute(db, "DELETE FROM sessions WHERE id=?", id);
+    for (const auto& [id, owner] : sessionOwners) {
+        const auto oldOwner = previous.sessionOwners.find(id);
+        if (oldOwner == previous.sessionOwners.end()) execute(db, "INSERT INTO sessions VALUES(?,?)", id, owner);
+        else if (oldOwner->second != owner) execute(db, "UPDATE sessions SET navigatorId=? WHERE id=?", owner, id);
+    }
+    for (const auto& [id, _] : previous.sessionOwners)
+        if (!sessionOwners.contains(id)) execute(db, "DELETE FROM sessions WHERE id=?", id);
 }
 
 void FlowStore::State::load(SessionDatabase& db) {
@@ -1714,8 +1734,8 @@ void FlowStore::State::load(SessionDatabase& db) {
         retention = json::parse(meta.text(1)).get<FlowRetention>();
         retention.cutoff(0); // Never apply an invalid persisted policy.
     }
-    Statement sessions(db, "SELECT id FROM sessions");
-    while (sessions.step()) sessionIds.insert(sessions.text(0));
+    Statement sessions(db, "SELECT id,navigatorId FROM sessions");
+    while (sessions.step()) sessionOwners.emplace(sessions.text(0), sessions.text(1));
     // Schema 11 keeps its original column name for Crewmate ownership.
     Statement flows(db, "SELECT id,workspace,counters,completion,navigatorId FROM flows ORDER BY rowid");
     while (flows.step()) {
@@ -1761,7 +1781,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, Crewm
     const auto database = path.parent_path() / "flows.sqlite";
     auto data = readPrivateJson(path);
     constexpr int FIRST_SQLITE_SCHEMA = 10;
-    constexpr int DATABASE_SCHEMA = 11;
+    constexpr int DATABASE_SCHEMA = 12;
     const auto markerSchema = data.value("schema", 0);
     if (markerSchema > DATABASE_SCHEMA) throw std::runtime_error("Unsupported flow store format");
     const bool migrated = std::filesystem::exists(database);
@@ -1771,6 +1791,8 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, Crewm
         // A crash can leave the SQLite migration committed before the marker is published.
         if (markerSchema < DATABASE_SCHEMA && !Statement(db, "SELECT 1 FROM pragma_table_info('flows') WHERE name='navigatorId'").step())
             db.execute("ALTER TABLE flows ADD COLUMN navigatorId TEXT NOT NULL DEFAULT ''");
+        if (markerSchema < DATABASE_SCHEMA && !Statement(db, "SELECT 1 FROM pragma_table_info('sessions') WHERE name='navigatorId'").step())
+            db.execute("ALTER TABLE sessions ADD COLUMN navigatorId TEXT NOT NULL DEFAULT ''");
         state->load(db);
     } else if (data.empty() && !std::filesystem::exists(path)) {
         initialize(database, *state);
@@ -1786,7 +1808,8 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, Crewm
         for (auto& record : data.at("records"))
             for (auto& item : record.at("pending")) item["arrivedMs"] = 0;
     } else if (schema == 8 || schema == 9) {
-        data.at("retiredSessions").get_to(state->sessionIds);
+        for (const auto& id : data.at("retiredSessions").get<std::unordered_set<std::string>>())
+            state->sessionOwners.try_emplace(id);
     } else if (schema < 3 || schema > DATABASE_SCHEMA) throw std::runtime_error("Unsupported flow store format");
     if (schema < 5) {
         for (auto& record : data.at("records"))
@@ -1822,7 +1845,7 @@ FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, Crewm
             if (run.status == Status::INVALID) throw std::runtime_error("Invalid flow job status");
             record.indexRun(run, index++);
             if (schema < 6 && record.validation(run) && !run.sessionId.empty()) run.legacyValidation = true;
-            if (!run.sessionId.empty()) recovered.sessionIds.insert(run.sessionId);
+            changed |= recovered.indexSession(record, run);
             if (run.status != Status::RUNNING) continue;
             if (record.validation(run)) run.status = Status::WAITING;
             else record.complete(index - 1, Status::ERROR, "Execution interrupted by daemon shutdown.");
@@ -1850,18 +1873,15 @@ void FlowStore::commit(State&& next) {
 }
 
 bool FlowStore::ownsSession(const std::string& sessionId) const {
-    return state->sessionIds.contains(sessionId);
+    return state->sessionOwners.contains(sessionId);
 }
 
 std::string FlowStore::sessionCrewmateId(const std::string& sessionId) const {
-    if (!ownsSession(sessionId)) return {};
-    for (const auto& record : state->records)
-        if (!record.crewmateId.empty() && std::ranges::contains(record.runs, sessionId, &Run::sessionId))
-            return record.crewmateId;
-    return {};
+    const auto it = state->sessionOwners.find(sessionId);
+    return it == state->sessionOwners.end() ? std::string{} : it->second;
 }
 
-const std::unordered_set<std::string>& FlowStore::ownedSessions() const { return state->sessionIds; }
+const std::unordered_map<std::string, std::string>& FlowStore::ownedSessions() const { return state->sessionOwners; }
 
 void FlowStore::saveRetention(const FlowRetention& policy) {
     policy.cutoff(now());
@@ -1900,11 +1920,11 @@ std::unordered_set<std::string> FlowStore::neededSessions() const {
 
 void FlowStore::forgetSessions(const std::vector<std::string>& ids) {
     auto next = *state;
-    for (const auto& id : ids) next.sessionIds.erase(id);
+    for (const auto& id : ids) next.sessionOwners.erase(id);
     for (auto& record : next.records) {
         bool changed = false;
         for (auto& run : record.runs) {
-            if (run.sessionId.empty() || next.sessionIds.contains(run.sessionId)) continue;
+            if (run.sessionId.empty() || next.sessionOwners.contains(run.sessionId)) continue;
             if (run.status != Status::DELETED) {
                 if (!run.finished()) throw std::logic_error("Flow job is still active");
                 record.retire(run);
@@ -1924,7 +1944,7 @@ json FlowStore::list(const std::string& workspace) const {
     if (!retentionError.empty()) result["retentionError"] = retentionError;
     const auto timestamp = now();
     for (const auto& record : state->records)
-        if (record.workspace == workspace) record.appendTo(result, timestamp, state->runnable(record));
+        if (record.workspace == workspace && state->runnable(record)) record.appendTo(result, timestamp);
     return result;
 }
 
@@ -1954,9 +1974,32 @@ bool FlowStore::hasActiveCrewmateRuns(const std::string& crewmateId) const {
     });
 }
 
+std::set<std::string> FlowStore::crewmateSessions(const std::string& id) const {
+    std::set<std::string> result;
+    if (id.empty()) return result;
+    for (const auto& [session, owner] : state->sessionOwners)
+        if (owner == id) result.insert(session);
+    return result;
+}
+
+void FlowStore::purgeCrewmate(const std::string& id) {
+    if (id.empty()) throw std::invalid_argument("Missing Crewmate ID");
+    if (hasActiveCrewmateRuns(id)) throw std::logic_error("Finish this Crewmate's active flow jobs before deleting it.");
+    const auto sessions = crewmateSessions(id);
+    auto next = *state;
+    const auto removed = std::erase_if(next.records, [&](const Record& record) { return record.crewmateId == id; });
+    if (!removed && sessions.empty()) return;
+    for (const auto& session : sessions) next.sessionOwners.erase(session);
+    commit(std::move(next));
+    for (const auto& session : sessions) {
+        const auto entry = activity.extract(session);
+        if (!entry.empty()) oldest.erase({entry.mapped(), session});
+    }
+}
+
 std::string FlowStore::exportBlueprint(const std::string& workspace, const std::string& flowId) const {
     // Serialize the current typed definition, never a record or a client snapshot.
-    json definition = state->findFlow(workspace, flowId)->revisions.back();
+    json definition = state->visibleFlow(workspace, flowId).revisions.back();
     definition.erase("id");
     return flow_blueprint::encode(definition);
 }
@@ -1977,7 +2020,7 @@ std::string FlowStore::importBlueprint(const std::string& workspace, const std::
 
 json FlowStore::definition(const std::string& workspace, const std::string& flowId) const {
     // Notification edits change the saved definition without advancing its execution version.
-    const auto& revisions = state->findFlow(workspace, flowId)->revisions;
+    const auto& revisions = state->visibleFlow(workspace, flowId).revisions;
     json flow = revisions.back();
     flow["version"] = revisions.size();
     const auto etag = fs_tools::contentVersion(flow.dump());
@@ -2040,7 +2083,7 @@ void FlowStore::edit(const std::string& workspace, const std::string& flowId,
 json FlowStore::jobs(const std::string& workspace, const std::string& flowId, const std::string& taskId,
         std::size_t offset, std::size_t limit) const {
     if (!limit || limit > 50) throw std::invalid_argument("Flow job limit must be between 1 and 50");
-    const auto& record = *state->findFlow(workspace, flowId);
+    const auto& record = state->visibleFlow(workspace, flowId);
     // Both lists page newest first. A selected task stays visible across all pages of its runs.
     const auto taskCount = record.tasks.size();
     auto end = taskCount - std::min(offset, taskCount);
@@ -2082,7 +2125,7 @@ json FlowStore::jobs(const std::string& workspace, const std::string& flowId, co
 
 json FlowStore::job(const std::string& workspace, const std::string& flowId, const std::string& runId,
         const std::string& taskId) const {
-    const auto& record = *state->findFlow(workspace, flowId);
+    const auto& record = state->visibleFlow(workspace, flowId);
     const auto job = std::ranges::find(record.runs, runId, &Run::id);
     if (job == record.runs.end() || job->switchJob) throw std::invalid_argument("Unknown flow job");
     const auto* run = &record.current(*job);
@@ -2249,7 +2292,7 @@ void FlowStore::trigger(const std::string& workspace, const std::string& flowId,
 
 void FlowStore::read(const std::string& workspace, const std::string& runId, const std::string& status) {
     auto [record, index] = state->locate(runId);
-    if (record.workspace != workspace) throw std::invalid_argument("Unknown flow job");
+    if (record.workspace != workspace || !state->runnable(record)) throw std::invalid_argument("Unknown flow job");
     auto run = record.runs.at(index);
     // A late acknowledgement of Running must not clear a newer completion on the same job.
     if (!run.unread || (!status.empty() && json(run.status) != status)) return;
@@ -2318,8 +2361,9 @@ void FlowStore::navigate(const std::string& workspace, const std::vector<FlowCha
             saved.at("slot").get_to(run.slot);
             saved.at("runNumber").get_to(run.runNumber);
             saved.at("consumed").get_to(run.consumed);
-            if (!run.sessionId.empty() && !next.sessionIds.contains(run.sessionId))
+            if (!run.sessionId.empty() && !next.sessionOwners.contains(run.sessionId))
                 throw std::logic_error("Cannot restore a purged flow session");
+            next.indexSession(restored, run);
             restored.indexRun(run, index++);
         }
         for (auto& item : restored.pending) {
@@ -2360,9 +2404,10 @@ FlowDelivery FlowStore::start(const std::string& runId, const std::string& sessi
         run.status = Status::WAITING;
     } else run.status = Status::RUNNING;
     const auto notify = record.updateNotification(run);
-    if (!state->sessionIds.insert(sessionId).second) throw std::logic_error("Flow session is already bound to another job");
+    if (!state->sessionOwners.emplace(sessionId, record.crewmateId).second)
+        throw std::logic_error("Flow session is already bound to another job");
     try { commitJob(path, record, index, std::move(run)); }
-    catch (...) { state->sessionIds.erase(sessionId); throw; }
+    catch (...) { state->sessionOwners.erase(sessionId); throw; }
     return notify;
 }
 

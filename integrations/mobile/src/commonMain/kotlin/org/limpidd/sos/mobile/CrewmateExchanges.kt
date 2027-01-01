@@ -18,7 +18,7 @@ private data class ShareTarget(val diveId: String, val peerId: String)
 internal fun CrewmateExchanges(state: MobileState, controller: MobileController, crewmate: Crewmate,
                                 dive: CrewmateConversation?, close: () -> Unit = {}, open: (String, String) -> Unit) {
     val owners = state.crewmateCatalog.crewmates.associateBy { it.id }
-    val peers = owners.filter { (id, peer) -> !peer.deleted && id in crewmate.cocrewmateIds && id != crewmate.id }
+    val peers = owners.filterKeys { it in crewmate.cocrewmateIds && it != crewmate.id }
     val dives = if (dive == null) crewmate.dives else listOf(dive)
     val exchanges = buildMap {
         for (source in dives) for (exchange in source.exchanges) {
@@ -38,12 +38,12 @@ internal fun CrewmateExchanges(state: MobileState, controller: MobileController,
                 CoCrewmateLinks(state, controller, crewmate, close)
                 Text("Shared sessions", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
             }
-            if (exchanges.isEmpty()) Muted(if (crewmate.deleted) "No shared messages." else "Share a message from a dive to start an exchange.")
+            if (exchanges.isEmpty()) Muted("Share a message from a dive to start an exchange.")
             for ((key, pair) in exchanges) {
                 val (source, exchange) = pair
                 val peer = owners[exchange.crewmateId]
-                val title = peer?.dives?.find { it.sessionId == exchange.sessionId }?.displayTitle ?: exchange.sessionId
-                Participant(peer?.name ?: exchange.crewmateId, "${source.displayTitle} · $title", true) { selected = key }
+                val title = peer?.dives?.find { it.sessionId == exchange.sessionId }?.displayTitle
+                Participant(exchange.displayName(peer), listOfNotNull(source.displayTitle, title).joinToString(" · "), true) { selected = key }
             }
         } else {
             if (!single) CrewmateLink("Back to Co-Crewmates") { selected = null }
@@ -54,7 +54,6 @@ internal fun CrewmateExchanges(state: MobileState, controller: MobileController,
             ChatIcon.Lock.Draw(SosColors.onSurfaceVariant)
             Muted("Only shared messages are visible. Each Crewmate keeps its own memory.")
         }
-        if (crewmate.deleted) return@ScreenColumn
         val peerId = detail?.second?.crewmateId.orEmpty()
         if (dives.isNotEmpty() && peers.isNotEmpty() && (detail == null || peerId in peers)) {
             Button({ sharing = ShareTarget(detail?.first?.sessionId ?: dive?.sessionId.orEmpty(), peerId.takeIf { it in peers }.orEmpty()) },
@@ -62,7 +61,6 @@ internal fun CrewmateExchanges(state: MobileState, controller: MobileController,
         }
         if (dive != null) CrewmateLink("Manage Co-Crewmates", enabled) { managing = true }
     }
-    if (crewmate.deleted) return
     if (managing) CrewmatePanel(crewmate.name, "Co-Crewmates", state, controller, { managing = false }) {
         ScreenColumn { CoCrewmateLinks(state, controller, crewmate) { managing = false } }
     }
@@ -82,14 +80,17 @@ private fun Participant(name: String, dive: String, enabled: Boolean, open: () -
     HorizontalDivider(color = SosColors.onSurface.copy(alpha = .1f))
 }
 
+private fun CrewmateExchange.displayName(peer: Crewmate?) = peer?.name ?: peerName.ifBlank { crewmateId }
+
 @Composable
 private fun ExchangeView(crewmate: Crewmate, dive: CrewmateConversation, exchange: CrewmateExchange,
                          peer: Crewmate?, enabled: Boolean, open: (String, String) -> Unit) {
     val linked = peer?.dives?.find { it.sessionId == exchange.sessionId }
-    val peerName = peer?.name ?: exchange.crewmateId
+    val peerName = exchange.displayName(peer)
     Column {
         Participant(crewmate.name, dive.displayTitle, enabled) { open(crewmate.id, dive.sessionId) }
-        Participant(peerName, linked?.displayTitle ?: exchange.sessionId, enabled && linked != null) {
+        if (linked == null) SettingsRow(peerName, "Dive unavailable", Modifier.fillMaxWidth(), trailing = {})
+        else Participant(peerName, linked.displayTitle, enabled) {
             open(exchange.crewmateId, exchange.sessionId)
         }
     }

@@ -52,6 +52,7 @@ public:
     bool readingWorktrees = false;
     ExecutionMode mode = ExecutionMode::SANE;
     bool joining = false;
+    std::unique_ptr<asio::steady_timer> pendingReset;
     bool watchSessions = false;
     bool wantsSessionUpdates() const { return kind == "web" || watchSessions; }
     bool wantsCodexQuota() const { return kind == "web" || isRemote(); }
@@ -77,6 +78,7 @@ public:
         if (closed) return;
         closed = true;
         timer.cancel();
+        pendingReset.reset();
         desktopViewer.reset();
         channel->close();
     }

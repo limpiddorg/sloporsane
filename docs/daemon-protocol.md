@@ -697,7 +697,7 @@ Each successful request echoes `requestId` and uses the requested dialect:
 saved history. Use `request.failed` for conflicts and invalid references. Do not
 retry mutations automatically.
 
-The catalog keeps SQLite schema 6. Open an existing `navigators.sqlite` in
+The catalog uses SQLite schema 7. Open an existing `navigators.sqlite` in
 place with its WAL; otherwise open or create `crewmates.sqlite`. If both files
 exist, report an explicit storage conflict rather than choosing or merging them.
 
@@ -717,6 +717,12 @@ neither capability is advertised, do not start a Crewmate conversation.
 The `session.created` ID identifies the new conversation. Attach by ID as for
 any other Discussion. Exclude both kinds from ordinary session lists if either
 `dive: true` or `voyage: true` is present.
+
+For `message.send` follow-ups in an attached Crewmate Session or dive, web
+and mobile set the optional `expectedSessionId` to the displayed conversation's
+ID. When present, it must match the daemon's current attachment. Reject the
+send if the attachment changed or was reset, so a concurrent deletion cannot
+redirect the message into a new chat.
 
 Each entry in `state.crewmates` separates `sessions` (global conversations)
 from `dives` (work conversations). Both include `sessionId`, `title`, `source`,
@@ -843,7 +849,7 @@ owner in `state.flows`. Read either field; absence of both means user-owned,
 including pre-existing flows. Crewmate catalog entries for owned flows also
 include `humanValidationCount` (enabled nodes, not a guarantee of routing).
 In `crewmate.state`, revision flow entries carry `crewmateId` outside `definition`.
-On disk, schema 11 keeps the `navigatorId` ownership column and the same key in
+On disk, schema 12 keeps the `navigatorId` ownership column and the same key in
 flow snapshots so undo and redo remain compatible.
 Editor saves cannot assign or change ownership. Export omits it; importing
 creates a user flow. The human editor can manage both kinds.
@@ -853,23 +859,42 @@ Omit `crewmateId` and `revision` when creating a Crewmate. All edits specify
 and link lists with `crewmate.save`, adding a listener with `crewmate.listen`,
 or removing one by `id` with `crewmate.unlisten`.
 
-Only the web UI offers `crewmate.delete`. It also requires the current `revision`:
+Web and mobile show the trash action only when the daemon advertises
+`info.crewmate_permanent_delete: true`. Ignore legacy catalog entries marked
+`deleted: true`. Send `crewmate.delete` only after explicit confirmation:
 
 ```json
-{"type":"crewmate.delete","requestId":"n2","crewmateId":"<id>","revision":3}
+{"type":"crewmate.delete","requestId":"n2","crewmateId":"<id>","revision":3,"permanent":true}
 ```
 
-Deletion is logical. Reject it while the Crewmate is preparing or running work,
-including detached dives, hidden routing and active jobs of its own flows.
-Do not cancel work or delete conversations. On success, the entry stays in
-`state.crewmates` with `deleted: true` and a final revision. Web and mobile list
-it separately under **Deleted**. Its Sessions and dives retain both markers
-and remain available through `session.attach` for read-only inspection, even
-for clients already attached at deletion. Reject new conversations, follow-ups,
-profile and memory changes, shares and triggers for that Crewmate. Preserve the
-Logbook, notes, exchanges and revision history. Remove live Co-Crewmate links
-and affected listeners. Owned flows retain ownership and history but no longer
-run; linked user flows are unaffected.
+Require the current `revision` and the boolean `permanent: true` in either
+dialect, including `navigator.delete` with `navigatorId`. Reject stale revisions
+and missing or invalid fields with `request.failed` so a legacy request to hide
+a Crewmate cannot erase it. Also reject deletion while the Crewmate is preparing
+or running work, including detached dives, hidden routing and active jobs of
+owned flows. An idle Implement checkout does not block deletion. Never cancel
+work or modify worktrees to satisfy deletion.
+
+Idle viewers do not block deletion. Send `session.reset` to each affected
+viewer without changing unrelated conversations. Return `crewmate.state` (or
+`navigator.state` in the legacy dialect) without the Crewmate or its owned
+flows. Refresh other clients via `sessions.changed`. There is no `deleted`
+state in the catalog or read-only attachment to a removed conversation.
+
+Purge the Crewmate's revisions, Sessions, dives, hidden contexts, journals,
+memories, Logbook, listeners, triggers, owned flows and their jobs. Remove job
+journals only when ownership can be established. Leave linked user flows,
+project files and other Crewmates intact. If cleanup fails after deletion
+commits, return `request.failed` with `code: "crewmate_cleanup_pending"`.
+The Crewmate is already gone. Refresh rather than retrying. On daemon startup,
+resume cleanup idempotently, including legacy Crewmates marked `deleted`.
+
+Remove live Co-Crewmate links and dependent listeners. Catalog schema 7 keeps
+shared messages in order on the surviving dive, including the former peer's
+Crewmate and session IDs and each message's author. When that peer is absent
+from `state.crewmates`, show the exchange read-only. Use the optional `peerName`
+for display only. Do not offer to open the peer's conversation or send it a
+message. Removing the last dive removes the exchange.
 
 - `crewmate.note`: supply `text`, optionally `sessionId` for a dive note,
   and `id` to edit an existing note. Empty text with an ID deletes the note.
@@ -1621,16 +1646,19 @@ It uses the same atomic consumption and normal launch path without changing
 the rule. The job has `manual: true` (default false). A failed store write
 does not publish consumption or enqueue a job. On first open, schema 1 through
 9 `flows.json` stores migrate into private `flows.sqlite` (SQLite WAL, full
-synchronization and automatic page reclamation). Schema 11 adds Crewmate
+synchronization and automatic page reclamation). Schema 11 added Crewmate
 ownership to schema 10 SQLite stores, retaining user ownership for existing
-flows. Publish the schema 11 marker only after the database is ready; older
-daemons reject it.
+flows. Schema 12 records `navigatorId` per job session so attribution survives
+removal of the job or flow. Migration recovers ownership from surviving jobs.
+Crewmate deletion leaves older journals without a known owner untouched.
+Publish the schema 12 `flows.json` marker only after the database is ready;
+older daemons reject it.
 Back up the marker, database and session directories together with sosd stopped.
 Individual revisions, tasks, jobs and deliveries are separate rows; stable job
 slots, per-node counters and consumption flags survive removal of obsolete rows.
-Session ownership outlives removal of a flow. Purge records intent before
-renaming private journals out of the catalog. At restart, ownership determines
-whether to restore a staged directory or finish deleting it. Schema 9 preserved
+Job retention cleanup records intent before moving private journals out of
+the catalog. At restart, ownership determines whether to restore a staged
+directory or finish deleting it. Schema 9 preserved
 activation links and follow-up messages for re-evaluated Switches so older
 writers could not split a job into independent sessions. Schema 8 kept
 removed flows' session IDs in `retiredSessions`. Schema 7 persisted each run's

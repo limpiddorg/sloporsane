@@ -41,12 +41,12 @@ internal enum class Screen(val title: String) {
 }
 
 private data class InboxVisit(
-    val parent: Screen, val sessionId: String, val temporary: Boolean, val newCrewmateChat: CrewmateChat?,
+    val parent: Screen, val sessionId: String, val temporary: Boolean, val crewmateChat: CrewmateChat?,
     val jobSessionId: String? = null, val returning: Boolean = false,
 ) {
-    constructor(parent: Screen, state: MobileState) : this(parent, state.sessionId, state.info.flag("ephemeral"), state.newCrewmateChat)
+    constructor(parent: Screen, state: MobileState) : this(parent, state.sessionId, state.info.flag("ephemeral"), state.crewmateChat)
 
-    fun matches(state: MobileState) = sessionId == state.sessionId && newCrewmateChat == state.newCrewmateChat
+    fun matches(state: MobileState) = sessionId == state.sessionId && crewmateChat == state.crewmateChat
 }
 
 @Composable
@@ -197,12 +197,7 @@ private fun MobileContent(controller: MobileController) {
                     val attached = controller.state.first { !it.historyBusy }
                     if (inbox !== leaving || !attached.connected || attached.endpoint != current.endpoint) return@task
                     if (!origin.matches(attached)) {
-                        val chat = origin.newCrewmateChat
-                        when {
-                            chat != null -> controller.openCrewmate(chat.crewmateId, chat.direct)
-                            origin.sessionId.isEmpty() -> controller.restoreEmptyChat(origin.temporary)
-                            else -> controller.attach(origin.sessionId)
-                        }
+                        controller.restoreInboxOrigin(origin.sessionId, origin.crewmateChat, origin.temporary)
                     }
                     if (inbox === leaving) home()
                 } finally {
@@ -286,6 +281,12 @@ private fun MobileContent(controller: MobileController) {
     }, ::openCrewmate)
     val panel = crewmate
     val panelKey = "crewmate:${state.endpoint}:${state.crewmateWorkspace}:$panel"
+    if (panel != null && panel.owner.isNotBlank() && state.crewmates && !state.crewmateBusy &&
+        state.crewmateCatalog.crewmates.none { it.id == panel.owner }) SideEffect {
+        saveableScreenState.removeState(panelKey)
+        crewmate = null
+        if (screen == Screen.CREWMATE) home()
+    }
     if (screen == Screen.CREWMATE && (panel == null || !state.crewmates && !state.connecting)) SideEffect { home() }
     SosTheme {
         LaunchedEffect(controller, state.endpoint, state.connected) {

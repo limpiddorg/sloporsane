@@ -11,13 +11,13 @@
     onconfirm: (fields: Record<string, unknown>) => Promise<string | undefined>; onclose: () => void;
   } = $props();
   const impact = $props.id();
-  const title = $derived(deleting ? `Delete “${crewmate.name}”?` : 'Edit Crewmate');
+  const title = $derived(deleting ? `Delete ${crewmate.name} permanently?` : 'Edit Crewmate');
   let dialog: CrewmateDialog;
   let name = $state(untrack(() => crewmate.name));
   let prompt = $state(untrack(() => crewmate.prompt));
   let submitting = $state(false);
   let error = $state<string>();
-  const stale = $derived(current?.deleted || current?.revision !== crewmate.revision);
+  const stale = $derived(current?.revision !== crewmate.revision);
   const valid = $derived(deleting || (name.trim() && prompt.trim() && (name.trim() !== crewmate.name || prompt !== crewmate.prompt)));
   const disabled = $derived(submitting || !ready || stale || !valid);
 
@@ -27,10 +27,10 @@
     error = undefined;
     // The confirmation and its links belong to the revision the user saw, not a later refresh.
     const target = { crewmateId: crewmate.id, revision: crewmate.revision };
-    error = await onconfirm(deleting ? target : { ...target, name: name.trim(), prompt,
+    error = await onconfirm(deleting ? { ...target, permanent: true } : { ...target, name: name.trim(), prompt,
       flowIds: crewmate.flowIds, cocrewmateIds: crewmate.cocrewmateIds });
     if (error) submitting = false;
-    else dialog.close();
+    else dialog?.close();
   }
 </script>
 
@@ -38,8 +38,9 @@
   <form autocomplete="off" onsubmit={event => { event.preventDefault(); if (!deleting) void submit(); }}>
     {#if deleting}
       <div id={impact}>
-        <p>This will remove the Crewmate from the active list and stop future automation.</p>
-        <p>Dives, history and all other linked data will be kept.</p>
+        <p>This will permanently delete this Crewmate, its dives, sessions, memories, logbook, triggers, and the flows and jobs it owns.</p>
+        <p>Linked user flows and project files will be kept.</p>
+        <p>This cannot be undone.</p>
       </div>
     {:else}
       <Field label="Name" bind:value={name} required disabled={submitting} />
@@ -47,12 +48,12 @@
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}
     {#if stale && !submitting}
-      <p role="alert">{current && !current.deleted ? 'The saved revision changed. Close and reopen to review it.' : 'This Crewmate is no longer active.'}</p>
+      <p role="alert">The saved revision changed. Close and reopen to review it.</p>
     {/if}
     <footer class="controls">
       <Button data-initial-focus disabled={submitting} onclick={() => dialog.close()}>Cancel</Button>
       {#if deleting}
-        <button type="button" class="icon-control trash" title="Delete Crewmate" aria-label={`Delete Crewmate: ${crewmate.name}`}
+        <button type="button" class="icon-control trash" title="Delete permanently" aria-label={`Delete ${crewmate.name} permanently`}
           {disabled} onclick={submit}><Icon name="trash" /></button>
       {:else}
         <Button type="submit" variant="primary" {disabled}>Save changes</Button>
@@ -66,6 +67,7 @@
   form :global(.ds-field) { gap: var(--space-3); font-size: var(--text-subsection); }
   textarea { resize: vertical; }
   p + p { margin-top: var(--space-3); color: var(--color-text-secondary); }
+  p:last-child { color: var(--color-slop); }
   [role='alert'] { color: var(--color-attention); }
   footer { justify-content: flex-end; }
 </style>

@@ -3,7 +3,9 @@
 #include "../session/session_journal.hpp"
 #include <asio/post.hpp>
 #include <algorithm>
+#include <iostream>
 #include <map>
+#include <set>
 #include <string_view>
 
 namespace {
@@ -127,7 +129,6 @@ void legacyCrewmateReply(Json& reply) {
             auto& summary = revision.at("summary");
             if (summary == "Created crewmate") summary = "Created navigator";
             else if (summary == "Updated crewmate") summary = "Updated navigator";
-            else if (summary == "Deleted crewmate") summary = "Deleted navigator";
             else if (summary == "Unlinked deleted Co-Crewmate") summary = "Unlinked deleted conavigator";
             else if (summary == "Removed listeners for deleted dive") summary = "Removed listeners for deleted voyage";
         }
@@ -181,22 +182,61 @@ void legacyCrewmateReply(Json& reply) {
 }
 }
 
-void Integration::requireCrewmateIdle(const std::string& crewmateId) const {
-    if (crewmateId.empty()) throw std::invalid_argument("Missing Crewmate ID");
-    // The visible catalog omits hidden routing contexts. Check the live mailboxes,
-    // including detached work, while still on the same thread as the deletion.
-    for (const auto& context : registry.workspaceClients()) {
-        if (context->preparingCrewmateId == crewmateId)
-            throw std::logic_error("Wait for this Crewmate to finish preparing a conversation before deleting it.");
-        if (!context->session) continue;
-        const auto& info = context->session->getInfo();
-        const bool busy = !context->workingSessionFamily().empty() || (context.get() != this && context->dispatching) ||
-            (context->implementationRun && context->runSessionId == info.id && context->implementationRun->status == "running");
-        if (busy && registry.crewmateOwner(info) == crewmateId)
-            throw std::logic_error("Wait for this Crewmate's work to finish before deleting it.");
+void Integration::resetDeletedCrewmate() {
+    detachSession();
+    resetConversationDefaults();
+    reviewedDives.clear();
+    deferredReports.clear();
+    // Reuse the normal session.reset path, including a separate draft and
+    // permission root per viewer, before servicing any queued client requests.
+    for (const auto& client : peers) {
+        if (peers.size() > 1)
+            client->pendingReset = std::make_unique<asio::steady_timer>(io, asio::steady_timer::time_point::max());
+        IntegrationRequest reset;
+        reset.type = "session.new";
+        reset.remoteSource = client;
+        events->pushFront(std::move(reset));
     }
-    if (registry.flows().hasActiveCrewmateRuns(crewmateId))
-        throw std::logic_error("Finish this Crewmate's active flow jobs before deleting it.");
+}
+
+bool Integration::deleteCrewmate(const std::string& workspace, const Json& input) {
+    if (!input.contains("permanent") || !input.at("permanent").is_boolean() || !input.at("permanent").get<bool>())
+        throw std::invalid_argument("Confirm permanent Crewmate deletion before continuing.");
+    const auto id = input.at("crewmateId").get<std::string>();
+    if (id.empty()) throw std::invalid_argument("Missing Crewmate ID");
+    bool committed = false;
+    const auto begin = [&](const std::set<std::string>& families) {
+        std::vector<std::shared_ptr<Integration>> views;
+        // Check every mailbox, including detached work and hidden routing, on
+        // the owner thread without yielding between the check and the commit.
+        for (const auto& context : registry.workspaceClients()) {
+            if (context->preparingCrewmateId == id)
+                throw std::logic_error("Wait for this Crewmate to finish preparing a conversation before deleting it.");
+            if (!context->session) continue;
+            const auto& info = context->session->getInfo();
+            if (!families.contains(info.discussionId.empty() ? info.id : info.discussionId)) continue;
+            if (!context->workingSessionFamily().empty() || (context.get() != this && context->dispatching) ||
+                context->queuedRemoteRequestBytes || context->reattaching || context->replacingView ||
+                !context->pendingWorkspace.empty() || std::ranges::any_of(context->peers, &IntegrationPeer::joining) ||
+                (context->implementationRun && context->implementationRun->status == "running"))
+                throw std::logic_error("Wait for this Crewmate's work to finish before deleting it.");
+            views.push_back(context);
+        }
+        registry.crewmates().apply(workspace, input, registry.flows());
+        committed = true;
+        for (const auto& view : views) view->resetDeletedCrewmate();
+    };
+    bool complete = true;
+    try { registry.purgeCrewmate(id, begin); }
+    catch (const std::exception& error) {
+        if (!committed) throw;
+        std::cerr << "[sosd] Crewmate cleanup pending: " << error.what() << '\n';
+        registry.publishSessionActivity(true);
+        complete = false;
+    }
+    registry.publishFlows();
+    registry.scheduleCrewmateTimer();
+    return complete;
 }
 
 Json Integration::handleCrewmate(const IntegrationRequest& request) {
@@ -214,11 +254,14 @@ Json Integration::handleCrewmate(const IntegrationRequest& request) {
         const auto id = store.owner(workspace, sessionId);
         if (id.empty() || input.at("crewmateId") != id) throw std::invalid_argument("Invalid source dive");
         shareDive(workspace, sessionId, input.at("peerId"), input.at("text"));
+    } else if (request.type == "crewmate.delete") {
+        // Failures have no state to translate, even for navigator.delete.
+        if (!deleteCrewmate(workspace, input))
+            return {{"type", "request.failed"}, {"requestId", request.requestId}, {"code", "crewmate_cleanup_pending"},
+                {"error", "Crewmate deleted. Cleanup is pending and will resume when the daemon restarts."}};
     } else if (request.type != "crewmate.list") {
-        if (request.type == "crewmate.delete") requireCrewmateIdle(input.at("crewmateId"));
         const auto id = store.apply(workspace, input, registry.flows());
         if (request.type == "crewmate.save") reply["crewmateId"] = id;
-        if (request.type == "crewmate.delete") registry.publishFlows();
         if (request.type == "crewmate.note") {
             const auto target = input.value("sessionId", "");
             store.log(workspace, id, {{"source", "You"}, {"action", noteAction(input)}, {"diveId", target},
@@ -261,7 +304,6 @@ int Integration::prepareDive(const std::string& workspace, bool recovering) {
     const auto id = store.owner(workspace, sessionId);
     const auto state = store.state(workspace, registry.flows(), routing ? sessionId : std::string{});
     const auto& nav = byId(state.at("crewmates"), "id", id);
-    if (nav.value("deleted", false)) throw std::logic_error("This Crewmate has been deleted");
     const auto& dive = byId(nav.at(routing ? "routing" : kind == "session" ? "sessions" : "dives"), "sessionId", sessionId);
     const auto& revisions = nav.at("revisions");
     const auto& turns = dive.at(navigationParent.empty() ? "turns" : "navigationTurns");
@@ -284,7 +326,7 @@ int Integration::prepareDive(const std::string& workspace, bool recovering) {
     }
     for (const auto& other : state.at("crewmates")) {
         const auto& peers = config.at("cocrewmateIds");
-        if (!other.value("deleted", false) && std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
+        if (std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
             context["cocrewmates"].push_back({{"id", other.at("id")}, {"name", other.at("name")}});
     }
     Json notes{{"crewmateNotes", recent(nav.at("memories"), 8000)}};

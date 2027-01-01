@@ -64,6 +64,23 @@ test('Crewmate snapshots survive New chat and refresh for confirmed dives, not p
   assert.equal(lists(), 4);
 });
 
+test('Crewmate removal clears each idle attachment even before session.reset, without sending requests', () => {
+  const owner = { id: 'atlas', sessions: [{ sessionId: 'talk' }], dives: [{ sessionId: 'dive', navigationSessionId: 'worker' }] };
+  const other = { id: 'other', sessions: [], dives: [] };
+  for (const id of ['talk', 'dive', 'worker']) {
+    const connection = new Connection(() => {});
+    connection.state.session = { id };
+    connection.state.messages = [record];
+    connection.state.crewmates = { crewmates: [owner, other], flows: [] };
+    connection.receive({ type: 'crewmate.state', state: { crewmates: [other], flows: [] } });
+    assert.equal(connection.state.session, null);
+    assert.deepEqual(connection.state.messages, []);
+    connection.receive({ type: 'session.reset', info: { crewmates: true } });
+    assert.deepEqual(connection.state.crewmates.crewmates, [other]);
+    assert.deepEqual(connection.requests, []);
+  }
+});
+
 test('Crewmate logbook preserves contiguous pages across refreshes and ignores obsolete cursors', () => {
   const connection = new Connection(() => {});
   const history = Array.from({ length: 60 }, (_, i) => ({ id: `entry-${i}` }));
@@ -100,6 +117,7 @@ test('Crewmate requests use legacy names only until a reconnect advertises both 
     const state = legacy ? { navigators: [], flows: [] } : { crewmates: [], flows: [] };
     socket.emit({ type: 'daemon.ready', protocolVersion: 7, info });
     assert.equal(connection.state.info.crewmates, true);
+    await assert.rejects(connection.request('crewmate.delete', { ...target, revision: 1, permanent: true }), /Update the daemon/);
     assert.deepEqual(socket.sent.map(item => item.type), ['session.list', `${prefix}.list`]);
     socket.emit({ type: `${prefix}.state`, requestId: socket.sent.at(-1).requestId, state });
 

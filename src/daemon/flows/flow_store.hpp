@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -63,6 +64,9 @@ public:
     std::string crewmateId(const std::string& workspace, const std::string& flowId) const;
     std::string sessionCrewmateId(const std::string& sessionId) const;
     bool hasActiveCrewmateRuns(const std::string& crewmateId) const;
+    std::set<std::string> crewmateSessions(const std::string& id) const;
+    // The registry removes the journals first, while their ownership is still discoverable.
+    void purgeCrewmate(const std::string& id);
     nlohmann::json definition(const std::string& workspace, const std::string& flowId) const;
     void edit(const std::string& workspace, const std::string& flowId,
         const std::string& etag, const nlohmann::json& patch, const Journal& journal = {});
@@ -134,7 +138,7 @@ private:
     std::string retentionError;
     bool cleanupPending = false;
     void recoverCleanup();
-    const std::unordered_set<std::string>& ownedSessions() const;
+    const std::unordered_map<std::string, std::string>& ownedSessions() const;
     std::unordered_set<std::string> neededSessions() const;
     void forgetSessions(const std::vector<std::string>& ids);
 };

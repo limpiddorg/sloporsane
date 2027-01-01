@@ -264,6 +264,7 @@ internal data class MobileState(
     val catalogRevision: Long = 0,
     val catalogUpdate: Record? = null,
     val crewmates: Boolean = false,
+    val crewmatePermanentDelete: Boolean = false,
     val crewmateWorkspace: String = "",
     val crewmateCatalog: CrewmateCatalog = CrewmateCatalog(),
     val crewmateBusy: Boolean = false,
@@ -335,10 +336,9 @@ internal data class MobileState(
     val crewmateId get() = if (crewmates) crewmateChat?.crewmateId.orEmpty() else ""
     val crewmateSession get() = crewmates && crewmateChat?.direct == true
     val crewmateOwner get() = crewmateChat?.let { chat -> crewmateCatalog.crewmates.find { it.id == chat.crewmateId } }
-    val deletedCrewmate get() = crewmateOwner?.deleted == true
     val currentDive get() = if (crewmateChat?.direct == false && discussionId.isNotBlank())
         crewmateOwner?.dives?.find { it.sessionId == discussionId } else null
-    val readOnlyCrewmateChat get() = deletedCrewmate || currentDive?.completed == true
+    val readOnlyCrewmateChat get() = currentDive?.completed == true
     val newCrewmateChat get() = crewmateChat?.takeIf { sessionId.isEmpty() }
     val flowBusy get() = flowOperation.isNotEmpty()
     val updatingFlow get() = flowBusy && flowOperation != "flow.list"

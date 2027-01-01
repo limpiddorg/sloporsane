@@ -43,9 +43,7 @@
   <CrewmateLogbook {crewmate} {ondive} {onsession} {onselect} {oncommand} {busy} {canChooseSession} {logbookContext} />
 {:else if section === 'memory'}
   <div class="row"><h1>Memory</h1>
-    {#if !crewmate.deleted}
-      <Button variant="primary" disabled={!memory || busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined }}><Icon name="plus" /> Add note</Button>
-    {/if}
+    <Button variant="primary" disabled={!memory || busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined }}><Icon name="plus" /> Add note</Button>
   </div>
   <p>Keep notes for {crewmate.name} or a single dive. Each conversation’s Memory setting controls the Crewmate’s access.</p>
   <div class="list">
@@ -53,10 +51,8 @@
     {#each memory?.memories ?? [] as note (note.id)}
       <div class="row note">
         <span class="plain-message">{note.text}</span>
-        {#if !crewmate.deleted}
-          <button type="button" class="icon-control" aria-label="Edit note" disabled={busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined, note }}><Icon name="pencil" /></button>
-          <button type="button" class="icon-control trash" aria-label="Delete note" disabled={busy} onclick={() => action = { type: 'delete', sessionId: memoryScope || undefined, note }}><Icon name="trash" /></button>
-        {/if}
+        <button type="button" class="icon-control" aria-label="Edit note" disabled={busy} onclick={() => action = { type: 'note', sessionId: memoryScope || undefined, note }}><Icon name="pencil" /></button>
+        <button type="button" class="icon-control trash" aria-label="Delete note" disabled={busy} onclick={() => action = { type: 'delete', sessionId: memoryScope || undefined, note }}><Icon name="trash" /></button>
       </div>
     {:else}<p>{memory ? 'No notes yet.' : 'Dive unavailable.'}</p>{/each}
   </div>
@@ -71,13 +67,13 @@
   {#if section === 'cocrewmates'}
     <div class="row shared">
       <h2>Shared sessions</h2>
-      {#if !crewmate.deleted && crewmate.dives.length && catalog.crewmates.some(peer => !peer.deleted && crewmate.cocrewmateIds.includes(peer.id))}
+      {#if crewmate.dives.length && catalog.crewmates.some(peer => crewmate.cocrewmateIds.includes(peer.id))}
         <Button disabled={busy} onclick={() => action = { type: 'share' }}><Icon name="link" /> Share message</Button>
       {/if}
     </div>
     {#each exchanges as { dive, exchange, peer }}
       <button type="button" class="row entry" onclick={() => shared = { sessionId: dive.sessionId, peerSessionId: exchange.sessionId }}>
-        <Icon name="link" /><strong>{peer?.name ?? exchange.crewmateId}</strong> {diveTitle(dive)} <Icon name="chevronRight" />
+        <Icon name="link" /><strong>{peer?.name ?? exchange.peerName ?? exchange.crewmateId}</strong> {diveTitle(dive)} <Icon name="chevronRight" />
       </button>
     {:else}<p>No shared messages yet.</p>{/each}
   {/if}
@@ -122,7 +118,7 @@
   {:else}<p class="sub">{crewmate.dives.length ? 'No matching dives.' : 'No dives yet.'}</p>{/each}
 {/if}
 
-{#if action && !crewmate.deleted}
+{#if action}
   <CrewmateAction {action} {crewmate} state={catalog} {busy} {error} {oncommand} onclose={() => action = undefined} />
 {/if}
 

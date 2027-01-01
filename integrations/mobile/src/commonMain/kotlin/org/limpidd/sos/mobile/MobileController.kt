@@ -400,6 +400,9 @@ internal class MobileController(
 
     fun listCrewmates() = crewmateRequest("crewmate.list")
 
+    fun deleteCrewmate(owner: Crewmate) = crewmateRequest("crewmate.delete", "crewmateId" to owner.id,
+        "revision" to owner.revision, "permanent" to true)
+
     private fun refreshCrewmates() {
         if (!s.crewmates) return
         if (s.crewmateBusy || crewmateRefresh?.isActive == true) crewmateRefreshPending = true
@@ -423,9 +426,6 @@ internal class MobileController(
             if (source !== connection) return@task
             try {
                 val request = obj(*fields)
-                if (kind != "crewmate.list") require(s.crewmateCatalog.crewmates.none {
-                    it.deleted && (it.id == request.str("crewmateId") || it.id == request.str("peerId"))
-                }) { "Deleted Crewmates are read-only." }
                 val reply = ask(kind, *fields)
                 if (source !== connection) return@task
                 val snapshot = reply.obj("state")
@@ -438,8 +438,11 @@ internal class MobileController(
                 val catalog = s.crewmateCatalog.merge(CrewmateCatalog.parse(snapshot), id, before)
                 if (kind == "crewmate.save") require(id.isNotBlank() && catalog.crewmates.any { it.id == id } &&
                     ("crewmateId" !in request || id == request.str("crewmateId"))) { "Crewmate save was not confirmed." }
-                update { it.copy(crewmateCatalog = catalog, crewmateChat = catalog.chat(it.discussionId) ?: it.crewmateChat)
-                    .withCrewmateSignals() }
+                if (kind == "crewmate.delete") require(snapshot["crewmates"] is JsonArray &&
+                    snapshot.items("crewmates").none { it.str("id") == request.str("crewmateId") }) {
+                    "Permanent deletion was not confirmed."
+                }
+                installCrewmates(catalog)
                 onSuccess(id)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -457,6 +460,22 @@ internal class MobileController(
             }
         }
         if (background) crewmateRefresh = operation
+    }
+
+    private fun installCrewmates(catalog: CrewmateCatalog) {
+        val owners = catalog.crewmates.mapTo(mutableSetOf()) { it.id }
+        val previous = s.crewmateCatalog
+        if (previous.crewmates.any { it.id !in owners }) {
+            val removed = previous.conversationIds - catalog.conversationIds
+            parkedInput.keys.removeAll { target ->
+                target.endpoint == s.endpoint && (target.session in removed ||
+                    target.workspace == s.crewmateWorkspace && target.crewmate != null && target.crewmate.crewmateId !in owners)
+            }
+        }
+        // The catalog can arrive before session.reset. A new, unsent chat has no attachment to reset at all.
+        if (s.crewmateChat != null && s.crewmateId !in owners && !s.restoring) resetConversation(s.info)
+        update { it.copy(crewmateCatalog = catalog, crewmateChat = catalog.chat(it.discussionId) ?: it.crewmateChat)
+            .withCrewmateSignals() }
     }
 
     private fun MobileState.withCrewmateSignals(): MobileState {
@@ -477,18 +496,15 @@ internal class MobileController(
         val source = connection ?: return
         if (!s.crewmates) return
         val target = CrewmateChat(crewmateId, direct)
-        val owner = requireNotNull(s.crewmateCatalog.crewmates.find { it.id == crewmateId && it.id.isNotBlank() }) {
-            "Crewmate unavailable."
-        }
+        require(crewmateId.isNotBlank() && s.crewmateCatalog.crewmates.any { it.id == crewmateId }) { "Crewmate unavailable." }
         if (sessionId.isNotEmpty()) {
             require(s.crewmateCatalog.chat(sessionId) == target) { "Conversation unavailable for this Crewmate." }
             if (sessionId != s.sessionId) attach(sessionId)
             return
         }
-        require(!owner.deleted) { "Deleted Crewmates are read-only." }
         freshSession()
         check(connection === source && s.crewmates && s.sessionId.isEmpty() && !s.info.flag("ephemeral") &&
-            s.crewmateCatalog.crewmates.any { it.id == crewmateId && !it.deleted }) {
+            s.crewmateCatalog.crewmates.any { it.id == crewmateId }) {
             "Could not start a persistent Crewmate conversation."
         }
         val input = parkedInput.remove(DraftTarget(s.endpoint, "", s.crewmateWorkspace, target)) ?: UnsentInput()
@@ -882,6 +898,7 @@ internal class MobileController(
             update { it.copy(connected = true, connecting = false, connectionLabel = "Connected", info = if (resume.isEmpty()) info else it.info,
                 mode = if (resume.isEmpty()) info.executionMode() else it.mode,
                 crewmates = crewmates, crewmateWorkspace = workspace,
+                crewmatePermanentDelete = canonicalCrewmates && info["crewmate_permanent_delete"] == JsonPrimitive(true),
                 agentFlows = info.flag("agent_flows"), flowTriggers = info.flag("agent_flows") && info.flag("flow_triggers"),
                 flowTimers = info.flag("agent_flows") && info.flag("flow_triggers") && info.flag("flow_timers"),
                 flowModelSelection = info.flag("agent_flows") && info["flow_model_selection"] == JsonPrimitive(true),
@@ -993,7 +1010,7 @@ internal class MobileController(
         crewmateRefresh = null
         crewmateRefreshPending = false
         unseenSessions = emptySet()
-        if (s.crewmates) update { it.copy(crewmates = false, crewmateCatalog = CrewmateCatalog(), crewmateBusy = false,
+        if (s.crewmates) update { it.copy(crewmates = false, crewmatePermanentDelete = false, crewmateCatalog = CrewmateCatalog(), crewmateBusy = false,
             crewmateError = null, unreadDives = emptySet(), waitingDives = emptySet(), sessionActivity = emptyRecord) }
         flowRevision = -1L
         watchedFlowRevision = -1L
@@ -1026,6 +1043,7 @@ internal class MobileController(
 
     suspend fun ask(kind: String, vararg fields: Pair<String, Any?>, flow: FlowTransfer? = null): Record {
         require(s.crewmates || !kind.startsWith("crewmate.")) { "This daemon does not support Crewmates." }
+        require(kind != "crewmate.delete" || s.crewmatePermanentDelete) { "Update the daemon to permanently delete Crewmates." }
         // A catalog update can make the current chat read-only while a dialog is still open.
         require(!s.readOnlyCrewmateChat || kind !in setOf("btw.send", "permission.manual", "memory.set", "model.select",
             "reasoning.set", "mode.set", "worktree.switch", "worktree.create", "workspace.switch")) {
@@ -1194,7 +1212,12 @@ internal class MobileController(
             val reply = replies[id]?.takeIf { it.kind.startsWith("crewmate.") } ?: return
             when (kind) {
                 "crewmate.state", "navigator.state" -> reply.result.complete(event)
-                "request.failed" -> reply.result.completeExceptionally(IllegalStateException(event.str("error")))
+                "request.failed" -> {
+                    // The deletion committed. Keep the warning and refresh only the catalog.
+                    if (reply.kind == "crewmate.delete" && event.str("code") == "crewmate_cleanup_pending")
+                        crewmateRefreshPending = true
+                    reply.result.completeExceptionally(IllegalStateException(event.str("error")))
+                }
             }
             return
         }
@@ -1587,6 +1610,8 @@ internal class MobileController(
     private suspend fun sendDraft(draft: Draft, consumeDraft: Boolean = false, plan: Boolean = false) {
         require(s.canCompose && !s.busy && s.pendingMode == null) { "Wait for the current work to finish." }
         val fields = messageFields(draft)
+        if (s.sessionId.isNotBlank() && (s.crewmateChat != null || s.session.flag("dive") || s.session.flag("voyage")))
+            fields += "expectedSessionId" to s.sessionId
         s.newCrewmateChat?.let { target ->
             require(!plan && !s.implementationView && !s.info.flag("ephemeral") && s.sessionId.isEmpty() &&
                 s.crewmates && s.crewmateCatalog.crewmates.any { it.id == target.crewmateId }) {
@@ -1781,6 +1806,7 @@ internal class MobileController(
         didRecap = false; idleSince = TimeSource.Monotonic.markNow()
         updateSession { MobileState(it.endpoints, it.endpoint, it.connected, it.connecting, it.connectionLabel, info,
             crewmates = it.crewmates, crewmateWorkspace = it.crewmateWorkspace, crewmateChat = crewmateChat,
+            crewmatePermanentDelete = it.crewmatePermanentDelete,
             crewmateCatalog = it.crewmateCatalog, crewmateBusy = it.crewmateBusy,
             crewmateError = it.crewmateError, unreadDives = it.unreadDives, waitingDives = it.waitingDives,
             sessionActivity = it.sessionActivity, sessionExpiries = it.sessionExpiries,
@@ -1882,6 +1908,26 @@ internal class MobileController(
         require(s.canStartNew) { "Cannot start a new chat in the current state." }
         require(!temporary || s.info.flag("temporary_chats")) { "This daemon does not support temporary chats." }
         resetSession(temporary)
+    }
+
+    suspend fun restoreInboxOrigin(sessionId: String, crewmate: CrewmateChat?, temporary: Boolean) {
+        // A removed Crewmate can no longer be the return destination, even for an unsent chat.
+        if (crewmate != null && s.crewmateCatalog.crewmates.none { it.id == crewmate.crewmateId }) {
+            if (s.sessionId.isNotEmpty()) restoreEmptyChat(temporary = false)
+            return
+        }
+        if (sessionId.isEmpty()) {
+            if (crewmate != null) openCrewmate(crewmate.crewmateId, crewmate.direct) else restoreEmptyChat(temporary)
+            return
+        }
+        val source = connection
+        try {
+            attach(sessionId)
+        } catch (e: HistoryRejected) {
+            // Deletion can win the race with Back before the catalog refresh arrives.
+            if (e.message != "Session not found" || source !== connection) throw e
+            restoreEmptyChat(temporary = false)
+        }
     }
 
     suspend fun restoreEmptyChat(temporary: Boolean) {

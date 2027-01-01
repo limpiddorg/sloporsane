@@ -720,7 +720,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def create_crewmate(self):
         page = self.page
-        info = self.attach_info = self.ready_info = dict(crewmates=True)
+        info = self.attach_info = self.ready_info = dict(crewmates=True, crewmate_permanent_delete=True)
         start = page.get_by_role('button', name='New crewmate', exact=True)
         await expect(start).to_have_count(0)
         self.crewmate_state = dict(crewmates=[], flows=[])
@@ -754,7 +754,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(sidebar.get_by_role('button', name='More actions: Design')).to_be_visible()
         more = sidebar.get_by_role('button', name='More actions: Marketing')
         await more.click()
-        await expect(page.get_by_role('menuitem')).to_have_text(['Edit', 'Delete'])
+        await expect(page.get_by_role('menuitem')).to_have_text(['Edit', ''])
         edit = page.get_by_role('menuitem', name='Edit')
         await edit.click()
         dialog = page.get_by_role('dialog', name='Edit Crewmate')
@@ -785,21 +785,47 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(dialog).to_have_count(0)
         await expect(sidebar.get_by_role('button', name='Outreach', exact=True)).to_be_visible()
 
-    async def test_crewmate_row_delete_requires_confirmation_and_keeps_history(self):
+    async def test_crewmate_delete_requires_explicit_capability_and_ignores_legacy_deleted_profiles(self):
         page = self.page
         crewmate = await self.create_crewmate()
         more = page.get_by_role('button', name='More actions: Marketing')
         await more.click()
-        delete = page.get_by_role('menuitem', name='Delete')
+        await page.get_by_role('menuitem', name='Delete Crewmate: Marketing').click()
+        dialog = page.get_by_role('dialog', name='Delete Marketing permanently?')
+        await expect(dialog).to_be_visible()
+        self.crewmate_state['crewmates'].append(dict(crewmate, id='legacy', name='Retired', deleted=True))
+        for capability in ({}, {'crewmate_permanent_delete': 'true'}, {'crewmate_permanent_delete': False}):
+            await self.emit(dict(type='crewmate.state', info=dict(crewmates=True, **capability), state=self.crewmate_state))
+            await expect(dialog).to_have_count(0)
+            await expect(page.get_by_text('Retired', exact=True)).to_have_count(0)
+            await more.click()
+            await expect(page.get_by_role('menuitem')).to_have_text(['Edit'])
+            await page.keyboard.press('Escape')
+        await more.click()
+        await page.get_by_role('menuitem', name='Edit').click()
+        await expect(page.get_by_role('dialog', name='Edit Crewmate')).to_be_visible()
+        self.assertFalse(any(r['type'] == 'crewmate.delete' for r in self.requests))
+
+    async def test_crewmate_row_permanent_delete_requires_current_confirmation(self):
+        page = self.page
+        crewmate = await self.create_crewmate()
+        more = page.get_by_role('button', name='More actions: Marketing')
+        await more.click()
+        delete = page.get_by_role('menuitem', name='Delete Crewmate: Marketing')
+        await expect(delete).to_have_text('')
+        await expect(delete.locator('svg')).to_be_visible()
+        await expect(delete).to_have_css('color', FLOW_FAILURE)
         await delete.click()
-        dialog = page.get_by_role('dialog', name='Delete “Marketing”?')
-        await expect(dialog).to_contain_text('Dives, history and all other linked data will be kept.')
+        dialog = page.get_by_role('dialog', name='Delete Marketing permanently?')
+        await expect(dialog.locator('p')).to_have_text([
+            'This will permanently delete this Crewmate, its dives, sessions, memories, logbook, triggers, and the flows and jobs it owns.',
+            'Linked user flows and project files will be kept.', 'This cannot be undone.'])
         cancel = dialog.get_by_role('button', name='Cancel')
         await expect(cancel).to_be_focused()
         crewmate.update(revision=2, prompt='Prepare campaigns and review results.')
         crewmate['revisions'].append(dict(crewmate['revisions'][0], revision=2, prompt=crewmate['prompt'], summary='Updated'))
         await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
-        trash = dialog.get_by_role('button', name='Delete Crewmate: Marketing')
+        trash = dialog.get_by_role('button', name='Delete Marketing permanently')
         await expect(trash).to_be_disabled()
         await expect(dialog.get_by_role('alert')).to_contain_text('revision changed')
         await cancel.click()
@@ -813,26 +839,137 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await trash.click()
         request = await self.next_request('crewmate.delete')
         self.assertEqual(request, dict(type='crewmate.delete', requestId=request['requestId'],
-                                       crewmateId=crewmate['id'], revision=crewmate['revision']))
+                                       crewmateId=crewmate['id'], revision=crewmate['revision'], permanent=True))
         await expect(trash).to_be_disabled()
         await self.emit(dict(type='request.failed', requestId=request['requestId'], error='Crewmate is busy'))
         await expect(dialog.get_by_role('alert')).to_have_text('Crewmate is busy')
         self.assertEqual([r for r in self.requests if r['type'] == 'crewmate.delete'], [request])
         await trash.click()
         retry = await self.next_request('crewmate.delete')
-        crewmate['deleted'] = True
+        self.assertIs(retry['permanent'], True)
+        self.crewmate_state['crewmates'].clear()
         await self.emit(dict(type='crewmate.state', requestId=retry['requestId'], state=self.crewmate_state))
         await expect(dialog).to_have_count(0)
         await expect(page.get_by_role('navigation', name='Crewmates', exact=True)).to_have_count(0)
-        await page.get_by_role('button', name='Deleted', exact=True).click()
-        deleted = page.get_by_role('navigation', name='Deleted Crewmates')
-        await deleted.get_by_role('button', name='Marketing', exact=True).click()
-        await expect(more).to_have_count(0)
+        await expect(page.get_by_role('button', name='Deleted', exact=True)).to_have_count(0)
+        await expect(page.get_by_role('region', name='Crewmate', exact=True)).to_have_count(0)
         await expect(page.get_by_role('button', name='New dive')).to_have_count(0)
-        await deleted.get_by_role('button', name='Profile').click()
-        await page.get_by_role('button', name='Review revision history').click()
-        await page.get_by_role('button', name='View revision 1').click()
-        await expect(page.get_by_text('Prepare campaigns.', exact=True)).to_be_visible()
+        await expect(page.get_by_text('Bash prompt test', exact=True).first).to_be_visible()
+
+    async def test_crewmate_cleanup_pending_closes_confirmation_and_keeps_warning_after_refresh(self):
+        page = self.page
+        await self.create_crewmate()
+        await page.get_by_role('button', name='More actions: Marketing').click()
+        await page.get_by_role('menuitem', name='Delete Crewmate: Marketing').click()
+        await page.get_by_role('button', name='Delete Marketing permanently').click()
+        request = await self.next_request('crewmate.delete')
+        self.crewmate_state['crewmates'].clear()
+        warning = 'Crewmate deleted. Cleanup is pending and will resume when the daemon restarts.'
+        await self.emit(dict(type='request.failed', requestId=request['requestId'], code='crewmate_cleanup_pending', error=warning))
+        await self.next_request('crewmate.list')
+        await expect(page.get_by_role('dialog')).to_have_count(0)
+        await expect(page.get_by_role('button', name='More actions: Marketing')).to_have_count(0)
+        await expect(page.get_by_text(warning, exact=True)).to_be_visible()
+        self.assertEqual([r for r in self.requests if r['type'] == 'crewmate.delete'], [request])
+
+    async def test_crewmate_remote_delete_closes_attached_dive_and_edit(self):
+        page = self.page
+        _, dive = await self.open_saved_dive()
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await draft.fill('Private draft')
+        await page.get_by_role('button', name='More actions: Marketing').click()
+        await page.get_by_role('menuitem', name='Edit').click()
+        await expect(page.get_by_role('dialog', name='Edit Crewmate')).to_be_visible()
+        self.crewmate_state['crewmates'].clear()
+        await self.emit(dict(type='sessions.changed', sessions=[self.session], activity={}))
+        await expect(page.get_by_role('dialog', name='Edit Crewmate')).to_have_count(0)
+        await expect(page.get_by_text('Private plan')).to_have_count(0)
+        await self.emit(dict(type='session.reset', info=self.ready_info))
+        await expect(draft).to_have_value('')
+        await expect(draft).to_have_attribute('placeholder', 'What would you like to build?')
+        self.assertFalse(await page.evaluate('id => Object.values(sessionStorage).includes(id)', dive['sessionId']))
+        self.assertFalse(any(r['type'] in ('crewmate.delete', 'session.new', 'message.send') for r in self.requests))
+
+    async def visit_inbox_from_dive(self):
+        page = self.page
+        _, dive = await self.open_saved_dive()
+        state, info = await self.validation_inbox()
+        self.ready_info.update(info)
+        await self.emit(dict(type='crewmate.state', info=self.ready_info, state=self.crewmate_state))
+        await page.get_by_role('button', name='Flow Inbox', exact=True).click()
+        await page.locator('.result').first.click()
+        await self.confirm_validation_visit(state)
+        return dive['sessionId']
+
+    async def test_crewmate_remote_delete_invalidates_inbox_return_to_dive(self):
+        page = self.page
+        dive_id = await self.visit_inbox_from_dive()
+        self.crewmate_state['crewmates'].clear()
+        await self.emit(dict(type='sessions.changed', sessions=[self.session], activity={}))
+        await expect(page.get_by_role('button', name='More actions: Marketing')).to_have_count(0)
+        await page.get_by_role('button', name='Back to Inbox').first.click()
+        await page.get_by_role('button', name='Back to chat').click()
+        await self.confirm_dive_detach()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
+        self.assertEqual(sum(r['type'] == 'session.attach' and r['sessionId'] == dive_id for r in self.requests), 1)
+
+    async def test_crewmate_missing_inbox_destination_does_not_loop_before_catalog_refresh(self):
+        page = self.page
+        dive_id = await self.visit_inbox_from_dive()
+        await page.get_by_role('button', name='Back to Inbox').first.click()
+        back = page.get_by_role('button', name='Back to chat')
+        self.history_error = 'Session not found'
+        await back.click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], dive_id)
+        await expect(back).to_be_enabled()
+        await back.click()
+        await self.confirm_dive_detach()
+        await expect(page.get_by_label('Discussion draft', exact=True)).to_be_enabled()
+        self.assertEqual(sum(r['type'] == 'session.attach' and r['sessionId'] == dive_id for r in self.requests), 2)
+
+    async def test_crewmate_remote_delete_clears_unstarted_session(self):
+        page = self.page
+        await self.create_crewmate()
+        await page.get_by_role('navigation', name='Crewmates').get_by_role('button', name='Sessions', exact=True).click()
+        await page.get_by_role('dialog').get_by_role('button', name='New', exact=True).click()
+        await self.confirm_dive_detach()
+        draft = page.get_by_label('Discussion draft', exact=True)
+        await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
+        await draft.fill('Private draft')
+        self.crewmate_state['crewmates'].clear()
+        await self.emit(dict(type='sessions.changed', sessions=[self.session], activity={}))
+        await expect(draft).to_have_attribute('placeholder', 'What would you like to build?')
+        await expect(draft).to_have_value('')
+        self.assertFalse(any(r['type'] == 'message.send' for r in self.requests))
+
+    async def test_crewmate_peer_deletion_keeps_shared_messages_without_navigation_or_sharing(self):
+        page = self.page
+        owner, dive = await self.open_saved_dive()
+        peer = dict(owner, id='peer', name='Design', dives=[dict(dive, sessionId='d' * 32, exchanges=[])])
+        self.crewmate_state['crewmates'].append(peer)
+        owner['cocrewmateIds'] = ['peer']
+        exchange = dict(crewmateId='peer', sessionId='d' * 32, messages=[dict(crewmateId='peer', text='Shared reply')])
+        dive['exchanges'].append(exchange)
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await page.get_by_role('tab', name='Co-Crewmates').click()
+        link = page.get_by_role('button', name='Open Design’s dive')
+        await expect(link).to_be_enabled()
+        owner.update(cocrewmateIds=[], revision=2)
+        self.crewmate_state['crewmates'].remove(peer)
+        exchange['peerName'] = peer['name']
+        await self.emit(dict(type='sessions.changed', sessions=[self.session], activity={}))
+        await expect(link).to_have_count(0)
+        shared = page.get_by_role('region', name='Shared messages')
+        await expect(shared.get_by_text('Design', exact=True)).to_be_visible()
+        await expect(shared.get_by_text('Shared reply')).to_be_visible()
+        await page.get_by_role('button', name='Manage Co-Crewmates').click()
+        await self.confirm_dive_detach()
+        await page.get_by_role('button', name=re.compile('Design.*Summer launch')).click()
+        await expect(page.get_by_text('Shared reply')).to_be_visible()
+        await expect(page.get_by_role('button', name='Share message')).to_have_count(0)
+        await expect(page.get_by_text('Dive unavailable')).to_be_visible()
+        await expect(page.get_by_role('button', name=re.compile('Design'))).to_have_count(0)
+        self.assertEqual(sum(r['type'] == 'session.attach' for r in self.requests), 1)
 
     async def test_dive_flows_separate_ownership_from_links_and_open_the_owned_editor(self):
         page = self.page
@@ -942,6 +1079,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.legacy_state = dict(navigators=[owner], flows=[])
         await self.emit(dict(type='navigator.state', info=self.ready_info, state=self.legacy_state))
         menu = self.page.get_by_role('navigation', name='Crewmates')
+        await menu.get_by_role('button', name='More actions: Marketing').click()
+        await expect(self.page.get_by_role('menuitem')).to_have_text(['Edit'])
+        await self.page.keyboard.press('Escape')
         await menu.get_by_role('button', name='Marketing', exact=True).click()
         await self.next_request('navigator.list')
         text = 'Review the Navigator voyage.'
@@ -961,6 +1101,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('navigatorSession', send)
         self.assertEqual(send['crewmateId'], crewmate['id'])
         self.assertIs(send['crewmateSession'], True)
+        self.assertNotIn('expectedSessionId', send)
         self.assertEqual(send['text'], 'What is our release policy?')
         chat = dict(id='b' * 32, title='Release policy', mode='sane')
         self.histories[chat['id']] = chat, [dict(id='u', role='user', content=[dict(type='text', text=send['text'])])]
@@ -983,6 +1124,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         followup = await self.next_request('message.send')
         self.assertNotIn('crewmateId', followup)
         self.assertNotIn('crewmateSession', followup)
+        self.assertEqual(followup['expectedSessionId'], chat['id'])
         await expect(page.locator('.conversation .activity-label + .buoy-slot .loading-buoy')).to_be_visible()
 
     async def test_crewmate_session_picker_is_private_and_only_latest_shortcut_expires(self):
@@ -1168,6 +1310,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         send = await self.next_request('message.send')
         self.assertEqual(send['crewmateId'], crewmate['id'])
         self.assertNotIn('crewmateSession', send)
+        self.assertNotIn('expectedSessionId', send)
         await expect(page.get_by_label('Generating title')).to_have_count(0)
         session = dict(id='b' * 32, title='Summer launch', mode='sane')
         record = dict(id='u', role='user', content=[dict(type='text', text=send['text'])])
@@ -1215,6 +1358,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         followup = await self.next_request('message.send')
         self.assertNotIn('crewmateId', followup)
         self.assertNotIn('crewmateSession', followup)
+        self.assertEqual(followup['expectedSessionId'], session['id'])
 
     async def confirm_dive_detach(self):
         reset = await self.next_request('session.new')

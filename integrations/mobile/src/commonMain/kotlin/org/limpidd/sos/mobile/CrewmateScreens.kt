@@ -14,6 +14,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
@@ -145,32 +148,62 @@ internal fun LazyListScope.crewmateRows(state: MobileState, controller: MobileCo
         when {
             state.crewmateError != null -> {
                 Failure(state.crewmateError, controller::clearCrewmateError)
-                TextButton({ controller.listCrewmates() }, enabled = !state.crewmateBusy) { Text("Retry") }
+                TextButton({ controller.listCrewmates() }, enabled = !state.crewmateBusy) { Text("Refresh Crewmates") }
             }
             catalog.isEmpty() && state.crewmateBusy -> Progress("Loading Crewmates…")
             catalog.isEmpty() -> Muted("No Crewmates yet.", Modifier.padding(12.dp))
         }
     }
-    fun rows(owners: List<Crewmate>) = items(owners, key = { "crewmate:${it.id}" }) { owner ->
-        Row(Modifier.fillMaxWidth().clip(CompactShape).choiceBackground(owner.id == state.crewmateId)
-            .clickable(enabled, role = Role.Button) { open(owner.id) }
-            .heightIn(min = 52.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CrewmateIcon(owner.hasWorkingDive(waiting), ChatIcon.Compass, Modifier.size(28.dp))
-            Text(owner.name, Modifier.weight(1f).padding(start = 4.dp), color = SosColors.onSurface, style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val conversations = owner.sessions + owner.dives
-            CrewmateSignals(conversations.any { it.sessionId in waiting }, conversations.any { it.sessionId in unread })
-            ChatIcon.Right.Draw(SosColors.onSurfaceVariant)
+    items(catalog, key = { "crewmate:${it.id}" }) { owner ->
+        var removing by remember { mutableStateOf<Crewmate?>(null) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).clip(CompactShape).choiceBackground(owner.id == state.crewmateId)
+                .clickable(enabled, role = Role.Button) { open(owner.id) }
+                .heightIn(min = 52.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CrewmateIcon(owner.hasWorkingDive(waiting), ChatIcon.Compass, Modifier.size(28.dp))
+                Text(owner.name, Modifier.weight(1f).padding(start = 4.dp), color = SosColors.onSurface, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val conversations = owner.sessions + owner.dives
+                CrewmateSignals(conversations.any { it.sessionId in waiting }, conversations.any { it.sessionId in unread })
+                ChatIcon.Right.Draw(SosColors.onSurfaceVariant)
+            }
+            if (state.crewmatePermanentDelete) DeleteButton("Delete Crewmate ${owner.name}", enabled && !state.crewmateBusy) {
+                controller.clearCrewmateError()
+                removing = owner
+            }
+        }
+        removing?.let { target ->
+            DeleteCrewmateDialog(state, controller, target, owner.revision != target.revision) { removing = null }
         }
     }
-    val (deleted, active) = catalog.partition { it.deleted }
-    rows(active)
-    if (deleted.isNotEmpty()) {
-        item { Muted("Deleted", Modifier.padding(12.dp)) }
-        rows(deleted)
-    }
     item { CrewmateDivider() }
+}
+
+@Composable
+private fun DeleteCrewmateDialog(state: MobileState, controller: MobileController, target: Crewmate, stale: Boolean, close: () -> Unit) {
+    fun cancel() {
+        if (state.crewmateBusy) return
+        controller.clearCrewmateError()
+        close()
+    }
+    SettingsDialog("Delete ${target.name} permanently?", ::cancel, text = {
+        Text("This will permanently delete this Crewmate, its dives, sessions, memories, logbook, triggers, and the flows and jobs it owns.")
+        Text("Linked user flows and project files will be kept.")
+        Text("This cannot be undone.")
+        if (stale) Failure("The saved revision changed. Close and reopen to review it.")
+        state.crewmateError?.let { Failure(it) }
+    }, confirmButton = {
+        if (state.crewmateBusy) Progress("Deleting Crewmate…")
+        else DeleteButton("Confirm permanent deletion of Crewmate ${target.name}", !stale && state.crewmateError == null) {
+            controller.deleteCrewmate(target)
+        }
+    }, dismissButton = {
+        val focus = remember { FocusRequester() }
+        TextButton(::cancel, Modifier.focusRequester(focus).focusProperties { canFocus = true },
+            enabled = !state.crewmateBusy) { Text("Cancel") }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+    })
 }
 
 @Composable
@@ -211,7 +244,6 @@ internal fun CrewmateScreen(state: MobileState, controller: MobileController, ro
             if (state.crewmateBusy) Progress("Loading Crewmate…") else Muted("Crewmate unavailable.", Modifier.padding(16.dp))
             return@Column
         }
-        if (owner.deleted) DeletedCrewmateNotice()
         when (route.page) {
             CrewmatePage.OVERVIEW -> CrewmateOverview(owner, state, actions)
             CrewmatePage.SESSIONS, CrewmatePage.DIVES -> CrewmatePicker(owner, state, route.page == CrewmatePage.SESSIONS, actions)
@@ -229,11 +261,6 @@ internal fun CrewmateScreen(state: MobileState, controller: MobileController, ro
             CrewmatePage.CREATE -> Unit
         }
     }
-}
-
-@Composable
-internal fun DeletedCrewmateNotice() {
-    Muted("Deleted Crewmate · Read-only", Modifier.padding(16.dp))
 }
 
 @Composable
@@ -369,7 +396,7 @@ private fun CrewmatePicker(owner: Crewmate, state: MobileState, direct: Boolean,
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SessionSearch(query, { query = it; list.requestScrollToItem(0) }, Modifier.weight(1f), "Search $label")
-            if (!owner.deleted) Button({ actions.chat(owner.id, direct, "") }, enabled = state.canStartNew, shape = CompactShape,
+            Button({ actions.chat(owner.id, direct, "") }, enabled = state.canStartNew, shape = CompactShape,
                 modifier = if (direct) Modifier.heightIn(min = 48.dp) else Modifier,
                 contentPadding = PaddingValues(horizontal = if (direct) 10.dp else 14.dp)) {
                 if (direct) {

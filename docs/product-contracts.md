@@ -957,8 +957,9 @@ REPLACE_ALL ["old value","new value"]
   submission each require explicit user direction and normal flow permissions.
   Show owned flows separately from linkable user flows under **Profile → Flows**.
 - Bind each turn to the configuration in effect when it starts. Apply edits on
-  the next turn. Keep old flow definitions readable after changes or deletion;
-  never replay an action or recover permissions from a revision.
+  the next turn. Keep old flow definitions readable in the Crewmate's revisions
+  after editing or removing a flow. Never replay actions or recover permissions
+  from a revision.
 - Crewmate notes span its Sessions and dives. With writable memory, default
   to `crewmate_memory` for durable preferences and workflows specific to this
   Crewmate. Recurrence alone does not imply global scope. Use `dive_memory`
@@ -989,19 +990,25 @@ REPLACE_ALL ["old value","new value"]
   of answers or questions. Keep explicit user messages and exchanges intact.
   Filter by source or conversation and follow links to Sessions and dives
   without exposing the hidden routing transcript.
-- On web, each active Crewmate row has a separate **…** menu with **Edit** and
-  **Delete**. Opening it does not select the Crewmate or change the current
-  conversation. **Edit** and the dive page pencil open the same dialog for
-  **Name** and **Main mission** (the profile Description), preserving links and
-  other settings. **Delete** asks for confirmation by name, focuses **Cancel**
-  and uses a labeled trash icon to confirm.
-- On mobile, edit **Name** and **Description** in **Profile**. Bind profile
-  edits and deletion to the displayed revision. Keep drafts on failure and
-  never retry a mutation automatically.
-- On deletion, remove the Crewmate from active lists and link choices and stop
-  future automation. Keep dives, Sessions, histories, revisions and all other
-  linked data. Both clients offer a separate **Deleted** list for read-only
-  browsing, not new work, editing or restoration.
+- On web, use the Crewmate row's **…** menu for **Edit** and the trash action.
+  **Edit** and the dive page pencil open the same dialog for **Name** and
+  **Main mission** (the profile Description), preserving links and other settings.
+  On mobile, edit **Name** and **Description** in **Profile** and put the trash
+  action directly on the Crewmate row. Opening the menu or confirmation must
+  not select the Crewmate or change the current conversation.
+- On both clients, name the Crewmate and explain the irreversible loss of its
+  Sessions, dives, histories, memories, automations, owned flows and jobs.
+  Focus **Cancel**. Use accessible, icon-only trash buttons for deletion and
+  confirmation. Bind edits and deletion to the displayed revision. Keep drafts
+  on failure, show the error and never retry a mutation automatically.
+- Refuse deletion during active work rather than cancelling it. On success,
+  close affected idle conversations on every client and remove the Crewmate
+  from lists and link choices. There is no **Deleted** list or restore action.
+  Purge its private data, including revisions, Logbook and attributable job
+  journals. Leave project files, linked user flows and other Crewmates intact.
+  Leave idle Implement worktrees in place without blocking deletion or migration.
+  Remove live links and dependent triggers, but keep explicitly shared messages
+  readable on the surviving side without offering a reply to the missing peer.
 - **Sessions** opens a full chat with a searchable session selector and **New**.
   Show at most one shortcut in the web sidebar or mobile Crewmate overview,
   for the most recently active Session only if its last activity was at most

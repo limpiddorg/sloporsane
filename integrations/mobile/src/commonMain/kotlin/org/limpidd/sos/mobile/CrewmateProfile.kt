@@ -86,7 +86,7 @@ private fun ProfileEditor(state: MobileState, controller: MobileController, crew
     var changed by rememberSaveable(crewmate?.id, stateSaver = crewmateDraftSaver) { mutableStateOf<CrewmateDraft?>(null) }
     val draft = changed ?: current
     fields(draft) { next -> changed = next.takeIf { it != current } }
-    if (current.revision != draft.revision || state.crewmateCatalog.crewmates.any { it.deleted && it.id in draft.peers }) {
+    if (current.revision != draft.revision || draft.peers.any { peer -> state.crewmateCatalog.crewmates.none { it.id == peer } }) {
         Text("The saved revision changed. Reload it before editing again.", color = Coral)
         SecondaryButton("Reload revision", !state.crewmateBusy) { controller.clearCrewmateError(); changed = null }
         return
@@ -128,14 +128,6 @@ private fun LinkChoices(options: Map<String, String>, original: List<String>, se
 @Composable
 internal fun CrewmateFlows(state: MobileState, controller: MobileController, crewmate: Crewmate,
                             back: () -> Unit, openFlow: (String) -> Unit) {
-    if (crewmate.deleted) {
-        val saved = crewmate.revisions.lastOrNull()?.flows.orEmpty()
-        ScreenColumn {
-            if (saved.isEmpty()) Muted("No links.")
-            for (flow in saved) SettingsRow(flow.name, flow.id, Modifier.fillMaxWidth(), trailing = {})
-        }
-        return
-    }
     val flows = state.crewmateCatalog.flows
     val owned = flows.filter { it.crewmateId == crewmate.id }
     val available = flows.filter { it.crewmateId.isEmpty() }.associate { it.id to it.name }
@@ -163,8 +155,7 @@ internal fun CrewmateFlows(state: MobileState, controller: MobileController, cre
 
 @Composable
 internal fun CoCrewmateLinks(state: MobileState, controller: MobileController, crewmate: Crewmate, back: () -> Unit) {
-    if (crewmate.deleted) return
-    val choices = state.crewmateCatalog.crewmates.filter { !it.deleted && it.id != crewmate.id }.associate { it.id to it.name }
+    val choices = state.crewmateCatalog.crewmates.filter { it.id != crewmate.id }.associate { it.id to it.name }
     Muted("Choose which Crewmates to link to ${crewmate.name}.")
     ProfileEditor(state, controller, crewmate, back, { back() }) { draft, change ->
         if (choices.isEmpty()) Muted("Create another Crewmate to link it here.")
@@ -205,21 +196,14 @@ internal fun CrewmateProfile(state: MobileState, controller: MobileController, c
     var section by rememberSaveable(crewmate?.id) { mutableStateOf<ProfileSection?>(null) }
     fun close() { section = null }
     ScreenColumn {
-        if (crewmate?.deleted == true) {
-            Text(crewmate.name, style = MaterialTheme.typography.titleMedium)
-            Text(crewmate.prompt)
-        } else ProfileEditor(state, controller, crewmate, back, onSaved) { draft, change ->
+        ProfileEditor(state, controller, crewmate, back, onSaved) { draft, change ->
             Field("Name", draft.name, { change(draft.copy(name = it)) }, enabled = !state.crewmateBusy)
             Field("Description", draft.prompt, { change(draft.copy(prompt = it)) }, lines = 5, enabled = !state.crewmateBusy)
         }
         if (crewmate != null) Column(Modifier.padding(top = 16.dp)) {
             HorizontalDivider()
             for (page in ProfileSection.entries) {
-                val detail = when {
-                    page == ProfileSection.HISTORY -> "Revision ${crewmate.revision}"
-                    page == ProfileSection.PEERS && crewmate.deleted -> "Shared messages"
-                    else -> page.detail
-                }
+                val detail = if (page == ProfileSection.HISTORY) "Revision ${crewmate.revision}" else page.detail
                 SettingsRow(page.label, detail, Modifier.fillMaxWidth().clickable(!state.crewmateBusy, role = Role.Button) {
                     controller.clearCrewmateError()
                     section = page
@@ -250,7 +234,7 @@ private data class EditNote(val note: CrewmateNote? = null, val delete: Boolean 
 internal fun CrewmateNotes(state: MobileState, controller: MobileController, crewmate: Crewmate,
                             dive: CrewmateConversation? = null) {
     var scope by rememberSaveable(crewmate.id, dive?.sessionId) { mutableStateOf(dive?.sessionId.orEmpty()) }
-    var editing by remember(scope, crewmate.deleted) { mutableStateOf<EditNote?>(null) }
+    var editing by remember(scope) { mutableStateOf<EditNote?>(null) }
     val choices = mapOf("" to "All dives") + crewmate.dives.associate { it.sessionId to it.displayTitle }
     val notes = if (scope.isEmpty()) crewmate.memories else crewmate.dives.find { it.sessionId == scope }?.memories
     val enabled = state.connected && !state.crewmateBusy
@@ -258,7 +242,7 @@ internal fun CrewmateNotes(state: MobileState, controller: MobileController, cre
         CrewmateSelect("Memory scope", scope, choices, editing == null) { scope = it }
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (scope.isEmpty()) "Crewmate notes" else "Dive notes", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            if (!crewmate.deleted) Button({ editing = EditNote() }, enabled = enabled && notes != null, shape = CompactShape) {
+            Button({ editing = EditNote() }, enabled = enabled && notes != null, shape = CompactShape) {
                 ChatIcon.Plus.Draw(LocalContentColor.current)
                 Spacer(Modifier.width(8.dp))
                 Text("Add note")
@@ -269,7 +253,6 @@ internal fun CrewmateNotes(state: MobileState, controller: MobileController, cre
         for (note in notes.orEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(note.text, Modifier.weight(1f))
-                if (crewmate.deleted) return@Row
                 IconButton({ editing = EditNote(note) }, Modifier.semantics { contentDescription = "Edit note" }, enabled) {
                     ChatIcon.Pencil.Draw(LocalContentColor.current)
                 }

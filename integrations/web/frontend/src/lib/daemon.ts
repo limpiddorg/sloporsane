@@ -54,7 +54,8 @@ export function emptyState(): LiveState {
 const logbookPageSize = 50;
 function crewmateState(previous: CrewmateState, state: CrewmateState, crewmateId?: string, before?: string): CrewmateState {
   const cached = new Map(previous.crewmates.map(crew => [crew.id, crew]));
-  const crewmates = state.crewmates.map(crew => {
+  // Older daemons include logically deleted profiles in the same catalog.
+  const crewmates = state.crewmates.filter(crew => !('deleted' in crew && crew.deleted === true)).map(crew => {
     const old = cached.get(crew.id);
     const page = crew.logbook;
     if (!page) return crew;
@@ -340,6 +341,8 @@ export class DaemonConnection {
       return Promise.reject(new Error('Wait for the session to be restored before making changes.'));
     if (!this.state.info.crewmates && (type.startsWith('crewmate.') || (type === 'message.send' && fields.crewmateId)))
       return Promise.reject(new Error('Crewmates are unavailable on this daemon.'));
+    if (type === 'crewmate.delete' && this.state.info.crewmate_permanent_delete !== true)
+      return Promise.reject(new Error('Update the daemon to permanently delete Crewmates.'));
     if (this.pending.size >= 64) return Promise.reject(new Error('Too many pending requests.'));
     if (typeof fields.text === 'string' && new TextEncoder().encode(fields.text).length > 100000)
       return Promise.reject(new Error('Message exceeds the daemon text limit of 100,000 bytes.'));
@@ -485,7 +488,7 @@ export class DaemonConnection {
   private updateInfo(info: Payload | undefined) {
     if (!info) return;
     this.legacyCrewmates = !!info.navigators && !info.crewmates;
-    this.state.info = this.legacyCrewmates ? { ...info, crewmates: true } : info;
+    this.state.info = this.legacyCrewmates ? { ...info, crewmates: true, crewmate_permanent_delete: false } : info;
     const wait = info.send_wait_ms;
     if (typeof wait === 'number') this.state.sendDeadline = wait > 0 ? performance.now() + wait : 0;
     if (info.execution_model || info.auto_plan_running) this.state.running = true;
@@ -719,7 +722,14 @@ export class DaemonConnection {
       }
       this.settle(event);
     } else if (type === 'crewmate.state') {
-      this.state.crewmates = crewmateState(this.state.crewmates, event.state, event.crewmateId, event.before);
+      const previous = this.state.crewmates;
+      this.state.crewmates = crewmateState(previous, event.state, event.crewmateId, event.before);
+      // The catalog can arrive before the daemon's session.reset. Never turn a
+      // removed dive into an ordinary editable conversation in the meantime.
+      const attached = this.state.info.discussion_id || this.state.session?.id;
+      const owner = attached && previous.crewmates.find(crew => crew.sessions?.some(s => s.sessionId === attached) ||
+        crew.dives.some(v => v.sessionId === attached || v.navigationSessionId === attached));
+      if (owner && !this.state.crewmates.crewmates.some(item => item.id === owner.id)) this.resetSession();
     } else if (type === 'flow.state') {
       // An older refresh must not resurrect acknowledged results or decision actions.
       if (event.flowRevision < (this.state.flowRevision ?? 0)) { this.settle(event); return; }

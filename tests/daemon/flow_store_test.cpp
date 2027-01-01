@@ -1302,6 +1302,7 @@ TEST_F(FlowStoreTest, CrewmateBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheO
     const auto user = store.save(ROOT, flow({{agent("Build")}}));
     store.submit(ROOT, owned, "Check");
     EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
+    EXPECT_THROW(store.purgeCrewmate("crewmate-a"), std::logic_error);
     EXPECT_FALSE(store.hasActiveCrewmateRuns("crewmate-b"));
     const auto source = store.ready(ROOT).at(0);
     store.start(source.runId, "source");
@@ -1310,19 +1311,23 @@ TEST_F(FlowStoreTest, CrewmateBusyIncludesQueuedRunningAndWaitingJobsOnlyForTheO
     const auto human = store.ready(ROOT).at(0);
     store.start(human.runId, "validator");
     EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
+    EXPECT_THROW(store.purgeCrewmate("crewmate-a"), std::logic_error);
     store.decide(ROOT, human.runId, "validator", true, "");
     complete(store, store.ready(ROOT).at(0));
     store.submit(ROOT, user, "Build");
     EXPECT_FALSE(store.hasActiveCrewmateRuns("crewmate-a"));
 }
 
-TEST_F(FlowStoreTest, DeletedCrewmateKeepsHistoryButCannotSubmitTriggerOrFireTimersAfterRestart) {
+TEST_F(FlowStoreTest, PendingCrewmateDeletionHidesFlowsAndJobsButPreservesOwnershipUntilPurge) {
     bool deleted = false;
     const auto isDeleted = [&](const std::string& id) { return deleted && id == "crewmate-a"; };
     const auto clock = [&] { return now; };
     FlowStore store(directory, clock, isDeleted);
-    const auto owned = store.save(ROOT, timedBatch(), {}, "crewmate-a");
     const auto user = store.save(ROOT, timedBatch());
+    store.save(ROOT, timedBatch(), {}, "crewmate-b");
+    const auto visible = store.list(ROOT);
+    const auto catalog = store.catalog(ROOT);
+    const auto owned = store.save(ROOT, timedBatch(), {}, "crewmate-a");
     store.submit(ROOT, owned, "Check");
     const auto source = store.ready(ROOT).at(0);
     complete(store, source);
@@ -1333,7 +1338,13 @@ TEST_F(FlowStoreTest, DeletedCrewmateKeepsHistoryButCannotSubmitTriggerOrFireTim
 
     deleted = true;
     EXPECT_FALSE(store.nextDeadline());
-    EXPECT_FALSE(store.list(ROOT).at("batches").at(0).at("canTrigger"));
+    EXPECT_EQ(store.list(ROOT), visible);
+    EXPECT_EQ(store.catalog(ROOT), catalog);
+    EXPECT_THROW(store.exportBlueprint(ROOT, owned), std::invalid_argument);
+    EXPECT_THROW(store.definition(ROOT, owned), std::invalid_argument);
+    EXPECT_THROW(store.jobs(ROOT, owned), std::invalid_argument);
+    EXPECT_THROW(store.job(ROOT, owned, source.runId), std::invalid_argument);
+    EXPECT_THROW(store.read(ROOT, source.runId), std::invalid_argument);
     EXPECT_THROW(store.submit(ROOT, owned, "Again"), std::logic_error);
     EXPECT_THROW(store.trigger(ROOT, owned, "Join", {source.runId}), std::logic_error);
     now += 5'000;
@@ -1341,8 +1352,14 @@ TEST_F(FlowStoreTest, DeletedCrewmateKeepsHistoryButCannotSubmitTriggerOrFireTim
     EXPECT_FALSE(reopened.nextDeadline());
     reopened.expireTimers();
     EXPECT_TRUE(reopened.readyTriggeredJobs().empty());
-    const auto after = reopened.list(ROOT);
-    for (const auto* key : {"flows", "tasks", "runs", "queues"}) EXPECT_EQ(after.at(key), before.at(key));
+    EXPECT_EQ(reopened.list(ROOT), visible);
+    EXPECT_THROW(reopened.exportBlueprint(ROOT, owned), std::invalid_argument);
+    EXPECT_EQ(reopened.crewmateId(ROOT, owned), "crewmate-a");
+    EXPECT_EQ(reopened.crewmateSessions("crewmate-a"), std::set<std::string>{"session-" + source.runId});
+    reopened.purgeCrewmate("crewmate-a");
+    EXPECT_THROW(reopened.crewmateId(ROOT, owned), std::invalid_argument);
+    EXPECT_EQ(reopened.list(ROOT), visible);
+    EXPECT_FALSE(reopened.ownsSession("session-" + source.runId));
 
     reopened.submit(ROOT, user, "Build");
     complete(reopened, reopened.ready(ROOT).at(0));
@@ -1369,41 +1386,114 @@ TEST_F(FlowStoreTest, DeletedCrewmateCannotStartAQueuedJobOrResumeAFailedOne) {
     deleted = true;
     EXPECT_TRUE(store.ready(ROOT).empty());
     EXPECT_THROW(store.start(queued.runId, "stale"), std::logic_error);
-    EXPECT_FALSE(store.list(ROOT).at("runs").at(0).at("canResume"));
+    EXPECT_TRUE(store.list(ROOT).at("runs").empty());
+    EXPECT_TRUE(store.hasActiveCrewmateRuns("crewmate-a"));
+    EXPECT_THROW(store.purgeCrewmate("crewmate-a"), std::logic_error);
     EXPECT_THROW(store.resume(ROOT, failed.runId, "failed"), std::logic_error);
 }
 
-TEST_F(FlowStoreTest, CompletedJobConversationKeepsItsCrewmateGuardAfterRestart) {
+TEST_F(FlowStoreTest, CrewmatePurgeRemovesCompactedJobsAndDeletedFlowsButKeepsLinkedAndOtherJobs) {
     SessionInfo job, linked;
     job.flowJob = linked.flowJob = true;
     std::string owner;
+    std::string otherJob, removedJob;
+    std::vector<FlowChange> changes;
     {
         SessionRegistry registry(directory, {});
         auto& store = registry.flows();
         const auto user = store.save(ROOT, flow({{agent("Build")}}));
         owner = registry.crewmates().apply(ROOT, {{"type", "crewmate.save"}, {"name", "Reviewer"},
             {"prompt", "Review builds"}, {"flowIds", {user}}, {"cocrewmateIds", json::array()}}, store);
-        const auto owned = store.save(ROOT, flow({{agent("Review")}}), {}, owner);
-        store.submit(ROOT, owned, "Check");
+        const auto owned = store.save(ROOT, flow({{agent("Review")}}), [&](FlowChange change, const auto& commit) {
+            changes.push_back(std::move(change));
+            commit();
+        }, owner);
         store.submit(ROOT, user, "Build");
-        for (const auto& run : store.ready(ROOT)) {
-            auto& info = run.flowId == owned ? job : linked;
-            info.id = "session-" + run.runId;
-            complete(store, run);
-        }
-        ASSERT_FALSE(job.id.empty());
-        ASSERT_FALSE(linked.id.empty());
+        const auto build = store.ready(ROOT).at(0);
+        complete(store, build);
+        linked.id = "session-" + build.runId;
+        store.submit(ROOT, owned, "Check");
+        const auto check = store.ready(ROOT).at(0);
+        complete(store, check);
+        job.id = "session-" + check.runId;
         EXPECT_FALSE(store.hasActiveCrewmateRuns(owner));
         EXPECT_EQ(registry.crewmateOwner(job), owner);
         EXPECT_NO_THROW(registry.requireCrewmateWritable(job));
+        store.deleteRun(ROOT, check.runId);
+        EXPECT_EQ(registry.crewmateOwner(job), owner);
+        store.submit(ROOT, owned, "Review again");
+        const auto removed = store.ready(ROOT).at(0);
+        complete(store, removed);
+        removedJob = "session-" + removed.runId;
+        store.deleteFlow(ROOT, owned);
+        const auto peer = registry.crewmates().apply(ROOT, {{"type", "crewmate.save"}, {"name", "Other"},
+            {"prompt", "Test"}, {"flowIds", json::array()}, {"cocrewmateIds", json::array()}}, store);
+        const auto other = store.save(ROOT, flow({{agent("Test")}}), {}, peer);
+        store.submit(ROOT, other, "Test");
+        const auto run = store.ready(ROOT).at(0);
+        complete(store, run);
+        otherJob = "session-" + run.runId;
+    }
+    {
+        SessionRegistry registry(directory, {});
+        auto& store = registry.flows();
+        EXPECT_EQ(store.crewmateSessions(owner), (std::set<std::string>{job.id, removedJob}));
+        EXPECT_TRUE(store.crewmateSessions("").empty());
+        EXPECT_THROW(store.purgeCrewmate(""), std::invalid_argument);
         registry.crewmates().apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", owner}, {"revision", 1}}, store);
         EXPECT_THROW(registry.requireCrewmateWritable(job), std::logic_error);
+        store.purgeCrewmate(owner);
+        registry.crewmates().finishDeletion(owner);
     }
     SessionRegistry restored(directory, {});
-    EXPECT_EQ(restored.crewmateOwner(job), owner);
-    EXPECT_THROW(restored.requireCrewmateWritable(job), std::logic_error);
+    auto& store = restored.flows();
+    store.purgeCrewmate(owner);
+    EXPECT_TRUE(store.crewmateSessions(owner).empty());
+    EXPECT_FALSE(store.ownsSession(job.id));
+    EXPECT_FALSE(store.ownsSession(removedJob));
+    EXPECT_THROW(store.navigate(ROOT, changes, true, false), std::logic_error);
+    EXPECT_TRUE(store.ownsSession(otherJob));
+    EXPECT_TRUE(store.ownsSession(linked.id));
+    EXPECT_EQ(store.list(ROOT).at("runs").size(), 2u);
     EXPECT_TRUE(restored.crewmateOwner(linked).empty());
     EXPECT_NO_THROW(restored.requireCrewmateWritable(linked));
+}
+
+TEST_F(FlowStoreTest, MigratesOnlyAttributableJournalsAndPreservesOwnershipUntilPurgeCommits) {
+    FlowStore original(directory);
+    const auto id = original.save(ROOT, flow({{agent("A")}}), {}, "crewmate-a");
+    original.submit(ROOT, id, "Compacted before migration");
+    const auto lost = original.ready(ROOT).at(0);
+    complete(original, lost);
+    original.deleteRun(ROOT, lost.runId);
+    original.submit(ROOT, id, "Still attributable");
+    const auto known = original.ready(ROOT).at(0);
+    complete(original, known);
+    {
+        SessionDatabase db(directory / "flows.sqlite");
+        db.execute("ALTER TABLE sessions DROP COLUMN navigatorId");
+    }
+    std::ofstream(directory / "flows.json") << json{{"schema", 11}};
+    const std::set<std::string> sessions{"session-" + known.runId};
+    FlowStore migrated(directory);
+    ASSERT_EQ(migrated.crewmateSessions("crewmate-a"), sessions);
+    const auto before = migrated.list(ROOT);
+    SessionDatabase db(directory / "flows.sqlite");
+    db.execute("CREATE TRIGGER fail BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'disk error'); END");
+    EXPECT_THROW(migrated.purgeCrewmate("crewmate-a"), std::runtime_error);
+    EXPECT_EQ(migrated.list(ROOT), before);
+    EXPECT_EQ(migrated.crewmateSessions("crewmate-a"), sessions);
+    db.execute("DROP TRIGGER fail");
+    FlowStore retry(directory);
+    EXPECT_EQ(retry.list(ROOT), before);
+    retry.deleteRun(ROOT, known.runId);
+    FlowStore reopened(directory);
+    EXPECT_EQ(reopened.crewmateSessions("crewmate-a"), sessions);
+    reopened.purgeCrewmate("crewmate-a");
+    FlowStore clean(directory);
+    EXPECT_TRUE(clean.list(ROOT).at("flows").empty());
+    EXPECT_TRUE(clean.ownsSession("session-" + lost.runId));
+    EXPECT_FALSE(clean.ownsSession("session-" + known.runId));
 }
 
 TEST_F(FlowStoreTest, CrewmateOwnershipSurvivesUndoAndRedoAcrossRestarts) {

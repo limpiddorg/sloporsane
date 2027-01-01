@@ -36,7 +36,7 @@
           </Button>
         {:else}<strong>Crewmates</strong>{/if}
         <button type="button" class="icon-control" title="Refresh" aria-label="Refresh Crewmates" disabled={props.busy} onclick={() => props.oncommand('list', {})}><Icon name="refresh" /></button>
-        {#if activity && crewmate && !crewmate.deleted}
+        {#if activity && crewmate}
           <Button disabled={props.busy} onclick={() => props.onedit(crewmate!)}><Icon name="pencil" size="sm" /> Edit Crewmate</Button>
           {#if props.section === 'dives'}
             <Button variant="primary" disabled={!props.canChooseSession} onclick={() => props.ondive(props.crewmateId)}><Icon name="plus" /> New dive</Button>
@@ -45,12 +45,10 @@
       </header>
       <div class="page">
         {#if props.error}<Notice tone="error" title={props.error} />{/if}
-        {#if crewmate?.deleted}<p class="secondary">Deleted Crewmate · Read-only</p>{/if}
         {#if props.section === 'create' || (crewmate && props.section === 'profile')}
           <CrewmateSettings {...props} {crewmate} />
         {:else if crewmate}
           <CrewmatePage {...props} {crewmate} {running} />
-        {:else if !props.crewmateId}<p role="status">No active Crewmates.</p>
         {:else}<p role="status">{props.busy ? 'Loading Crewmate…' : 'Crewmate unavailable.'}</p>{/if}
       </div>
     </section>

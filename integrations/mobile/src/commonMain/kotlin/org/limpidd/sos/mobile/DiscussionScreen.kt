@@ -493,8 +493,7 @@ internal fun DiscussionScreen(
         }
         if (readOnly) {
             Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-                if (state.deletedCrewmate) DeletedCrewmateNotice()
-                else if (crewmateActions != null) CompletedDiveNotice(state.canStartNew) {
+                if (crewmateActions != null) CompletedDiveNotice(state.canStartNew) {
                     crewmateActions.chat(state.crewmateId, false, "")
                 }
             }

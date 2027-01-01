@@ -213,9 +213,7 @@
   let crewmateFocus = $state<string>();
   let sessionPicker = $state('');
   const crewmates = $derived(live.crewmates.crewmates);
-  const activeCrewmates = $derived(crewmates.filter(item => !item.deleted));
-  const deletedCrewmates = $derived(crewmates.filter(item => item.deleted));
-  let showDeleted = $state(false);
+  const canDeleteCrewmate = $derived(live.info.crewmate_permanent_delete === true);
   let crewmateChange = $state.raw<{ crewmate: Crewmate; deleting: boolean }>();
   const pickerOwner = $derived(crewmates.find(item => item.id === sessionPicker));
   function attachedDive(dive: Dive) {
@@ -228,9 +226,8 @@
   const crewmateSession = $derived(!!globalSession || !!newConversation?.crewmateSession);
   const dive = $derived(diveOwner?.dives.find(attachedDive));
   const navigation = $derived(!!dive?.navigationSessionId && dive.navigationSessionId === live.session?.id);
-  const deletedCrewmate = $derived(!!diveOwner?.deleted);
   const completedDive = $derived(dive?.status === 'completed');
-  const readOnlyDive = $derived(navigation || deletedCrewmate || completedDive);
+  const readOnlyDive = $derived(navigation || completedDive);
   const diveTabs = $derived(!navigation && !!dive?.exchanges.length);
   let diveTab = $state<'discussion' | 'peers'>('discussion');
   function selectDiveTab(value: string) {
@@ -357,23 +354,43 @@
   }
   async function confirmCrewmateChange(fields: Record<string, unknown>) {
     const { crewmate, deleting } = crewmateChange!;
+    if (deleting && !canDeleteCrewmate) return 'Update the daemon to permanently delete Crewmates.';
     const result = await request(deleting ? 'crewmate.delete' : 'crewmate.save', fields);
-    if (result?.type !== 'crewmate.state') {
+    if (result?.type !== 'crewmate.state' || (deleting && crewmates.some(item => item.id === crewmate.id))) {
       const failure = error || 'The Crewmate change was not confirmed.';
       error = '';
       connection.clearError();
       refreshCrewmates();
       return failure;
     }
-    if (deleting && crewmateId === crewmate.id) {
-      crewmateId = activeCrewmates[0]?.id ?? '';
+    batchNotice = deleting ? `“${crewmate.name}” permanently deleted.` : 'Changes saved.';
+  }
+  function closeCrewmateChange() {
+    crewmateChange = undefined;
+    void tick().then(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.more-crewmate, .crewmate-heading button')?.focus();
+    });
+  }
+  // Both the delete acknowledgement and another client's refresh replace the catalog.
+  $effect.pre(() => {
+    const missing = (id: string) => !crewmates.some(item => item.id === id);
+    if (crewmateChange && (missing(crewmateChange.crewmate.id) || (crewmateChange.deleting && !canDeleteCrewmate))) closeCrewmateChange();
+    if (sessionPicker && missing(sessionPicker)) sessionPicker = '';
+    if (crewmateId && missing(crewmateId)) {
+      crewmateId = crewmates[0]?.id ?? null;
       crewmateSection = 'dives';
       crewmateFocus = flowReturnDive = undefined;
     }
-    batchNotice = deleting ? `“${crewmate.name}” removed from active Crewmates.` : 'Changes saved.';
-  }
+    if (newConversation && missing(newConversation.crewmateId)) {
+      newConversation = undefined;
+      composerDrafts.delete('');
+      composer = emptyDraft();
+      editingImage = undefined;
+      attachmentDetail = null;
+    }
+  });
   async function openDive(id: string, sessionId?: string, asSession = false) {
-    if (!canChooseSession || (!sessionId && !activeCrewmates.some(item => item.id === id))) return;
+    if (!canChooseSession || !crewmates.some(item => item.id === id)) return;
     sessionPicker = '';
     if (sessionId && sessionId === live.session?.id && !switchingSession && !live.restoring) {
       selectFlow(null);
@@ -702,7 +719,7 @@
     canReevaluate ? 'Re-evaluate Switch' : run?.awaitingDecision ? 'Send' : '');
   const decisionText = $derived(run?.humanValidation && !run.awaitingDecision && (run.status === 'success' || run.status === 'failure')
     ? run.decisionText : undefined);
-  let home = $derived(!deletedCrewmate && !dive && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
+  let home = $derived(!dive && !switchJob && !run?.validationContext && !decisionText && !live.info.ephemeral && !implementing && !displayMessages.length && !working && !live.restoring && !live.navigating);
   let workspace = $derived(live.info.workspace || live.session?.workspace || '');
   const gitLabel = $derived(git?.path === workspace ? git?.label : '');
   const gitQuery = $derived(live.connected && !live.restoring && !live.navigating && !working && !worktreesOpen ? workspace : '');
@@ -719,7 +736,7 @@
     return () => { active = false; };
   });
   const fileKey = $derived(live.connected && !live.restoring && !live.navigating && !switchingSession && live.session &&
-    !live.session.frozen && !implementing && !archived && !deletedCrewmate && !live.info.active_implementation_id ? live.fileKey : undefined);
+    !live.session.frozen && !implementing && !archived && !live.info.active_implementation_id ? live.fileKey : undefined);
   const desktopPanelId = 'agent-desktop';
   let desktopTrigger = $state<HTMLButtonElement>();
   let visible = $state(!document.hidden);
@@ -768,7 +785,7 @@
     (filePreview || desktop.expanded) && !suggestionsOpen ? [['Esc', 'Close preview']] :
     child ? [['PgUp/PgDn', 'Scroll'], ['Esc', 'Back']] :
     inspecting && !focused?.closest('.implementation-attention') ? implementationHelp :
-    deletedCrewmate || completedDive ? [['PgUp/PgDn', 'Scroll']] :
+    completedDive ? [['PgUp/PgDn', 'Scroll']] :
     live.permission || live.question ? [['←/→', 'Choose'], ['Enter', 'Confirm'], ['Esc', 'Cancel']] :
     currentDiveStatus === 'Paused' && live.running && !navigation ? [['PgUp/PgDn', 'Scroll']] :
     inspecting ? implementationHelp : suggestionsOpen ? [['Tab / ↑/↓', 'Suggestion'], ['Enter', 'Insert'], ['Esc', 'Dismiss']] :
@@ -958,6 +975,20 @@
       else composer = composerDrafts.get(id) ?? emptyDraft();
       composerDrafts.set(id, composer); composerSession = id; queuedReady = false;
     }
+    if (next.crewmates !== live.crewmates && (composerDrafts.size || inboxParent?.sessionId)) {
+      const current = new Set(next.crewmates.crewmates.map(owner => owner.id));
+      for (const owner of crewmates) {
+        if (current.has(owner.id)) continue;
+        for (const chat of [...owner.dives, ...(owner.sessions ?? [])]) {
+          composerDrafts.delete(chat.sessionId);
+          if (chat.navigationSessionId) composerDrafts.delete(chat.navigationSessionId);
+          const back = inboxParent?.sessionId;
+          if (back && (back === chat.sessionId || back === chat.navigationSessionId)) {
+            inboxParent = { sessionId: null, temporary: false };
+          }
+        }
+      }
+    }
     // A replacement socket can announce empty live state before its snapshot arrives.
     // Keep the mounted conversation, but use the new connection's action locks.
     live = next.recovery && joinedSession === id ? { ...next, info: live.info, implementation: live.implementation,
@@ -996,6 +1027,11 @@
         if (taggingId === event.sessionId) tagsDialog.close();
       }
       if (event.code === 'send_cooldown') pulse++;
+      if (event.type === 'request.failed' && event.code === 'crewmate_cleanup_pending') {
+        // Deletion already committed. Keep the warning visible after the catalog refresh closes the dialog.
+        if (crewmateChange?.deleting) closeCrewmateChange();
+        batchNotice = event.error || 'Crewmate deleted. Cleanup will resume when the daemon restarts.';
+      }
       if (event.type === 'connection.closed' || event.continued || event.header?.purpose === 'navigation' ||
           event.type === 'message.accepted' || event.type === 'session.created') retraction = undefined;
       if (retraction && event.type === 'harness.message_arrived' && retraction.messageId.startsWith('outgoing:')) {
@@ -1115,6 +1151,12 @@
     // The daemon processes a session switch after the send, preserving the running turn.
     // Keep their locks independent so either acknowledgement releases only its own lock.
     const message = type === 'message.send' || type === 'flow.resume' || type === 'flow.chat';
+    if (type === 'message.send' && live.session) {
+      const id = live.session.id;
+      if (diveIds.has(id) || diveIds.has(live.info.discussion_id) || live.session.dive || live.sessions.some(s => s.id === id && s.dive)) {
+        fields = { ...fields, expectedSessionId: id };
+      }
+    }
     const history = type === 'session.history' || type === 'implementation.view';
     const source = composer;
     const sourceTab = tab;
@@ -1200,8 +1242,11 @@
       showConversation(live, visit);
       return true;
     } catch (failure) {
-      if (choice === target) error = failure instanceof Error ? failure.message : String(failure);
-      else if (live.connected) connection.clearError();
+      if (choice === target) {
+        error = failure instanceof Error ? failure.message : String(failure);
+        // A return request may beat the catalog update that invalidates its destination.
+        if (id && inboxParent?.sessionId === id && error === 'Session not found') inboxParent = { sessionId: null, temporary: false };
+      } else if (live.connected) connection.clearError();
       return false;
     } finally {
       switchingSession = false; destination = null;
@@ -1616,7 +1661,7 @@
       return;
     }
     if (inspecting && !target.closest('.implementation-attention')) { inspection?.handleKey(event); return; }
-    if ((deletedCrewmate || completedDive) && !['PageUp', 'PageDown'].includes(event.key)) return;
+    if (completedDive && !['PageUp', 'PageDown'].includes(event.key)) return;
     if (live.question?.type === 'bash_prompt.requested') {
       if (event.key === 'Escape' && !event.ctrlKey) { event.preventDefault(); bashPrompt?.cancel(); }
       return;
@@ -2035,8 +2080,9 @@
           <button type="button" class="icon-control" disabled={!canBrowse} title="New crewmate" aria-label="New crewmate"
             onclick={() => selectCrewmate('', 'create')}><Icon name="plus" /></button>
         </div>
-        {#snippet crewmateRows(items: Crewmate[])}
-          {#each items as item (item.id)}
+        {#if crewmates.length}
+        <nav class="crewmate-list" aria-labelledby="crewmates-heading">
+          {#each crewmates as item (item.id)}
             {@const current = selectedCrewmate === item.id}
             {@const running = item.dives.some(v => diveRunning(v, waitingDives))}
             {@const conversations = [...item.dives, ...(item.sessions ?? [])]}
@@ -2050,13 +2096,12 @@
                 <FlowSignals {unread} {pending} />
                 {#if !unread || !pending}<Icon name={current ? 'chevronDown' : 'chevronRight'} size="sm" />{/if}
               </button>
-              {#if !item.deleted}
-                <IconMenu class="more-crewmate" label={`More actions: ${item.name}`} title="More actions" align="end"
-                  disabled={!ready || readingFiles} items={[
-                    { label: 'Edit', icon: 'pencil', onselect: () => changeCrewmate(item) },
-                    { label: 'Delete', icon: 'trash', danger: true, onselect: () => changeCrewmate(item, true) },
-                  ]}><Icon name="more" /></IconMenu>
-              {/if}
+              <IconMenu class="more-crewmate" label={`More actions: ${item.name}`} title="More actions" align="end"
+                disabled={!ready || readingFiles} items={[
+                  { label: 'Edit', icon: 'pencil', onselect: () => changeCrewmate(item) },
+                  ...(canDeleteCrewmate ? [{ label: `Delete Crewmate: ${item.name}`, icon: 'trash' as const,
+                    iconOnly: true, danger: true, onselect: () => changeCrewmate(item, true) }] : []),
+                ]}><Icon name="more" /></IconMenu>
             </div>
             {#if current}
               <CrewmateSections crewmate={item} sessionId={globalSession?.sessionId} section={selectedSection}
@@ -2064,17 +2109,7 @@
                 onselect={selectCrewmate} onsession={openCrewmateSession} />
             {/if}
           {/each}
-        {/snippet}
-        {#if activeCrewmates.length}
-          <nav class="crewmate-list" aria-labelledby="crewmates-heading">{@render crewmateRows(activeCrewmates)}</nav>
-        {/if}
-        {#if deletedCrewmates.length}
-          <button type="button" class="recent-session deleted-crewmates" aria-expanded={showDeleted} onclick={() => showDeleted = !showDeleted}>
-            <span class="recent-session-title">Deleted</span><Icon name={showDeleted ? 'chevronDown' : 'chevronRight'} size="sm" />
-          </button>
-          {#if showDeleted}
-            <nav class="crewmate-list" aria-label="Deleted Crewmates">{@render crewmateRows(deletedCrewmates)}</nav>
-          {/if}
+        </nav>
         {/if}
       {/if}
       {#if sessionLists.pinned.length}
@@ -2114,10 +2149,7 @@
   </Sidebar>
   {#if crewmateChange}
     <CrewmateRowDialog {...crewmateChange} current={crewmates.find(item => item.id === crewmateChange?.crewmate.id)}
-      ready={ready && !readingFiles} onconfirm={confirmCrewmateChange} onclose={() => {
-        crewmateChange = undefined;
-        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.more-crewmate, .deleted-crewmates')?.focus();
-      }} />
+      ready={ready && !readingFiles} onconfirm={confirmCrewmateChange} onclose={closeCrewmateChange} />
   {/if}
   {#if pickerOwner}
     <CrewmatePicker crewmate={pickerOwner} {canChooseSession} {unreadDives} {waitingDives}
@@ -2197,7 +2229,7 @@
             <Icon name="chevronLeft" size="sm" />Back to dive
           </Button>
           <strong>Navigation history</strong>
-          {#if working && !deletedCrewmate && !completedDive}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
+          {#if working && !completedDive}<Button variant="ghost" aria-label="Cancel execution" disabled={!ready} onclick={cancel}><Icon name="stop" size="sm" />Stop</Button>{/if}
         {:else}
           <TabBar id="dive-tab" panelId="workspace-panel" label="Dive views" value={diveTab} onselect={selectDiveTab}
             items={[
@@ -2221,7 +2253,7 @@
     {#if !feature && live.mcpAuth?.url}<Button onclick={() => feature = 'mcps'}>Continue MCP authorization</Button>{/if}
     {@const activeTab = implementing && !child ? `workspace-tab-${tab}` : diveHeader && diveTabs ? `dive-tab-${diveTab}` : undefined}
     <div class="workspace-body" id="workspace-panel" role={activeTab ? 'tabpanel' : undefined} aria-labelledby={activeTab}>
-      {#if inspecting || frozenDiscussion || archived || child || deletedCrewmate || completedDive || showPeers}{@render recoveryPill()}{/if}
+      {#if inspecting || frozenDiscussion || archived || child || completedDive || showPeers}{@render recoveryPill()}{/if}
       {#if frozenDiscussion && !previewLoaded}
         {#if previewFailed}
           <StatusBox error title={error || 'Could not load Discussion.'}>
@@ -2311,9 +2343,7 @@
               </button>
             {/if}
           {/snippet}
-          {#if deletedCrewmate}
-            <p class="secondary">Deleted Crewmate · Read-only</p>
-          {:else if completedDive && diveHeader && !navigation}
+          {#if completedDive && diveHeader && !navigation}
             <div class="composer-host chat-composer-host">
               <div class="composer-notices">
                 {@render implementationStatus()}
@@ -2522,7 +2552,7 @@
               {/each}
             </section>
             <button type="button" class="dive-link" onclick={() => selectCrewmate(diveHeader.id, 'cocrewmates')}>
-              {deletedCrewmate ? 'View' : 'Manage'} Co-Crewmates <Icon name="chevronRight" size="sm" />
+              Manage Co-Crewmates <Icon name="chevronRight" size="sm" />
             </button>
             <p class="secondary"><Icon name="lock" /> Only shared messages are visible to Co-Crewmates.</p>
           </div>

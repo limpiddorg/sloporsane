@@ -8,6 +8,7 @@
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <asio/co_spawn.hpp>
 #include <asio/post.hpp>
+#include <asio/redirect_error.hpp>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <algorithm>
@@ -158,6 +159,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["provider"] = selected.provider;
     result["memoryMode"] = memoryModeName(currentMemoryMode());
     result["crewmates"] = true;
+    result["crewmate_permanent_delete"] = true;
     result["navigators"] = true;
     if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
         const auto remaining = codexRemaining(selected, type == "execution.completed" ||
@@ -357,6 +359,12 @@ void Integration::prepareRequest(IntegrationRequest& request) {
 
 asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer> source) {
     while (auto json = co_await source->receive()) {
+        // A shared session may be reset while the channel is reading. Wait
+        // for its handoff so the request reaches the viewer's new mailbox.
+        while (source->pendingReset) {
+            asio::error_code error;
+            co_await source->pendingReset->async_wait(asio::redirect_error(asio::use_awaitable, error));
+        }
         auto self = source->owner.lock();
         if (!self) co_return;
         IntegrationRequest request;
@@ -475,6 +483,9 @@ void Integration::subscribe() {
 asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& request) {
     using nlohmann::json;
     if (request.type == "flow.invalid") throw std::invalid_argument("Invalid flow request");
+    if (request.expectedSessionId && (request.expectedSessionId->empty() || !session ||
+            (*request.expectedSessionId != session->getInfo().id && *request.expectedSessionId != session->getInfo().discussionId)))
+        throw std::logic_error("The conversation changed. Your message was not sent.");
     if (session && writesConversation(request)) {
         registry.requireCrewmateWritable(session->getInfo());
         if (request.type != "message.send") requireUnfinishedDive(registry, session->getInfo());
@@ -1005,9 +1016,11 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
             if (!peer) co_return nullptr;
         }
     }
-    const bool preserve = session && (peers.size() > 1 || session->isExecuting() || !btwRuns.empty() ||
+    // A Crewmate purge releases the shared journal before resetting each viewer.
+    // Those viewers still need independent mailboxes for their next conversation.
+    const bool preserve = peers.size() > 1 || (session && (session->isExecuting() || !btwRuns.empty() ||
         (preparingCancellation && !registry.diveWorkspace(session->getInfo().id).empty()) ||
-        (implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running"));
+        (implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running")));
     if (fresh && !preserve) co_return newSession(request, newConversationWorkspace());
     if (!remote && !permissions->isConfigured()) throw std::logic_error("Configure the integration workspace before attaching a session");
     const auto checkView = [&](const Integration& context) {
@@ -1062,6 +1075,7 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
         // the reader/writer peer moves to the independent destination context.
         registry.retainExecution(target); // Also visible to shutdown before run() starts.
         handoffPeer(*target, std::move(lease), request, false);
+        if (fresh && !session) target->notifySessionsChanged(true);
         asio::co_spawn(io, target->run(), [target](std::exception_ptr error) {
             if (error) {
                 try { std::rethrow_exception(error); }
@@ -1692,7 +1706,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         diveWorkspace = launch.string();
         const auto catalog = registry.crewmates().state(diveWorkspace, registry.flows());
         if (std::ranges::none_of(catalog.at("crewmates"), [&](const auto& nav) {
-                return nav.at("id") == request.crewmateId && !nav.value("deleted", false);
+                return nav.at("id") == request.crewmateId;
             })) throw std::invalid_argument("Unknown Crewmate in this workspace");
         preparingCrewmateId = request.crewmateId;
     } else if (session && session->getInfo().discussionId.empty() && flowRunId.empty()) {
@@ -2271,6 +2285,7 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         registry.publishSessionActivity();
         replacingView = replace;
         auto reply = co_await handleRequest(*request);
+        if (type == "session.new") source->pendingReset.reset();
         replacingView = false;
         co_return reply;
     }

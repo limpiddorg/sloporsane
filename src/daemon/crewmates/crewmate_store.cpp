@@ -63,7 +63,7 @@ std::filesystem::path storage(const std::filesystem::path& directory) {
     return *path;
 }
 
-// Preserve the v6 schema, including the CHECK constraint on conversation kind.
+// Preserve the v6 CHECK constraint on conversation kind.
 // Only the SQLite boundary uses its historical names, never the API or model context.
 std::string_view storedKind(std::string_view kind) {
     return kind == "dive" ? "voyage" : kind;
@@ -138,12 +138,12 @@ Strings ids(const json& input, const std::string& key) {
     return result;
 }
 
-void requireCrewmate(SessionDatabase& db, const std::string& workspace, const std::string& id, bool allowDeleted = false) {
+void requireCrewmate(SessionDatabase& db, const std::string& workspace, const std::string& id) {
     Statement query(db, "SELECT deleted FROM navigators WHERE workspace=? AND id=?");
     query.bind(1, workspace);
     query.bind(2, id);
     if (!query.step()) throw std::invalid_argument("Unknown crewmate");
-    if (!allowDeleted && query.integer(0)) throw std::invalid_argument("Crewmate has been deleted");
+    if (query.integer(0)) throw std::invalid_argument("Crewmate has been deleted");
 }
 
 void requireBinding(SessionDatabase& db, const std::string& crewmate, const std::string& session, const std::string& kind) {
@@ -209,10 +209,10 @@ struct FlowCatalog {
         }
     }
 
-    Strings linkedIds(const Config& config, bool includeMissing = false) const {
+    Strings linkedIds(const Config& config) const {
         Strings ids;
         for (const auto& link : config.links)
-            if (!link.owned && (includeMissing || users.contains(link.id))) ids.push_back(link.id);
+            if (!link.owned && users.contains(link.id)) ids.push_back(link.id);
         return ids;
     }
 
@@ -280,12 +280,15 @@ void removePeerListeners(SessionDatabase& db, const std::string& id, int revisio
         "AND source IN (SELECT session FROM voyages WHERE navigator=?)", revision, id, peer);
 }
 
-void deleteCrewmate(SessionDatabase& db, const std::string& workspace, const std::string& id, const Config& config) {
-    auto next = config;
-    next.peers.clear();
-    append(db, id, config, "Deleted crewmate", &next);
+void beginDeletion(SessionDatabase& db, const std::string& workspace, const std::string& id, const Config& config) {
     execute(db, "UPDATE navigators SET deleted=1 WHERE id=?", id);
-    execute(db, "UPDATE listeners SET removed=?,deadline=NULL WHERE navigator=? AND removed IS NULL", config.revision + 1, id);
+    execute(db, "UPDATE listeners SET deadline=NULL WHERE navigator=?", id);
+
+    // Keep only the survivor's foreign key. Its eventual deletion will cascade to the shared history.
+    execute(db, "UPDATE messages SET peer_session=sender,peer_id=?1,peer_name=?2,sender=NULL "
+        "WHERE receiver IS NOT NULL AND sender IN (SELECT session FROM voyages WHERE navigator=?1)", id, config.name);
+    execute(db, "UPDATE messages SET peer_session=receiver,peer_id=?1,peer_name=?2,receiver=NULL "
+        "WHERE sender IS NOT NULL AND receiver IN (SELECT session FROM voyages WHERE navigator=?1)", id, config.name);
 
     // Links are directional. Advance each affected peer's revision so a stale save cannot restore the link.
     Statement peers(db, "SELECT id FROM navigators WHERE workspace=? AND deleted=0");
@@ -421,16 +424,20 @@ json history(SessionDatabase& db, const std::string& id) {
 }
 
 json exchanges(SessionDatabase& db, const std::string& session) {
-    Statement rows(db, "SELECT peer.navigator,peer.session,sender.navigator,m.text FROM messages m "
-        "JOIN voyages sender ON sender.session=m.sender "
-        "JOIN voyages peer ON peer.session=CASE WHEN m.sender=?1 THEN m.receiver ELSE m.sender END "
+    Statement rows(db, "SELECT coalesce(peer.navigator,m.peer_id),coalesce(peer.session,m.peer_session),"
+        "coalesce(sender.navigator,m.peer_id),m.text,m.peer_name FROM messages m "
+        "LEFT JOIN voyages sender ON sender.session=m.sender "
+        "LEFT JOIN voyages peer ON peer.session=CASE WHEN m.sender=?1 THEN m.receiver ELSE m.sender END "
         "WHERE m.sender=?1 OR m.receiver=?1 ORDER BY m.rowid");
     rows.bind(1, session);
     auto result = json::array();
     std::map<std::string, std::size_t> index;
     while (rows.step()) {
         auto [it, inserted] = index.emplace(rows.text(1), result.size());
-        if (inserted) result.push_back({{"crewmateId", rows.text(0)}, {"sessionId", rows.text(1)}, {"messages", json::array()}});
+        if (inserted) {
+            result.push_back({{"crewmateId", rows.text(0)}, {"sessionId", rows.text(1)}, {"messages", json::array()}});
+            if (const auto name = rows.text(4); !name.empty()) result.back()["peerName"] = name;
+        }
         result[it->second]["messages"].push_back({{"crewmateId", rows.text(2)}, {"text", rows.text(3)}});
     }
     return result;
@@ -516,7 +523,7 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
     std::int64_t version;
     {
         Statement query(db, "PRAGMA user_version");
-        if (!query.step() || query.integer(0) > 6) throw std::runtime_error("Unsupported crewmate database format");
+        if (!query.step() || query.integer(0) > 7) throw std::runtime_error("Unsupported crewmate database format");
         version = query.integer(0);
     }
     if (version == 0) db.execute(R"(
@@ -547,10 +554,6 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
             FOREIGN KEY(navigator,added) REFERENCES revisions, FOREIGN KEY(navigator,removed) REFERENCES revisions);
         CREATE INDEX listener_versions ON listeners(navigator,added);
         CREATE INDEX timers ON listeners(deadline) WHERE deadline IS NOT NULL;
-        CREATE TABLE messages(sender TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
-            receiver TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, text TEXT NOT NULL);
-        CREATE INDEX sent ON messages(sender);
-        CREATE INDEX received ON messages(receiver);
     )");
     if (version < 2) db.execute("ALTER TABLE links ADD COLUMN owned INTEGER NOT NULL DEFAULT 0");
     if (version < 3) {
@@ -591,8 +594,26 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
     )");
     if (version < 6) db.execute(R"(
         ALTER TABLE voyages ADD COLUMN pause_reason TEXT;
-        PRAGMA user_version=6;
     )");
+    if (version < 7) {
+        db.execute(R"(
+            CREATE TABLE shared_messages(sender TEXT REFERENCES voyages ON DELETE CASCADE,
+                receiver TEXT REFERENCES voyages ON DELETE CASCADE, text TEXT NOT NULL,
+                peer_session TEXT, peer_id TEXT, peer_name TEXT, CHECK(sender IS NOT NULL OR receiver IS NOT NULL));
+        )");
+        if (version != 0) db.execute(R"(
+            INSERT INTO shared_messages(sender,receiver,text) SELECT sender,receiver,text FROM messages ORDER BY rowid;
+            DROP TABLE messages;
+        )");
+        db.execute(R"(
+            ALTER TABLE shared_messages RENAME TO messages;
+            CREATE INDEX sent ON messages(sender);
+            CREATE INDEX received ON messages(receiver);
+            PRAGMA user_version=7;
+        )");
+        // Earlier logical deletions still have both sides of their exchanges bound.
+        for (const auto& [workspace, id] : pendingDeletions()) beginDeletion(db, workspace, id, current(db, id));
+    }
     // Nothing is running at startup. Recovery marks only successfully resumed turns active.
     // Preserve completed objectives, including those recorded by earlier versions.
     db.execute(R"(
@@ -607,23 +628,19 @@ json CrewmateStore::state(const std::string& workspace, FlowStore& flows, const 
     FlowCatalog catalog(workspace, flows);
     auto crewmates = json::array();
     Transaction transaction(db);
-    Statement rows(db, "SELECT id,deleted FROM navigators WHERE workspace=? ORDER BY rowid");
+    Statement rows(db, "SELECT id FROM navigators WHERE workspace=? AND deleted=0 ORDER BY rowid");
     rows.bind(1, workspace);
     while (rows.step()) {
         const auto id = rows.text(0);
-        const bool deleted = rows.integer(1) != 0;
         auto config = current(db, id);
-        // Deleted Crewmates retain their final links even when flows change or leave the live catalog.
-        const auto flowIds = catalog.linkedIds(config, deleted);
-        if (!deleted) {
-            auto links = catalog.snapshot(db, id, flowIds, config.links);
-            if (links != config.links) {
-                const bool removed = links.size() < config.links.size();
-                auto next = config;
-                next.links = std::move(links);
-                append(db, id, config, removed ? "Unlinked deleted flows" : "Updated flows", &next);
-                ++config.revision;
-            }
+        const auto flowIds = catalog.linkedIds(config);
+        auto links = catalog.snapshot(db, id, flowIds, config.links);
+        if (links != config.links) {
+            const bool removed = links.size() < config.links.size();
+            auto next = config;
+            next.links = std::move(links);
+            append(db, id, config, removed ? "Unlinked deleted flows" : "Updated flows", &next);
+            ++config.revision;
         }
         auto revisions = history(db, id);
         crewmates.push_back({{"id", id}, {"name", config.name}, {"prompt", config.prompt}, {"revision", config.revision},
@@ -631,7 +648,6 @@ json CrewmateStore::state(const std::string& workspace, FlowStore& flows, const 
             {"memories", memories(db, id, {})}, {"dives", conversations(db, id, "dive")},
             {"sessions", conversations(db, id, "session")}, {"routing", conversations(db, id, "routing", routingId)},
             {"logbook", logbook(workspace, id)}, {"revisions", std::move(revisions)}});
-        if (deleted) crewmates.back()["deleted"] = true;
     }
     transaction.commit();
     return {{"crewmates", std::move(crewmates)}, {"flows", std::move(catalog.entries)}};
@@ -682,7 +698,7 @@ std::string CrewmateStore::apply(const std::string& workspace, const json& reque
             removePeerListeners(db, id, config.revision + 1, peer);
         }
     } else if (type == "crewmate.delete") {
-        deleteCrewmate(db, workspace, id, config);
+        beginDeletion(db, workspace, id, config);
     } else if (type == "crewmate.listen") {
         if (!request.contains("listener")) throw std::invalid_argument("Missing listener");
         listen(db, id, config, request);
@@ -716,10 +732,49 @@ void CrewmateStore::linkFlow(const std::string& workspace, const std::string& cr
     transaction.commit();
 }
 
+bool CrewmateStore::isActive(const std::string& id) {
+    Statement row(db, "SELECT 1 FROM navigators WHERE id=? AND deleted=0");
+    row.bind(1, id);
+    return row.step();
+}
+
 bool CrewmateStore::isDeleted(const std::string& id) {
     Statement row(db, "SELECT deleted FROM navigators WHERE id=?");
     row.bind(1, id);
     return row.step() && row.integer(0) != 0;
+}
+
+std::vector<std::pair<std::string, std::string>> CrewmateStore::pendingDeletions() {
+    Statement rows(db, "SELECT workspace,id FROM navigators WHERE deleted=1 ORDER BY rowid");
+    std::vector<std::pair<std::string, std::string>> result;
+    while (rows.step()) result.emplace_back(rows.text(0), rows.text(1));
+    return result;
+}
+
+std::set<std::string> CrewmateStore::ownedSessions(const std::string& id) {
+    Statement rows(db, "SELECT session,navigation FROM voyages WHERE navigator=?");
+    rows.bind(1, id);
+    std::set<std::string> result;
+    while (rows.step()) {
+        result.insert(rows.text(0));
+        if (const auto navigation = rows.text(1); !navigation.empty()) result.insert(navigation);
+    }
+    return result;
+}
+
+void CrewmateStore::finishDeletion(const std::string& id) {
+    Transaction transaction(db);
+    if (!isDeleted(id)) return;
+    execute(db, "DELETE FROM logbook WHERE navigator=?", id);
+    execute(db, "DELETE FROM listeners WHERE navigator=?", id);
+    execute(db, "DELETE FROM memories WHERE navigator=?", id);
+    // Turns, subscriptions and any exchanges without a surviving participant cascade here.
+    execute(db, "DELETE FROM voyages WHERE navigator=?", id);
+    execute(db, "DELETE FROM links WHERE navigator=?", id);
+    execute(db, "DELETE FROM definitions WHERE digest NOT IN (SELECT digest FROM links)");
+    execute(db, "DELETE FROM revisions WHERE navigator=?", id);
+    execute(db, "DELETE FROM navigators WHERE id=?", id);
+    transaction.commit();
 }
 
 std::string CrewmateStore::owner(const std::string& workspace, const std::string& sessionId) {
@@ -831,7 +886,8 @@ void CrewmateStore::exchange(const std::string& workspace, const std::string& fr
     validate(text, "exchange message", MAX_TEXT);
     const auto from = owner(workspace, fromSessionId);
     const auto to = owner(workspace, toSessionId);
-    if (from.empty() || to.empty() || from == to || kind(fromSessionId) != "dive" || kind(toSessionId) != "dive")
+    if (from.empty() || to.empty() || from == to || isDeleted(from) || isDeleted(to) ||
+        kind(fromSessionId) != "dive" || kind(toSessionId) != "dive")
         throw std::invalid_argument("Invalid dive exchange");
     if (!std::ranges::contains(current(db, from).peers, to)) throw std::invalid_argument("Unknown Co-Crewmate");
     execute(db, "INSERT INTO messages(sender,receiver,text) VALUES(?,?,?)", fromSessionId, toSessionId, text);
@@ -934,7 +990,7 @@ std::string CrewmateStore::sessionRequest(const std::string& sessionId) {
 }
 
 json CrewmateStore::logbook(const std::string& workspace, const std::string& crewmateId, const std::string& before) {
-    requireCrewmate(db, workspace, crewmateId, true);
+    requireCrewmate(db, workspace, crewmateId);
     // Insertion order is stable across equal timestamps, clock changes and concurrent page requests.
     const auto cursor = before.empty() ? std::numeric_limits<std::int64_t>::max() : eventSequence(db, crewmateId, before);
     Statement rows(db, "SELECT id,at,source,action,text,session,voyage,routing,trigger_id,parent FROM logbook "

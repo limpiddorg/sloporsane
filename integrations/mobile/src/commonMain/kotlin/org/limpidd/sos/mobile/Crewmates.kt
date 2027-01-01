@@ -9,6 +9,7 @@ internal data class CrewmateTurn(val anchor: String, val revision: Int)
 internal data class CrewmateExchangeMessage(val crewmateId: String, val text: String)
 internal data class CrewmateExchange(
     val crewmateId: String, val sessionId: String, val messages: List<CrewmateExchangeMessage>,
+    val peerName: String = "",
 )
 
 internal data class CrewmateConversation(
@@ -69,7 +70,6 @@ internal data class Crewmate(
     val dives: List<CrewmateConversation> = emptyList(), val sessions: List<CrewmateConversation> = emptyList(),
     val logbook: List<CrewmateLogEntry> = emptyList(), val logbookEnd: Boolean? = null,
     val revisions: List<CrewmateRevision> = emptyList(),
-    val deleted: Boolean = false,
 ) {
     val hasOlder get() = !(logbookEnd ?: (logbook.size < LogbookPageSize))
 
@@ -96,7 +96,8 @@ internal data class CrewmateCatalog(
     }
 
     companion object {
-        fun parse(state: Record) = CrewmateCatalog(state.items(state.crewmatesKey).map { it.crewmate().projectShares() },
+        fun parse(state: Record) = CrewmateCatalog(state.items(state.crewmatesKey)
+            .filterNot { it.flag("deleted") }.map { it.crewmate().projectShares() },
             state.crewmateFlows())
     }
 
@@ -192,7 +193,7 @@ private fun Record.crewmateConversation() = CrewmateConversation(
     exchanges = items("exchanges").map { exchange ->
         CrewmateExchange(exchange.crewmateId(), exchange.str("sessionId"), exchange.items("messages").map {
             CrewmateExchangeMessage(it.crewmateId(), it.str("text"))
-        })
+        }, peerName = exchange.str("peerName"))
     },
     pauseReason = str("pauseReason"),
 )
@@ -236,5 +237,4 @@ private fun Record.crewmate() = Crewmate(
         CrewmateRevision(it.int("revision") ?: 0, it.long("at") ?: 0, it.crewmateSummary(), it.str("name"), it.str("prompt"),
             it.cocrewmateIds(), it.crewmateListeners(), it.crewmateFlows())
     },
-    deleted = flag("deleted"),
 )
