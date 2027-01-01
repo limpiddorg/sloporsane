@@ -9,7 +9,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class CrewmateControllerTest {
-    private val info = obj("crewmates" to true, "workspace" to "/fixture", "session_watch" to true)
+    private val info = obj("crewmates" to true, "crewmate_permanent_delete" to true, "workspace" to "/fixture", "session_watch" to true)
     private val reviewer = obj("id" to "nav_07", "name" to "Reviewer", "prompt" to "Review migrations", "revision" to 1,
         "sessions" to emptyList<Record>(), "dives" to emptyList<Record>())
     private val other = obj("id" to "nav_08", "name" to "Planner", "revision" to 1,
@@ -45,13 +45,62 @@ class CrewmateControllerTest {
             controller.submit()
             runCurrent()
             val sent = wire.take("message.send")
-            assertFalse("crewmateId" in sent || "crewmateSession" in sent)
+            assertFalse("crewmateId" in sent || "crewmateSession" in sent || "expectedSessionId" in sent)
+        }
+    }
+
+    @Test
+    fun legacyDeletionIsNeitherShownInTheCatalogNorSentToTheDaemon() = runTest {
+        val flag = "crewmate_permanent_delete"
+        for (legacy in listOf(Record(info - flag), Record(info + obj(flag to false)), Record(info + obj(flag to "true")))) {
+            withController(info = legacy) { controller, (wire) ->
+                wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(reviewer, Record(other + obj("deleted" to true))))
+                runCurrent()
+                with(controller.state.value) {
+                    assertFalse(crewmatePermanentDelete)
+                    assertEquals("nav_07", crewmateCatalog.crewmates.single().id)
+                    assertTrue(crewmateCatalog.conversationIds.isEmpty())
+                    controller.deleteCrewmate(crewmateCatalog.crewmates.single())
+                }
+                runCurrent()
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
+    fun inboxBackAvoidsDeletedCrewmateTargetsAndHandlesRemovalDuringAttach() = runTest {
+        for (refreshed in listOf(false, true)) withController(info = info) { controller, (wire) ->
+            wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(other))
+            runCurrent()
+            val origin = controller.state.value.crewmateCatalog.chat("planning")!!
+            controller.task { controller.attach("job") }
+            runCurrent()
+            wire.history(wire.take("session.attach"), obj("id" to "job"), emptyList(), info = info)
+            finishAttachment(wire, if (refreshed) catalog() else catalog(other))
+            controller.task { controller.restoreInboxOrigin("planning", origin, temporary = false) }
+            runCurrent()
+            if (!refreshed) {
+                val attach = wire.take("session.attach")
+                assertEquals("planning", attach.str("sessionId"))
+                wire.reply(attach, "request.failed", "error" to "Session not found")
+                runCurrent()
+            }
+            wire.reply(wire.take("session.new"), "session.reset", "info" to info)
+            runCurrent()
+            with(controller.state.value) {
+                assertTrue(sessionId.isEmpty())
+                assertNull(crewmateChat)
+                assertTrue(canCompose)
+                assertTrue(failure.isEmpty())
+            }
+            wire.assertNoRequest()
         }
     }
 
     @Test
     fun explicitFalseForCrewmatesStillHonoursAnEnabledLegacyCatalog() = runTest {
-        val legacy = obj("crewmates" to false, "navigators" to true, "workspace" to "/fixture")
+        val legacy = obj("crewmates" to false, "navigators" to true, "workspace" to "/fixture", "crewmate_permanent_delete" to true)
         withController(info = legacy) { controller, (wire) ->
             wire.reply(wire.take("session.list"), "session.listed", "sessions" to emptyList<Record>())
             val snapshot = obj("navigators" to listOf(obj("id" to "legacy")), "flows" to emptyList<Record>())
@@ -59,6 +108,9 @@ class CrewmateControllerTest {
             runCurrent()
             assertTrue(controller.state.value.crewmates)
             assertEquals("legacy", controller.state.value.crewmateCatalog.crewmates.single().id)
+            assertFalse(controller.state.value.crewmatePermanentDelete)
+            controller.deleteCrewmate(controller.state.value.crewmateCatalog.crewmates.single())
+            runCurrent()
             wire.assertNoRequest()
         }
     }
@@ -229,6 +281,7 @@ class CrewmateControllerTest {
             val sent = first.take("message.send")
             assertEquals(prompt, sent.str("text"))
             assertEquals("nav_07", sent.str("crewmateId"))
+            assertFalse("expectedSessionId" in sent)
             if (direct) assertTrue(sent.flag("crewmateSession")) else assertFalse("crewmateSession" in sent)
             val session = obj("id" to id, "mode" to "sane")
             val message = textRecord("m1", "user", prompt)
@@ -267,6 +320,7 @@ class CrewmateControllerTest {
             runCurrent()
             val followUp = second.take("message.send")
             assertEquals("Continue.", followUp.str("text"))
+            assertEquals(id, followUp.str("expectedSessionId"))
             assertFalse("crewmateId" in followUp || "crewmateSession" in followUp)
         }
     }
@@ -353,37 +407,109 @@ class CrewmateControllerTest {
     }
 
     @Test
-    fun deletedCrewmateRejectsNewChatsButItsDiveCanBeReadAndLeft() = runTest {
+    fun permanentDeletionUsesTheDisplayedRevisionAndDoesNotRetryAnActivityRefusal() = runTest {
         withController(info = info) { controller, (wire) ->
-            val snapshot = catalog(Record(reviewer + obj("deleted" to true, "dives" to listOf(obj("sessionId" to "work")))))
+            val snapshot = catalog(reviewer, other)
             wire.reply(wire.initialList(), "crewmate.state", "state" to snapshot)
             runCurrent()
-            assertTrue(controller.state.value.crewmateCatalog.crewmates.single().deleted)
-            for (direct in listOf(true, false)) {
-                controller.task { controller.openCrewmate("nav_07", direct) }
-                runCurrent()
-                wire.assertNoRequest()
-            }
+            controller.editDraft("Ordinary draft")
+            val owner = controller.state.value.crewmateCatalog.crewmates.first()
+            controller.deleteCrewmate(owner)
+            runCurrent()
+            val request = wire.take("crewmate.delete")
+            assertEquals(obj("type" to "crewmate.delete", "requestId" to request.str("requestId"),
+                "crewmateId" to "nav_07", "revision" to 1, "permanent" to true), request)
+            val reason = "Finish this Crewmate's active flow jobs before deleting it."
+            wire.emit("sessions.changed")
+            wire.reply(request, "request.failed", "error" to reason)
+            runCurrent()
+            wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to snapshot)
+            runCurrent()
+            assertEquals(reason, controller.state.value.crewmateError)
+            assertEquals(owner, controller.state.value.crewmateCatalog.crewmates.first())
+            wire.assertNoRequest()
 
+            controller.deleteCrewmate(owner)
+            runCurrent()
+            wire.reply(wire.take("crewmate.delete"), "crewmate.state", "state" to catalog(other))
+            runCurrent()
+            with(controller.state.value) {
+                assertNull(crewmateError)
+                assertEquals("nav_08", crewmateCatalog.crewmates.single().id)
+                assertEquals("Ordinary draft", draft.text)
+            }
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun pendingCleanupRefreshesTheCatalogWithoutRepeatingDeletion() = runTest {
+        withController(info = info) { controller, (wire) ->
+            wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            controller.deleteCrewmate(controller.state.value.crewmateCatalog.crewmates.single())
+            runCurrent()
+            val warning = "Crewmate deleted. Cleanup is pending and will resume when the daemon restarts."
+            wire.reply(wire.take("crewmate.delete"), "request.failed", "code" to "crewmate_cleanup_pending", "error" to warning)
+            runCurrent()
+            wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to catalog())
+            runCurrent()
+            assertTrue(controller.state.value.crewmateCatalog.crewmates.isEmpty())
+            assertEquals(warning, controller.state.value.crewmateError)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun missingOwnerClosesAnUnsentCrewmateChatWithoutConvertingItsDraft() = runTest {
+        withController(info = info) { controller, (wire) ->
+            wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(reviewer))
+            runCurrent()
+            newConversation(controller, wire, "nav_07", direct = true)
+            controller.editDraft("Only for this Crewmate")
+            wire.emit("sessions.changed")
+            runCurrent()
+            wire.reply(wire.take("crewmate.list"), "crewmate.state", "state" to catalog())
+            runCurrent()
+            assertNull(controller.state.value.crewmateChat)
+            assertTrue(controller.state.value.draft.blank)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun deletionClosesIdleAttachmentsWhetherTheResetOrCatalogArrivesFirst() = runTest {
+        for (remote in listOf(false, true)) withController(info = info) { controller, (wire) ->
+            val snapshot = catalog(Record(reviewer + obj("dives" to listOf(obj("sessionId" to "work")))), other)
+            wire.reply(wire.initialList(), "crewmate.state", "state" to snapshot)
+            runCurrent()
             controller.task { controller.openCrewmate("nav_07", direct = false, sessionId = "work") }
             runCurrent()
             val message = textRecord("m1", "user", "Review this migration.")
             wire.history(wire.take("session.attach"), obj("id" to "work"), listOf(message), info = info)
             finishAttachment(wire, snapshot)
             assertEquals(listOf(message), controller.state.value.records)
-            assertTrue(controller.state.value.deletedCrewmate)
-            assertFalse(controller.state.value.canCompose)
             controller.editDraft("Continue.")
-            controller.submit()
+            if (remote) {
+                wire.emit("session.reset", "info" to info)
+                wire.emit("sessions.changed")
+            } else controller.deleteCrewmate(controller.state.value.crewmateOwner!!)
             runCurrent()
-            wire.assertNoRequest()
-
-            controller.task { controller.leaveCrewmate() }
+            val request = wire.take(if (remote) "crewmate.list" else "crewmate.delete")
+            wire.reply(request, "crewmate.state", "state" to catalog(other))
             runCurrent()
-            wire.reply(wire.take("session.new"), "session.reset", "info" to info)
+            with(controller.state.value) {
+                assertNull(crewmateChat)
+                assertTrue(records.isEmpty())
+                assertTrue(draft.blank)
+                assertEquals("", sessionId)
+                assertEquals("", endpoints.saved.single().lastSession)
+                assertEquals(setOf("planning"), crewmateCatalog.conversationIds)
+            }
+            if (!remote) wire.emit("session.reset", "info" to info)
             runCurrent()
-            assertNull(controller.state.value.crewmateChat)
             assertTrue(controller.state.value.canCompose)
+            wire.assertNoRequest()
         }
     }
 

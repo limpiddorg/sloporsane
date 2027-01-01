@@ -9,6 +9,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
@@ -62,12 +65,18 @@ class CrewmateUiTest {
     private val release = obj("id" to "release", "name" to "Release checks", "revision" to 1, "prompt" to "Prepare releases.")
 
     private val requests = mutableListOf<Record>()
+    private lateinit var publish: (List<Record>) -> Unit
 
-    private fun withDrawer(supported: Boolean = true, empty: Boolean = false, compact: Boolean = false, test: () -> Unit) {
+    private fun withDrawer(supported: Boolean = true, empty: Boolean = false, compact: Boolean = false,
+                           permanent: Boolean = true, test: () -> Unit) {
         val info = if (supported) obj("crewmates" to true, "workspace" to "/fixture", "session_watch" to true,
-            "session_pins" to true) else emptyRecord
+            "session_pins" to true, "crewmate_permanent_delete" to permanent) else emptyRecord
         val wire = FixtureWire(info)
         var crewmates = if (empty || !supported) emptyList() else listOf(quality, release)
+        publish = { updated ->
+            crewmates = updated
+            wire.replies.trySend(obj("type" to "sessions.changed", "sessions" to emptyList<Record>(), "catalogChanged" to true))
+        }
         val sessions = mutableListOf(obj("id" to "ordinary", "title" to "Keyboard mapping"))
         if (crewmates.isNotEmpty()) {
             for (chat in quality.items("sessions") + quality.items("dives")) {
@@ -90,6 +99,12 @@ class CrewmateUiTest {
                 } else {
                     crewmates = listOf(release)
                     reply("crewmate.state", "crewmateId" to "release", "state" to catalog())
+                }
+                "crewmate.delete" -> if (request.str("crewmateId") == "quality") {
+                    reply("request.failed", "error" to "Wait for this Crewmate's work to finish before deleting it.")
+                } else {
+                    crewmates = crewmates.filterNot { it.str("id") == request.str("crewmateId") }
+                    reply("crewmate.state", "state" to catalog())
                 }
                 "session.list" -> reply("session.listed", "sessions" to sessions)
                 "session.new" -> reply("session.reset", "info" to info)
@@ -148,6 +163,85 @@ class CrewmateUiTest {
         compose.onNodeWithText("Crewmates").assertDoesNotExist()
         compose.onNodeWithContentDescription("New Crewmate").assertDoesNotExist()
         compose.runOnIdle { assertFalse(requests.any { it.kind.startsWith("crewmate.") }) }
+    }
+
+    @Test
+    fun olderDaemonsKeepCrewmateNavigationWithoutTrashActions() = withDrawer(permanent = false) {
+        compose.runOnIdle { publish(listOf(quality, Record(release + obj("deleted" to true)))) }
+        action("Product quality").assertIsDisplayed()
+        action("Release checks").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Delete Crewmate Product quality").assertDoesNotExist()
+        action("Product quality").performClick()
+        action("Dives").assertIsDisplayed()
+    }
+
+    @Test
+    fun drawerDeletionIsSeparateFromOpeningAndRequiresPermanentConfirmation() = withDrawer(compact = true) {
+        val delete = compose.onNodeWithContentDescription("Delete Crewmate Release checks")
+        delete.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Delete Release checks permanently?").assertIsDisplayed()
+        compose.onNodeWithText("This will permanently delete this Crewmate, its dives, sessions, memories, logbook, triggers, and the flows and jobs it owns.").assertIsDisplayed()
+        compose.onNodeWithText("Linked user flows and project files will be kept.").assertIsDisplayed()
+        compose.onNodeWithText("This cannot be undone.").assertIsDisplayed()
+        action("Cancel").assertIsFocused().performClick()
+        action("Release checks").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(requests.any { it.kind in setOf("crewmate.delete", "session.attach", "session.new") }) }
+        delete.performClick()
+        compose.onNodeWithContentDescription("Confirm permanent deletion of Crewmate Release checks").performClick()
+        action("Release checks").assertDoesNotExist()
+        compose.onNodeWithText("Deleted").assertDoesNotExist()
+        action("Product quality").assertIsDisplayed()
+        compose.runOnIdle {
+            val request = requests.single { it.kind == "crewmate.delete" }
+            assertEquals("release", request.str("crewmateId"))
+            assertEquals(1, request.int("revision"))
+            assertTrue(request.flag("permanent"))
+        }
+    }
+
+    @Test
+    fun activityRefusalStaysInTheConfirmationWithoutRetrying() = withDrawer {
+        compose.onNodeWithContentDescription("Delete Crewmate Product quality").performClick()
+        val confirm = compose.onNodeWithContentDescription("Confirm permanent deletion of Crewmate Product quality")
+        confirm.performClick()
+        compose.onNode(hasText("Wait for this Crewmate's work to finish before deleting it.") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        confirm.assertIsNotEnabled()
+        action("Retry").assertDoesNotExist()
+        action("Cancel").performClick()
+        action("Product quality").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, requests.count { it.kind == "crewmate.delete" }) }
+    }
+
+    @Test
+    fun remoteChangesInvalidateConfirmationAndCloseTheRemovedProfile() = withDrawer {
+        compose.onNodeWithContentDescription("Delete Crewmate Release checks").performClick()
+        compose.runOnIdle { publish(listOf(Record(release + obj("revision" to 2)))) }
+        compose.onNodeWithContentDescription("Confirm permanent deletion of Crewmate Release checks").assertIsNotEnabled()
+        action("Cancel").performClick()
+        action("Release checks").performClick()
+        action("Profile").performScrollTo().performClick()
+        action("Memory").performScrollTo().performClick()
+        compose.onNodeWithText("Crewmate notes").assertIsDisplayed()
+        compose.runOnIdle { publish(emptyList()) }
+        awaitRow(hasContentDescription("Open conversations"))
+        compose.onNodeWithText("Crewmate notes").assertDoesNotExist()
+        compose.runOnIdle { assertFalse(requests.any { it.kind == "crewmate.delete" }) }
+    }
+
+    @Test
+    fun sharedMessagesRemainReadableWithoutNavigationToTheMissingPeer() = withDrawer {
+        val exchange = obj("crewmateId" to "removed", "peerName" to "Atlas", "sessionId" to "gone",
+            "messages" to listOf(obj("crewmateId" to "removed", "text" to "Review complete.")))
+        val dive = obj("sessionId" to "startup", "title" to "Startup latency", "exchanges" to listOf(exchange))
+        compose.runOnIdle { publish(listOf(Record(quality + obj("dives" to listOf(dive))))) }
+        action("Product quality").performClick()
+        action("Profile").performScrollTo().performClick()
+        action("Co-Crewmates").performScrollTo().performClick()
+        action("Atlas").performScrollTo().performClick()
+        compose.onNodeWithText("Review complete.").assertIsDisplayed()
+        action("Atlas").assertDoesNotExist()
+        action("Share message").assertDoesNotExist()
+        compose.runOnIdle { assertFalse(requests.any { it.kind == "session.attach" }) }
     }
 
     @Test
@@ -325,6 +419,7 @@ class CrewmateUiTest {
         compose.runOnIdle {
             val request = requests.single { it.kind == "message.send" }
             assertEquals("Looks good.", request.str("text"))
+            assertEquals("review", request.str("expectedSessionId"))
             assertFalse("crewmateId" in request || "crewmateSession" in request)
         }
     }

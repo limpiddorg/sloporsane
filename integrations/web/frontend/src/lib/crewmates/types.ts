@@ -12,6 +12,7 @@ export interface Listener {
 
 export interface Exchange {
   crewmateId: string;
+  peerName?: string;
   sessionId: string;
   messages: { crewmateId: string; text: string }[];
 }
@@ -63,7 +64,6 @@ export interface LogbookEntry {
 
 export interface Crewmate {
   id: string;
-  deleted?: boolean;
   name: string;
   prompt: string;
   revision: number;

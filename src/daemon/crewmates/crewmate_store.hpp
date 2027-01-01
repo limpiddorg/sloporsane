@@ -24,7 +24,13 @@ public:
     std::string apply(const std::string& workspace, const nlohmann::json& request, FlowStore& flows);
     void linkFlow(const std::string& workspace, const std::string& crewmateId, const std::string& flowId, FlowStore& flows);
 
+    bool isActive(const std::string& id);
     bool isDeleted(const std::string& id);
+    // Keep ownership discoverable until the registry has purged sessions and flows.
+    std::vector<std::pair<std::string, std::string>> pendingDeletions();
+    std::set<std::string> ownedSessions(const std::string& id);
+    void finishDeletion(const std::string& id);
+
     std::string owner(const std::string& workspace, const std::string& sessionId);
     std::string kind(const std::string& sessionId);
     bool diveCompleted(const std::string& sessionId);

@@ -148,6 +148,11 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.afterRequestId = json.value("afterRequestId", "");
         if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
     } else if (request.type == "message.send" || request.type == "message.queue") {
+        if (request.type == "message.send" && json.contains("expectedSessionId")) {
+            const auto& expected = json.at("expectedSessionId");
+            // A malformed guard must fail the send, never silently act as an unguarded draft.
+            request.expectedSessionId = expected.is_string() ? expected.get<std::string>() : std::string{};
+        }
         const auto id = fieldName(json, "crewmateId", "navigatorId");
         const auto direct = fieldName(json, "crewmateSession", "navigatorSession");
         if (json.contains(id) || json.contains(direct)) {

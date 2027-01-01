@@ -3479,6 +3479,22 @@ class MobileUiTest {
     }
 
     @Test
+    fun missingOriginalSessionDoesNotTrapBackInInbox() = withInboxJobs {
+        compose.runOnIdle { controller.task { controller.attach("original") } }
+        openDrawerPage("Flow Inbox")
+        compose.onNodeWithText("Review #1").performClick()
+        compose.onNodeWithContentDescription("Back to Inbox").performClick()
+        compose.runOnIdle { holdAttach = true }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { finishAttach("Session not found") }
+        compose.onNodeWithText("Message SOS").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("", controller.state.value.sessionId)
+            assertEquals(1, requests.count { it.kind == "session.new" })
+        }
+    }
+
+    @Test
     fun leavingInboxDuringAttachmentDoesNotShowOrReadTheJob() = withInboxJobs {
         openDrawerPage("Flow Inbox")
         compose.runOnIdle { holdAttach = true }

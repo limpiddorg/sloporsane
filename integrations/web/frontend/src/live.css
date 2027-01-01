@@ -76,11 +76,7 @@ input.session-search { flex: 1; min-width: 0; background: var(--color-surface); 
 .crewmate-row .recent-session[aria-current] { background: transparent; font-weight: var(--font-weight-semibold); }
 .dive-crumb .ds-icon:first-child { color: var(--color-info); }
 .crewmate-row .more-crewmate[aria-expanded='true'] { background: var(--color-hover); }
-.crewmate-row .ds-menu { width: calc(var(--menu-width) / 2); }
-.crewmate-row .ds-menu-item:not(.danger) .ds-icon { margin-right: calc((var(--space-7) - var(--icon-sm)) / 2); }
-.crewmate-row .ds-menu-item.danger .ds-icon { width: var(--space-7); height: var(--space-7); padding: calc((var(--space-7) - var(--icon-sm)) / 2); border-radius: calc(var(--radius-lg) / 2); color: var(--color-slop); background: color-mix(in srgb, currentColor 14%, transparent); }
-.crewmate-row .ds-menu-item.danger:hover .ds-icon { background: color-mix(in srgb, currentColor 22%, transparent); }
-.recent-session.deleted-crewmates { font-size: var(--text-description); color: var(--color-text-secondary); }
+.crewmate-row .ds-menu { display: flex; align-items: center; gap: var(--space-2); width: max-content; }
 .crewmate-list .crewmate-section { color: var(--color-text-secondary); padding-left: calc(var(--space-10) + var(--space-2)); position: relative; }
 .crewmate-section > .flow-signals { margin-inline-end: var(--space-3); }
 .crewmate-list .crewmate-section[aria-current] { color: var(--color-text-primary); background: var(--color-selected); }

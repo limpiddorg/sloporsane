@@ -21,7 +21,7 @@
   const deleting = $derived(action.type === 'delete');
   let peerId = $state(untrack(() => action.type === 'share' ? action.peerId ?? '' : ''));
   let diveId = $state(untrack(() => action.type === 'share' ? action.sessionId ?? '' : ''));
-  const peers = $derived(catalog.crewmates.filter(item => !item.deleted && crewmate.cocrewmateIds.includes(item.id)));
+  const peers = $derived(catalog.crewmates.filter(item => crewmate.cocrewmateIds.includes(item.id)));
   const peer = $derived(peers.find(item => item.id === peerId));
   let text = $state(untrack(() => action.type === 'note' ? action.note?.text ?? '' : ''));
   let submitted = $state(false);

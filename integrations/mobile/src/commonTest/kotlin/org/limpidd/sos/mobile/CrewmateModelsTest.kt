@@ -39,7 +39,7 @@ class CrewmateModelsTest {
             "turns" to listOf(obj("anchor" to "a", "revision" to 2)),
             "navigationTurns" to listOf(obj("anchor" to "a", "revision" to 1)),
             "memories" to listOf(obj("id" to "local", "text" to "Dive only")),
-            "exchanges" to listOf(obj("crewmateId" to "peer", "sessionId" to "other",
+            "exchanges" to listOf(obj("crewmateId" to "peer", "sessionId" to "other", "peerName" to "Atlas",
                 "messages" to listOf(obj("crewmateId" to "peer", "text" to "Shared")))))
         val crewmate = obj("id" to "n", "name" to "Reviewer", "prompt" to "Assess", "revision" to 2,
             "cocrewmateIds" to listOf("peer"), "flowIds" to listOf("linked"),
@@ -73,6 +73,8 @@ class CrewmateModelsTest {
         assertEquals(CrewmateTurn("a", 2), work.turns.single())
         assertEquals("Dive only", work.memories.single().text)
         assertEquals(CrewmateExchangeMessage("peer", "Shared"), work.exchanges.single().messages.single())
+        assertEquals("Atlas", work.exchanges.single().peerName)
+        assertNull(catalog.chat("other"))
         assertEquals(CrewmateLogEntry("event", at, "You", "Created dive", "Review", "s", "v", "group"), profile.logbook.single())
         assertEquals(profile.logbook, profile.filteredLogbook("You", "s"))
         assertEquals(profile.logbook, profile.filteredLogbook("", "v"))

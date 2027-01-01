@@ -32,20 +32,30 @@ protected:
     void TearDown() override { std::error_code ignored; fs::remove_all(directory, ignored); }
 };
 
+void restoreVersionSixSchema(SessionDatabase& db) {
+    db.execute(R"(
+        ALTER TABLE messages RENAME TO shared_messages;
+        CREATE TABLE messages(sender TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            receiver TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE, text TEXT NOT NULL);
+        INSERT INTO messages SELECT sender,receiver,text FROM shared_messages ORDER BY rowid;
+        DROP TABLE shared_messages;
+        CREATE INDEX sent ON messages(sender);
+        CREATE INDEX received ON messages(receiver);
+        PRAGMA user_version=6;
+    )");
+}
+
 TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResumingAndStartingDives) {
     const auto legacy = directory / "navigators.sqlite";
     const auto current = directory / "crewmates.sqlite";
     EXPECT_FALSE(CrewmateStore::exists(directory));
-    // The v6 schema is unchanged from d1a363f4. Populate it with historical
-    // records directly, independently of the public API's current vocabulary.
+    // Populate v6 directly, independently of the public API's current vocabulary.
     CrewmateStore{directory};
     ASSERT_TRUE(CrewmateStore::exists(directory));
     fs::rename(current, legacy);
     {
         SessionDatabase db(legacy);
-        SessionDatabase::Statement version(db, "PRAGMA user_version");
-        ASSERT_TRUE(version.step());
-        ASSERT_EQ(version.integer(0), 6);
+        restoreVersionSixSchema(db);
         db.execute(R"(
             INSERT INTO navigators(id,workspace) VALUES('owner','/project'),('peer','/project');
             INSERT INTO revisions(navigator,revision,at,summary,name,prompt,peers) VALUES
@@ -138,6 +148,9 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
     EXPECT_EQ(CrewmateStore(directory).state(ROOT, flows), after);
     EXPECT_FALSE(fs::exists(current));
     SessionDatabase db(legacy, true);
+    SessionDatabase::Statement version(db, "PRAGMA user_version");
+    ASSERT_TRUE(version.step());
+    EXPECT_EQ(version.integer(0), 7);
     SessionDatabase::Statement persisted(db, "SELECT rowid, (SELECT action FROM logbook WHERE seq=5) FROM voyages WHERE session='v'");
     ASSERT_TRUE(persisted.step());
     EXPECT_EQ(persisted.integer(0), 42);
@@ -376,7 +389,7 @@ TEST_F(CrewmateStoreTest, SnapshotsOwnedFlowsOnlyForTheirOwnerAndPreservesScopeA
     EXPECT_EQ(revisions[3].at("flows"), revisions[0].at("flows"));
 }
 
-TEST_F(CrewmateStoreTest, DeletionKeepsHistoryAndFlowsReadableAfterRestartAndBlocksMutations) {
+TEST_F(CrewmateStoreTest, DeletionHidesPendingWorkAndPurgesAllOwnedRecordsAfterRestart) {
     std::string id, owned, user;
     auto create = save();
     json before;
@@ -389,11 +402,17 @@ TEST_F(CrewmateStoreTest, DeletionKeepsHistoryAndFlowsReadableAfterRestartAndBlo
         owned = flows.save(ROOT, flow(), {}, id);
         store.bind(ROOT, id, "s", "Global", "You", "session");
         store.bind(ROOT, id, "v", "Dive", "You");
+        store.bindNavigation(ROOT, "v", "worker");
+        store.bind(ROOT, id, "r", "Route", "Hook", "routing");
+        store.record(ROOT, "worker", "turn", 1);
         store.record(ROOT, "v", "turn", 1);
         store.apply(ROOT, {{"type", "crewmate.note"}, {"crewmateId", id}, {"text", "Remember"}}, flows);
+        store.apply(ROOT, {{"type", "crewmate.note"}, {"crewmateId", id}, {"sessionId", "v"}, {"text", "Private"}}, flows);
         store.log(ROOT, id, {{"source", "Session"}, {"action", "Created dive"}, {"text", "Check tests"},
             {"sessionId", "s"}, {"diveId", "v"}});
-        store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "v"}, {"text", ""}});
+        store.log(ROOT, id, {{"source", "Dive"}, {"action", "Completed"}, {"diveId", "v"}, {"text", ""},
+            {"parentId", store.lastEvent("v")}});
+        store.log(ROOT, id, {{"source", "Routing"}, {"action", "Completed"}, {"routingId", "r"}, {"text", "No action"}});
         before = store.state(ROOT, flows);
         ASSERT_EQ(before.at("crewmates")[0].at("revision"), 2);
         EXPECT_FALSE(before.at("crewmates")[0].contains("deleted"));
@@ -403,54 +422,68 @@ TEST_F(CrewmateStoreTest, DeletionKeepsHistoryAndFlowsReadableAfterRestartAndBlo
         ALTER TABLE navigators DROP COLUMN deleted;
         PRAGMA user_version=4;
     )");
-    json remove{{"type", "crewmate.delete"}, {"crewmateId", id}};
+    json remove{{"type", "crewmate.delete"}, {"crewmateId", id}, {"permanent", true}};
     {
         CrewmateStore store(directory);
         FlowStore flows(directory, {}, [&](const std::string& owner) { return store.isDeleted(owner); });
         EXPECT_FALSE(store.isDeleted(id));
+        EXPECT_TRUE(store.isActive(id));
         EXPECT_THROW(store.apply(ROOT, remove, flows), std::invalid_argument);
         remove["revision"] = 1;
         EXPECT_THROW(store.apply(ROOT, remove, flows), std::invalid_argument);
         remove["revision"] = 2;
         EXPECT_THROW(store.apply(OTHER, remove, flows), std::invalid_argument);
+        store.finishDeletion(id);
+        EXPECT_TRUE(store.pendingDeletions().empty());
         EXPECT_EQ(store.state(ROOT, flows), before);
         EXPECT_EQ(store.apply(ROOT, remove, flows), id);
+        EXPECT_TRUE(store.state(ROOT, flows).at("crewmates").empty());
     }
     CrewmateStore restored(directory);
     FlowStore flows(directory, {}, [&](const std::string& owner) { return restored.isDeleted(owner); });
     EXPECT_TRUE(restored.isDeleted(id));
+    EXPECT_FALSE(restored.isActive(id));
+    EXPECT_EQ(restored.pendingDeletions(), (std::vector<std::pair<std::string, std::string>>{{ROOT, id}}));
+    EXPECT_EQ(restored.ownedSessions(id), (std::set<std::string>{"s", "v", "worker", "r"}));
     EXPECT_EQ(restored.owner(ROOT, "v"), id);
     EXPECT_EQ(restored.owner(ROOT, "s"), id);
     EXPECT_EQ(flows.crewmateId(ROOT, owned), id);
     const auto after = restored.state(ROOT, flows);
     ASSERT_EQ(after.at("flows").size(), 1u);
     EXPECT_EQ(after.at("flows").at(0).at("id"), user);
-    const auto& archived = after.at("crewmates").at(0);
-    const auto& original = before.at("crewmates").at(0);
-    EXPECT_EQ(archived.at("deleted"), true);
-    EXPECT_EQ(archived.at("revision"), 3);
-    for (const auto* key : {"id", "name", "prompt", "flowIds", "sessions", "dives", "memories", "logbook"})
-        EXPECT_EQ(archived.at(key), original.at(key)) << key;
-    auto revisions = archived.at("revisions");
-    ASSERT_EQ(revisions.size(), 3u);
-    EXPECT_EQ(revisions.back().at("flows"), original.at("revisions").back().at("flows"));
-    revisions.erase(revisions.end() - 1);
-    EXPECT_EQ(revisions, original.at("revisions"));
-    remove["revision"] = 3;
+    EXPECT_TRUE(after.at("crewmates").empty());
+    EXPECT_THROW(restored.logbook(ROOT, id), std::invalid_argument);
     EXPECT_THROW(restored.apply(ROOT, remove, flows), std::invalid_argument);
-    create.update({{"crewmateId", id}, {"revision", 3}});
+    create.update({{"crewmateId", id}, {"revision", 2}});
     EXPECT_THROW(restored.apply(ROOT, create, flows), std::invalid_argument);
     EXPECT_THROW(restored.apply(ROOT, {{"type", "crewmate.note"}, {"crewmateId", id}, {"text", "Edit"}}, flows), std::invalid_argument);
     EXPECT_THROW(restored.bind(ROOT, id, "new", "New", "You"), std::invalid_argument);
     EXPECT_THROW(restored.bindNavigation(ROOT, "v", "worker"), std::invalid_argument);
     EXPECT_THROW(restored.record(ROOT, "v", "new", 2), std::invalid_argument);
     EXPECT_THROW(restored.linkFlow(ROOT, id, user, flows), std::invalid_argument);
-    auto edit = flow();
-    edit.update({{"id", user}, {"name", "Revised"}});
-    flows.save(ROOT, edit);
-    EXPECT_EQ(restored.state(ROOT, flows).at("crewmates").at(0), archived);
-    flows.deleteFlow(ROOT, user);
-    EXPECT_EQ(restored.state(ROOT, flows).at("crewmates").at(0), archived);
+
+    flows.purgeCrewmate(id);
+    SessionDatabase db(directory / "crewmates.sqlite");
+    db.execute("CREATE TRIGGER fail BEFORE DELETE ON navigators BEGIN SELECT raise(ABORT, 'Interrupted'); END;");
+    EXPECT_THROW(restored.finishDeletion(id), std::runtime_error);
+    EXPECT_TRUE(restored.isDeleted(id));
+    EXPECT_EQ(restored.ownedSessions(id).size(), 4u);
+    EXPECT_FALSE(restored.lastEvent("v").empty());
+    db.execute("DROP TRIGGER fail");
+    restored.finishDeletion(id);
+    restored.finishDeletion(id);
+    EXPECT_TRUE(restored.pendingDeletions().empty());
+    EXPECT_FALSE(restored.isActive(id));
+    EXPECT_FALSE(restored.isDeleted(id));
+    EXPECT_TRUE(restored.ownedSessions(id).empty());
+    EXPECT_TRUE(restored.workspaceFor("worker").empty());
+    EXPECT_EQ(CrewmateStore(directory).state(ROOT, flows), after);
+    SessionDatabase::Statement remaining(db, "SELECT (SELECT count(*) FROM navigators)+(SELECT count(*) FROM voyages)+"
+        "(SELECT count(*) FROM revisions)+(SELECT count(*) FROM links)+(SELECT count(*) FROM definitions)+"
+        "(SELECT count(*) FROM memories)+(SELECT count(*) FROM turns)+(SELECT count(*) FROM subscriptions)+"
+        "(SELECT count(*) FROM listeners)+(SELECT count(*) FROM logbook)");
+    ASSERT_TRUE(remaining.step());
+    EXPECT_EQ(remaining.integer(0), 0);
 }
 
 TEST_F(CrewmateStoreTest, DeletionDisablesTriggersAndUnlinksIncomingPeersWithoutLosingExchanges) {
@@ -466,6 +499,9 @@ TEST_F(CrewmateStoreTest, DeletionDisablesTriggersAndUnlinksIncomingPeersWithout
     link.update({{"crewmateId", peer}, {"revision", 1}, {"cocrewmateIds", {id}}});
     store.apply(ROOT, link, flows);
     store.exchange(ROOT, "p", "v", "Question");
+    store.exchange(ROOT, "v", "p", "Reply");
+    store.log(ROOT, peer, {{"source", "You"}, {"action", "Shared"}, {"diveId", "p"}, {"text", "Question"}});
+    store.apply(ROOT, {{"type", "crewmate.note"}, {"crewmateId", peer}, {"text", "Preserve"}}, flows);
     store.apply(ROOT, {{"type", "crewmate.listen"}, {"crewmateId", peer}, {"revision", 2},
         {"listener", {{"kind", "dive"}, {"sourceSessionId", "v"}, {"name", "After"}, {"text", "Review"}}}}, flows);
     store.apply(ROOT, {{"type", "crewmate.listen"}, {"crewmateId", peer}, {"revision", 3},
@@ -476,27 +512,72 @@ TEST_F(CrewmateStoreTest, DeletionDisablesTriggersAndUnlinksIncomingPeersWithout
         {"listener", {{"kind", "webhook"}, {"name", "Hook"}, {"text", "Review"}}}}, flows);
     const auto deadline = store.nextDeadline().value();
     const auto before = store.state(ROOT, flows).at("crewmates");
-    store.apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", id}, {"revision", 3}}, flows);
+    store.log(ROOT, id, {{"source", "Hook"}, {"action", "Triggered"}, {"text", "Review"},
+        {"triggerId", before[1].at("listeners")[1].at("id")}});
+    store.apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", id}, {"revision", 3}, {"permanent", true}}, flows);
     EXPECT_FALSE(store.nextDeadline());
     EXPECT_TRUE(store.due(deadline).empty());
     const auto after = store.state(ROOT, flows).at("crewmates");
-    ASSERT_EQ(after.size(), 2u);
+    ASSERT_EQ(after.size(), 1u);
     EXPECT_FALSE(after[0].contains("deleted"));
     EXPECT_EQ(after[0].at("revision"), 5);
     EXPECT_EQ(after[0].at("listeners"), json::array({before[0].at("listeners").at(1)}));
-    EXPECT_TRUE(after[1].at("listeners").empty());
-    for (const auto i : {0, 1}) {
-        EXPECT_TRUE(after[i].at("cocrewmateIds").empty());
-        EXPECT_EQ(after[i].at("dives"), before[i].at("dives"));
-        EXPECT_EQ(after[i].at("revisions").at(before[i].at("revisions").size() - 1), before[i].at("revisions").back());
-    }
+    EXPECT_TRUE(after[0].at("cocrewmateIds").empty());
+    EXPECT_EQ(after[0].at("revisions").at(3), before[0].at("revisions").back());
+    EXPECT_EQ(after[0].at("logbook"), before[0].at("logbook"));
+    EXPECT_EQ(after[0].at("memories"), before[0].at("memories"));
+    auto preserved = before[0].at("dives");
+    preserved[0].at("exchanges")[0]["peerName"] = "Captain";
+    EXPECT_EQ(after[0].at("dives"), preserved);
     EXPECT_THROW(store.exchange(ROOT, "v", "p", "Message"), std::invalid_argument);
     EXPECT_THROW(store.exchange(ROOT, "p", "v", "Message"), std::invalid_argument);
     link["revision"] = 4;
     EXPECT_THROW(store.apply(ROOT, link, flows), std::invalid_argument);
     link["revision"] = 5;
     EXPECT_THROW(store.apply(ROOT, link, flows), std::invalid_argument);
-    EXPECT_EQ(store.state(ROOT, flows).at("crewmates"), after);
+    store.finishDeletion(id);
+    EXPECT_EQ(CrewmateStore(directory).state(ROOT, flows).at("crewmates"), after);
+    EXPECT_THROW(store.exchange(ROOT, "p", "v", "Message"), std::invalid_argument);
+    store.apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", peer}, {"revision", 5}, {"permanent", true}}, flows);
+    store.finishDeletion(peer);
+    SessionDatabase db(directory / "crewmates.sqlite", true);
+    SessionDatabase::Statement remaining(db, "SELECT (SELECT count(*) FROM messages)+(SELECT count(*) FROM listeners)");
+    ASSERT_TRUE(remaining.step());
+    EXPECT_EQ(remaining.integer(0), 0);
+}
+
+TEST_F(CrewmateStoreTest, MigratesLogicalDeletionsAndPreservesSharedMessagesAndHistoricalFlowDefinitions) {
+    FlowStore flows(directory);
+    const auto user = flows.save(ROOT, flow());
+    auto create = save();
+    create["flowIds"] = {user};
+    std::string id;
+    json surviving;
+    {
+        CrewmateStore store(directory);
+        const auto peer = store.apply(ROOT, create, flows);
+        auto edit = save();
+        edit.update({{"crewmateId", peer}, {"revision", 1}});
+        store.apply(ROOT, edit, flows); // Only a historical revision references this definition on the survivor.
+        create.update({{"name", "Reviewer"}, {"cocrewmateIds", {peer}}});
+        id = store.apply(ROOT, create, flows);
+        store.bind(ROOT, id, "legacy", "Old dive", "You");
+        store.bind(ROOT, peer, "current", "Dive", "You");
+        store.exchange(ROOT, "legacy", "current", "First");
+        store.exchange(ROOT, "legacy", "current", "Second");
+        surviving = store.state(ROOT, flows).at("crewmates")[0];
+    }
+    {
+        SessionDatabase db(directory / "crewmates.sqlite");
+        restoreVersionSixSchema(db);
+        db.execute("UPDATE navigators SET deleted=1 WHERE id=(SELECT navigator FROM voyages WHERE session='legacy')");
+    }
+    CrewmateStore restored(directory);
+    EXPECT_EQ(restored.pendingDeletions(), (std::vector<std::pair<std::string, std::string>>{{ROOT, id}}));
+    EXPECT_EQ(restored.ownedSessions(id), std::set<std::string>{"legacy"});
+    restored.finishDeletion(id);
+    surviving["dives"][0]["exchanges"][0]["peerName"] = "Reviewer";
+    EXPECT_EQ(CrewmateStore(directory).state(ROOT, flows).at("crewmates"), json::array({surviving}));
 }
 
 void restoreVersionThreeSchema(const fs::path& directory) {

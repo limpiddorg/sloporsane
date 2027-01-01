@@ -29,6 +29,7 @@ struct IntegrationRequest {
     std::string type;
     std::string requestId;
     std::string sessionId;
+    std::optional<std::string> expectedSessionId;
     std::string crewmateId;
     bool crewmateSession = false;
     nlohmann::json crewmateCommand;
@@ -337,7 +338,8 @@ private:
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
     nlohmann::json handleCrewmate(const IntegrationRequest& request);
-    void requireCrewmateIdle(const std::string& crewmateId) const;
+    bool deleteCrewmate(const std::string& workspace, const nlohmann::json& input);
+    void resetDeletedCrewmate();
     std::string preparingCrewmateId; // First message, before a session exists.
     nlohmann::json crewmateAction(const std::string& workspace, const std::string& sessionId,
         const nlohmann::json& args);

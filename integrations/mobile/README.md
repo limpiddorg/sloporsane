@@ -52,8 +52,17 @@ In **Profile**, edit **Name** and **Description**, manage **Memory** and link
 **Co-Crewmates** or user **Flows**. The Crewmate's own flows appear separately.
 **Triggers** has no controls. Filter the **Logbook** by source or conversation,
 load older events or follow a link to the relevant Session or dive.
-Only the web app can delete a Crewmate; both apps keep it available for
-read-only browsing under **Deleted**.
+
+When the daemon advertises both `info.crewmates: true` and
+`info.crewmate_permanent_delete: true`, tap the red trash icon beside a Crewmate
+in the drawer to review its name and confirm permanent deletion. This removes its dives, Sessions, memories,
+Logbook, triggers, owned flows and jobs. Linked user flows and project files
+are kept. Other Crewmates keep their copies of shared messages without a link
+back to the removed dive. Open views close on all connected clients.
+If the daemon refuses deletion because work is active, wait for it to finish
+and confirm again. The app does not retry automatically.
+If the daemon reports `crewmate_cleanup_pending`, deletion has already succeeded.
+The app refreshes the catalog and shows the warning; cleanup resumes on daemon restart.
 
 Tap **Flow** to expand a one-off graph in the caller's conversation. For a graph
 started by a subsession, open that subsession with **Read**. The graph follows

@@ -38,7 +38,7 @@ std::int64_t FlowRetention::cutoff(std::int64_t now) const {
 
 void FlowStore::initializeRetention(SessionRegistry& registry) {
     // Build once at daemon startup from journal metadata, never transcript bodies.
-    for (const auto& id : ownedSessions())
+    for (const auto& [id, _] : ownedSessions())
         if (const auto stamp = registry.flowActivity(id)) noteActivity(id, *stamp);
 }
 

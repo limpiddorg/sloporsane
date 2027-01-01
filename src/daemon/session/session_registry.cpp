@@ -11,9 +11,11 @@
 #include <agent-runtime/conversation/messages/message_json.hpp>
 #include <algorithm>
 #include <chrono>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <unistd.h>
 
 CrewmateStore& SessionRegistry::crewmates() {
     if (!crewmateStore) crewmateStore = std::make_shared<CrewmateStore>(directory);
@@ -38,7 +40,7 @@ std::string SessionRegistry::crewmateOwner(const SessionInfo& info) {
 void SessionRegistry::requireCrewmateWritable(const SessionInfo& info) {
     const auto owner = crewmateOwner(info);
     if (!owner.empty() && crewmates().isDeleted(owner))
-        throw std::logic_error("This Crewmate has been deleted. Its conversations are read-only.");
+        throw std::logic_error("This Crewmate has been deleted.");
 }
 
 namespace {
@@ -110,6 +112,20 @@ SessionInfo implementationInfo(const SessionInfo& discussion, const Implementati
 SessionRegistry::SessionRegistry(fs::path directory, SessionAgentFactory factory, CheckoutPreparationSettings checkout)
     : directory(fs::absolute(directory)), catalogId(newId()), factory(std::move(factory)), checkout(std::move(checkout)) {
     fs::create_directories(this->directory);
+    // Finish old logical deletions and interrupted purges before recovery can
+    // start a turn, dispatch a job or publish a catalog to any client.
+    try {
+        if (!CrewmateStore::exists(this->directory)) return;
+        for (const auto& [workspace, id] : crewmates().pendingDeletions()) {
+            try { purgeCrewmate(id); }
+            catch (const std::exception& error) {
+                std::cerr << "[sosd] Cannot finish Crewmate deletion: " << error.what() << '\n';
+            }
+        }
+    } catch (const std::exception& error) {
+        // An unavailable Crewmate store must not lock users out of ordinary Discussions.
+        std::cerr << "[sosd] Cannot check pending Crewmate deletions: " << error.what() << '\n';
+    }
 }
 
 std::vector<SessionRegistry::InterruptedTurn> SessionRegistry::takeInterruptedTurns(std::string epoch) {
@@ -118,7 +134,7 @@ std::vector<SessionRegistry::InterruptedTurn> SessionRegistry::takeInterruptedTu
     if (this->epoch.empty()) return turns;
     for (const auto& entry : fs::directory_iterator(directory)) {
         const auto id = entry.path().filename().string();
-        if (!validId(id)) continue;
+        if (!validId(id) || deletingSessions.contains(id)) continue;
         try {
             const auto db = entry.path() / "session.sqlite";
             if (entry.is_symlink() || fs::is_symlink(db) || !fs::is_regular_file(db)) continue;
@@ -423,6 +439,7 @@ std::shared_ptr<Session> SessionRegistry::readSession(const std::string& id, std
 
 SessionInfo SessionRegistry::inspect(const std::string& id) const {
     if (!validId(id)) throw std::invalid_argument("Invalid session id");
+    if (deletingSessions.contains(id)) throw std::runtime_error("Session not found");
     if (const auto it = active.find(id); it != active.end())
         if (const auto session = it->second.lock()) return session->getInfo();
     if (!fs::is_regular_file(directory / id / "session.sqlite")) throw std::runtime_error("Session not found");
@@ -557,6 +574,107 @@ void SessionRegistry::scheduleExpiry(const SessionInfo& discussion) {
 
 SessionInfo SessionRegistry::deleteSession(const std::string& id, bool closeImplementation) {
     return removeFamily(id, false, closeImplementation);
+}
+
+namespace {
+fs::path crewmateCleanup(const fs::path& directory, const std::string& id) {
+    if (!validId(id)) throw std::logic_error("Invalid Crewmate session id");
+    return directory / (".crewmate-cleanup-" + id);
+}
+
+std::optional<SessionInfo> deletionCandidate(const fs::path& directory, const std::string& id,
+        const std::string& parent, bool job, bool recovering) {
+    const auto tomb = fs::symlink_status(crewmateCleanup(directory, id));
+    const auto path = directory / id;
+    const auto original = fs::symlink_status(path);
+    if (fs::exists(tomb) && (!recovering || fs::exists(original) || !fs::is_directory(tomb)))
+        throw std::logic_error("Crewmate cleanup path already exists");
+    if (!fs::exists(original)) return {};
+    if (!fs::is_directory(original) || !fs::is_regular_file(fs::symlink_status(path / "session.sqlite")))
+        throw std::logic_error("Cannot delete a linked or invalid Crewmate session");
+    SessionJournal journal(path, {}, true);
+    auto info = journal.info();
+    if (!info || info->id != id || info->discussionId != parent ||
+        (parent.empty() && job != (info->flowJob || journal.isFlowJob())))
+        throw std::logic_error("Unrelated Crewmate session");
+    return info;
+}
+
+void syncSessionDirectory(const fs::path& directory) {
+    const int fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) throw std::runtime_error("Cannot open session storage directory");
+    const int status = ::fsync(fd);
+    ::close(fd);
+    if (status != 0) throw std::runtime_error("Cannot sync session storage directory");
+}
+}
+
+void SessionRegistry::purgeCrewmate(const std::string& id,
+        const std::function<void(const std::set<std::string>&)>& begin) {
+    const bool recovering = !begin;
+    if (recovering && !crewmates().isDeleted(id)) return;
+    auto roots = crewmates().ownedSessions(id);
+    if (recovering) deletingSessions.insert(roots.begin(), roots.end());
+    const auto jobs = flows().crewmateSessions(id);
+    roots.insert(jobs.begin(), jobs.end());
+    // Only canonical session identifiers ever name directories. A historical
+    // binding without a local journal still needs its store records removed.
+    std::erase_if(roots, [](const auto& root) { return !validId(root); });
+    if (recovering) deletingSessions.insert(jobs.begin(), jobs.end());
+    if (flows().hasActiveCrewmateRuns(id))
+        throw std::logic_error("Finish this Crewmate's active flow jobs before deleting it.");
+    if (!roots.empty() && (catalogReaders || !deletingWorktrees.empty()))
+        throw std::logic_error("Session storage is busy. Try again shortly.");
+
+    const auto check = [&](const std::string& key, const std::string& parent) -> std::optional<SessionInfo> {
+        requireCheckoutIdle(key);
+        const bool open = (active.contains(key) && !active.at(key).expired()) ||
+            (attachments.contains(key) && !attachments.at(key).expired());
+        if (loading.contains(key) || (open && !familyExecution(parent.empty() ? key : parent, nullptr)))
+            throw std::logic_error("Crewmate session is busy. Try again shortly.");
+        return deletionCandidate(directory, key, parent, jobs.contains(key), recovering);
+    };
+    std::set<std::string> branches;
+    for (const auto& root : roots) {
+        auto info = check(root, {});
+        if (!info) continue;
+        if (!info->activeImplementationId.empty() && !std::ranges::contains(info->implementationIds, info->activeImplementationId))
+            throw std::logic_error("Invalid active implementation");
+        for (const auto& branch : info->implementationIds) {
+            check(branch, root);
+            branches.insert(branch);
+        }
+    }
+    if (begin) begin(roots);
+    if (!crewmates().isDeleted(id)) throw std::logic_error("Crewmate deletion was not committed");
+    deletingSessions.insert(roots.begin(), roots.end());
+    deletingSessions.insert(branches.begin(), branches.end());
+    SessionJournal::invalidateCatalog();
+
+    // A rename keeps a partially removed SQLite directory out of the catalog.
+    // Reclaim branches durably before losing their IDs in the parent journals,
+    // then reclaim roots before dropping ownership in either database.
+    const auto remove = [&](const std::set<std::string>& ids) {
+        if (ids.empty()) return;
+        for (const auto& key : ids) {
+            walkthrough::forget(directory, key);
+            const auto staged = crewmateCleanup(directory, key);
+            if (fs::exists(directory / key)) fs::rename(directory / key, staged);
+            fs::remove_all(staged);
+            active.erase(key);
+            attachments.erase(key);
+            checkoutPreparations.erase(key);
+            expiryTimers.erase(key);
+            recoveredDrafts.erase(key);
+            sendWindows.erase(key);
+            deletingSessions.erase(key);
+        }
+        syncSessionDirectory(directory);
+    };
+    remove(branches);
+    remove(roots);
+    flows().purgeCrewmate(id);
+    crewmates().finishDeletion(id);
 }
 
 SessionInfo SessionRegistry::removeFamily(const std::string& id, bool automatic, bool closeImplementation) {
@@ -730,11 +848,11 @@ std::string SessionRegistry::catalogVersion() const {
 asio::awaitable<std::vector<SessionInfo>> SessionRegistry::worktreeSessions(bool authoritative) const {
     // Never open the entire catalog on the daemon thread or recreate an expired journal.
     CatalogRead reading(*this);
-    auto scan = std::async(std::launch::async, [root = directory, authoritative] {
+    auto scan = std::async(std::launch::async, [root = directory, authoritative, deleting = deletingSessions] {
         std::map<std::string, SessionInfo> saved;
         for (const auto& entry : fs::directory_iterator(root)) {
             const auto id = entry.path().filename().string();
-            if (!validId(id) || !entry.is_directory()) continue;
+            if (!validId(id) || deleting.contains(id) || !entry.is_directory()) continue;
             if (!authoritative) {
                 try { saved.emplace(id, readInfo(entry.path() / "info.json")); continue; }
                 catch (const std::exception&) { /* Fall back to the journal. */ }
@@ -768,7 +886,7 @@ std::vector<SessionInfo> SessionRegistry::list(bool authoritative) const {
     }
     for (const auto& entry : fs::directory_iterator(directory)) {
         const auto id = entry.path().filename().string();
-        if (!validId(id) || hidden.contains(id) || !entry.is_directory()) continue;
+        if (!validId(id) || deletingSessions.contains(id) || hidden.contains(id) || !entry.is_directory()) continue;
         // info.json is best-effort and can lag a committed workspace change.
         if (authoritative) {
             result.push_back(inspect(id));
@@ -939,6 +1057,7 @@ asio::awaitable<std::shared_ptr<Session>> SessionRegistry::loadAsync(const std::
 
 asio::awaitable<std::string> SessionRegistry::previewAsync(const std::string& id, core::CancellationCheck cancelled) {
     if (!validId(id)) throw std::invalid_argument("Invalid session id");
+    if (deletingSessions.contains(id)) throw std::runtime_error("Session not found");
     if (loading.contains(id)) throw std::logic_error("Session is loading; retry shortly");
     if (const auto found = active.find(id); found != active.end())
         if (const auto session = found->second.lock()) {

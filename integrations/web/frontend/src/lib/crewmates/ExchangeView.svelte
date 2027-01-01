@@ -9,27 +9,33 @@
     onshare?: () => void;
   } = $props();
   const linked = $derived(peer?.dives.find(item => item.sessionId === exchange.sessionId));
-  const name = $derived(peer?.name || exchange.crewmateId);
+  const name = $derived(peer?.name ?? exchange.peerName ?? exchange.crewmateId);
 </script>
 
 {#if onshare}
-<h2>{linked ? diveTitle(linked) : exchange.sessionId}</h2>
+<h2>{linked ? diveTitle(linked) : name}</h2>
 <p>One shared session between two separate dives.</p>
 <div class="participants">
   <button type="button" onclick={() => ondive(crewmate.id, dive.sessionId)}>
     <strong><Compass size={18} /> {crewmate.name}</strong>{diveTitle(dive)}
   </button>
   <Icon name="link" size="lg" />
-  <button type="button" class="peer" disabled={!linked} onclick={() => ondive(exchange.crewmateId, exchange.sessionId)}>
-    <strong><Compass size={18} /> {name}</strong>{linked ? diveTitle(linked) : exchange.sessionId}
-  </button>
+  {#if linked}
+    <button type="button" class="peer" onclick={() => ondive(exchange.crewmateId, exchange.sessionId)}>
+      <strong><Compass size={18} /> {name}</strong>{diveTitle(linked)}
+    </button>
+  {:else}
+    <div class="peer"><strong><Compass size={18} /> {name}</strong>Dive unavailable</div>
+  {/if}
 </div>
 {:else}
   <header>
     <h2>{crewmate.name} <Icon name="link" /> {name}</h2>
-    <Button variant="ghost" disabled={!linked} onclick={() => ondive(exchange.crewmateId, exchange.sessionId)}>
-      Open {name}’s dive <Icon name="arrowRight" />
-    </Button>
+    {#if linked}
+      <Button variant="ghost" onclick={() => ondive(exchange.crewmateId, exchange.sessionId)}>
+        Open {name}’s dive <Icon name="arrowRight" />
+      </Button>
+    {/if}
   </header>
 {/if}
 <div class="messages">
@@ -39,10 +45,10 @@
     <p class="plain-message">{message.text}</p>
   {:else}<p>No shared messages yet.</p>{/each}
 </div>
-{#if onshare}
+{#if onshare && peer}
 <p class="privacy"><Icon name="lock" /> Only messages are shared. Each Crewmate keeps its own memory.</p>
 <div class="controls">
-  {#if !crewmate.deleted && peer && !peer.deleted && crewmate.cocrewmateIds.includes(exchange.crewmateId)}
+  {#if crewmate.cocrewmateIds.includes(exchange.crewmateId)}
     <Button variant="primary" onclick={onshare}>Share message</Button>
   {/if}
 </div>
@@ -56,7 +62,7 @@
   header + .messages { border-bottom: 0; }
   p:not(.plain-message) { color: var(--color-text-secondary); margin-top: var(--space-3); }
   .participants { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--space-7); margin-block: var(--space-8); }
-  button { text-align: left; background: var(--color-surface); border: 0; border-radius: var(--radius-md); padding: var(--space-6); color: inherit; font-size: var(--text-conversation); overflow-wrap: anywhere; }
+  button, .participants div { text-align: left; background: var(--color-surface); border: 0; border-radius: var(--radius-md); padding: var(--space-6); color: inherit; font-size: var(--text-conversation); overflow-wrap: anywhere; }
   button:hover:not(:disabled) { background: var(--color-hover); }
   strong, .privacy { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-4); }
   strong { color: var(--color-info); font-size: var(--text-conversation); }
