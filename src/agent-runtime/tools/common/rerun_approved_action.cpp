@@ -19,6 +19,9 @@ ToolResult RerunApprovedActionTool::execute(const nlohmann::json& arguments, con
     const auto id = arguments.at("id").get<std::string>();
     const auto action = context.approvedAction(id);
     if (action.id != id || action.tool == "rerun_approved_action") throw std::invalid_argument("Invalid approved action");
+    // These calls are bound to a specific dive turn, even under a custom permission handler.
+    if (action.tool == "dive_outcome" || action.tool == "dive_wait" || action.tool == "dive_listen" || action.tool == "dive_read")
+        throw std::logic_error("Dive observations and outcomes cannot be replayed");
     if (action.directory != context.directory || action.workspace != context.permissionRoot.value_or(context.worktree))
         throw std::runtime_error("Approval belongs to a different working directory or permission workspace");
     auto replay = context;

@@ -931,15 +931,28 @@ REPLACE_ALL ["old value","new value"]
   continue independent work if another part is blocked. Ask only for a real
   blocker, important decision or required approval or validation.
 - Keep replies, questions, permission requests, failures and cancellations in
-  the dive. Never automatically relay them to a Session or another dive,
-  add them to its chat, history or model context, or wake it. Preserve existing
-  history and links between conversations.
-- When an unfinished dive finds work plausibly related to the main objective
-  that merits coordination, call `crewmate_trigger` immediately. Give its own
-  Crewmate the finding, relevance, evidence and need, such as a dependency
-  across dives, necessary follow-up, blocker or missing context. Do not wait
-  for completion, poll or stop independent work.
+  the dive by default. Dispatch and navigation links never subscribe a Session
+  or another dive, wake it or copy messages into its history or model context.
+  Preserve existing history and links between conversations.
+- Except on passive observation turns, an unfinished dive must call
+  `crewmate_trigger` immediately when a finding plausibly related to the main
+  objective merits coordination. Give its own Crewmate the finding, relevance,
+  evidence and need, such as a dependency across dives, necessary follow-up,
+  blocker or missing context. Do not wait for completion, poll or stop
+  independent work.
   This is not a progress report or a message to a Session.
+- A dive may read another dive's objective, status and recent exchanges only
+  within the same Crewmate and workspace. Only a human-led turn in an unfinished
+  dive may subscribe to future final replies or wait for other dives to reach
+  a state. Neither operation controls the targets. Listening does not block;
+  a pending wait ends the observing turn silently and leaves the dive paused.
+  Keep the existing three statuses. Never poll.
+- Bound both operations by an absolute deadline that survives restart. Report
+  expiry explicitly with the states observed, not as success. Cancel outstanding
+  observations when the observer is stopped or completed. Deliver events only
+  to the observer in fresh read-only automated turns, never as human input,
+  approval or instructions. Do not declare an outcome, call `crewmate_trigger`
+  or relay an event from such a turn.
 - In Sane and Slop, a Session answers brief factual code questions directly
   using `read`, `glob` or `grep` within the Crewmate's launch workspace only,
   under normal permissions. Cite relevant files and lines. Do not use a dive

@@ -313,7 +313,7 @@ void Integration::disconnectPeer(std::shared_ptr<IntegrationPeer> source) {
     releasePeer(source);
     // An accepted turn belongs to the session, not to the terminal or browser.
     if (peers.empty() && !source->isRemote()) {
-        if (!session || (!session->isExecuting() && !queuedMessage)) { close(); return; }
+        if (!session || (!session->isExecuting() && !queuedMessage && !deferredDiveEvents && !passiveDiveTurn)) { close(); return; }
         // Local BTW branches still end with their client.
         if (btwPreparationCancellation) btwPreparationCancellation->store(true);
         for (const auto& [key, run] : btwRuns) run->agent->cancel();
@@ -337,6 +337,8 @@ void Integration::prepareRequest(IntegrationRequest& request) {
     if (request.type == "message.send" && (!session || !session->isExecuting()) && !preparingCancellation)
         preparingCancellation = std::make_shared<std::atomic<bool>>(false);
     if (request.type != "execution.cancel" && !switching) return;
+    if (session && request.type == "execution.cancel" && cancelDiveObservations(session->getInfo().id))
+        request.cancelApplied = true;
     if (session && !session->getInfo().autoPlanPace.empty()) implementationStopping = true;
     if (implementationRun && implementationRun->exists()) {
         implementationStopping = true;
@@ -946,6 +948,8 @@ void Integration::detachSession() {
     automaticDiveTurn = false;
     coordination.reset();
     coordinationRouting = false;
+    passiveDiveTurn = false;
+    diveTurnId.clear();
     diveOutcome = DiveOutcome::UNSPECIFIED;
     diveRequest.clear();
     queuedMessage.reset();
@@ -1145,7 +1149,10 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
             prepareDive(workspace, true);
         }
         session->continueTurn();
-        if (!workspace.empty()) registry.crewmates().setDiveRunning(turn.sessionId, true);
+        if (!workspace.empty()) {
+            registry.crewmates().setDiveRunning(turn.sessionId, true);
+            observeDive();
+        }
     }
 }
 
@@ -1269,7 +1276,10 @@ void Integration::resumeAfterInput() {
     session->setWaitingForInput(false);
     const auto& id = session->getInfo().id;
     try {
-        if (!registry.diveWorkspace(id).empty()) registry.crewmates().setDiveRunning(id, true);
+        if (!registry.diveWorkspace(id).empty()) {
+            registry.crewmates().setDiveRunning(id, true);
+            observeDive();
+        }
     } catch (const std::exception& error) {
         std::cerr << "[sosd] Could not update dive activity: " << error.what() << '\n';
     }
@@ -1752,7 +1762,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             throw std::logic_error("Invalid automated dive destination");
         diveRequest = request.text;
         coordination = request.coordination;
-        co_await launchDiveTurn(request.diveEventId);
+        co_await launchDiveTurn(request.diveEventId, request.passiveObservation);
         if (!session->isExecuting()) throw std::runtime_error("Could not start automated dive");
         co_return nlohmann::json{{"type", "message.accepted"}, {"requestId", request.requestId}, {"session", session->getInfo()}};
     }
@@ -1896,6 +1906,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     Session::SentTurn turn;
     automaticDiveTurn = false;
     coordination.reset();
+    passiveDiveTurn = false;
     const int diveRevision = diveWorkspace.empty() ? 0 : prepareDive(diveWorkspace, false, request.validationId);
     try {
         turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
@@ -1924,6 +1935,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
                 registry.deferredFlowDives.insert(previous.id);
             }
         } catch (...) { session->cancel(); throw; }
+        diveTurnId = turn.userId;
+        observeDive();
         if (!request.navigationUserRequest && request.diveDecision.empty()) co_await recordCrewmateEvent("Received message", request.text);
     }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
@@ -2058,7 +2071,11 @@ asio::awaitable<nlohmann::json> Integration::retractMessage(const IntegrationReq
     co_await stopExecution();
     if (selectedMode) permissions->setMode(*selectedMode);
     co_await session->retract(saved->turn.id, std::move(saved->previous));
-    if (!registry.diveWorkspace(request.sessionId).empty()) registry.crewmates().retract(request.sessionId, saved->turn.userId);
+    if (!registry.diveWorkspace(request.sessionId).empty()) {
+        registry.crewmates().retract(request.sessionId, saved->turn.userId);
+        cancelDiveObservations(request.sessionId);
+        observeDive();
+    }
     queuedMessage.reset();
     pendingPermission = pendingQuestion = nullptr;
     turnRequestId.clear();
@@ -2098,6 +2115,7 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
 
 asio::awaitable<void> Integration::finishCrewmateTurn(const AgentEvent& event) {
     const auto outcome = std::exchange(diveOutcome, DiveOutcome::UNSPECIFIED);
+    const bool passive = std::exchange(passiveDiveTurn, false);
     if (retracting) co_return;
     try {
         const auto& id = session->getInfo().id;
@@ -2123,6 +2141,10 @@ asio::awaitable<void> Integration::finishCrewmateTurn(const AgentEvent& event) {
             co_await recordCrewmateEvent("Cancelled", "Execution cancelled.");
         } else {
             co_await recordCrewmateEvent("Failed", "Execution failed: " + event.error);
+        }
+        if (dive && !closing) {
+            if (event.type == AgentEventType::EXECUTION_CANCELLED) cancelDiveObservations(id);
+            observeDive(turnCompleted && !passive && outcome != DiveOutcome::WAITING);
         }
     } catch (const std::exception& error) {
         std::cerr << "[sosd] Could not finish Crewmate turn: " << error.what() << '\n';
@@ -2154,7 +2176,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         }
         if (std::ranges::any_of(event.messages, [](const auto& message) { return message.role == MessageRole::USER; }))
             registry.publishSessionActivity(true);
-        if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && peers.empty())
+        if (event.type == AgentEventType::EXECUTION_COMPLETED && !queuedMessage && peers.empty() && diveOutcome != DiveOutcome::WAITING)
             (discussion ? discussion : session)->recordUnseenCompletion();
         if (implementationExecuting && implementationRun) {
             auto activity = event.messages;
@@ -2209,6 +2231,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
     }
     if (event.isTerminal()) {
         auto watch = std::exchange(replyWatch, {});
+        const bool suspended = diveOutcome == DiveOutcome::WAITING;
         steeringResume = {};
         turnCompleted = event.type == AgentEventType::EXECUTION_COMPLETED;
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
@@ -2224,7 +2247,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
             finishFlowTurn(turnCompleted && !closing ? "" : failure, event.type == AgentEventType::EXECUTION_CANCELLED);
         }
         if (retracting) co_return nullptr;
-        if (turnCompleted && !closing)
+        if (turnCompleted && !closing && !suspended)
             for (auto& push : watch.subscribers) notifyReply(std::move(push));
         co_await finishImplementationStep(event);
         co_await finishAutoPlan(event);
@@ -2504,6 +2527,10 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
             dispatchDiveEvents(session->getInfo().id);
         registry.publishSessionActivity();
         co_await sendReply(std::move(reply));
+        if (deferredDiveEvents && !closing && workingSessionFamily().empty() && events->empty()) {
+            deferredDiveEvents = false;
+            dispatchDiveObservations();
+        }
     }
     saveSession();
     detachSession();

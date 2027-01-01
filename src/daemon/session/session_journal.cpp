@@ -530,7 +530,7 @@ std::string SessionJournal::lastUserMessage() const {
     }
     return result;
 }
-std::vector<std::size_t> SessionJournal::diveMessagePositions(bool result) const {
+std::vector<std::size_t> SessionJournal::diveMessagePositions(bool result, bool includeSingleAnswer) const {
     // Visible anchors exclude Activity, compaction and tool-only generations, even
     // when hundreds of them separate a request from its answer.
     constexpr auto END = std::numeric_limits<std::int64_t>::max();
@@ -562,7 +562,7 @@ std::vector<std::size_t> SessionJournal::diveMessagePositions(bool result) const
     Statement last(db, "SELECT m.position,v.position FROM messages m JOIN history_visible v ON v.id=m.id "
         "WHERE m.role=? ORDER BY m.position DESC LIMIT 2");
     last.bind(1, static_cast<int>(MessageRole::USER));
-    if (!last.step() || last.integer(0) == first.integer(0)) return positions;
+    if (!last.step() || (!includeSingleAnswer && last.integer(0) == first.integer(0))) return positions;
     auto before = END;
     do {
         if (last.integer(0) != first.integer(0)) positions.push_back(last.integer(0));

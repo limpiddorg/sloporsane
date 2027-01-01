@@ -20,13 +20,13 @@ const Json& byId(const Json& values, const char* field, const std::string& id) {
 
 // Only include visible conversation text. Never export tool output, provider
 // envelopes, permission replies or a co-crewmate's journal.
-Json previousDive(SessionRegistry& registry, const std::string& id, bool result) {
+Json previousDive(SessionRegistry& registry, const std::string& id, bool result, bool includeSingleAnswer) {
     const auto info = registry.inspect(id);
     SessionJournal journal(registry.storageDirectory() / info.id, {}, true);
     auto read = journal.reader({}, false);
     auto messages = Json::array();
     std::size_t remaining = 24000;
-    auto positions = journal.diveMessagePositions(result);
+    auto positions = journal.diveMessagePositions(result, includeSingleAnswer);
     // Prioritize the newest results, but reserve space for each part of a
     // candidate review so a long objective cannot hide the latest exchange.
     if (result) std::ranges::reverse(positions);
@@ -341,6 +341,7 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
     const auto& revisions = nav.at("revisions");
     const auto& turns = dive.at(navigationParent.empty() ? "turns" : "navigationTurns");
     if (recovering && turns.empty()) throw std::logic_error("No saved Crewmate revision");
+    diveTurnId = recovering ? turns.back().at("anchor").get<std::string>() : std::string{};
     const int revision = recovering ? turns.back().at("revision") : nav.at("revision");
     const auto& config = revisions.at(revision - 1);
     Json context{{"name", config.at("name")}, {"role", config.at("prompt")}, {"revision", revision},
@@ -396,7 +397,7 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
         asio::post(executor, std::move(task));
         return result.get();
     }, automaticDiveTurn, "\n" + notes.dump(), kind != "dive", workspace,
-        kind == "dive" && dive.at("status") == "completed", coordinationRouting);
+        kind == "dive" && dive.at("status") == "completed", passiveDiveTurn, coordinationRouting);
     return revision;
 }
 
@@ -412,7 +413,7 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     const auto action = args.at("action").get<std::string>();
     if (action == "trigger") {
         const auto& info = session->getInfo();
-        if (info.id != sessionId || info.navigationWorker || routing != info.crewmateRouting ||
+        if (passiveDiveTurn || info.id != sessionId || info.navigationWorker || routing != info.crewmateRouting ||
                 (!routing && (kind != "dive" || store.diveCompleted(sessionId))))
             throw std::logic_error("Only an unfinished dive or routing decision can request coordination");
         constexpr std::size_t MAX_TRIGGERS = 4;
@@ -427,12 +428,24 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         coordination->needs.insert(need);
         return {{"ok", true}};
     }
+    if (action == "listen" || action == "wait") {
+        if (kind != "dive" || session->getInfo().id != sessionId || automaticDiveTurn || store.diveCompleted(sessionId))
+            throw std::logic_error("Only a human-led unfinished dive can observe other dives");
+        if (action == "wait" && (queuedMessage || !store.validationId(sessionId).empty()))
+            throw std::logic_error("Cannot wait with pending input or validation");
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        auto result = store.coordinateDive(workspace, sessionId, args, now);
+        if (result.at("status") == "waiting") diveOutcome = DiveOutcome::WAITING;
+        registry.scheduleCrewmateTimer();
+        dispatchDiveObservations();
+        return result;
+    }
     if (automaticDiveTurn && (action == "check" || (action == "outcome" && args.contains("checkRunId")))) {
         if (automaticCheck.empty() || args.at(action == "check" ? "runId" : "checkRunId") != automaticCheck)
             throw std::logic_error("An automated turn can only review the check that woke it");
     }
     if (action == "check") {
-        if (kind != "dive" || session->getInfo().id != sessionId || store.diveCompleted(sessionId))
+        if (kind != "dive" || session->getInfo().id != sessionId || passiveDiveTurn || store.diveCompleted(sessionId))
             throw std::logic_error("Only the original unfinished dive can resolve this check");
         if (queuedMessage || !store.validationId(sessionId).empty() || diveOutcome != DiveOutcome::UNSPECIFIED)
             throw std::logic_error("Resolve pending input or human validation before acting on a check");
@@ -448,7 +461,7 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         return {{"ok", true}};
     }
     if (action == "outcome") {
-        if (kind != "dive" || session->getInfo().id != sessionId)
+        if (kind != "dive" || session->getInfo().id != sessionId || passiveDiveTurn)
             throw std::logic_error("Only the current dive can declare its outcome");
         if (store.diveCompleted(sessionId)) throw std::logic_error("This dive is already completed");
         if (queuedMessage) throw std::logic_error("Cannot declare an outcome with pending input");
@@ -479,7 +492,10 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         diveOutcome = outcome == "validation" ? DiveOutcome::VALIDATION : DiveOutcome::COMPLETED;
         return {{"ok", true}};
     }
-    if (action == "list" || action == "read") {
+    const bool diveRead = action == "dive_read";
+    if (diveRead && (kind != "dive" || session->getInfo().id != sessionId || args.size() != 2))
+        throw std::invalid_argument("Expected a sessionId for another dive");
+    if (action == "list" || action == "read" || diveRead) {
         const auto state = store.state(workspace, registry.flows());
         const auto& dives = byId(state.at("crewmates"), "id", id).at("dives");
         const auto activity = registry.sessionActivity();
@@ -488,7 +504,7 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         if (other == sessionId) throw std::invalid_argument("Choose a different dive");
         const auto& dive = byId(dives, "sessionId", other);
         const bool result = args.value("result", false);
-        auto report = previousDive(registry, other, result);
+        auto report = previousDive(registry, other, result, diveRead);
         report["sessionId"] = other;
         report["status"] = dive.at("status");
         if (dive.contains("pauseReason")) report["pauseReason"] = dive.at("pauseReason");
