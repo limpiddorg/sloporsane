@@ -562,6 +562,61 @@ class HistoryEvidenceTest {
     }
 
     @Test
+    fun successiveMemoryUpdatesKeepThePatchOfEachCall() {
+        val patches = listOf("-Retry once.\n+Retry twice.", "-Retry twice.\n+Do not retry.").map {
+            "--- Test policy\n+++ Test policy\n@@ -1,2 +1,2 @@\n Run unit tests.\n$it"
+        }
+        val calls = obj("role" to "assistant", "content" to patches.indices.map {
+            obj("type" to "tool_call", "toolName" to "memory_update", "callId" to "call$it",
+                "arguments" to obj("id" to "same", "title" to "Test policy"))
+        })
+        val results = obj("role" to "tool", "content" to patches.mapIndexed { index, patch ->
+            obj("type" to "tool_result", "callId" to "call$index", "isError" to false, "metadata" to
+                obj("memory_diffs" to listOf(obj("title" to "Test policy", "diff" to patch))))
+        }.reversed())
+        val row = project(listOf(calls, results)).single() as ActivityRow
+        assertEquals(patches, row.items.map {
+            val tool = it.str("toolName")
+            val title = toolTitle(tool, it, it.obj("arguments"), emptyList())
+            assertEquals("memory_update · Completed", title.prefix.text + title.label)
+            memoryDiffs(tool, it.obj("result")).single()
+        })
+    }
+
+    @Test
+    fun onlySuccessfulMemoryUpdatesShowRecordedFieldDiffs() {
+        val note = "@@ -1 +1 @@\n-Keep replies short.\n+Use one sentence."
+        val summary = "@@ -1 +1 @@\n-Style\n+Concise style"
+        val fields = listOf(obj("title" to "Summary", "diff" to summary), obj("title" to "Style", "diff" to note))
+        val metadata = obj("memory_diffs" to fields)
+        val result = obj("metadata" to metadata)
+        assertEquals(listOf(summary, note), memoryDiffs("memory_update", result))
+        for (tool in listOf("crewmate_memory", "dive_memory", "navigator_memory", "voyage_memory")) {
+            val recorded = obj("metadata" to obj("memory_diffs" to fields.takeLast(1)))
+            assertEquals(listOf(note), memoryDiffs(tool, recorded))
+        }
+        for (tool in listOf("memory_read", "memory_save", "memory_delete", "mcp_memory_update", "edit")) {
+            assertTrue(memoryDiffs(tool, result).isEmpty())
+        }
+        assertTrue(memoryDiffs("memory_update", obj("isError" to true, "metadata" to metadata)).isEmpty())
+        assertTrue(memoryDiffs("memory_update", obj("output" to note)).isEmpty())
+    }
+
+    @Test
+    fun malformedMemoryFieldsDoNotReplaceOrdinaryDetails() {
+        val patch = "@@ -1 +1 @@\n-old\n+new"
+        val invalid = listOf(obj("diff" to patch), obj("title" to 42, "diff" to patch),
+            obj("title" to " \t", "diff" to patch), obj("title" to "Test policy", "diff" to 42),
+            obj("title" to "Test policy", "diff" to "--- Test policy\n+++ Test policy\nnot a patch"),
+            obj("title" to "Test policy", "diff" to "prefix $patch"),
+            obj("title" to "Test policy", "diff" to "@@ -1 +1, @@\n-old\n+new"))
+        fun result(fields: List<Record>) = obj("metadata" to obj("diff" to patch, "memory_diffs" to fields))
+        assertTrue(memoryDiffs("memory_update", result(invalid)).isEmpty())
+        val valid = obj("title" to "Test policy", "diff" to patch)
+        assertEquals(listOf(patch), memoryDiffs("memory_update", result(invalid + valid)))
+    }
+
+    @Test
     fun legacyMemoryActivityKeepsRecordedNamesAndArguments() {
         val text = "Navigator, voyage and navigator_memory are part of the note."
         val names = listOf("navigator_memory", "voyage_memory")

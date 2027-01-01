@@ -3,17 +3,22 @@
   import FileChanges from './FileChanges.svelte';
   import SafeContent from './SafeContent.svelte';
   import { renderMarkdown } from './markdown';
-  import { changeFiles, projectedEdit, shellTools, score, type ChangeFile } from './activity';
+  import { changeFiles, memoryDiffs, projectedEdit, shellTools, score, type ChangeFile } from './activity';
   import type { Payload } from './daemon';
   let { tool, args = {}, result, argumentsOnly = false, file }: {
     tool: string; args?: Payload; result?: Payload; argumentsOnly?: boolean; file?: ChangeFile;
   } = $props();
   let metadata = $derived(result?.metadata ?? {});
   let display = $derived(metadata.display);
+  let changes = $derived(argumentsOnly ? [] : memoryDiffs(tool, result));
   let output = $derived(typeof result?.output === 'string' ? result.output : JSON.stringify(result?.output ?? '', null, 2));
   let refusal = $derived(metadata.permissions?.findLast((item: Payload) => item.decision === 'ai_refused'));
 </script>
-{#if shellTools.includes(tool)}
+{#if changes.length}
+  {#each changes as { title, diff }}
+    <CodeBlock label={`Update · ${title}`} code={diff} diff copyable={false} />
+  {/each}
+{:else if shellTools.includes(tool)}
   <CodeBlock label="Command" code={args.command ?? ''} path="command.sh" />
   <p class="secondary">{#if args.workdir}{args.workdir} · {/if}Timeout: {args.timeout ?? (tool === 'wait' ? 3600000 : 120000)} ms</p>
   {#if tool === 'bash_prompt' && args.inputs}<CodeBlock label="Inputs" code={JSON.stringify(args.inputs, null, 2)} />{/if}
@@ -24,7 +29,7 @@
   {@const files = changeFiles(tool, args, { files: metadata.proposedFiles })}
   {#if files.length}<FileChanges {files} />{:else}<p>{args.filePath || 'No file details recorded.'}</p>{/if}
 {:else if argumentsOnly || !['write', 'edit', 'apply_patch', 'read'].includes(tool)}<CodeBlock label="Arguments" code={JSON.stringify(args, null, 2)} />{/if}
-{#if !argumentsOnly}
+{#if !argumentsOnly && !changes.length}
 {#if file}<FileChanges files={[file]} />{/if}
 {#if !result}<p class="secondary">No recorded result yet.</p>
 {:else if result.isError}<p class="refused">{refusal ? score(refusal.confidence) ? 'Action not executed: refused by AI verification.' : 'Action not executed: AI verification unavailable.' : output}</p>

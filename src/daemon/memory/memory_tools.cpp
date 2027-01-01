@@ -1,5 +1,7 @@
 #include "memory_tools.hpp"
 #include "memory_store.hpp"
+#include <agent-runtime/tools/fs/common.hpp>
+#include <regex>
 
 namespace {
 using Json = nlohmann::json;
@@ -45,6 +47,22 @@ std::string catalog(const MemoryStore& store, MemoryMode mode) {
         }
     }
     return text;
+}
+
+Json updateMetadata(const MemoryUpdate& change) {
+    // Preserve the actual text in the patch, but never let a title add diff headers or hunks.
+    static const std::regex SEPARATORS("[\r\n\t]|\u0085|\u2028|\u2029");
+    auto label = std::regex_replace(change.after.title, SEPARATORS, " ");
+    if (label.find_first_not_of(' ') == std::string::npos) label = "Memory";
+    auto metadata = Json::object();
+    const auto add = [&](const std::string& title, const std::string MemoryEntry::* field) {
+        auto diff = fs_tools::textDiff(title, change.before.*field, change.after.*field);
+        if (!diff.empty()) metadata["memory_diffs"].push_back({{"title", title}, {"diff", std::move(diff)}});
+    };
+    add(label + " · Title", &MemoryEntry::title);
+    add(label + " · Description", &MemoryEntry::description);
+    add(label, &MemoryEntry::content);
+    return metadata;
 }
 
 class MemoryTool final : public Tool {
@@ -97,17 +115,18 @@ public:
         args.at("title").get_to(entry.title);
         args.at("description").get_to(entry.description);
         args.at("content").get_to(entry.content);
+        auto metadata = Json::object();
         if (name == "memory_save") {
             args.at("scope").get_to(entry.scope);
             entry.sourceSession = access.session;
             check();
             entry = store.save(entry);
         } else {
-            entry.scope = store.read(entry.id).scope;
-            check();
-            entry = store.update(entry);
+            auto change = store.update(entry, check);
+            metadata = updateMetadata(change);
+            entry = std::move(change.after);
         }
-        return {name, Json{{"id", entry.id}, {"scope", entry.scope}}.dump()};
+        return {name, Json{{"id", entry.id}, {"scope", entry.scope}}.dump(), std::move(metadata)};
     }
 private:
     Access access;

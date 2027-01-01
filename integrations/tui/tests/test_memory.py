@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from rich.console import Console
 from textual.widgets import Static
 
 from sos_tui.app import SosApp
@@ -12,12 +13,19 @@ from sos_tui.history_viewport import HistoryActivity, HistoryViewport
 from sos_tui.implementation_step_view import SubstepActivity
 from sos_tui.memory_screen import MemoryScreen
 from sos_tui.message_input import MessageInput
-from sos_tui.tool_view import ToolView
+from sos_tui.tool_view import ToolView, result_widgets
+from sos_tui.workspace_path import WorkspacePath
 
 
 ITEM = {"id": "m1", "scope": "global", "title": "Review summaries", "description": "Lead with the result.",
         "date": "2026-06-12T10:11:12.000Z", "sourceSession": "session-1"}
 FULL = {**ITEM, "content": "[literal] text\nAnother line"}
+POLICY_EDITS = (("Retry once.", "Retry twice."), ("Retry twice.", "Do not retry."))
+
+
+def memory_result(*changes):
+    diffs = [{"title": title, "diff": f"--- {title}\n+++ {title}\n{patch}"} for title, patch in changes]
+    return {"isError": False, "output": "Updated", "metadata": {"memory_diffs": diffs}}
 
 
 class MemoryActivityTest(unittest.TestCase):
@@ -30,6 +38,39 @@ class MemoryActivityTest(unittest.TestCase):
             self.assertEqual(drawer.toggle.has_memory, expected)
             self.assertEqual(drawer.toggle.has_tools, not expected)
             self.assertFalse(drawer.built)
+
+    def test_only_successful_recorded_edits_replace_the_ordinary_result(self):
+        result = memory_result(("Test policy", "@@ -1 +1 @@\n-old\n+new"))
+        for tool in ("memory_read", "memory_save", "memory_delete", "mcp_memory_update"):
+            self.assertEqual(str(result_widgets(tool, {}, result)[0].content), "Updated")
+        for fallback in ({**result, "isError": True, "output": "Denied"},
+                         {**result, "metadata": {}},
+                         {**result, "metadata": {"memory_diffs": []}},
+                         memory_result(("Test policy", "not a patch"))):
+            widgets = result_widgets("memory_update", {"content": "not a diff"}, fallback)
+            self.assertEqual([str(w.content) for w in widgets], [fallback["output"]])
+
+    def test_only_lf_splits_memory_diff_lines(self):
+        patch = "@@ -1 +1,2 @@\n-Original\rstill here\n+Policy\r\n++++ fake\u2028line\u2029@@ -9 +9 @@\n"
+        result = memory_result(("Policy  +++ fake line · Title", patch))
+        _, diff = result_widgets("memory_update", {}, result)
+        self.assertEqual(diff.content.row_count, 3)
+        rendered = "".join(segment.text for segment in Console(width=120).render(diff.content))
+        self.assertIn("Original␍still here", rendered)
+        self.assertIn("+++ fake\u2028line\u2029@@ -9 +9 @@", rendered)
+
+    def test_note_aliases_and_multiple_fields_keep_recorded_titles(self):
+        for tool, title in (("crewmate_memory", "Crewmate memory"), ("dive_memory", "Dive memory"),
+                            ("navigator_memory", "Crewmate memory"), ("voyage_memory", "Dive memory")):
+            result = memory_result((title, "@@ -1 +1 @@\n-Keep replies short.\n+Use one sentence."))
+            label, diff = result_widgets(tool, {}, result)
+            self.assertEqual(str(label.content), title)
+            self.assertTrue(diff.has_class("tool-patch-diff"))
+        result = memory_result(("New title · Title", "@@ -1 +1 @@\n-Old title\n+New title"),
+                               ("New title", "@@ -1 +1 @@\n-old\n+new"))
+        widgets = result_widgets("memory_update", {}, result)
+        self.assertEqual([str(w.content) for w in widgets[::2]], ["New title · Title", "New title"])
+        self.assertEqual(sum(w.has_class("tool-patch-diff") for w in widgets), 2)
 
     def test_substep_counts_calls_without_building_collapsed_rows(self):
         drawer = SubstepActivity([{"content": [
@@ -135,6 +176,62 @@ class MemoryTest(unittest.IsolatedAsyncioTestCase):
         await ordinary.populate({"activities": [{"kind": "tool", "toolName": "memory_update", "activityIndex": 0}]})
         self.assertTrue(ordinary.toggle.has_memory)
         self.assertFalse(ordinary.toggle.has_tools)
+
+    async def test_memory_edits_keep_each_recorded_diff_live_and_in_lazy_history(self):
+        items = [{"kind": "tool", "toolName": "memory_update", "activityIndex": i, "callId": str(i),
+                  "arguments": {"id": "m1", "title": "Test policy", "content": f"Run unit tests.\n{after}"},
+                  "result": memory_result(("Test policy", f"@@ -1,2 +1,2 @@\n Run unit tests.\n-{before}\n+{after}"))}
+                 for i, (before, after) in enumerate(POLICY_EDITS)]
+        self.app.display_message({"id": "calls", "role": "assistant", "content": [
+            {"type": "tool_call", "toolName": item["toolName"], "callId": item["callId"],
+             "arguments": item["arguments"]} for item in items]})
+        self.app.display_message({"id": "results", "role": "tool", "content": [
+            {"type": "tool_result", "callId": item["callId"], **item["result"]} for item in items]})
+        await self.pilot.pause()
+        self.app.current_activity.toggle.action_toggle()
+        await self.pilot.pause()
+        await self.check_policy_edits()
+
+        viewport = self.app.query_one(HistoryViewport)
+        await viewport.replace({"session": {"id": "s"}, "page": {}, "messages": [
+            {"id": "group", "role": "activity", "kinds": ["memory"], "count": 2}]})
+        drawer = viewport.query_one(HistoryActivity)
+        await drawer.populate({"activities": [{**item, "arguments": {}, "result": {"isError": False}}
+                                              for item in items]})
+        viewport.window.activity_detail = AsyncMock(side_effect=lambda send, group, index: items[index])
+        drawer.toggle.action_toggle()
+        await self.pilot.pause()
+        viewport.window.activity_detail.assert_not_awaited()
+        await self.check_policy_edits()
+        self.assertEqual(viewport.window.activity_detail.await_count, 2)
+        self.send.assert_not_awaited()
+
+    async def check_policy_edits(self):
+        views = list(self.app.query(ToolView))
+        self.assertEqual(len(views), 2)
+        for view in views:
+            self.assertEqual(view.title_text().plain, "memory_update · Completed")
+            self.assertFalse(view.query(".tool-patch-diff"))
+            view.collapsed = False
+        await self.pilot.pause()
+        for view, (before, after) in zip(views, POLICY_EDITS):
+            self.assertFalse(any(header.display for header in view.call_headers))
+            self.assertFalse(view.query(WorkspacePath))
+            label, diff = view.results.query(Static)
+            self.assertEqual(str(label.content), "Test policy")
+            self.assertTrue(diff.has_class("tool-patch-diff"))
+            self.assertEqual(diff.render_line(1).text.count("Run unit tests."), 2)
+            self.assertIn(f"- {before}", diff.render_line(2).text)
+            self.assertIn(f"+ {after}", diff.render_line(2).text)
+
+    async def test_reattached_note_finishes_live_without_loading_details(self):
+        view = HistoryToolView("group", {"toolName": "crewmate_memory", "activityIndex": 0, "callId": "c"})
+        await self.app.mount(view)
+        view.set_result(memory_result(("Crewmate memory", "@@ -1 +1 @@\n-Keep replies short.\n+Use one sentence.")))
+        view.collapsed = False
+        await self.pilot.pause()
+        self.assertFalse(view.detail_loading)
+        self.assertTrue(view.query(".tool-patch-diff"))
 
     async def test_shortcut_waits_for_confirmation_and_tracks_other_peers(self):
         label = self.app.query_one("#memory-info", Static)

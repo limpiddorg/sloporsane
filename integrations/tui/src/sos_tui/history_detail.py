@@ -10,7 +10,7 @@ from .config import SLOP_COLOR
 from .chat_collapsible import ChatCollapsible
 from .response_markdown import ResponseMarkdown
 from .tool_file_paths import FILE_TOOLS, PATCH_TOOLS
-from .tool_view import ToolView, format_arguments
+from .tool_view import ToolView, format_arguments, memory_diffs
 
 
 class ActivityDetailRequested(Message):
@@ -52,9 +52,8 @@ class HistoryToolView(ToolView):
         return view
 
     def set_result(self, result: dict[str, Any]) -> None:
-        # After reattachment a pending call can finish live. Its full patch
-        # result already contains everything needed to open any file drawer.
-        if "output" in result and self.tool in PATCH_TOOLS:
+        # A reattached call can finish live with the entire diff already available.
+        if "output" in result and (self.tool in PATCH_TOOLS or memory_diffs(self.tool, result)):
             self.details_loaded = True
         super().set_result(result)
 

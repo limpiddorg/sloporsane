@@ -4275,6 +4275,62 @@ TEST_F(SessionTest, CrewmateRejectsConflictingEditsAndDivesOutsideTheLaunchWorks
     EXPECT_TRUE(provider->inputs.empty());
 }
 
+TEST_F(SessionTest, CrewmateMemoryDiffsArePrivateToSuccessfulToolResults) {
+    prepareImplementationRepository();
+    std::string sharedId, diveId;
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_memory", {{"text", "Original preference"}}, call);
+        if (call == 2) return delegateCall("dive_memory", {{"text", "Initial progress\n"}}, call);
+        if (call == 4) return delegateCall("crewmate_memory", {{"id", sharedId}, {"text", "New preference"}}, call);
+        if (call == 5) return delegateCall("dive_memory", {{"id", diveId}, {"text", "New progress\n"}}, call);
+        if (call == 6) return delegateCall("dive_memory", {{"id", sharedId}, {"text", "Wrong scope"}}, call);
+        if (call == 7) return delegateCall("dive_memory", {{"id", diveId}, {"text", "New progress\n"}}, call);
+        if (call == 8) return delegateCall("dive_memory", {{"id", diveId}, {"text", ""}}, call);
+        return reply("done_" + std::to_string(call), "Done");
+    };
+    std::vector<json> live;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send({{"type", "memory.set"}, {"memoryMode", "read_write"}});
+        co_await discussionEvent(client, "memory.updated");
+        co_await client.send(crewmateDraft());
+        const auto id = (co_await discussionEvent(client, "crewmate.state")).at("crewmateId");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", id}, {"text", "Record notes"}});
+        co_await discussionEvent(client, "execution.completed", &live);
+        co_await client.send({{"type", "crewmate.list"}});
+        const auto owner = (co_await discussionEvent(client, "crewmate.state")).at("state").at("crewmates").at(0);
+        sharedId = owner.at("memories").at(0).at("id");
+        diveId = owner.at("dives").at(0).at("memories").at(0).at("id");
+        co_await client.send({{"type", "message.send"}, {"text", "Update notes"}});
+        co_await discussionEvent(client, "execution.completed", &live);
+        co_await client.send({{"type", "crewmate.list"}});
+        const auto state = (co_await discussionEvent(client, "crewmate.state")).at("state");
+        EXPECT_FALSE(state.dump().contains("memory_diffs"));
+        EXPECT_FALSE(state.dump().contains("Original preference"));
+        EXPECT_TRUE(state.at("crewmates").at(0).at("dives").at(0).at("memories").empty());
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, diveFactory(provider));
+    std::map<std::string, json> results;
+    for (const auto& message : live) for (const auto& part : message.at("content"))
+        if (part.at("type") == "tool_result") results[part.at("callId").get<std::string>()] = part;
+    ASSERT_EQ(results.size(), 7u);
+    EXPECT_EQ(results.at("dive_memory_6").at("isError"), true);
+    for (const auto& [id, part] : results) {
+        if (id != "dive_memory_6") EXPECT_EQ(part.at("output"), R"({"ok":true})");
+        EXPECT_EQ(part.at("metadata").contains("memory_diffs"), id == "crewmate_memory_4" || id == "dive_memory_5");
+    }
+    const auto shared = results.at("crewmate_memory_4").at("metadata").at("memory_diffs").at(0);
+    EXPECT_EQ(shared.at("title"), "Crewmate memory");
+    EXPECT_EQ(shared.at("diff"), "--- Crewmate memory\n+++ Crewmate memory\n@@ -1 +1 @@\n-Original preference\n+New preference\n");
+    const auto dive = results.at("dive_memory_5").at("metadata").at("memory_diffs").at(0);
+    EXPECT_EQ(dive.at("title"), "Dive memory");
+    EXPECT_EQ(dive.at("diff"), "--- Dive memory\n+++ Dive memory\n@@ -1 +1 @@\n-Initial progress\n+New progress\n");
+    const auto input = provider->inputs.back().dump();
+    EXPECT_FALSE(input.contains("previousText"));
+    EXPECT_FALSE(input.contains("memory_diffs"));
+    EXPECT_FALSE(input.contains("--- Dive memory"));
+}
+
 TEST_F(SessionTest, CrewmateReadsEarlierConversationButNotItsPrivateNotes) {
     provider->contextLimit = 100000;
     std::string id, earlier;

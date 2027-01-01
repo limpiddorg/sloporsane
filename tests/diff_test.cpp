@@ -163,6 +163,15 @@ TEST(UnifiedDiffTest, MissingFinalNewlinesAreComparedAndAnnotated) {
         EXPECT_EQ(applyDiff(before, fs_tools::diff("file", before, after)), after);
 }
 
+TEST(UnifiedDiffTest, TextFieldsOnlyAnnotateChangesToTheFinalNewline) {
+    EXPECT_EQ(fs_tools::textDiff("Note", "old\nlast", "new\nlast"),
+        "--- Note\n+++ Note\n@@ -1,2 +1,2 @@\n-old\n+new\n last\n");
+    EXPECT_EQ(fs_tools::textDiff("Note", "old", "new"), "--- Note\n+++ Note\n@@ -1 +1 @@\n-old\n+new\n");
+    for (const auto& pair : {std::pair{"same", "same\n"}, std::pair{"same\n", "same"}, std::pair{"same", "same\n\n"}}) {
+        EXPECT_EQ(fs_tools::textDiff("Note", pair.first, pair.second), fs_tools::diff("Note", pair.first, pair.second));
+    }
+}
+
 TEST(UnifiedDiffTest, PreservesCrLfBomAndUtf8InContext) {
     const std::string before = "\xef\xbb\xbf" "Titre\r\nété\r\nancien\r\nfin\r\n";
     const std::string after = "\xef\xbb\xbf" "Titre\r\nété\r\nnouveau\r\nfin\r\n";

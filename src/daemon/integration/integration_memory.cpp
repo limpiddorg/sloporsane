@@ -60,8 +60,8 @@ asio::awaitable<nlohmann::json> Integration::handleMemory(const IntegrationReque
         }
         if (type == "memory.read") return Json{{"type", "memory.detail"}, {"memory", memoryInfo(store.read(item.id))}};
         if (type == "memory.update") {
-            item.scope = store.read(item.id).scope;
-            return Json{{"type", "memory.saved"}, {"memory", memoryInfo(store.update(item))}};
+            item.scope.clear();
+            return Json{{"type", "memory.saved"}, {"memory", memoryInfo(store.update(item).after)}};
         }
         if (type != "memory.delete") throw std::invalid_argument("Unknown memory operation");
         store.remove(item.id);

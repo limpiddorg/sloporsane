@@ -12,6 +12,7 @@ std::string relative(const ToolContext& context, const std::filesystem::path& pa
 std::string readText(const std::filesystem::path& path);
 void writeText(const std::filesystem::path& path, const std::string& content);
 std::string diff(const std::filesystem::path& path, const std::string& before, const std::string& after);
+std::string textDiff(const std::string& label, const std::string& before, const std::string& after);
 std::vector<std::string> lines(const std::string& text);
 std::string join(const std::vector<std::string>& lines);
 std::string trim(const std::string& text);

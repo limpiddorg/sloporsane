@@ -685,6 +685,7 @@ TEST(AgentTest, CrewmateContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) 
         check();
         requests.push_back(args);
         if (args.at("action") == "read") writable = false;
+        if (args.contains("id")) return json{{"ok", false}, {"reason", "Note missing"}};
         return json::object();
     }, [&] { return writable; }};
     crewmate.notes = [&] { return writable ? "private-dive-note" : ""; };
@@ -731,6 +732,9 @@ TEST(AgentTest, CrewmateContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) 
     agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
     agent.append({"user", MessageRole::USER, {TextContent{"Hello"}}});
     agent.run({}, false, {}, nullptr, crewmate).get();
+    EXPECT_TRUE(std::ranges::any_of(fake->received, [](const json& item) {
+        return item.value("type", "") == "function_call_output" && item.at("output") == R"({"ok":false,"reason":"Note missing"})";
+    }));
     EXPECT_EQ(requests, (std::vector<json>{
         {{"action", "note"}, {"scope", "crewmate"}, {"text", "Review mockups before coding"}},
         {{"action", "note"}, {"scope", "dive"}, {"text", "Review migrations"}},

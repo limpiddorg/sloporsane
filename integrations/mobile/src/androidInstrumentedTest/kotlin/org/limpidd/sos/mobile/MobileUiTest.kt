@@ -4733,6 +4733,55 @@ class MobileUiTest {
     }
 
     @Test
+    fun reopenedMemoryUpdatesExpandDirectlyToTheirOwnRecordedDiff() {
+        val tools = listOf("memory_read", "memory_update", "memory_update", "crewmate_memory", "dive_memory")
+        val items = tools.mapIndexed { index, tool ->
+            obj("toolName" to tool, "callId" to "c$index", "activityIndex" to index, "result" to obj("isError" to false))
+        }
+        val row = ActivityRow("group", obj("count" to tools.size, "activities" to items), items, imported = true)
+        val test = "--- Test policy\n+++ Test policy\n@@ -1,2 +1,2 @@\n Run unit tests.\n"
+        val patches = listOf("", test + "-Retry once.\n+Retry twice.", test + "-Retry twice.\n+Do not retry.",
+            "--- Crewmate memory\n+++ Crewmate memory\n@@ -1 +1 @@\n-Keep replies short.\n+Use one sentence.",
+            "--- Dive memory\n+++ Dive memory\nnot a patch")
+        val requests = mutableListOf<Int>()
+        compose.runOnIdle {
+            val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
+            compose.activity.setContent {
+                SosTheme {
+                    Column {
+                        ActivityCard(row, MobileState(Endpoints()), controller, details = { group, index ->
+                            check(group == "group" && index != null)
+                            requests += index
+                            val title = when (index) { 3 -> "Crewmate memory"; 4 -> "Dive memory"; else -> "Test policy" }
+                            val field = obj("title" to title, "diff" to patches[index])
+                            obj("result" to obj("output" to "Saved", "metadata" to obj("memory_diffs" to listOf(field))))
+                        })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Activity").performClick()
+        compose.onNodeWithText("memory_read · Completed").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(requests.isEmpty()) }
+        for (index in listOf(1, 2, 1, 3)) {
+            val toggle = compose.onAllNodesWithText("${tools[index]} · Completed")[if (index == 2) 1 else 0]
+            toggle.performClick()
+            compose.onNodeWithText("Diff").assertIsDisplayed()
+            compose.onNodeWithText(patches[index]).assertIsDisplayed()
+            compose.onNodeWithText("Arguments").assertDoesNotExist()
+            compose.onNodeWithText("Result").assertDoesNotExist()
+            toggle.performClick()
+            compose.onNodeWithText("Diff").assertDoesNotExist()
+        }
+        compose.onNodeWithText("dive_memory · Completed").performClick()
+        compose.onNodeWithText("Diff").assertDoesNotExist()
+        compose.onNodeWithText("Arguments").assertIsDisplayed()
+        compose.onNodeWithText("Result").assertIsDisplayed()
+        compose.onNodeWithText("Saved").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(1, 2, 1, 3, 4), requests) }
+    }
+
+    @Test
     fun memoryModeSitsBesideTheMenuOnANarrowBusyChat() {
         val info = obj("memoryMode" to "read_only", "model" to "alpha", "provider" to "fixture")
         showDiscussion(MobileState(Endpoints(), connected = true, info = info, work = Work.RUNNING), Modifier.requiredWidth(320.dp))

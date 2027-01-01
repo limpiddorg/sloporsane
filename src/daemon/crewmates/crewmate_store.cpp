@@ -303,7 +303,7 @@ void beginDeletion(SessionDatabase& db, const std::string& workspace, const std:
     }
 }
 
-void note(SessionDatabase& db, const std::string& crewmate, const json& request) {
+std::optional<std::string> note(SessionDatabase& db, const std::string& crewmate, const json& request) {
     const auto session = optionalId(request, "sessionId");
     if (!session.empty()) requireBinding(db, crewmate, session, "dive");
     const auto id = optionalId(request, "id");
@@ -315,15 +315,20 @@ void note(SessionDatabase& db, const std::string& crewmate, const json& request)
         count.bind(2, session);
         if (count.step() && count.integer(0) >= MAX_MEMORIES) throw std::invalid_argument("Too many memories");
         execute(db, "INSERT INTO memories(navigator,session,text) VALUES(?,nullif(?,''),?)", crewmate, session, text);
-        return;
+        return std::nullopt;
     }
-    Statement existing(db, "SELECT 1 FROM memories WHERE navigator=? AND session IS nullif(?,'') AND id=?");
+    Statement existing(db, "SELECT text FROM memories WHERE navigator=? AND session IS nullif(?,'') AND id=?");
     existing.bind(1, crewmate);
     existing.bind(2, session);
     existing.bind(3, id);
     if (!existing.step()) throw std::invalid_argument("Unknown memory");
-    if (text.empty()) execute(db, "DELETE FROM memories WHERE id=?", id);
-    else execute(db, "UPDATE memories SET text=? WHERE id=?", text, id);
+    if (text.empty()) {
+        execute(db, "DELETE FROM memories WHERE id=?", id);
+        return std::nullopt;
+    }
+    auto before = existing.text(0);
+    execute(db, "UPDATE memories SET text=? WHERE id=?", text, id);
+    return before;
 }
 
 json memories(SessionDatabase& db, const std::string& id, const std::string& session) {
@@ -673,9 +678,22 @@ json CrewmateStore::state(const std::string& workspace, FlowStore& flows, const 
     return {{"crewmates", std::move(crewmates)}, {"flows", std::move(catalog.entries)}};
 }
 
+std::optional<std::string> CrewmateStore::applyNote(const std::string& workspace, const json& request) {
+    Transaction transaction(db);
+    const auto id = field(request, "crewmateId");
+    requireCrewmate(db, workspace, id);
+    auto before = note(db, id, request);
+    transaction.commit();
+    return before;
+}
+
 std::string CrewmateStore::apply(const std::string& workspace, const json& request, FlowStore& flows) {
     const auto type = field(request, "type");
-    if (type != "crewmate.save" && type != "crewmate.note" && type != "crewmate.listen" && type != "crewmate.unlisten" &&
+    if (type == "crewmate.note") {
+        applyNote(workspace, request);
+        return request.at("crewmateId");
+    }
+    if (type != "crewmate.save" && type != "crewmate.listen" && type != "crewmate.unlisten" &&
         type != "crewmate.delete")
         throw std::invalid_argument("Unknown crewmate action");
     const bool create = type == "crewmate.save" && !request.contains("crewmateId");
@@ -692,11 +710,6 @@ std::string CrewmateStore::apply(const std::string& workspace, const json& reque
     } else {
         id = field(request, "crewmateId");
         requireCrewmate(db, workspace, id);
-        if (type == "crewmate.note") {
-            note(db, id, request);
-            transaction.commit();
-            return id;
-        }
         config = current(db, id);
         if (positive(request, "revision", std::numeric_limits<int>::max()) != config.revision)
             throw std::invalid_argument("Crewmate changed. Refresh and try again.");

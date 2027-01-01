@@ -35,10 +35,10 @@ import org.limpidd.sos.mobile.resources.Res
 import org.limpidd.sos.mobile.resources.d8
 import kotlin.time.TimeMark
 
-internal val memoryTools = setOf("memory_read", "memory_save", "memory_update", "memory_delete",
-    "crewmate_memory", "dive_memory",
+internal val memoryUpdateTools = setOf("memory_update", "crewmate_memory", "dive_memory",
     // Historical calls keep the exact tool name that ran.
     "navigator_memory", "voyage_memory")
+internal val memoryTools = memoryUpdateTools + setOf("memory_read", "memory_save", "memory_delete")
 
 internal fun Record.isSkillActivity(tool: String = str("toolName")) =
     tool == "skill" || str("user_skill").isNotEmpty() || str("skill_script").isNotEmpty()
