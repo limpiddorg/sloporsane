@@ -20,11 +20,11 @@ internal data class CrewmateConversation(
     val navigationSessionId: String = "", val navigationRunning: Boolean = false, val navigationWaitingFor: String = "",
     val navigationTurns: List<CrewmateTurn> = emptyList(), val turns: List<CrewmateTurn> = emptyList(),
     val memories: List<CrewmateNote> = emptyList(), val exchanges: List<CrewmateExchange> = emptyList(),
-    val pauseReason: String = "",
+    val validationId: String = "",
 ) {
     val displayTitle get() = title.ifBlank { objective.ifBlank { sessionId } }
     val completed get() = status == "completed"
-    val awaitingInput get() = pauseReason == "validation" || status == "waiting" ||
+    val awaitingInput get() = validationId.isNotBlank() || status == "waiting" ||
         waitingFor.isNotBlank() || navigationWaitingFor.isNotBlank()
 
     // A worker can still be running while blocked on a human response.
@@ -34,6 +34,9 @@ internal data class CrewmateConversation(
         status == "running" || status.isEmpty() && (running || navigationRunning) -> "running"
         else -> "paused"
     }
+
+    // A follow-up can be active without changing the completed objective.
+    fun diveRunning(waiting: Boolean) = if (completed) running && !waiting && !awaitingInput else diveStatus(waiting) == "running"
 }
 
 internal data class CrewmateListener(
@@ -74,7 +77,7 @@ internal data class Crewmate(
     val hasOlder get() = !(logbookEnd ?: (logbook.size < LogbookPageSize))
 
     fun hasWorkingDive(waiting: Set<String>) = dives.any {
-        it.diveStatus(it.sessionId in waiting) == "running"
+        it.diveRunning(it.sessionId in waiting)
     }
 
     fun recentSession(now: Long): CrewmateConversation? = sessions.maxByOrNull { it.updatedAt }
@@ -195,7 +198,7 @@ private fun Record.crewmateConversation() = CrewmateConversation(
             CrewmateExchangeMessage(it.crewmateId(), it.str("text"))
         }, peerName = exchange.str("peerName"))
     },
-    pauseReason = str("pauseReason"),
+    validationId = (get("validationId") as? JsonPrimitive)?.takeIf { it.isString && str("status") == "paused" }?.content.orEmpty(),
 )
 
 // Older daemons emit fixed labels alongside user-supplied listener names and messages.
@@ -212,9 +215,13 @@ private fun Record.crewmateLogEntry(): CrewmateLogEntry {
     val diveId = str(if ("diveId" in this) "diveId" else "voyageId")
     val source = str("source")
     val lifecycle = diveId.isNotBlank() && str("sessionId").isBlank() && str("routingId").isBlank() && str("triggerId").isBlank()
-    val action = str("action")
+    val action = when (val action = str("action")) {
+        "Awaiting validation", "Waiting for input", "Cancelled", "Failed", "Interrupted", "Stopped" -> if (lifecycle) "Paused" else action
+        else -> action
+    }
     val text = str("text")
     val label = when (action) {
+        "Paused", "Running", "Completed" -> if (lifecycle) "" else text
         "Requested stop" -> if (text == "Voyage was not running") "Dive was not running" else text
         "Added memory", "Updated memory", "Deleted memory" -> when (text) {
             "Navigator memory" -> "Crewmate memory"

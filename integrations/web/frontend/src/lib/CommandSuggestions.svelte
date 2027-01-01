@@ -5,8 +5,8 @@
   import CommandHelp from './CommandHelp.svelte';
   import { floating } from './ui/overlays';
   import type { Payload } from './daemon';
-  let { value = $bindable(''), info, target, review = false, literal = false, open = $bindable(false), quotes = [] }: {
-    value?: string; info: Payload; target: string; review?: boolean; literal?: boolean; open?: boolean; quotes?: string[];
+  let { value = $bindable(''), info, target, review = false, literal = false, open = $bindable(false), quotes = [], unavailableCommands = [] }: {
+    value?: string; info: Payload; target: string; review?: boolean; literal?: boolean; open?: boolean; quotes?: string[]; unavailableCommands?: string[];
   } = $props();
   let selected = $state(0), dismissed = $state(false);
   let focused = $state(false);
@@ -15,7 +15,7 @@
   let completion = $derived(literal || cursor < 0 ? null : completionAt(value, cursor, info, review));
   let quote = $derived(cursor < 0 ? null : /(?:^|\n)>\s*([^\n]*)$/.exec(value.slice(0, cursor)));
   let quoteOptions = $derived(quote ? quotes.filter(text => text.toLowerCase().includes(quote![1].toLowerCase())).slice(-8).reverse() : []);
-  let options = $derived(completion?.options ?? quoteOptions);
+  let options = $derived(completion?.options.filter(name => !unavailableCommands.includes(name)) ?? quoteOptions);
   let skills = $derived(skillCatalog(info));
   onMount(() => {
     const field = document.getElementById(target) as HTMLTextAreaElement;

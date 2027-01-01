@@ -35,6 +35,7 @@ asio::awaitable<void> Integration::recordCrewmateEvent(std::string action, std::
         std::optional<Message> objective;
         // A dive's lifecycle is public, but its replies and requests for input stay in its Discussion.
         if (kind == "dive" && !message) {
+            if (store.diveCompleted(id)) co_return;
             text.clear();
         } else if (action == "Completed") {
             text = session->navigationAnswer(objective);

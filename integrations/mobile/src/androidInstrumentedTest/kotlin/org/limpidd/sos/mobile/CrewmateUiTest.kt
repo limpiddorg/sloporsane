@@ -59,7 +59,7 @@ class CrewmateUiTest {
             obj("sessionId" to "network", "title" to "Network calls", "status" to "running", "running" to true, "updatedAt" to now),
             obj("sessionId" to "checklist", "title" to "Release checklist", "status" to "paused", "running" to true,
                 "waitingFor" to "question", "updatedAt" to now),
-            obj("sessionId" to "review", "title" to "Review release", "status" to "paused", "pauseReason" to "validation")),
+            obj("sessionId" to "review", "title" to "Review release", "status" to "paused", "validationId" to "check-1")),
         "logbook" to listOf(obj("id" to "event", "at" to now, "source" to "Session", "action" to "Created dive",
             "text" to "Measure cold starts.", "sessionId" to "recent", "diveId" to "startup")))
     private val release = obj("id" to "release", "name" to "Release checks", "revision" to 1, "prompt" to "Prepare releases.")
@@ -109,17 +109,30 @@ class CrewmateUiTest {
                 "session.list" -> reply("session.listed", "sessions" to sessions)
                 "session.new" -> reply("session.reset", "info" to info)
                 "btw.list" -> reply("btw.listed")
+                "dive.decide" -> {
+                    val id = request.str("sessionId")
+                    val event = obj("id" to "m1", "role" to "user", "diveDecision" to request.str("verdict"),
+                        "content" to listOf(obj("type" to "text", "text" to request.str("text"))))
+                    reply("message.accepted", "session" to sessions.single { it.str("id") == id })
+                    reply("harness.message_arrived", "sessionId" to id, "messages" to listOf(event))
+                }
                 "session.attach" -> {
                     val id = request.str("sessionId")
                     val chat = sessions.single { it.str("id") == id }
-                    val messages = if (id == "build-1") listOf(obj("id" to "reply", "role" to "assistant",
-                        "content" to listOf(obj("type" to "text", "text" to "The build passed.")))) else emptyList()
+                    val messages = when (id) {
+                        "build-1" -> listOf(obj("id" to "reply", "role" to "assistant",
+                            "content" to listOf(obj("type" to "text", "text" to "The build passed."))))
+                        "startup" -> listOf(obj("id" to "first", "role" to "user",
+                            "content" to listOf(obj("type" to "text", "text" to "Measure cold starts."))))
+                        else -> emptyList()
+                    }
                     reply("session.attach_started", "sessionId" to id, "session" to chat, "messageCount" to messages.size, "purpose" to "page")
                     messages.forEachIndexed { index, message ->
                         reply("session.history_chunk", "sessionId" to id, "messageIndex" to index, "partIndex" to 0,
                             "last" to true, "data" to message.toString())
                     }
-                    reply("session.attached", "sessionId" to id, "messageCount" to messages.size, "info" to info)
+                    val attachedInfo = if (id == "startup") Record(info + obj("can_redo" to true)) else info
+                    reply("session.attached", "sessionId" to id, "messageCount" to messages.size, "info" to attachedInfo)
                     sessions[sessions.indexOf(chat)] = Record(chat - "unseenCompletion")
                     wire.replies.trySend(obj("type" to "sessions.changed", "sessions" to sessions, "catalogChanged" to true))
                 }
@@ -382,8 +395,8 @@ class CrewmateUiTest {
         action("Loading screen").assert(unread)
         compose.runOnIdle { assertFalse(requests.any { it.kind == "session.attach" }) }
         action("Startup latency").assert(unread).performClick()
-        compose.onNodeWithText("Objective reached").assertIsDisplayed()
-        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("Completed").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
         back()
         action("Startup latency").assert(!unread)
         action("Loading screen").assert(unread)
@@ -391,36 +404,74 @@ class CrewmateUiTest {
     }
 
     @Test
-    fun completedDiveOffersANewObjectiveUnderTheSameCrewmate() = withDrawer(compact = true) {
+    fun completedDiveKeepsOrdinaryChatWithoutReopening() = withDrawer(compact = true) {
         action("Product quality").performClick()
         action("Dives").performClick()
         action("Startup latency").assert(hasText("Completed")).performClick()
-        compose.onNodeWithContentDescription("Send message").assertDoesNotExist()
         action("Dive memory").assertIsDisplayed()
         compose.onNodeWithText("View memory").assertDoesNotExist()
-        action("New dive").assertIsDisplayed().performClick()
-        val request = send("Product quality", "Measure warm starts.")
-        assertEquals("quality", request.str("crewmateId"))
-        assertFalse("crewmateSession" in request)
+        compose.onNodeWithContentDescription("Memory: Off").assertDoesNotExist()
+        compose.onNodeWithText("Measure cold starts.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Undo this turn").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Fork from this turn").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Redo last turn").assertDoesNotExist()
+        compose.onNodeWithText("Completed").assertIsDisplayed()
+        action("New dive").assertDoesNotExist()
+        action("Accept").assertDoesNotExist()
+        val request = send("Product quality", "How did you measure cold starts?")
+        assertEquals("startup", request.str("expectedSessionId"))
+        assertFalse("crewmateId" in request || "crewmateSession" in request || "verdict" in request)
+        compose.onNodeWithText("Completed").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Cancel execution").assertIsDisplayed()
     }
 
-    @Test
-    fun awaitingValidationKeepsTheReplyComposerInTheDive() = withDrawer(compact = true) {
+    private fun openValidation() {
         action("Product quality").performClick()
         action("Dives").performClick()
         compose.onNodeWithContentDescription("Search dives").performTextInput("Review release")
         compose.onNode(hasText("Review release") and hasClickAction() and !hasSetTextAction())
             .assert(hasText("Paused")).performClick()
-        compose.onNodeWithText("Awaiting validation").assertIsDisplayed()
-        compose.onNodeWithText("Reply to resume this dive.").assertIsDisplayed()
+        compose.onNodeWithText("Awaiting validation").assertDoesNotExist()
+        compose.onNodeWithText("Reply to resume this dive.").assertDoesNotExist()
+        compose.onNodeWithText("Human validation").assertIsDisplayed()
+        action("Refuse").assertIsDisplayed()
+        action("Accept").assertIsDisplayed()
         compose.onNodeWithText("Reply to Product quality").assertIsDisplayed()
+    }
+
+    @Test
+    fun validationKeepsTheOrdinarySendArrowSeparate() = withDrawer(compact = true) {
+        openValidation()
         compose.onNode(hasSetTextAction()).performTextInput("Looks good.")
+        action("Send and Refuse").assertIsDisplayed()
+        action("Send and Accept").assertIsDisplayed()
         compose.onNodeWithContentDescription("Send message").performClick()
         compose.runOnIdle {
             val request = requests.single { it.kind == "message.send" }
             assertEquals("Looks good.", request.str("text"))
             assertEquals("review", request.str("expectedSessionId"))
-            assertFalse("crewmateId" in request || "crewmateSession" in request)
+            assertFalse("crewmateId" in request || "crewmateSession" in request || "verdict" in request || "validationId" in request)
+            assertFalse(requests.any { it.kind == "dive.decide" })
+        }
+    }
+
+    @Test
+    fun refusalShowsItsCommentAsADecisionInsteadOfAUserMessage() = withDrawer(compact = true) {
+        openValidation()
+        compose.onNode(hasSetTextAction()).performTextInput("Check the migration first.")
+        action("Send and Refuse").performClick()
+        awaitRow(hasText("Refused"))
+        compose.onNodeWithText("by you").assertIsDisplayed()
+        compose.onNodeWithText("You").assertDoesNotExist()
+        compose.onNodeWithText("Check the migration first.").assertIsDisplayed()
+        action("Refuse").assertDoesNotExist()
+        compose.runOnIdle {
+            val request = requests.single { it.kind == "dive.decide" }
+            assertEquals("review", request.str("sessionId"))
+            assertEquals("check-1", request.str("validationId"))
+            assertEquals("refused", request.str("verdict"))
+            assertEquals("Check the migration first.", request.str("text"))
+            assertFalse(requests.any { it.kind == "message.send" })
         }
     }
 

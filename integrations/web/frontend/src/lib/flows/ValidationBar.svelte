@@ -5,14 +5,14 @@
   import { needsDecision, runStatusLabel, type FlowRun } from './types';
 
   let { run, disabled, fromInbox, withText, onDecide, onBack }: {
-    run: FlowRun; disabled: boolean; fromInbox: boolean; withText?: boolean; onDecide: (approved: boolean) => void; onBack: () => void;
+    run?: FlowRun; disabled: boolean; fromInbox?: boolean; withText?: boolean; onDecide: (approved: boolean) => void; onBack?: () => void;
   } = $props();
 </script>
 
-{#if needsDecision(run)}
-  <div class="validation-bar" role="group" aria-label="Human validation">
-    <strong>Awaiting your decision</strong>
-    <ValidationActions {disabled} {withText} {onDecide} />
+{#if !run || needsDecision(run)}
+  <div class="validation-bar" class:dive={!run} role="group" aria-label="Human validation">
+    <strong>{run ? 'Awaiting your decision' : 'Human validation'}</strong>
+    <ValidationActions dive={!run} {disabled} {withText} {onDecide} />
   </div>
 {:else if run.status === 'success' || run.status === 'failure'}
   <div class="validation-bar decided" class:rejected={run.status === 'failure'}>
@@ -35,5 +35,12 @@
   @container workspace (max-width: 550px) {
     .validation-bar:not(.decided) strong { flex-basis: 100%; }
     .validation-bar:not(.decided) :global(button) { flex: 1; }
+  }
+  @container workspace (max-width: 400px) {
+    .dive { padding: var(--space-3); }
+    .dive :global(button) { font-size: var(--text-description); padding-inline: var(--space-2); gap: var(--space-2); }
+  }
+  @container workspace (max-width: 335px) {
+    .dive :global(.ds-icon) { display: none; }
   }
 </style>

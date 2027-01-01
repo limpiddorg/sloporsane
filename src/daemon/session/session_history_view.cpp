@@ -46,6 +46,7 @@ nlohmann::json textMessage(const Message& message) {
         if (message.userMetadata->saneRequest) result["metadata"]["sane_request"] = true;
         if (message.userMetadata->implementationRequest) result["metadata"]["implementation_request"] = true;
         if (!message.userMetadata->invokedSkills.empty()) result["metadata"]["invoked_skills"] = message.userMetadata->invokedSkills;
+        if (!message.userMetadata->diveDecision.empty()) result["diveDecision"] = message.userMetadata->diveDecision;
     }
     if (message.compaction) result["compaction"] = {{"mode", message.compaction->mode}};
     if (message.recap) result["recap"] = true;

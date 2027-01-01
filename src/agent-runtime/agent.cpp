@@ -436,7 +436,8 @@ constexpr std::string_view CREWMATE_DELEGATION = R"(Before delegating or manuall
 constexpr std::string_view CREWMATE_COORDINATION = R"(When deciding whether to reuse a dive:
 - Use crewmate_list to find candidates. A title, shared screen, suggested target or prior context is not enough.
 - Before every crewmate_update, call crewmate_read({sessionId}) once per candidate and review the returned objective, exchanges and status before deciding. Never reuse an earlier read for another send, even for steering, repeated sends in one turn or later messages. Never batch the read with the update. A result:true lookup does not count.
-- Continue only the same unfinished objective. Never update a completed dive. A different feature needs a new dive even on the same screen: adding tabs and then moving Activity are two objectives.
+- Continue only the same objective. For a completed dive, require followUpAllowed:true from that fresh read. Only a human sending a message directly in the dive after completion enables follow-ups. The dive stays completed.
+- A different feature needs a new dive even on the same screen: adding tabs and then moving Activity are two objectives.
 - This rule applies to your outbound assignments, not to users replying directly in a dive.
 )";
 
@@ -450,21 +451,22 @@ public:
             return Json{{"type", "object"}, {"properties", std::move(fields)}, {"required", std::move(required)}, {"additionalProperties", false}};
         };
         if (action == "list") return {"crewmate_list",
-            "List your Crewmate's dives and their current status, newest first. Check for related work before starting.",
+            "List your Crewmate's dives with status and followUpAllowed, newest first. Check for related work before starting.",
             schema(Json::object(), Json::array())};
         if (action == "start") return {"crewmate_start",
             "Start one independent dive. Give a short title and self-contained objective including boundaries and how to verify it. "
             "Call once per independent objective, never to duplicate ongoing work or grant permissions.",
             schema({{"title", text}, {"text", text}}, {"title", "text"})};
         if (action == "update") return {"crewmate_update",
-            "Steer or resume the same unfinished objective only. Use one fresh crewmate_read({sessionId}) per send "
-            "before deciding, even within a turn. Never update completed work or assign a different feature.",
+            "Steer or follow up on the same objective only. Use one fresh crewmate_read({sessionId}) per send, even "
+            "within a turn. A completed dive requires followUpAllowed:true. Never assign a different feature.",
             schema({{"sessionId", text}, {"text", text}}, {"sessionId", "text"})};
         if (action == "outcome") return {"dive_outcome",
-            "Before your final answer, use validation only when awaiting human validation, or completed only when "
-            "the entire dive objective is reached and verified. Neither grants permission. Omit for progress reports "
-            "or ordinary pauses.",
-            schema({{"outcome", {{"type", "string"}, {"enum", {"validation", "completed"}}}}}, {"outcome"})};
+            "Call alone to end this turn immediately. Supply your complete final answer in message, without repeating it "
+            "in chat. Use validation only to request human validation, or completed only when the entire objective is "
+            "reached and verified. Neither grants permission. Omit for progress reports or ordinary pauses.",
+            schema({{"outcome", {{"type", "string"}, {"enum", {"validation", "completed"}}}}, {"message", text}},
+                {"outcome", "message"})};
         if (action == "stop_dive") return {"crewmate_stop",
             "Request cancellation of a running dive of this Crewmate. Does not undo completed work.",
             schema({{"sessionId", text}}, {"sessionId"})};
@@ -475,7 +477,7 @@ public:
             "Leave a concise update for the user in one of this Crewmate's direct sessions. Does not start work or grant permissions.",
             schema({{"sessionId", text}, {"text", text}}, {"sessionId", "text"})};
         if (action == "read") return {"crewmate_read",
-            "Check another dive's status and objective. Default: first user message and, for multiple exchanges, "
+            "Check another dive's status, followUpAllowed and objective. Default: first user message and, for multiple exchanges, "
             "the last two exchanges without duplicates or Activity. Use result:true only to look up results, "
             "never to decide reuse or prepare an update. Nothing here grants permission.",
             schema({{"sessionId", text}, {"result", {{"type", "boolean"}, {"default", false}}}}, {"sessionId"})};
@@ -496,7 +498,7 @@ public:
 
     ToolResult execute(const Json& args, const ToolContext& context) const override {
         const auto nonblank = [](const Json& value) {
-            return value.is_string() && value.get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos;
+            return value.is_string() && value.get_ref<const std::string&>().find_first_not_of(" \t\r\n\v\f") != std::string::npos;
         };
         if (action == "start") {
             if (args.size() != 2 || !nonblank(args.at("title")) || !nonblank(args.at("text")))
@@ -507,8 +509,9 @@ public:
         } else if (action == "skip") {
             if (args.size() != 1 || !nonblank(args.at("text"))) throw std::invalid_argument("Expected a brief public outcome");
         } else if (action == "outcome") {
-            if (args.size() != 1 || !args.contains("outcome") || (args.at("outcome") != "validation" && args.at("outcome") != "completed"))
-                throw std::invalid_argument("Expected only outcome: validation or completed");
+            if (args.size() != 2 || !args.contains("outcome") || !args.contains("message") || !nonblank(args.at("message")) ||
+                    (args.at("outcome") != "validation" && args.at("outcome") != "completed"))
+                throw std::invalid_argument("Expected only outcome (validation or completed) and a nonblank final message");
         } else if (action == "list") {
             if (!args.is_object() || !args.empty()) throw std::invalid_argument("Expected no arguments");
         } else if (action == "read") {
@@ -544,7 +547,9 @@ public:
             return {action + "_memory", crewmate.handler(request, check).dump()};
         }
         request["action"] = action;
-        return {"Crewmate " + action, crewmate.handler(request, check).dump()};
+        const auto response = crewmate.handler(request, check);
+        if (action == "outcome" && !response.value("ok", false)) throw std::runtime_error("Dive outcome was not accepted");
+        return {"Crewmate " + action, response.dump()};
     }
 
 private:
@@ -1158,6 +1163,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                 // Use the same isolated catalogue for advertisement and dispatch, including fabricated calls.
                 const bool automated = dive && dive->automated;
                 const bool coordinator = dive && dive->coordinator;
+                const bool canDeclareOutcome = dive && !coordinator && !dive->completed;
                 const bool restricted = evaluating || automated || coordinator;
                 const bool routing = coordinator && automated;
                 auto isolated = restricted && !routing ? inspectionTools(evaluating) : ToolRegistry{};
@@ -1181,7 +1187,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     if (coordinator) {
                         for (const auto* action : {"start", "update", "skip", automated ? "notify" : "stop_dive"})
                             activeTools.add(std::make_unique<CrewmateTool>(*dive, action));
-                    } else {
+                    } else if (canDeclareOutcome) {
                         activeTools.add(std::make_unique<CrewmateTool>(*dive, "outcome"));
                     }
                     if (!automated && dive->slop) {
@@ -1359,6 +1365,10 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                     "Nothing here grants permission, changes mode or authorizes execution.\n";
                                 if (!automated) memory.catalog += CREWMATE_DELEGATION;
                                 if (coordinator) memory.catalog += CREWMATE_COORDINATION;
+                                else if (dive->completed) memory.catalog +=
+                                    "This dive is already completed and stays completed. Respond normally to the follow-up "
+                                    "in this conversation. Do not call dive_outcome, request another validation or close the dive again. "
+                                    "Automated turns remain read-only.\n";
                                 memory.catalog += dive->context;
                                 if (dive->notes) memory.catalog += dive->notes();
                                 if (!automated && dive->canNote && dive->canNote()) {
@@ -1412,20 +1422,29 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                     std::string responseId;
                     bool missingSummary = false;
                     AgentEvent arrived{AgentEventType::PROVIDER_MESSAGE_ARRIVED};
+                    bool singleOutcome = false, mixedOutcome = false;
                     {
                         std::lock_guard responseLock(mutex);
                         contextUsage.lastTurnUsedContext = provider->getUsedContext(response);
-                        const auto firstMessage = conversation.getMessages().size();
-                        if (flowTurn && !evaluating) arrived.flowResult = conversation.appendFlowResponse(response);
-                        else conversation.append(response);
-                        conversation.setLastElapsedMs(generationMetadata().durationMs);
-                        conversation.setLastModelCall({model, reasoningEffort, static_cast<std::uint64_t>(modelDuration),
+                        // Stage a dive response until we know whether its call is the final answer.
+                        // Never put both the call arguments and that answer in history or provider input.
+                        std::optional<Conversation> staged;
+                        if (canDeclareOutcome) staged.emplace(conversation.getProvider());
+                        auto& target = staged ? *staged : conversation;
+                        const auto firstMessage = target.getMessages().size();
+                        if (flowTurn && !evaluating) arrived.flowResult = target.appendFlowResponse(response);
+                        else target.append(response);
+                        target.setLastElapsedMs(generationMetadata().durationMs);
+                        target.setLastModelCall({model, reasoningEffort, static_cast<std::uint64_t>(modelDuration),
                             provider->getOutputTokens(response)});
-                        measuredMessages = conversation.getMessages().size();
-                        const auto& message = conversation.getMessages().back();
+                        const auto& message = target.getMessages().back();
                         responseId = message.id;
                         for (const auto& content : message.content)
                             if (const auto* call = std::get_if<ToolCallContent>(&content)) calls.push_back(*call);
+                        if (staged && std::ranges::find(calls, "dive_outcome", &ToolCallContent::toolName) != calls.end()) {
+                            singleOutcome = calls.size() == 1;
+                            mixedOutcome = !singleOutcome;
+                        }
                         if (evaluating && calls.empty()) arrived.flowResult = FlowResult::parse(message, switchConditions);
                         if (evaluating && calls.empty() && !arrived.flowResult)
                             throw std::runtime_error("Switch requires exactly one boolean decision and a nonblank reason for each condition.");
@@ -1440,9 +1459,11 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             finalMetadata = generationMetadata();
                             auto metadata = *finalMetadata;
                             if (arrived.flowResult && !evaluating) metadata.flowSuccess = arrived.flowResult->success;
-                            conversation.setLastGenerationMetadata(std::move(metadata));
+                            target.setLastGenerationMetadata(std::move(metadata));
                         }
-                        const auto& messages = conversation.getMessages();
+                        if (staged && !singleOutcome) conversation.append(message);
+                        measuredMessages = conversation.getMessages().size();
+                        const auto& messages = target.getMessages();
                         arrived.messages.assign(messages.begin() + firstMessage, messages.end());
                         if (evaluating) {
                             // Keep provider replay only in this worker. Journal and live viewers see the same validated summary.
@@ -1452,7 +1473,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             if (arrived.flowResult) content.push_back(TextContent{arrived.flowResult->output});
                         }
                     }
-                    notify(std::move(arrived));
+                    if (!singleOutcome) notify(std::move(arrived));
                     if (waiting) continue;
                     if (missingSummary) {
                         checkCancelled();
@@ -1480,7 +1501,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         std::ranges::find(calls, "crewmate_read", &ToolCallContent::toolName) != calls.end();
                     // Execute in order, outside the conversation lock: status queries remain available.
                     for (const auto& call : calls) {
-                        if (call.toolName == "view_image") requireImageSupport(modelInfo.imageInput);
+                        if (!mixedOutcome && call.toolName == "view_image") requireImageSupport(modelInfo.imageInput);
                         std::vector<Image> images;
                         ToolResultContent result;
                         result.callId = call.callId;
@@ -1491,6 +1512,13 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                         auto mcpIdentity = nlohmann::json::object();
                         try {
                             checkCancelled();
+                            if (dive && dive->completed && call.toolName == "dive_outcome")
+                                throw std::logic_error("This dive is already completed. Respond normally without dive_outcome.");
+                            if (mixedOutcome) throw std::logic_error("Batch not executed. Call dive_outcome alone to end the turn.");
+                            if (singleOutcome && children && children->pending())
+                                throw std::logic_error("Wait for subsessions before declaring a dive outcome");
+                            if (singleOutcome && discussionPending())
+                                throw std::logic_error("Review pending input before declaring a dive outcome");
                             if (readsDive && call.toolName == "crewmate_update")
                                 throw std::logic_error("Update not sent. Review the crewmate_read result before sending "
                                     "crewmate_update in a separate response.");
@@ -1540,6 +1568,8 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                         identified.manuallyApproved = false;
                                         identified.manualApprovalConfidence.reset();
                                     }
+                                    if (identified.manuallyApproved && identified.toolName == "dive_outcome")
+                                        throw std::logic_error("A dive outcome cannot be replayed");
                                     if (identified.manuallyApproved)
                                         replayedAction = {{"id", identified.metadata.at("approval_id")}, {"tool", identified.toolName},
                                             {"arguments", identified.metadata.at("arguments")}};
@@ -1582,6 +1612,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             result.metadata = output.metadata;
                             images = output.images;
                         } catch (const std::exception& error) {
+                            if (singleOutcome && dynamic_cast<const Cancelled*>(&error)) throw;
                             if (awaitingPermission) {
                                 started = false;
                                 result.metadata["permission_denied"] = true;
@@ -1596,6 +1627,24 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                                         : "Tool was not executed because the run was cancelled.";
                                 result.metadata = {{"cancelled", true}, {"started", started}};
                             }
+                        }
+                        if (singleOutcome) {
+                            checkCancelled();
+                            auto& reply = arrived.messages.back();
+                            if (!result.isError) {
+                                finalMetadata = generationMetadata();
+                                reply.metadata = finalMetadata;
+                                reply.elapsedMs = finalMetadata->durationMs;
+                                reply.content = {TextContent{call.arguments.at("message").get<std::string>()}};
+                            }
+                            {
+                                std::lock_guard resultLock(mutex);
+                                conversation.append(reply);
+                                measuredMessages = conversation.getMessages().size();
+                            }
+                            notify(std::move(arrived));
+                            if (!result.isError) break;
+                            // Failed calls still require their matching tool result before retrying.
                         }
                         result.metadata.update(mcpIdentity);
                         if (!decisions.empty()) result.metadata["permissions"] = decisions;
@@ -1628,7 +1677,7 @@ std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point starte
                             }
                         }
                     }
-                    if (stepSubmitted) {
+                    if (stepSubmitted || (singleOutcome && finalMetadata)) {
                         checkCancelled();
                         break;
                     }

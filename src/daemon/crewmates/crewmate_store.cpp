@@ -459,6 +459,14 @@ void projectShareSource(SessionDatabase& db, const std::string& owner, json& ite
     if (row.step()) source.replace(0, PREFIX.size(), "Co-Crewmate: ");
 }
 
+// The validation event and pause_reason are committed together. Its unique ID
+// survives unrelated Logbook entries, pagination, restarts and ordinary replies.
+std::string validationEvent(SessionDatabase& db, const std::string& session) {
+    Statement row(db, "SELECT id FROM logbook WHERE voyage=? AND lower(action)='awaiting validation' ORDER BY seq DESC LIMIT 1");
+    row.bind(1, session);
+    return row.step() ? row.text(0) : "legacy:" + session;
+}
+
 json conversations(SessionDatabase& db, const std::string& id, const std::string& kind, const std::string& routingId = {}) {
     // Binding order survives clock ties and dives predating the Logbook. Resolve the
     // launch event independently of the visible page, never from subsequent activity.
@@ -468,7 +476,8 @@ json conversations(SessionDatabase& db, const std::string& id, const std::string
             (SELECT json_group_array(session ORDER BY session) FROM subscriptions WHERE voyage=v.session),
             v.pause_reason,launch.routing,
             CASE WHEN launch.action IN ('Created dive','Created voyage') AND launch.source=v.source
-                AND launch.trigger_id IS NULL AND launch.session IS NULL THEN launch.parent END
+                AND launch.trigger_id IS NULL AND launch.session IS NULL THEN launch.parent END,
+            EXISTS(SELECT 1 FROM dive_follow_ups WHERE session=v.session)
         FROM voyages v LEFT JOIN logbook launch ON launch.seq=(
             SELECT seq FROM logbook WHERE voyage=v.session AND navigator=v.navigator
                 AND action IN ('Created dive','Created voyage','Received message') ORDER BY seq LIMIT 1)
@@ -496,7 +505,10 @@ json conversations(SessionDatabase& db, const std::string& id, const std::string
             projectShareSource(db, id, dive, rows.text(10), rows.text(11));
             dive["status"] = rows.text(5);
             dive["running"] = dive.at("status") == "running";
-            if (const auto reason = rows.text(9); !reason.empty()) dive["pauseReason"] = reason;
+            if (dive.at("status") == "completed") dive["followUpAllowed"] = rows.integer(12) != 0;
+            const auto reason = rows.text(9);
+            if (reason == "validation" && dive.at("status") != "completed") dive["validationId"] = validationEvent(db, session);
+            if (!reason.empty() && dive.at("status") == "paused") dive["pauseReason"] = reason;
             if (const auto objective = rows.text(6); !objective.empty()) dive["objective"] = objective;
             if (const auto launchedAt = rows.integer(7); launchedAt > 0) dive["launchedAt"] = launchedAt;
             dive["sessionIds"] = json::parse(rows.text(8));
@@ -614,11 +626,19 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
         // Earlier logical deletions still have both sides of their exchanges bound.
         for (const auto& [workspace, id] : pendingDeletions()) beginDeletion(db, workspace, id, current(db, id));
     }
+    // Keep existing v7 catalogs readable in place. Only direct turns sent after completion
+    // qualify. Never infer consent from historical messages or Logbook entries.
+    db.execute(R"(
+        CREATE TABLE IF NOT EXISTS dive_follow_ups(
+            session TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
+            anchor TEXT NOT NULL, PRIMARY KEY(session,anchor));
+    )");
     // Nothing is running at startup. Recovery marks only successfully resumed turns active.
     // Preserve completed objectives, including those recorded by earlier versions.
     db.execute(R"(
         UPDATE voyages SET status='paused',
-            pause_reason=CASE WHEN status IN ('running','stopped','cancelled','failed','waiting') THEN 'interrupted' END
+            pause_reason=CASE WHEN pause_reason='validation' THEN pause_reason
+                WHEN status IN ('running','stopped','cancelled','failed','waiting') THEN 'interrupted' END
         WHERE kind='voyage' AND status NOT IN ('completed','paused');
     )");
     transaction.commit();
@@ -768,7 +788,7 @@ void CrewmateStore::finishDeletion(const std::string& id) {
     execute(db, "DELETE FROM logbook WHERE navigator=?", id);
     execute(db, "DELETE FROM listeners WHERE navigator=?", id);
     execute(db, "DELETE FROM memories WHERE navigator=?", id);
-    // Turns, subscriptions and any exchanges without a surviving participant cascade here.
+    // Turns, follow-ups, subscriptions and exchanges without a surviving participant cascade here.
     execute(db, "DELETE FROM voyages WHERE navigator=?", id);
     execute(db, "DELETE FROM links WHERE navigator=?", id);
     execute(db, "DELETE FROM definitions WHERE digest NOT IN (SELECT digest FROM links)");
@@ -796,8 +816,20 @@ bool CrewmateStore::diveCompleted(const std::string& sessionId) {
     return row.step();
 }
 
+bool CrewmateStore::followUpAllowed(const std::string& sessionId) {
+    Statement row(db, "SELECT 1 FROM dive_follow_ups WHERE session=? LIMIT 1");
+    row.bind(1, sessionId);
+    return row.step();
+}
+
+std::string CrewmateStore::validationId(const std::string& sessionId) {
+    Statement row(db, "SELECT 1 FROM voyages WHERE session=? AND kind='voyage' AND status!='completed' AND pause_reason='validation'");
+    row.bind(1, sessionId);
+    return row.step() ? validationEvent(db, sessionId) : std::string{};
+}
+
 void CrewmateStore::setDiveRunning(const std::string& sessionId, bool running) {
-    execute(db, "UPDATE voyages SET status=?,pause_reason=nullif(?,'') "
+    execute(db, "UPDATE voyages SET status=?,pause_reason=CASE WHEN pause_reason='validation' THEN pause_reason ELSE nullif(?,'') END "
         "WHERE session=? AND kind='voyage' AND status!='completed'",
         running ? "running" : "paused", running ? "" : "interrupted", sessionId);
 }
@@ -856,15 +888,26 @@ std::set<std::string> CrewmateStore::navigationSessionIds() {
     return result;
 }
 
-void CrewmateStore::record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision) {
+void CrewmateStore::record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision,
+        const std::string& decisionFor, bool directHuman) {
     validate(anchor, "turn anchor");
     const auto discussion = discussionFor(sessionId);
     const auto& dive = discussion.empty() ? sessionId : discussion;
     const auto id = owner(workspace, dive);
     if (id.empty() || isDeleted(id) || revision < 1 || revision > current(db, id).revision)
         throw std::invalid_argument("Unknown dive or crewmate revision");
-    if (diveCompleted(dive)) throw std::logic_error("This dive is completed. Start a new dive instead.");
     Transaction transaction(db);
+    if (diveCompleted(dive)) {
+        if (!discussion.empty() || (!directHuman && !followUpAllowed(dive)))
+            throw std::logic_error("This completed dive needs a direct human follow-up first");
+        if (directHuman) execute(db, "INSERT INTO dive_follow_ups(session,anchor) VALUES(?,?)", dive, anchor);
+    }
+    if (!decisionFor.empty()) {
+        if (validationId(sessionId) != decisionFor) throw std::logic_error("This dive validation is no longer pending");
+        Statement consume(db, "UPDATE voyages SET pause_reason=NULL WHERE session=? AND status='paused' RETURNING session");
+        consume.bind(1, sessionId);
+        if (!consume.step()) throw std::logic_error("Wait for this dive to finish running");
+    }
     execute(db, "INSERT INTO turns(navigator,session,navigation,anchor,revision) VALUES(?,?,?,?,?)",
         id, dive, !discussion.empty(), anchor, revision);
     execute(db, "UPDATE voyages SET updated=? WHERE session=?", nowMs(), dive);
@@ -877,6 +920,7 @@ void CrewmateStore::retract(const std::string& sessionId, const std::string& anc
     Transaction transaction(db);
     execute(db, "DELETE FROM turns WHERE session=? AND navigation=? AND anchor=?",
         discussion.empty() ? sessionId : discussion, !discussion.empty(), anchor);
+    if (discussion.empty()) execute(db, "DELETE FROM dive_follow_ups WHERE session=? AND anchor=?", sessionId, anchor);
     setDiveRunning(sessionId, false);
     transaction.commit();
 }
@@ -956,6 +1000,10 @@ std::string CrewmateStore::log(const std::string& workspace, const std::string& 
     if (!session.empty() && !dive.empty())
         execute(db, "INSERT INTO subscriptions(voyage,session) VALUES(?,?) ON CONFLICT DO NOTHING", dive, session);
     const auto status = lifecycleStatus(action);
+    if (!dive.empty() && (status == "completed" || status == "validation")) {
+        if (diveCompleted(dive)) throw std::logic_error("This dive is already completed");
+        if (!validationId(dive).empty()) throw std::logic_error("This dive still needs an explicit validation decision");
+    }
     execute(db, "UPDATE voyages SET updated=?, status=coalesce(nullif(?,''),status) WHERE session IN (?,?)",
         at, status, session, routing);
     if (!dive.empty()) {
@@ -963,7 +1011,8 @@ std::string CrewmateStore::log(const std::string& workspace, const std::string& 
         if (!status.empty()) {
             const auto reason = status == "validation" ? "validation" :
                 status == "stopped" || status == "failed" ? "interrupted" : "";
-            execute(db, "UPDATE voyages SET status=?, pause_reason=nullif(?,'') WHERE session=? AND status!='completed'",
+            execute(db, "UPDATE voyages SET status=?, pause_reason=CASE WHEN pause_reason='validation' THEN pause_reason "
+                "ELSE nullif(?,'') END WHERE session=? AND status!='completed'",
                 status == "completed" ? "completed" : "paused", reason, dive);
         }
     }
@@ -1023,6 +1072,13 @@ json CrewmateStore::logbook(const std::string& workspace, const std::string& cre
         if (event.at("source") == "Voyage" && event.contains("diveId") && !event.contains("sessionId") &&
                 !event.contains("routingId") && !event.contains("triggerId"))
             event["source"] = "Dive";
+        if (event.contains("diveId")) {
+            const auto status = lifecycleStatus(action.get<std::string>());
+            if (!status.empty() && status != "completed") {
+                action = "Paused";
+                event["text"] = "";
+            }
+        }
         if (event.contains("routingId") && !event.contains("triggerId") && !event.contains("sessionId")) {
             if (action == "Received message") projectShareSource(db, crewmateId, event, rows.text(7), rows.text(0));
             else if ((action == "Created dive" || action == "Updated dive") && event.contains("diveId"))

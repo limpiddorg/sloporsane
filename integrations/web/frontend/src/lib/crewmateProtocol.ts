@@ -47,7 +47,14 @@ function logEntry({ voyageId, ...entry }: Payload): Payload {
     if (entry.text === 'Voyage memory') entry.text = 'Dive memory';
   }
   if (entry.action === 'Requested stop' && entry.text === 'Voyage was not running') entry.text = 'Dive was not running';
-  if (entry.diveId && !entry.sessionId && !entry.routingId && !entry.triggerId && entry.source === 'Voyage') entry.source = 'Dive';
+  if (entry.diveId && !entry.sessionId && !entry.routingId && !entry.triggerId) {
+    if (entry.source === 'Voyage') entry.source = 'Dive';
+    // Older daemons recorded a reason instead of the dive's public status.
+    if (['Awaiting validation', 'Waiting for input', 'Cancelled', 'Stopped', 'Interrupted', 'Failed'].includes(entry.action)) {
+      entry.action = 'Paused';
+      entry.text = '';
+    }
+  }
   if (entry.action === 'Received message' && entry.routingId && !entry.triggerId) entry.source = sharedSource(entry.source);
   return entry;
 }

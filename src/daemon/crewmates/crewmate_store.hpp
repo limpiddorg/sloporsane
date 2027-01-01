@@ -34,6 +34,8 @@ public:
     std::string owner(const std::string& workspace, const std::string& sessionId);
     std::string kind(const std::string& sessionId);
     bool diveCompleted(const std::string& sessionId);
+    bool followUpAllowed(const std::string& sessionId);
+    std::string validationId(const std::string& sessionId);
     void setDiveRunning(const std::string& sessionId, bool running);
     std::string workspaceFor(const std::string& sessionId);
     std::unordered_set<std::string> diveSessionIds();
@@ -43,7 +45,8 @@ public:
     std::string navigationFor(const std::string& diveId);
     std::string discussionFor(const std::string& navigationSessionId);
     std::set<std::string> navigationSessionIds();
-    void record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision);
+    void record(const std::string& workspace, const std::string& sessionId, const std::string& anchor, int revision,
+        const std::string& decisionFor = {}, bool directHuman = false);
     void retract(const std::string& sessionId, const std::string& anchor);
     void exchange(const std::string& workspace, const std::string& fromSessionId, const std::string& toSessionId,
         const std::string& text);

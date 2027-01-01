@@ -216,6 +216,17 @@ test('historical log labels are projected only for the corresponding system even
     ({ action, text: label ?? text, source: 'Voyage', sessionId: 's', diveId: 'd' })));
 });
 
+test('only dive lifecycle entries collapse historical reasons to Paused', () => {
+  const connection = new Connection(() => {});
+  const causes = ['Awaiting validation', 'Waiting for input', 'Cancelled', 'Stopped', 'Interrupted', 'Failed'];
+  const logbook = causes.map(action => ({ action, diveId: 'd', source: 'Dive', text: 'Old reason' }));
+  const other = [{ action: 'Received message', diveId: 'd', source: 'You', text: 'Awaiting validation' },
+    { action: 'Failed', routingId: 'r', diveId: 'd', source: 'Routing', text: 'Not a dive event' }];
+  connection.receive({ type: 'crewmate.state', state: { crewmates: [{ id: 'owner', logbook: [...logbook, ...other] }] } });
+  assert.deepEqual(connection.state.crewmates.crewmates[0].logbook,
+    [...logbook.map(entry => ({ ...entry, action: 'Paused', text: '' })), ...other]);
+});
+
 test('only a routed share proves the origin of a dive, including across logbook pages', () => {
   const connection = new Connection(() => {});
   const source = 'Co-navigator: Navigator Voyage';
@@ -539,6 +550,7 @@ test('a shared turn blocks local sends and queues until the session deadline, wi
   assert.equal(connection.state.running, true);
   assert.equal(connection.state.sendDeadline, 10100);
   await assert.rejects(connection.request('message.send', { text: 'Not yet' }), /countdown/);
+  await assert.rejects(connection.request('dive.decide', { sessionId: 's', validationId: 'check', verdict: 'accepted' }), /countdown/);
   await assert.rejects(connection.request('flow.resume', { sessionId: 's', runId: 'run', text: 'Not yet' }), /countdown/);
   await assert.rejects(connection.request('btw.send', { text: 'Not yet' }), /countdown/);
   await assert.rejects(connection.request('implementation.review', { text: 'Not yet' }), /countdown/);

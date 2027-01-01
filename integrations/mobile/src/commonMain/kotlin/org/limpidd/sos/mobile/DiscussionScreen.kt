@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -123,7 +124,7 @@ internal fun DiscussionScreen(
     var showDefaults by remember(state.sessionId) { mutableStateOf(false) }
     var expandDraft by remember(state.sessionId) { mutableStateOf(false) }
     var confirmResend by remember { mutableStateOf(false) }
-    val outgoing = state.unconfirmed.takeIf { state.latest && !state.archive }
+    val outgoing = state.unconfirmed.takeIf { state.latest && !state.archive && state.submittedDiveValidation == null }
     val running = state.latest && !state.archive && (state.work == Work.RUNNING || outgoing != null)
     val liveCompaction = state.latest && !state.archive && state.connected && !state.restoring && state.compacting
     val prompt = state.bashPrompt
@@ -132,7 +133,7 @@ internal fun DiscussionScreen(
     val timeline = remember(state.endpoint, state.sessionId) { TimelineProjection() }
     val projectedHistory = timeline.update(currentRecords())
     val owner = if (crewmateActions != null) state.crewmateOwner else null
-    val readOnly = state.readOnlyCrewmateChat
+    val completed = state.completedDive
     val dive = owner?.dives?.find { it.sessionId == state.sessionId || state.sessionId.isNotBlank() && it.navigationSessionId == state.sessionId }
     val session = owner?.sessions?.find { it.sessionId == state.sessionId }
     if (owner != null && dive != null && dive.navigationSessionId.isNotBlank() && dive.navigationSessionId == state.sessionId && crewmateActions != null) {
@@ -184,7 +185,7 @@ internal fun DiscussionScreen(
         val activities = rows.filterIsInstance<ActivityRow>()
         if (activities.isEmpty()) Muted("No activity on this page.")
         for (row in activities) key(row.key) {
-            ActivityCard(row, state, controller, mutable = !readOnly, active = row === activeActivity,
+            ActivityCard(row, state, controller, mutable = !completed, active = row === activeActivity,
                 details = controller::activity, turnStart = turnStart)
         }
     }
@@ -202,7 +203,7 @@ internal fun DiscussionScreen(
     }
     var forceJump by remember(state.sessionId) { mutableIntStateOf(0) }
     val extras = waits.size + if (state.uncertainSend) 1 else 0
-    val desktop = rememberDesktop(controller, if (chatVisible && !readOnly) state.desktopTarget(reading.active, currentRecords()) else null)
+    val desktop = rememberDesktop(controller, if (chatVisible) state.desktopTarget(reading.active, currentRecords()) else null)
     val parentDesktop = desktop.takeIf { reading.active == null }
     val emptyChat = validationContext == null && parentDesktop == null && state.unavailableSession.isEmpty() && !state.implementationView &&
         !state.historyBusy && rows.isEmpty() && evaluations.isEmpty() && extras == 0 && !state.busy && !liveCompaction && state.retry.isEmpty()
@@ -267,7 +268,7 @@ internal fun DiscussionScreen(
     }
     val bottomFade = remember { Brush.verticalGradient(listOf(WorkspaceBottom.copy(alpha = 0f), WorkspaceBottom)) }
     var undoAnchor by remember(state.endpoint, state.sessionId) { mutableStateOf<String?>(null) }
-    if (!readOnly) undoAnchor?.let { anchor ->
+    if (!completed) undoAnchor?.let { anchor ->
         Confirm("Undo this turn?", "Undo this turn and all later turns, including supported file changes?" +
             if (currentDraft().blank) "" else " This also replaces your current draft and attachments.", "Undo", { undoAnchor = null }) {
             controller.task { controller.navigateTurn(false, anchor) }
@@ -280,7 +281,7 @@ internal fun DiscussionScreen(
             "subsessions" in it || it.startsTurn
         }?.obj("subsessions")?.str("turn")
         SubsessionReader(reading, drawers, state, controller, state.sessionId, onSessions,
-            !readOnly && state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop)
+            state.canPreviewWorkspaceFiles && state.latest && latestTurn == selection.first, desktop)
         return
     }
     @Composable fun menu() {
@@ -292,7 +293,7 @@ internal fun DiscussionScreen(
             }
         }
     }
-    val files = if (readOnly) null else rememberConversationFiles(state, controller)
+    val files = rememberConversationFiles(state, controller)
     var unavailable by remember(state.endpoint, state.sessionId) { mutableStateOf(emptySet<String>()) }
     val target = state.annotationTarget
     var editing by remember(target) { mutableStateOf<AnnotationRequest?>(null) }
@@ -320,7 +321,7 @@ internal fun DiscussionScreen(
                     if (owner != null && dive != null && crewmateActions != null) {
                         DiveDetails(state, owner, dive, crewmateActions) { showActivity = true }
                     }
-                    if (emptyChat && owner != null && !readOnly && state.sessionId.isBlank()) {
+                    if (emptyChat && owner != null && state.sessionId.isBlank()) {
                         Column(Modifier.fillParentMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
                             ChatIcon.Compass.Draw(Lagoon, Modifier.size(36.dp))
@@ -383,9 +384,9 @@ internal fun DiscussionScreen(
                                     chatVisible && state.sessionReady && !state.busy && run == null && it.matches(state.sessionId, row)
                                 },
                                 files = files.takeIf { chatVisible }, openImage = { number -> open(row.key, number, null) },
-                                explanation = if (readOnly) null else state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
+                                explanation = if (completed) null else state.changeExplanation(row) { controller.explainChanges(it) }, actions = {
                                 val id = row.record.str("id")
-                                if (run == null && parent && !state.archive && !readOnly && !id.startsWith("steer_")) {
+                                if (run == null && parent && !state.archive && !id.startsWith("steer_")) {
                                     if (state.sessionId.isBlank() || id.isBlank()) {
                                         // Keep the outgoing message at its confirmed height until turn actions appear.
                                         Spacer(Modifier.height(TurnButtonSize))
@@ -396,12 +397,12 @@ internal fun DiscussionScreen(
                                             TextButton(onClick = { controller.retract(id) }, enabled = state.sessionReady && undo.undoId.isEmpty()) {
                                                 Text("Undo · ${seconds}s")
                                             }
-                                        } else TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
-                                        TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
+                                        } else if (!completed) TurnButton(ChatIcon.Undo, "Undo this turn", state.canNavigateTurn) { undoAnchor = id }
+                                        if (!completed) TurnButton(ChatIcon.Fork, "Fork from this turn", state.canNavigateTurn) { controller.task { controller.forkTurn(id) } }
                                     }
                                 }
                             }) {
-                                if (parent && run == null) ObjectiveAt(row.record.str("id"), state, controller, readonly = readOnly) { showDefaults = true }
+                                if (parent && run == null) ObjectiveAt(row.record.str("id"), state, controller, readonly = completed) { showDefaults = true }
                             }
                         }
                         is ActivityRow -> {
@@ -416,7 +417,7 @@ internal fun DiscussionScreen(
                                     }
                                 }
                             }
-                            ActivityCard(row, state, controller, mutable = !state.archive && !readOnly, active = row === activeActivity,
+                            ActivityCard(row, state, controller, mutable = !state.archive && !completed, active = row === activeActivity,
                                 details = controller::activity, turnStart = turnStart, showWaits = false)
                             val screenshots = remember(row) { row.desktopImages().toList() }
                             ImageStack(screenshots.size) { number ->
@@ -431,7 +432,7 @@ internal fun DiscussionScreen(
                         }
                     }
                     drawers.After(row) { reading.selection = it }
-                    if (!readOnly && row is MessageRow && row.lastPart) {
+                    if (!completed && row is MessageRow && row.lastPart) {
                         val anchor = row.record.str("id")
                         for (thread in state.threads.values.filter { !it.branch.flag("review") && it.branch.str("anchor") in listOf(row.key, anchor) }) {
                             TextButton(onClick = { onSide(thread.branch.str("id")) }) { Text("Side conversation · ${thread.branch.str("id")}") }
@@ -491,15 +492,7 @@ internal fun DiscussionScreen(
                 }
             }
         }
-        if (readOnly) {
-            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-                if (crewmateActions != null) CompletedDiveNotice(state.canStartNew) {
-                    crewmateActions.chat(state.crewmateId, false, "")
-                }
-            }
-            return@Column
-        }
-        if (planning && plan.isEmpty() && !state.busy && !state.archive) {
+        if (planning && plan.isEmpty() && !state.busy && !state.archive && !completed) {
             Box(Modifier.padding(horizontal = 12.dp)) {
                 Panel(color = MaterialTheme.colorScheme.primaryContainer) {
                     TextButton(onClick = { controller.requestPlan() }, enabled = state.canCompose) { Text("Generate implementation plan") }
@@ -520,8 +513,8 @@ internal fun DiscussionScreen(
             if (!state.archive && (run == null || runComposer || prompt != null)) WorkspaceWaves(Modifier.matchParentSize(), chatVisible && prompt == null && !expandDraft && !showStop && !showDefaults, waveAtlas)
             Column(Modifier.widthIn(max = 832.dp).fillMaxWidth().align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
-                if (dive?.diveStatus() == "paused" && state.canCompose && !state.busy) {
-                    PausedDiveNotice(dive.pauseReason == "validation")
+                if (dive?.diveStatus() == "paused" && state.canCompose && !state.busy && state.pendingDiveValidation == null) {
+                    PausedDiveNotice()
                 }
                 if (state.archive) Box(Modifier.padding(16.dp)) { Muted("Archived implementation · Read only") }
                 else if (prompt != null) key(state.endpoint, state.sessionId, prompt.str("questionId")) {
@@ -565,7 +558,11 @@ internal fun DiscussionScreen(
                     }
                 }
                 else Composer(state, controller, modeModifier, currentDraft, draftFocused, annotate, focusAfterSave, owner?.name,
-                    onEdit = { expandDraft = true }, onStop = { showStop = true }, onSend = {
+                    onEdit = { expandDraft = true }, onStop = { showStop = true }, onDecide = { pending, accepted ->
+                        controller.decideDive(pending, accepted)
+                        focus.clearFocus()
+                        if (state.latest) forceJump++
+                    }, onSend = {
                     val draft = currentDraft()
                     if (!draft.commands || !command(draft.text)) {
                         if (!draft.blank) {
@@ -583,14 +580,13 @@ internal fun DiscussionScreen(
                         AgentContext(state.info, showUsage = false, showReasoning = state.info.str("reasoning").isNotBlank())
                     }
                 }
-                if (run == null && prompt == null && state.unavailableSession.isEmpty()) {
+                if (run == null && prompt == null && state.unavailableSession.isEmpty() && !completed) {
                     val workspace = state.info.str("workspace").ifEmpty { state.session.str("workspace") }
                     if (workspace.isNotEmpty()) WorkspacePath(workspace, state, controller, onFolders, onWorktrees)
                 }
             }
         }
     }
-    if (readOnly) return
     if (target != null) editing?.let { request ->
         val source = request.source
         ImageAnnotationEditor(source.bytes, source.name, source.previous, onCancel = { editing = null }) { annotation, png ->
@@ -696,7 +692,7 @@ private fun PlanDrawer(title: String, plan: Record, stack: String = "", modifier
 private fun ImplementationPlanDrawer(plan: Record, state: MobileState, controller: MobileController) {
     val input = LocalInputModeManager.current
     PlanDrawer("Implementation plan", plan, modifier = Modifier.focusProperties { canFocus = input.inputMode != InputMode.Touch }) {
-        if (!state.archive) Button(onClick = { controller.task { controller.acceptPlan() } },
+        if (!state.archive && !state.completedDive) Button(onClick = { controller.task { controller.acceptPlan() } },
             modifier = Modifier.align(Alignment.CenterHorizontally),
             enabled = state.sessionReady && state.info.flag("implementation_plan_ready") && !state.busy,
             colors = decisionButtonColors(approved = true)) { Text("Implement") }
@@ -872,9 +868,16 @@ private fun ComposerBody(enabled: Boolean, focus: FocusRequester, content: @Comp
 private fun ComposerField(input: TextFieldValue, placeholder: String, focus: FocusRequester, focused: MutableState<Boolean>,
                           enabled: Boolean, readOnly: Boolean = false,
                           transformation: VisualTransformation = draftQuotes,
+                          sendOnEnter: (() -> Unit)? = null,
                           onEdit: (TextFieldValue) -> Unit) {
     val textStyle = MaterialTheme.typography.bodyLarge
-    BasicTextField(input, onEdit, modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused.value = it.isFocused },
+    BasicTextField(input, onEdit, modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused.value = it.isFocused }
+        .onPreviewKeyEvent {
+            if (sendOnEnter == null || it.key != Key.Enter || it.isShiftPressed) false else {
+                if (it.type == KeyEventType.KeyDown) sendOnEnter()
+                true
+            }
+        },
         enabled = enabled, readOnly = readOnly, maxLines = 5, textStyle = textStyle.copy(color = MaterialTheme.colorScheme.onSurface),
         visualTransformation = transformation, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         decorationBox = { innerTextField ->
@@ -903,13 +906,14 @@ private fun ComposerButtons(action: String, canSend: Boolean, onSend: () -> Unit
 @Composable
 private fun Composer(state: MobileState, controller: MobileController, modeModifier: Modifier,
                      currentDraft: () -> Draft, draftFocused: MutableState<Boolean>, annotate: ((AnnotationRequest) -> Unit)?,
-                     focusAfterSave: MutableState<Boolean>, crewmateName: String?, onEdit: () -> Unit, onStop: () -> Unit, onSend: () -> Unit) {
+                     focusAfterSave: MutableState<Boolean>, crewmateName: String?, onEdit: () -> Unit, onStop: () -> Unit,
+                     onDecide: (CrewmateConversation, Boolean) -> Unit, onSend: () -> Unit) {
     val draft = currentDraft()
     var input by remember(state.sessionId) { mutableStateOf(TextFieldValue(draft.text, TextRange(draft.text.length))) }
     var attaching by remember { mutableStateOf(false) }
     val draftFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val canChangeModel = state.sessionReady && !state.archive
+    val canChangeModel = state.sessionReady && !state.archive && !state.completedDive
     val focus = LocalFocusManager.current
     var modelPanel by remember(state.endpoint, state.sessionId, state.info["provider"], state.info["model"], canChangeModel) {
         mutableStateOf<ModelPanel?>(null)
@@ -933,12 +937,20 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
         focusAfterSave.value = false
     }
     val waitSeconds = deadlineSeconds(state.sendDeadline)
-    val disabledSend = !enabled || draft.blank || state.answering || state.sendingChange || state.explainingTurn.isNotEmpty() || waitSeconds > 0
+    val blocked = !enabled || state.answering || state.sendingChange || state.explainingTurn.isNotEmpty() || waitSeconds > 0
+    val disabledSend = blocked || draft.blank
+    val validation = state.pendingDiveValidation
     LaunchedEffect(draft.text) { if (draft.text != input.text) input = TextFieldValue(draft.text, TextRange(draft.text.length)) }
-    val catalog = remember(state.info["skills"], draft.commands) {
-        if (draft.commands) CommandCatalog(state.info.items("skills")) else null
+    val catalog = remember(state.info["skills"], draft.commands, state.discussionCommands) {
+        if (draft.commands) CommandCatalog(state.info.items("skills"), state.discussionCommands) else null
     }
     val resize = if (LocalReducedMotion.current) Modifier else Modifier.animateContentSize(tween(240, easing = CubicBezierEasing(.22f, 1f, .36f, 1f)))
+    if (validation != null && !recording) ValidationPanel {
+        Text("Human validation", style = MaterialTheme.typography.titleMedium)
+        ValidationButtons(!blocked && draft.attachments.isEmpty(), withText = draft.text.isNotBlank(), dive = true) {
+            onDecide(validation, it)
+        }
+    }
     Box(Modifier.fillMaxWidth().then(resize)) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (!recording && draft.attachments.isNotEmpty()) FlowActions {
@@ -1006,6 +1018,7 @@ private fun Composer(state: MobileState, controller: MobileController, modeModif
                     }
                     ComposerField(input, placeholder, draftFocus, draftFocused,
                         enabled = !state.archive && state.unavailableSession.isEmpty(), readOnly = !enabled,
+                        sendOnEnter = onSend.takeIf { validation != null && !disabledSend },
                         transformation = catalog.draftColors(input, draftFocused.value)) {
                         input = it
                         controller.editDraft(it.text, draft.commands)
@@ -1127,8 +1140,8 @@ private fun deadlineSeconds(deadline: kotlin.time.TimeMark?): Int {
 @Composable
 private fun ComposerContext(state: MobileState, waitSeconds: Int, draftBlank: Boolean, onContext: () -> Unit, redo: () -> Unit) {
     val usage = remember(state.info) { contextUsage(state.info) }
-    val editable = state.sessionReady && !state.archive && state.info.str("provider").isNotEmpty() && state.info.str("model").isNotEmpty()
-    val showRedo = !state.implementationView && state.sessionId.isNotBlank() && state.info.flag("can_redo")
+    val editable = state.sessionReady && !state.archive && !state.completedDive && state.info.str("provider").isNotEmpty() && state.info.str("model").isNotEmpty()
+    val showRedo = !state.completedDive && !state.implementationView && state.sessionId.isNotBlank() && state.info.flag("can_redo")
     // Keep the draft's expanded touch bounds from clipping the context button for accessibility.
     Box(Modifier.fillMaxWidth().zIndex(1f), contentAlignment = Alignment.Center) {
         Text(androidx.compose.ui.text.buildAnnotatedString {

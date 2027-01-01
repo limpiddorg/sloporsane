@@ -46,9 +46,9 @@ bool completedDive(SessionRegistry& registry, const SessionInfo& info) {
     return !registry.diveWorkspace(family).empty() && registry.crewmates().diveCompleted(family);
 }
 
-void requireUnfinishedDive(SessionRegistry& registry, const SessionInfo& info) {
-    if (completedDive(registry, info))
-        throw std::logic_error("This dive is completed. Start a new dive for a different objective.");
+void requireDiveFollowUp(SessionRegistry& registry, const SessionInfo& info) {
+    if (completedDive(registry, info) && !registry.crewmates().followUpAllowed(info.id))
+        throw std::logic_error("This completed dive needs a direct human follow-up first");
 }
 
 const char* eventName(AgentEventType type) {
@@ -371,7 +371,7 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         try { request = json->get<IntegrationRequest>(); }
         catch (const std::exception&) {
             const auto type = json->value("type", "");
-            const bool crewmate = type.starts_with("crewmate.") || type.starts_with("navigator.") ||
+            const bool crewmate = type == "dive.decide" || type.starts_with("crewmate.") || type.starts_with("navigator.") ||
                 json->contains("crewmateId") || json->contains("crewmateSession") ||
                 json->contains("navigatorId") || json->contains("navigatorSession");
             if (!type.starts_with("mcp.") && type != "permissions.select" && type != "subsessions.configure" &&
@@ -381,6 +381,7 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
             request = IntegrationRequest{};
             request.type = type == "permissions.select" ? "permissions.invalid" :
                 type == "subsessions.configure" ? "subsessions.invalid" :
+                type == "dive.decide" ? "dive.invalid" :
                 type.starts_with("flow.") ? "flow.invalid" :
                 crewmate ? "crewmate.invalid" :
                 type.starts_with("memory.") ? "memory.invalid" :
@@ -392,6 +393,9 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         if (request.type == "integration.pong") { source->acknowledge(request.pingId); continue; }
         request.remoteSource = source;
         if (!source->isRemote()) request.replyPush.reset();
+        // A decision sent while busy must not turn into a late send after the
+        // terminal event ahead of it in this mailbox.
+        if (!request.diveDecision.empty() && !self->workingSessionFamily().empty()) request.type = "dive.busy";
         const bool defer = source->isRemote() || source->joining || self->reattaching || self->peers.size() > 1;
         if (defer) {
             constexpr std::size_t MAX_QUEUE_CHARGE = 2 * daemon_config::MAX_FRAME_BYTES;
@@ -486,9 +490,14 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.expectedSessionId && (request.expectedSessionId->empty() || !session ||
             (*request.expectedSessionId != session->getInfo().id && *request.expectedSessionId != session->getInfo().discussionId)))
         throw std::logic_error("The conversation changed. Your message was not sent.");
+    if (request.type == "dive.invalid") throw std::invalid_argument("Invalid dive decision");
+    if (request.type == "dive.busy") throw std::logic_error("Wait for this dive to finish running");
     if (session && writesConversation(request)) {
         registry.requireCrewmateWritable(session->getInfo());
-        if (request.type != "message.send") requireUnfinishedDive(registry, session->getInfo());
+        if (request.type == "message.queue" || request.type == "message.unqueue" || request.type == "message.retract")
+            requireDiveFollowUp(registry, session->getInfo());
+        else if (request.type != "message.send" && completedDive(registry, session->getInfo()))
+            throw std::logic_error("Use Discussion to follow up on a completed dive");
     }
     if (session && (request.type == "message.send" || request.type == "message.queue" ||
             request.type == "message.unqueue" || request.type == "implementation.open" || request.type == "btw.send" ||
@@ -1097,7 +1106,7 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
     // metadata and interrupted calls; agent preparation stays asynchronous.
     session = registry.load(turn.sessionId);
     registry.requireCrewmateWritable(session->getInfo());
-    if (completedDive(registry, session->getInfo())) co_return;
+    if (completedDive(registry, session->getInfo()) && !registry.crewmates().followUpAllowed(turn.sessionId)) co_return;
     if (!session->getInfo().discussionId.empty()) discussion = registry.load(session->getInfo().discussionId);
     co_await prepareAttachment(turn.sessionId, true, cancelled);
     if (closing || session->getInfo().id != turn.sessionId || viewingArchive) co_return;
@@ -1692,10 +1701,16 @@ void Integration::selectSender(const IntegrationRequest& request) {
 }
 
 asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationRequest& request) {
-    if (request.text.find_first_not_of(" \r\n\t") == std::string::npos && request.images.empty()) throw std::invalid_argument("Message must not be empty");
+    if (request.diveDecision.empty() && request.text.find_first_not_of(" \r\n\t") == std::string::npos && request.images.empty())
+        throw std::invalid_argument("Message must not be empty");
     requireIdleSession();
-    // Check at delivery, including queued updates and automated missions.
-    if (session) requireUnfinishedDive(registry, session->getInfo());
+    // Only the sender in the attached Discussion can initiate a follow-up. A
+    // queued message or coordinator mission can also carry a live peer reference.
+    const bool directHuman = session && peer && attachment && request.remoteSource.lock() == peer &&
+        request.queuedRoot.empty() && request.queuedLaunchWorkspace.empty() && !request.navigationUserRequest &&
+        !request.automatedDive && !request.saneRequest && !request.implementationRequest && request.diveDecision.empty() &&
+        request.flowRunId.empty() && flowRunId.empty() && session->getInfo().discussionId.empty();
+    if (session && !directHuman) requireDiveFollowUp(registry, session->getInfo());
     const auto launch = !request.queuedLaunchWorkspace.empty() ? request.queuedLaunchWorkspace :
         peer ? peer->launchWorkspace : request.queuedRoot;
     std::string diveWorkspace;
@@ -1713,6 +1728,16 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         diveWorkspace = registry.diveWorkspace(session->getInfo().id);
         if (!diveWorkspace.empty() && launch != diveWorkspace)
             throw std::logic_error("Open this dive in its Crewmate's launch workspace");
+    }
+    if (!request.diveDecision.empty()) {
+        if (!session || !peer || !attachment || session->getInfo().id != request.sessionId || diveWorkspace.empty() ||
+                !session->getInfo().activeImplementationId.empty() || request.remoteSource.lock() != peer)
+            throw std::logic_error("Open the original dive before deciding");
+        if (queuedMessage || !waitingFor().empty() || !btwRuns.empty() || btwPreparationCancellation ||
+                !deferredReports.empty() || session->canRedo() || session->getInfo().recovery)
+            throw std::logic_error("This dive has pending work or history");
+        if (registry.crewmates().validationId(request.sessionId) != request.validationId)
+            throw std::logic_error("This dive validation is no longer pending");
     }
     if (request.automatedDive) {
         // Both initial and queued automated missions use the isolated Sane path,
@@ -1864,12 +1889,12 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     }
     Session::SentTurn turn;
     automaticDiveTurn = false;
-    const int diveRevision = diveWorkspace.empty() ? 0 : prepareDive(diveWorkspace);
+    const int diveRevision = diveWorkspace.empty() ? 0 : prepareDive(diveWorkspace, false, request.validationId);
     try {
         turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
             request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
             flowRunId.empty() ? registry.recoveryEpoch() : std::string{}, deadline, std::exchange(flowPrompt, {}),
-            std::exchange(switchConditions, nullptr));
+            std::exchange(switchConditions, nullptr), request.diveDecision);
     } catch (const std::exception& error) {
         if (!request.switchActivation.empty() && session->messageCount() == switchStart) {
             // The journal rejected the message. Keep the prior activation eligible for retry.
@@ -1878,9 +1903,9 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         throw;
     }
     if (diveRevision) {
-        try { registry.crewmates().record(diveWorkspace, previous.id, turn.userId, diveRevision); }
+        try { registry.crewmates().record(diveWorkspace, previous.id, turn.userId, diveRevision, request.validationId, directHuman); }
         catch (...) { session->cancel(); throw; }
-        if (!request.navigationUserRequest) co_await recordCrewmateEvent("Received message", request.text);
+        if (!request.navigationUserRequest && request.diveDecision.empty()) co_await recordCrewmateEvent("Received message", request.text);
     }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
     if (!flowRunId.empty()) {
@@ -2061,6 +2086,8 @@ asio::awaitable<void> Integration::finishCrewmateTurn(const AgentEvent& event) {
         if (workspace.empty()) co_return;
         auto& store = registry.crewmates();
         const bool dive = store.kind(id) == "dive";
+        // Follow-ups have execution events but no second objective lifecycle.
+        if (dive && store.diveCompleted(id)) co_return;
         if (dive && closing) {
             store.setDiveRunning(id, false);
         } else if (turnCompleted) {
@@ -2136,6 +2163,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         }
         if (outcome) reply["messages"].push_back(*outcome);
         for (auto& message : reply["messages"]) {
+            if (message.contains("diveDecision")) message.erase("provider_text");
             SessionHistoryView::projectEditMessage(message);
             for (auto& part : message["content"]) {
                 if (part.value("type", "") != "tool_call") continue;

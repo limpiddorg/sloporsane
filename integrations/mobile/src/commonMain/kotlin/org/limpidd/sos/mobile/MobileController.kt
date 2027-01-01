@@ -172,7 +172,7 @@ internal class MobileController(
         scope.launch {
             while (isActive) {
                 delay(1_000)
-                if (!foreground || !discussionVisible || s.busy || s.explainingTurn.isNotEmpty() || !s.canCompose || s.sessionId.isEmpty() || s.implementationView) {
+                if (!foreground || !discussionVisible || s.busy || s.explainingTurn.isNotEmpty() || !s.canCompose || s.completedDive || s.sessionId.isEmpty() || s.implementationView) {
                     idleSince = TimeSource.Monotonic.markNow()
                 } else if (!didRecap && s.latest && !s.info.flag("last_history_is_recap") &&
                     s.records.lastOrNull { it.str("role") != "system" }?.flag("recap") != true &&
@@ -484,7 +484,6 @@ internal class MobileController(
         val waiting = mutableSetOf<String>()
         for (crewmate in crewmateCatalog.crewmates) for (chat in crewmate.dives + crewmate.sessions) {
             if (chat.sessionId in unseenSessions) unread += chat.sessionId
-            if (chat.completed) continue
             if (chat.awaitingInput ||
                 sessionActivity.obj(chat.sessionId).str("waitingFor").isNotBlank() ||
                 sessionActivity.obj(chat.navigationSessionId).str("waitingFor").isNotBlank()) waiting += chat.sessionId
@@ -1044,10 +1043,10 @@ internal class MobileController(
     suspend fun ask(kind: String, vararg fields: Pair<String, Any?>, flow: FlowTransfer? = null): Record {
         require(s.crewmates || !kind.startsWith("crewmate.")) { "This daemon does not support Crewmates." }
         require(kind != "crewmate.delete" || s.crewmatePermanentDelete) { "Update the daemon to permanently delete Crewmates." }
-        // A catalog update can make the current chat read-only while a dialog is still open.
-        require(!s.readOnlyCrewmateChat || kind !in setOf("btw.send", "permission.manual", "memory.set", "model.select",
-            "reasoning.set", "mode.set", "worktree.switch", "worktree.create", "workspace.switch")) {
-            "This Crewmate conversation is read-only."
+        // A catalog update can complete the Dive while a dialog is still open.
+        require(!s.completedDive || kind !in setOf("btw.send", "permission.manual", "memory.set", "model.select",
+            "reasoning.set", "worktree.switch", "worktree.create", "workspace.switch")) {
+            "This action is unavailable on a completed dive."
         }
         require(s.newCrewmateChat == null || kind !in setOf("worktree.switch", "worktree.create", "workspace.switch")) {
             "Send the first message before switching workspaces."
@@ -1480,7 +1479,7 @@ internal class MobileController(
 
     fun retract(messageId: String) = task {
         val undo = s.retractable ?: return@task
-        if (!s.sessionReady || s.readOnlyCrewmateChat || undo.undoId.isNotEmpty() || undo.messageId != messageId || messageId.isBlank() || undo.deadline.hasPassedNow()) return@task
+        if (!s.sessionReady || undo.undoId.isNotEmpty() || undo.messageId != messageId || messageId.isBlank() || undo.deadline.hasPassedNow()) return@task
         val id = requestId()
         update { it.copy(retractable = undo.copy(undoId = id)) }
         try {
@@ -1516,7 +1515,7 @@ internal class MobileController(
     }
 
     fun unqueue(revision: String) {
-        if (s.readOnlyCrewmateChat || s.flowRun != null && !s.canQueue) return
+        if (s.flowRun != null && !s.canQueue) return
         if (s.sessionReady && !s.sendingChange && s.queued != null && revision.isNotEmpty() && s.queueId == revision) changeQueue()
     }
 
@@ -1590,6 +1589,20 @@ internal class MobileController(
         task { if (currentDraftTarget() == target) sendDraft(draft, consumeDraft = true) }
     }
 
+    fun decideDive(dive: CrewmateConversation, accepted: Boolean) = task {
+        val pending = s.pendingDiveValidation ?: return@task
+        val draft = s.draft
+        if (pending.sessionId != dive.sessionId || pending.validationId != dive.validationId ||
+            s.sendingChange || s.explainingTurn.isNotEmpty() || s.sendDeadline?.hasNotPassedNow() == true ||
+            draft.attachments.isNotEmpty()) return@task
+        val fields = mutableListOf("sessionId" to dive.sessionId, "validationId" to dive.validationId,
+            "verdict" to if (accepted) "accepted" else "refused", "mode" to s.mode)
+        if (draft.text.isNotBlank()) fields += "text" to draft.checkedMessageText()
+        sendTurn(draft, consumeDraft = true, validationId = dive.validationId) { request ->
+            transmit(request, "dive.decide", fields.toTypedArray())
+        }
+    }
+
     private fun bindReply(session: String) {
         if (sentReference.isNotEmpty() && session.isNotBlank() && s.sessionId.isEmpty()) {
             runCatching { storage.push?.bind(sentReference, ReplyTarget(s.endpoint, session)) }
@@ -1621,7 +1634,6 @@ internal class MobileController(
             if (target.direct) fields += "crewmateSession" to true
         }
         sendTurn(draft.takeUnless { plan }, consumeDraft) { request ->
-            require(!s.readOnlyCrewmateChat) { "This Crewmate conversation is read-only." }
             fields += "mode" to if (plan) "sane" else s.mode
             if (plan) fields += "implementation_request" to true
             else if (!s.implementationView) fields += "retractable" to true
@@ -1634,14 +1646,14 @@ internal class MobileController(
         }
     }
 
-    private suspend fun sendTurn(draft: Draft?, consumeDraft: Boolean, send: suspend (String) -> Unit) {
+    private suspend fun sendTurn(draft: Draft?, consumeDraft: Boolean, validationId: String? = null, send: suspend (String) -> Unit) {
         val request = requestId()
         sendId = request
         sentReference = ""
         didRecap = false
         idleSince = TimeSource.Monotonic.markNow()
         update { it.copy(work = Work.SENDING, unconfirmed = draft, uncertainSend = false,
-            turnRequestId = request, retractable = null,
+            turnRequestId = request, retractable = null, submittedDiveValidation = validationId,
             draft = if (consumeDraft) Draft() else it.draft, failure = "", retry = emptyRecord,
             groupDetails = emptyMap(), itemDetails = emptyMap(), decisions = emptyMap(), detailsEpoch = it.detailsEpoch + 1,
             records = it.records.map { record -> if (record.str("role") == "activity") JsonObject(record - "activities") else record }) }
@@ -1671,6 +1683,7 @@ internal class MobileController(
     }
 
     fun summarize(recap: Boolean) = task {
+        if (s.completedDive) return@task
         require(s.canCompose && !s.busy && s.sessionId.isNotBlank()) { "Open an idle conversation first." }
         val id = requestId()
         auxiliaryId = id
@@ -1761,7 +1774,7 @@ internal class MobileController(
             retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", queued = null, queueId = "",
             queueEdit = it.queueEdit?.takeUnless { edit -> edit.requestId == continued },
             draft = if ("queueError" in event) it.queued?.followedBy(it.draft) ?: it.draft else it.draft,
-            notice = when { success -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
+            notice = when { success || it.currentDive != null -> ""; event.kind.endsWith("cancelled") -> "Execution cancelled."; else -> it.notice }) }
         val errors = listOf(event.str("queueError"), if (success) "" else event.str("error")).filter(String::isNotBlank)
         if (errors.isNotEmpty()) error(errors.joinToString("\n"))
         idleSince = TimeSource.Monotonic.markNow()
@@ -1793,6 +1806,7 @@ internal class MobileController(
         val reconcile = disconnected && s.unconfirmed == null && s.sessionId.isNotEmpty() && s.queueEdit?.addition != null
         val input = if (reconcile) UnsentInput(s.draft, s.uncertainSend) else unsentInput(uncertain = disconnected)
         update { it.copy(draft = input.draft, unconfirmed = null, queued = null, queueId = "", queueEdit = it.queueEdit.takeIf { reconcile },
+            submittedDiveValidation = null,
             submittedSwitch = it.submittedSwitch.takeUnless { _ -> it.unconfirmed != null && it.flowRun?.switchNode == true },
             turnRequestId = "", retractable = it.retractable.takeUnless { disconnected },
             liveShells = if (disconnected) emptyMap() else it.liveShells, uncertainSend = input.uncertain) }
@@ -1838,7 +1852,7 @@ internal class MobileController(
             implementation = live.obj("implementation"), implementationObservedAt = TimeSource.Monotonic.markNow(),
             threads = emptyMap(), permission = live.obj("permission"), question = live.obj("question"),
             answering = false, retry = emptyRecord, automaticCompaction = false, compactionAttempt = "", unconfirmed = null,
-            queued = pending.queueDraft(), queueId = pending.str("requestId"), queueEdit = null,
+            queued = pending.queueDraft(), queueId = pending.str("requestId"), queueEdit = null, submittedDiveValidation = null,
             turnRequestId = live.str("turnRequestId"), retractable = null, liveShells = emptyMap(),
             draft = recovered.queueDraft()?.followedBy(input.draft) ?: input.draft, failure = recovered.str("error"),
             groupDetails = emptyMap(), itemDetails = emptyMap(), detailsEpoch = it.detailsEpoch + 1,
@@ -2085,7 +2099,7 @@ internal class MobileController(
     suspend fun acceptPlan() = implementation("implementation.start", "pace" to s.endpoints.implementation.pace)
 
     suspend fun switchImplementation(kind: String = "implementation.view", branch: String = "", objective: String = "") {
-        require(!s.readOnlyCrewmateChat || kind == "implementation.view") { "This Crewmate conversation is read-only." }
+        require(!s.completedDive || kind == "implementation.view") { "This action is unavailable on a completed dive." }
         require(s.sessionReady && !s.busy) { "Wait for the current work to finish." }
         val previous = currentDraftTarget()
         val parent = s.discussionId
@@ -2107,7 +2121,7 @@ internal class MobileController(
     fun requestPlan() = task { sendDraft(Draft("Implementation plan request", commands = false), plan = true) }
 
     suspend fun implementation(kind: String, vararg fields: Pair<String, Any?>): Record {
-        require(!s.readOnlyCrewmateChat || kind == "implementation.history") { "This Crewmate conversation is read-only." }
+        require(!s.completedDive || kind == "implementation.history") { "This action is unavailable on a completed dive." }
         if (kind != "implementation.auto_plan") return ask(kind, "sessionId" to s.sessionId, *fields)
         require(s.connected && !s.historyBusy && s.implementationView && !s.archive && !s.busy) { "Open an idle implementation before starting auto plan." }
         update { it.copy(work = Work.SENDING) }

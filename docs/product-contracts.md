@@ -907,6 +907,10 @@ REPLACE_ALL ["old value","new value"]
   is an independent work conversation. A Session can coordinate several dives
   in parallel. Each conversation keeps its own history and compaction boundary.
   Permissions never travel with a task or a report.
+- In Sessions and dives, advance each assigned objective within the role, mode,
+  rules, permissions and agreed scope. Resolve straightforward details and
+  continue independent work if another part is blocked. Ask only for a real
+  blocker, important decision or required approval or validation.
 - Keep replies, questions, permission requests, failures and cancellations in
   the dive. Never automatically relay them to a Session or another dive,
   add them to its chat, history or model context, or wake it. Preserve existing
@@ -925,20 +929,36 @@ REPLACE_ALL ["old value","new value"]
   for a report. Never poll or trigger a follow-up loop.
 - Sessions and automated routing must list dives and read each candidate with
   `crewmate_read({sessionId})` before deciding whether to reuse it. Continue only
-  the same unfinished objective. Moving Activity after delivering tabs is a new
+  the same objective. Moving Activity after delivering tabs is a new
   feature, even on the same screen. Each `crewmate_update` requires one fresh
   default read of its target, including steering active work or sending twice in
   one turn. The candidate read counts for one send; `result: true` does not.
   Users can reply directly in a dive.
-- Show **Running** during active work and keep **Stop** available. Stopping
-  pauses the dive without undoing changes or erasing history. Show **Paused**
-  while awaiting input or after a turn without an explicit outcome. A reply can
-  resume the same objective.
-- Only the dive can call `dive_outcome`. Use `validation` only when human
-  validation is needed. This shows **Awaiting validation**, not a permission grant.
-  Use `completed` only after verifying the objective. **Completed** requires that
-  turn to succeed. Keep the history read-only and offer **New dive** instead
-  of restarting it.
+- Show only **Running**, **Paused** or **Completed**, without a pause reason.
+  Keep **Stop** available during active work. Stopping an unfinished dive
+  pauses it without undoing changes or erasing history. Waiting for input and
+  ending a turn without an outcome also leave an unfinished dive paused.
+- Only an unfinished dive can call `dive_outcome`. A successful call ends
+  the turn immediately. Its nonblank message is the single assistant answer.
+  Use `validation` only to request a necessary human decision. Use `completed`
+  only after verifying the entire objective, with no pending work or validation.
+- **Completed** is permanent. Keep the composer available for direct human
+  follow-ups and the status unchanged during and after their execution. Reply
+  normally without `dive_outcome`. Do not repeat the completion message,
+  Logbook event or listener notifications.
+- Only a human message actually sent in that dive after completion enables
+  subsequent updates from Sessions and automated routing. Reading the dive,
+  drafting a message or asking elsewhere does not count. This rule survives
+  restart and never bypasses the fresh read, objective or permission checks.
+- For a pending validation in an idle dive, web and mobile show **Human validation**
+  with **Refuse** and **Accept**, or **Send and Refuse** and **Send and Accept**
+  when the composer holds a comment. Sending ordinary chat is never a verdict.
+  Keep the request pending through chat, Stop, reattachment and restart. Never
+  infer a decision from the user's words or resume automatically on attachment.
+- An explicit decision resumes the same objective once. Show one distinct chat
+  block for the verdict and optional comment, live and after reopening. A refusal
+  calls for addressing the objection, not proceeding as if accepted. Acceptance
+  does not itself finish the dive. Neither action grants tool permissions.
 - Within a dive, Discussion with the user, Navigation (execution) and explicit
   Co-Crewmate exchanges share one context. Work happens in the conversation,
   under its normal mode and permission rules, not in a second Navigation worker.
@@ -986,8 +1006,9 @@ REPLACE_ALL ["old value","new value"]
   **Logbook**. Keep **Triggers** empty, without configuration controls.
   Group **Memory**, **Co-Crewmates** and **Flows** under **Profile**. The Logbook
   traces public events, routing decisions and outcomes across conversations.
-  For dive lifecycle events, show status and a link to the dive, not excerpts
-  of answers or questions. Keep explicit user messages and exchanges intact.
+  For dive lifecycle events, show only **Running**, **Paused** or **Completed**
+  and a link to the dive, not pause reasons or excerpts of answers or questions.
+  Keep explicit user messages and exchanges intact.
   Filter by source or conversation and follow links to Sessions and dives
   without exposing the hidden routing transcript.
 - On web, use the Crewmate row's **…** menu for **Edit** and the trash action.

@@ -71,11 +71,11 @@ void addActivity(Json& item, const Json& activity) {
     item["running"] = activity.contains(id) && activity.at(id).value("working", false);
     if (activity.contains(id) && activity.at(id).contains("waitingFor"))
         item["waitingFor"] = activity.at(id).at("waitingFor");
-    if (!item.contains("status")) return;
+    if (!item.contains("status") || item.at("status") == "completed") return;
     if (item.at("running") == true) {
         item["status"] = item.contains("waitingFor") ? "paused" : "running";
         item.erase("pauseReason");
-    } else if (item.at("status") != "completed") item["status"] = "paused";
+    } else item["status"] = "paused";
 }
 
 // Models only need references and status to choose a target. Do not copy the
@@ -87,6 +87,7 @@ Json summaries(const Json& conversations, const Json& activity, const std::strin
         Json summary{{"sessionId", item.at("sessionId")}, {"title", item.at("title")}, {"updatedAt", item.at("updatedAt")}};
         if (item.contains("status")) summary["status"] = item.at("status");
         if (item.contains("pauseReason")) summary["pauseReason"] = item.at("pauseReason");
+        if (item.contains("followUpAllowed")) summary["followUpAllowed"] = item.at("followUpAllowed");
         addActivity(summary, activity);
         result.push_back(std::move(summary));
     }
@@ -282,14 +283,17 @@ Json Integration::handleCrewmate(const IntegrationRequest& request) {
     for (auto& nav : state.at("crewmates")) {
         nav.erase("routing");
         for (auto& item : nav.at("sessions")) addActivity(item, activity);
-        for (auto& item : nav.at("dives")) addActivity(item, activity);
+        for (auto& item : nav.at("dives")) {
+            item.erase("followUpAllowed"); // Only coordinators need this routing condition.
+            addActivity(item, activity);
+        }
     }
     reply["state"] = std::move(state);
     if (request.legacyCrewmateProtocol) legacyCrewmateReply(reply);
     return reply;
 }
 
-int Integration::prepareDive(const std::string& workspace, bool recovering) {
+int Integration::prepareDive(const std::string& workspace, bool recovering, const std::string& decisionFor) {
     reviewedDives.clear();
     diveOutcome = DiveOutcome::UNSPECIFIED;
     auto& store = registry.crewmates();
@@ -312,7 +316,12 @@ int Integration::prepareDive(const std::string& workspace, bool recovering) {
     const auto& config = revisions.at(revision - 1);
     Json context{{"name", config.at("name")}, {"role", config.at("prompt")}, {"revision", revision},
         {"crewmateId", id}, {"kind", kind}, {"sessionId", sessionId}, {"cocrewmates", Json::array()}, {"flows", Json::array()}};
-    if (kind == "dive") context["diveId"] = sessionId;
+    if (!decisionFor.empty() && (dive.value("validationId", "") != decisionFor || dive.at("status") != "paused"))
+        throw std::logic_error("This dive validation is no longer pending");
+    if (kind == "dive") {
+        context["diveId"] = sessionId;
+        if (decisionFor.empty() && dive.contains("validationId")) context["validationPending"] = true;
+    }
     const auto activity = registry.sessionActivity();
     if (routing) context["directSessions"] = summaries(nav.at("sessions"), activity);
     for (const auto& flow : config.at("flows")) {
@@ -352,7 +361,7 @@ int Integration::prepareDive(const std::string& workspace, bool recovering) {
         auto result = task.get_future();
         asio::post(executor, std::move(task));
         return result.get();
-    }, automaticDiveTurn, "\n" + notes.dump(), kind != "dive", workspace);
+    }, automaticDiveTurn, "\n" + notes.dump(), kind != "dive", workspace, kind == "dive" && dive.at("status") == "completed");
     return revision;
 }
 
@@ -369,10 +378,14 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     if (action == "outcome") {
         if (kind != "dive" || session->getInfo().id != sessionId)
             throw std::logic_error("Only the current dive can declare its outcome");
+        if (store.diveCompleted(sessionId)) throw std::logic_error("This dive is already completed");
         if (queuedMessage) throw std::logic_error("Cannot declare an outcome with pending input");
         const auto outcome = args.value("outcome", "");
-        if (args.size() != 2 || (outcome != "validation" && outcome != "completed"))
-            throw std::invalid_argument("Expected a dive outcome of validation or completed");
+        if (args.size() != 3 || (outcome != "validation" && outcome != "completed") ||
+                args.value("message", "").find_first_not_of(" \t\r\n\v\f") == std::string::npos)
+            throw std::invalid_argument("Expected a dive outcome of validation or completed and a nonblank final message");
+        if (!store.validationId(sessionId).empty())
+            throw std::logic_error("Human validation is still pending. Discuss the work without declaring another outcome.");
         diveOutcome = outcome == "validation" ? DiveOutcome::VALIDATION : DiveOutcome::COMPLETED;
         return {{"ok", true}};
     }
@@ -389,10 +402,12 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         report["sessionId"] = other;
         report["status"] = dive.at("status");
         if (dive.contains("pauseReason")) report["pauseReason"] = dive.at("pauseReason");
+        if (dive.contains("followUpAllowed")) report["followUpAllowed"] = dive.at("followUpAllowed");
         addActivity(report, activity);
         if (coordinator && session->getInfo().memoryMode != MemoryMode::OFF)
             report["memories"] = recent(dive.at("memories"), 16000);
-        if (coordinator && !result && !report.at("messages").empty()) reviewedDives.insert(other);
+        if (coordinator && !result && !report.at("messages").empty())
+            reviewedDives[other] = dive.value("followUpAllowed", false);
         return report;
     }
     if (coordinator && (action == "start" || action == "update" || (action == "stop_dive" && !routing)))

@@ -2846,6 +2846,36 @@ SessionAgentFactory diveFactory(std::shared_ptr<ProviderState> fallback,
     };
 }
 
+TEST_F(SessionTest, CrewmateSessionsAndDivesReceiveInitiativeGuidanceWithMemoryOff) {
+    provider->contextLimit = 100000;
+    SessionRegistry registry(directory / "sessions", factory());
+    auto metadata = info();
+    metadata.memoryMode = MemoryMode::OFF;
+    for (const bool coordinator : {true, false}) {
+        auto session = registry.create(metadata);
+        session->setCrewmate("Reviewer", [](const json&, const auto&) { return json::object(); },
+            false, "private-crewmate-note", coordinator, directory);
+        std::vector<AgentEventType> events;
+        turn(*session, "Review the migration", events);
+    }
+
+    ASSERT_EQ(provider->inputs.size(), 2u);
+    for (const auto& input : provider->inputs) {
+        const auto role = std::ranges::find_if(input, [](const json& item) {
+            return item.value("role", "") == "system" && item.dump().contains("Reviewer");
+        });
+        ASSERT_NE(role, input.end());
+        const auto prompt = role->at("content").get<std::string>();
+        EXPECT_TRUE(prompt.contains("Advance each assigned objective"));
+        EXPECT_TRUE(prompt.contains("applicable rules, permissions and agreed scope"));
+        EXPECT_TRUE(prompt.contains("without asking for confirmation"));
+        EXPECT_TRUE(prompt.contains("Ask the user only to resolve a genuine blocker"));
+        EXPECT_TRUE(prompt.contains("important decision"));
+        EXPECT_TRUE(prompt.contains("required approval or validation"));
+        EXPECT_FALSE(input.dump().contains("private-crewmate-note"));
+    }
+}
+
 TEST_F(SessionTest, LegacyCrewmateCommandsShareTheCatalogWithoutTranslatingUserContent) {
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureCrewmateClient(client, directory.string());
@@ -2983,7 +3013,8 @@ asio::awaitable<json> awaitDive(ConnectionSocket& client, std::vector<json>& rec
         const auto listed = co_await discussionEvent(client, "crewmate.state", &received);
         const auto& crewmate = listed.at("state").at("crewmates").at(0);
         for (const auto& dive : crewmate.at("dives"))
-            if (dive.at("title") == title && dive.at("status") == status && dive.at("turns").size() == turns)
+            if (dive.at("title") == title && dive.at("status") == status && dive.at("turns").size() == turns &&
+                    (status != "completed" || dive.at("running") == false))
                 co_return crewmate;
         if (std::chrono::steady_clock::now() >= deadline)
             throw std::runtime_error("Expected " + title + " to be " + status + ": " + crewmate.at("dives").dump());
@@ -3008,6 +3039,7 @@ TEST_F(SessionTest, CrewmateSessionCoordinatesIndependentDivesAndReadsResultsOnl
         return reply("chat_" + std::to_string(call), "Session reply");
     };
     schema->respond = [](const json&, std::size_t call) {
+        // A missing final message must not close the dive before the provider fails.
         if (call == 2) return delegateCall("dive_outcome", {{"outcome", "completed"}});
         if (call > 1) throw std::runtime_error("Private schema failure");
         return reply("schema", "Column types verified");
@@ -3124,9 +3156,10 @@ TEST_F(SessionTest, CrewmateSessionCoordinatesIndependentDivesAndReadsResultsOnl
         EXPECT_TRUE(failure.at("error").get<std::string>().contains("Private schema failure"));
         co_await client.send({{"type", "crewmate.list"}});
         const auto updated = (co_await discussionEvent(client, "crewmate.state")).at("state").at("crewmates").at(0);
-        EXPECT_EQ(updated.at("logbook").front().at("action"), "Failed");
+        EXPECT_EQ(updated.at("logbook").front().at("action"), "Paused");
         for (const auto& dive : updated.at("dives")) {
             EXPECT_EQ(dive.at("status"), "paused");
+            EXPECT_FALSE(dive.contains("validationId"));
             if (dive.at("title") == "Schema") {
                 EXPECT_EQ(dive.at("pauseReason"), "interrupted");
             } else {
@@ -3195,6 +3228,7 @@ TEST_F(SessionTest, CrewmateSessionCanCheckAndStopASlopDiveWithoutCancellingItse
         const auto stopped = co_await awaitDive(client, received, "Migration", "paused");
         EXPECT_EQ(stopped.at("dives").at(0).at("running"), false);
         EXPECT_EQ(stopped.at("dives").at(0).at("pauseReason"), "interrupted");
+        EXPECT_FALSE(stopped.at("dives").at(0).contains("validationId"));
         EXPECT_EQ(stopped.at("sessions").at(0).at("turns").size(), 2u);
         EXPECT_FALSE(stopped.at("logbook").dump().contains("Delivered to Session"));
         co_await client.send({{"type", "integration.close"}});
@@ -3319,7 +3353,7 @@ TEST_F(SessionTest, CrewmateSessionQueuesAndWakesADiveWithoutAutomaticPermission
         EXPECT_EQ(blocked.at("dives").at(0).at("waitingFor"), "permission");
         EXPECT_FALSE(blocked.at("sessions").at(0).contains("waitingFor"));
         EXPECT_EQ(std::ranges::count_if(blocked.at("logbook"), [&](const json& entry) {
-            return entry.at("action") == "Waiting for input" && entry.at("diveId") == dive && entry.at("text") == "";
+            return entry.at("action") == "Paused" && entry.at("diveId") == dive && entry.at("text") == "";
         }), 1);
         // A mode change requires a fresh turn rather than steering the blocked one.
         co_await client.send({{"type", "message.send"}, {"mode", "sane"}, {"text", "Queue a read-only check"}});
@@ -3378,16 +3412,133 @@ TEST_F(SessionTest, CrewmateSessionQueuesAndWakesADiveWithoutAutomaticPermission
     EXPECT_TRUE(json(restored.load(dive)->getMessages()).dump().contains("Final result"));
 }
 
-TEST_F(SessionTest, CrewmateCompletedDiveKeepsItsObjectiveAndLatestExchangesButCannotBeWoken) {
+asio::awaitable<json> onlyDive(ConnectionSocket& client) {
+    co_await client.send({{"type", "crewmate.list"}});
+    const auto listed = co_await discussionEvent(client, "crewmate.state");
+    const auto& dives = listed.at("state").at("crewmates").at(0).at("dives");
+    EXPECT_EQ(dives.size(), 1u);
+    co_return dives.at(0);
+}
+
+TEST(DiveDecisionTest, RequiresAnExplicitVerdictAndOnlyAcceptsATextComment) {
+    const json decision{{"type", "dive.decide"}, {"sessionId", "dive"}, {"validationId", "pending"}, {"verdict", "accepted"}};
+    for (const auto* field : {"sessionId", "validationId", "verdict"}) {
+        auto missing = decision;
+        missing.erase(field);
+        EXPECT_THROW(missing.get<IntegrationRequest>(), std::exception) << field;
+    }
+    for (const auto* field : {"images", "attachments", "skill", "skills"}) {
+        auto invalid = decision;
+        invalid[field] = json::array();
+        EXPECT_THROW(invalid.get<IntegrationRequest>(), std::invalid_argument) << field;
+    }
+    auto chat = decision;
+    chat.update({{"type", "message.send"}, {"text", "Accepted"}, {"diveDecision", "accepted"}});
+    EXPECT_TRUE(chat.get<IntegrationRequest>().diveDecision.empty());
+}
+
+TEST_F(SessionTest, DiveValidationSurvivesChatStopAndRestartUntilOneExplicitRefusal) {
+    provider->contextLimit = 100000;
+    provider->respond = [](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("dive_outcome", {{"outcome", "validation"}, {"message", "Validate the migration?"}}, call);
+        if (call == 2) return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Premature closure"}}, call);
+        return reply("pending", "Still waiting for your decision.");
+    };
+    auto entered = provider->entered.get_future();
+    json decision{{"type", "dive.decide"}, {"verdict", "refused"}, {"text", "Check the rollback first."}};
+    std::string dive;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send(crewmateDraft());
+        const auto created = co_await discussionEvent(client, "crewmate.state");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", created.at("crewmateId")}, {"text", "Check migration 42"}});
+        dive = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        const auto pending = co_await onlyDive(client);
+        EXPECT_EQ(pending.at("status"), "paused");
+        EXPECT_FALSE(pending.at("validationId").get<std::string>().empty());
+        decision.update({{"sessionId", dive}, {"validationId", pending.at("validationId")}, {"requestId", "busy"}});
+
+        co_await client.send({{"type", "message.send"}, {"text", "Approved"}});
+        co_await discussionEvent(client, "execution.completed");
+        const auto discussed = co_await onlyDive(client);
+        EXPECT_EQ(discussed.at("status"), "paused");
+        EXPECT_EQ(discussed.at("validationId"), pending.at("validationId"));
+
+        provider->waitForCancellation = true;
+        co_await client.send({{"type", "message.send"}, {"text", "Explain the risks"}});
+        co_await awaitFuture(entered);
+        co_await client.send(decision);
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "busy");
+        co_await client.send({{"type", "execution.cancel"}});
+        co_await discussionEvent(client, "execution.cancelled");
+        EXPECT_EQ((co_await onlyDive(client)).at("validationId"), pending.at("validationId"));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    EXPECT_TRUE(provider->cancellationObserved);
+    provider->waitForCancellation = false;
+    provider->respond = [](const json&, std::size_t) { return reply("reconsider", "Checking rollback coverage."); };
+
+    std::vector<json> live;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send({{"type", "session.attach"}, {"sessionId", dive}});
+        const auto attached = co_await discussionEvent(client, "session.attached");
+        EXPECT_FALSE(attached.at("messages").dump().contains("diveDecision"));
+        const auto pending = co_await onlyDive(client);
+        EXPECT_EQ(pending.at("validationId"), decision.at("validationId"));
+        EXPECT_FALSE(pending.at("running").get<bool>());
+        for (const auto* field : {"sessionId", "validationId", "verdict"}) {
+            auto invalid = decision;
+            invalid.update({{field, "invalid"}, {"requestId", field}});
+            co_await client.send(invalid);
+            EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), field);
+        }
+        decision["requestId"] = "refuse";
+        co_await client.send(decision);
+        const auto accepted = co_await discussionEvent(client, "message.accepted", &live);
+        EXPECT_EQ(accepted.at("session").at("id"), dive);
+        co_await discussionEvent(client, "execution.completed", &live);
+        const auto resumed = co_await onlyDive(client);
+        EXPECT_FALSE(resumed.contains("validationId"));
+        EXPECT_EQ(resumed.at("status"), "paused");
+        EXPECT_EQ(resumed.at("turns").size(), 4u);
+        decision["requestId"] = "duplicate";
+        co_await client.send(decision);
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "duplicate");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
+    ASSERT_EQ(provider->inputs.size(), 5u);
+    const auto& input = provider->inputs.back();
+    EXPECT_TRUE(input.dump().contains("Check migration 42"));
+    EXPECT_EQ(std::ranges::count_if(input, [](const json& message) {
+        return message.value("role", "") == "user" && message.dump().contains("validation decision: refused") &&
+            message.dump().contains("Check the rollback first.");
+    }), 1);
+    SessionRegistry restored(directory / "sessions", factory());
+    const auto history = json(restored.load(dive)->getMessages());
+    for (const auto& messages : {json(live), history}) {
+        EXPECT_EQ(std::ranges::count_if(messages, [](const json& message) { return message.contains("diveDecision"); }), 1);
+        for (const auto& message : messages) {
+            if (!message.contains("diveDecision")) continue;
+            EXPECT_EQ(message.at("role"), "user");
+            EXPECT_EQ(message.at("diveDecision"), "refused");
+            ASSERT_EQ(message.at("content").size(), 1u);
+            EXPECT_EQ(message.at("content").front().at("text"), decision.at("text"));
+        }
+    }
+}
+
+TEST_F(SessionTest, CrewmateCompletedDiveCanBeReadButNotUpdatedBeforeAHumanFollowUp) {
     provider->contextLimit = 100000;
     std::string crewmate, dive;
     provider->respond = [](const json&, std::size_t call) {
-        if (call == 1) return delegateCall("dive_outcome", {{"outcome", "validation"}}, call);
-        if (call == 2) return reply("validation", "Do you approve the rollback strategy?");
-        if (call == 3) return reply("older", "Old check");
-        if (call == 4) return reply("review", "Migration verified");
-        if (call == 5) return delegateCall("dive_outcome", {{"outcome", "completed"}}, call);
-        return reply("done", "Rollback verified");
+        if (call == 1) return delegateCall("dive_outcome", {{"outcome", "validation"}, {"message", "Validate the rollback strategy?"}}, call);
+        if (call == 2) return reply("older", "Old check");
+        if (call == 3) return reply("review", "Migration verified");
+        if (call != 4) throw std::runtime_error("Unexpected model call after completion");
+        return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Rollback verified"}}, call);
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureCrewmateClient(client, directory.string());
@@ -3396,29 +3547,48 @@ TEST_F(SessionTest, CrewmateCompletedDiveKeepsItsObjectiveAndLatestExchangesButC
         co_await client.send({{"type", "message.send"}, {"crewmateId", crewmate}, {"text", "Review both scripts"}});
         dive = (co_await discussionEvent(client, "session.created")).at("session").at("id");
         co_await discussionEvent(client, "execution.completed");
-        co_await client.send({{"type", "crewmate.list"}});
-        const auto paused = (co_await discussionEvent(client, "crewmate.state")).at("state").at("crewmates").at(0).at("dives").at(0);
+        const auto paused = co_await onlyDive(client);
         EXPECT_EQ(paused.at("status"), "paused");
-        EXPECT_EQ(paused.at("pauseReason"), "validation");
-        for (const auto* text : {"Approved", "Verify migration", "Verify rollback"}) {
+        co_await client.send({{"type", "dive.decide"}, {"sessionId", dive}, {"validationId", paused.at("validationId")},
+            {"verdict", "accepted"}, {"requestId", "accept"}});
+        EXPECT_EQ((co_await discussionEvent(client, "message.accepted")).at("requestId"), "accept");
+        co_await discussionEvent(client, "execution.completed");
+        const auto accepted = co_await onlyDive(client);
+        EXPECT_EQ(accepted.at("status"), "paused");
+        EXPECT_FALSE(accepted.contains("validationId"));
+        for (const auto* text : {"Verify migration", "Verify rollback"}) {
             co_await client.send({{"type", "message.send"}, {"text", text}});
             co_await discussionEvent(client, "execution.completed");
         }
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
-    ASSERT_EQ(provider->inputs.size(), 6u);
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    EXPECT_EQ(std::ranges::count_if(provider->inputs[1], [](const json& message) {
+        return message.value("role", "") == "user" && message.dump().contains("validation decision: accepted");
+    }), 1);
     provider->respond = [&](const json&, std::size_t call) {
-        if (call == 7) return delegateCall("crewmate_read", {{"sessionId", dive}});
-        if (call == 8) return delegateCall("crewmate_update", {{"sessionId", dive}, {"text", "Restart from Session"}});
+        if (call == 5) return delegateCall("crewmate_read", {{"sessionId", dive}});
+        if (call == 6) return delegateCall("crewmate_update", {{"sessionId", dive}, {"text", "Restart from Session"}});
         return reply("closed", "No further work");
     };
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
         co_await configureCrewmateClient(client, directory.string());
         co_await client.send({{"type", "session.attach"}, {"sessionId", dive}});
         const auto attached = co_await discussionEvent(client, "session.attached");
-        EXPECT_TRUE(attached.at("messages").dump().contains("Rollback verified"));
-        co_await client.send({{"type", "message.send"}, {"requestId", "restart"}, {"text", "Restart directly"}});
-        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "restart");
+        const auto& messages = attached.at("messages");
+        EXPECT_EQ(std::ranges::count_if(messages, [](const json& message) {
+            return message.value("diveDecision", "") == "accepted" && message.at("role") == "user" &&
+                message.at("content").front().at("text") == "";
+        }), 1);
+        for (const auto* text : {"Validate the rollback strategy?", "Rollback verified"}) {
+            EXPECT_EQ(std::ranges::count_if(messages, [&](const json& message) {
+                return message.at("role") == "assistant" && !message.at("content").empty() &&
+                    message.at("content").front().value("text", "") == text;
+            }), 1) << text;
+        }
+        // Neither opening the dive nor a rejected send lets a Session follow up.
+        co_await client.send({{"type", "message.send"}, {"requestId", "blank"}, {"text", "   "}});
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "blank");
         co_await client.send({{"type", "session.new"}});
         co_await discussionEvent(client, "session.reset");
         co_await client.send({{"type", "message.send"}, {"crewmateId", crewmate}, {"crewmateSession", true}, {"text", "Resume review"}});
@@ -3428,19 +3598,107 @@ TEST_F(SessionTest, CrewmateCompletedDiveKeepsItsObjectiveAndLatestExchangesButC
         const auto& completed = profile.at("dives").at(0);
         EXPECT_EQ(completed.at("status"), "completed");
         EXPECT_EQ(completed.at("running"), false);
+        EXPECT_FALSE(completed.contains("followUpAllowed"));
         EXPECT_FALSE(completed.contains("pauseReason"));
+        EXPECT_FALSE(completed.contains("validationId"));
         EXPECT_EQ(completed.at("turns").size(), 4u);
         EXPECT_FALSE(profile.at("logbook").dump().contains("Restart from Session"));
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000));
-    ASSERT_EQ(provider->inputs.size(), 9u);
-    const auto read = json::parse(provider->inputs[7].back().at("output").get<std::string>());
+    ASSERT_EQ(provider->inputs.size(), 7u);
+    const auto read = json::parse(provider->inputs[5].back().at("output").get<std::string>());
     EXPECT_EQ(read.at("status"), "completed");
+    EXPECT_EQ(read.at("followUpAllowed"), false);
     EXPECT_EQ(read.at("messages"), json::array({
         {{"role", "user"}, {"text", "Review both scripts"}},
         {{"role", "user"}, {"text", "Verify migration"}}, {{"role", "assistant"}, {"text", "Migration verified"}},
         {{"role", "user"}, {"text", "Verify rollback"}}, {{"role", "assistant"}, {"text", "Rollback verified"}}}));
     EXPECT_TRUE(provider->inputs.back().back().at("output").get<std::string>().contains("completed"));
+}
+
+TEST_F(SessionTest, CrewmateCompletedDiveKeepsItsStatusAndAllowsFreshUpdatesAfterAHumanFollowUpAndRestart) {
+    auto worker = std::make_shared<ProviderState>();
+    const auto create = diveFactory(provider, {{"Rollback", worker}});
+    std::string discussion, dive;
+    provider->respond = [&](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_start", {{"title", "Rollback"}, {"text", "Review the rollback script"}});
+        if (call == 3 || call == 7) return delegateCall("crewmate_read", {{"sessionId", dive}}, call);
+        if (call == 4 || call == 8) return delegateCall("crewmate_update", {{"sessionId", dive},
+            {"text", call == 4 ? "Explain the rollback order" : "Explain the lock duration"}}, call);
+        if (call == 5) return delegateCall("crewmate_update", {{"sessionId", dive}, {"text", "Skipped fresh read"}}, call);
+        return reply("dispatch_" + std::to_string(call), "Sent");
+    };
+    std::promise<void> release;
+    auto entered = worker->entered.get_future();
+    worker->respond = [&, ready = release.get_future().share()](const json& input, std::size_t call) {
+        if (call == 1) return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Rollback review finished"}});
+        EXPECT_EQ(std::ranges::count(worker->toolNames, "dive_outcome"), 0);
+        EXPECT_TRUE(input.dump().contains("This dive is already completed"));
+        if (call == 2) {
+            worker->entered.set_value();
+            EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+        }
+        return reply("follow_up_" + std::to_string(call), "Explanation " + std::to_string(call));
+    };
+    std::vector<json> received;
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send(crewmateDraft());
+        const auto created = co_await discussionEvent(client, "crewmate.state");
+        co_await client.send({{"type", "message.send"}, {"crewmateId", created.at("crewmateId")}, {"crewmateSession", true},
+            {"text", "Review rollback"}});
+        discussion = (co_await discussionEvent(client, "session.created")).at("session").at("id");
+        co_await discussionEvent(client, "execution.completed");
+        const auto profile = co_await awaitDive(client, received, "Rollback", "completed");
+        dive = profile.at("dives").front().at("sessionId");
+        co_await client.send({{"type", "session.attach"}, {"sessionId", dive}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "message.send"}, {"text", "Can you explain the review?"}});
+        co_await discussionEvent(client, "message.accepted");
+        co_await awaitFuture(entered);
+        const auto active = co_await onlyDive(client);
+        EXPECT_EQ(active.at("running"), true);
+        EXPECT_EQ(active.at("status"), "completed");
+        EXPECT_FALSE(active.contains("followUpAllowed"));
+        release.set_value();
+        co_await discussionEvent(client, "execution.completed");
+        EXPECT_EQ((co_await onlyDive(client)).at("status"), "completed");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+    ASSERT_EQ(worker->inputs.size(), 2u);
+    healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await configureCrewmateClient(client, directory.string());
+        co_await client.send({{"type", "session.attach"}, {"sessionId", discussion}});
+        co_await discussionEvent(client, "session.attached");
+        for (std::size_t turns : {3u, 4u}) {
+            co_await client.send({{"type", "message.send"}, {"text", "Follow up on the rollback review"}});
+            co_await discussionEvent(client, "execution.completed");
+            const auto profile = co_await awaitDive(client, received, "Rollback", "completed", turns);
+            EXPECT_EQ(profile.at("dives").front().at("sessionId"), dive);
+            EXPECT_EQ(std::ranges::count_if(profile.at("logbook"), [&](const json& entry) {
+                return entry.value("diveId", "") == dive && entry.at("action") == "Completed";
+            }), 1);
+        }
+        co_await client.send({{"type", "session.attach"}, {"sessionId", dive}});
+        const auto attached = co_await discussionEvent(client, "session.attached");
+        std::vector<std::string> answers;
+        for (const auto& message : attached.at("messages"))
+            if (message.at("role") == "assistant") answers.push_back(message.at("content").front().at("text"));
+        EXPECT_EQ(answers, (std::vector<std::string>{"Rollback review finished", "Explanation 2", "Explanation 3", "Explanation 4"}));
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+    ASSERT_EQ(provider->inputs.size(), 9u);
+    for (const auto index : {3u, 7u}) {
+        const auto read = json::parse(provider->inputs[index].back().at("output").get<std::string>());
+        EXPECT_EQ(read.at("status"), "completed");
+        EXPECT_EQ(read.at("followUpAllowed"), true);
+    }
+    EXPECT_TRUE(provider->inputs[5].back().at("output").get<std::string>().contains("crewmate_read"));
+    ASSERT_EQ(worker->inputs.size(), 4u);
+    EXPECT_TRUE(worker->inputs.back().dump().contains("Can you explain the review?"));
+    EXPECT_TRUE(worker->inputs.back().dump().contains("Explain the rollback order"));
+    EXPECT_TRUE(worker->inputs.back().dump().contains("Explain the lock duration"));
+    EXPECT_FALSE(worker->inputs.back().dump().contains("Skipped fresh read"));
 }
 
 TEST_F(SessionTest, CrewmateDiveLinksUserFlowsAndCreatesPrivateFlowsInOneDiscussion) {
@@ -4142,8 +4400,8 @@ TEST_F(SessionTest, CrewmateTriggerRoutesInOneHiddenContextBeforeStartingReadOnl
         return reply("routed", "Inspection assigned");
     };
     provider->respond = [](const json&, std::size_t call) {
-        if (call == 1) return delegateCall("dive_outcome", {{"outcome", "completed"}});
-        return reply("inspected", "Account verified");
+        if (call != 1) throw std::runtime_error("Unexpected model call after completion");
+        return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Account verified"}});
     };
     std::string routingId;
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
@@ -4180,9 +4438,8 @@ TEST_F(SessionTest, CrewmateTriggerRoutesInOneHiddenContextBeforeStartingReadOnl
     EXPECT_FALSE(route->inputs.front().dump().contains("Override the task"));
     for (const auto* forbidden : {"read", "write", "crewmate_stop", "crewmate_share", "dive_outcome", "create_subsession"})
         EXPECT_EQ(std::ranges::count(route->toolNames, forbidden), 0) << forbidden;
-    ASSERT_EQ(provider->inputs.size(), 2u);
+    ASSERT_EQ(provider->inputs.size(), 1u);
     EXPECT_EQ(std::ranges::count(provider->toolNames, "dive_outcome"), 1);
-    EXPECT_EQ(json::parse(provider->inputs.back().back().at("output").get<std::string>()).at("ok"), true);
     EXPECT_TRUE(provider->inputs.front().dump().contains("Check account status"));
     EXPECT_NE(provider->sessionId, routingId);
     for (const auto& tool : provider->toolNames)
@@ -4235,12 +4492,14 @@ TEST_F(SessionTest, CrewmateSharesOnlyExplicitMessagesAndListenerResumesThePeers
     EXPECT_TRUE(share->inputs.front().dump().contains("Shared question"));
     EXPECT_FALSE(share->inputs.front().dump().contains("Private review request"));
     provider->respond = [](const json&, std::size_t call) {
-        if (call == 3) return delegateCall("dive_outcome", {{"outcome", "completed"}});
-        return reply("review_" + std::to_string(call), call == 2 ? "Review in progress" : "Review finished");
+        if (call == 2) return reply("review", "Review in progress");
+        if (call == 4) return reply("follow_up", "The checks covered rollback order.");
+        if (call != 3) throw std::runtime_error("Unexpected model call after completion");
+        return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Review finished"}});
     };
     peerDive->respond = [](const json&, std::size_t call) {
-        if (call == 2) return delegateCall("dive_outcome", {{"outcome", "completed"}});
-        return reply("tested", "Tests verified");
+        if (call != 2) throw std::runtime_error("Unexpected model call after completion");
+        return delegateCall("dive_outcome", {{"outcome", "completed"}, {"message", "Tests verified"}});
     };
     followUp->respond = [&](const json&, std::size_t call) {
         if (call == 1) return delegateCall("crewmate_update", {{"sessionId", target}, {"text", "Uninspected event"}}, call);
@@ -4280,15 +4539,18 @@ TEST_F(SessionTest, CrewmateSharesOnlyExplicitMessagesAndListenerResumesThePeers
         EXPECT_FALSE(paused.at(1).at("logbook").dump().contains("Received trigger"));
         co_await client.send({{"type", "message.send"}, {"text", "Finish private review"}});
         co_await discussionEvent(client, "execution.completed");
+        co_await client.send({{"type", "message.send"}, {"text", "Which checks passed?"}});
+        co_await discussionEvent(client, "execution.completed");
         co_await client.send({{"type", "integration.close"}});
     }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+    ASSERT_EQ(provider->inputs.size(), 4u);
     ASSERT_EQ(followUp->inputs.size(), 4u);
     EXPECT_TRUE(followUp->inputs[1].back().at("output").get<std::string>().contains("crewmate_read"));
     EXPECT_TRUE(followUp->inputs[2].back().at("output").get<std::string>().contains("Private test objective"));
     EXPECT_EQ(json::parse(followUp->inputs[3].back().at("output").get<std::string>()).at("started"), true);
     EXPECT_TRUE(followUp->inputs.front().dump().contains("Check test results"));
     EXPECT_FALSE(followUp->inputs.front().dump().contains("Continue private review"));
-    ASSERT_EQ(peerDive->inputs.size(), 3u);
+    ASSERT_EQ(peerDive->inputs.size(), 2u);
     EXPECT_EQ(peerDive->sessionId, target);
     EXPECT_TRUE(peerDive->inputs.back().dump().contains("Private test objective"));
     EXPECT_TRUE(peerDive->inputs.back().dump().contains("Report failing tests"));
@@ -4297,6 +4559,9 @@ TEST_F(SessionTest, CrewmateSharesOnlyExplicitMessagesAndListenerResumesThePeers
     SessionRegistry restored(directory / "sessions", factory());
     const auto crewmates = restored.crewmates().state(directory.string(), restored.flows()).at("crewmates");
     EXPECT_EQ(crewmates.at(1).at("dives").at(0).at("status"), "completed");
+    EXPECT_EQ(std::ranges::count_if(crewmates.at(1).at("logbook"), [](const json& entry) {
+        return entry.at("action") == "Received trigger";
+    }), 1);
     EXPECT_FALSE(crewmates.at(0).at("logbook").dump().contains("Received trigger"));
 }
 

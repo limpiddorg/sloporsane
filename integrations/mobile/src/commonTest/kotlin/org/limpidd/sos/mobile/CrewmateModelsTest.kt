@@ -12,7 +12,7 @@ class CrewmateModelsTest {
         val dives = listOf(
             obj("sessionId" to "work", "status" to "running", "running" to true),
             obj("sessionId" to "question", "status" to "paused", "running" to true, "waitingFor" to "question"),
-            obj("sessionId" to "validation", "status" to "paused", "pauseReason" to "validation"),
+            obj("sessionId" to "validation", "status" to "paused", "validationId" to "check-1"),
             obj("sessionId" to "interrupted", "status" to "paused", "pauseReason" to "interrupted"),
             obj("sessionId" to "legacy", "status" to "stopped"),
             obj("sessionId" to "done", "status" to "completed"))
@@ -25,6 +25,21 @@ class CrewmateModelsTest {
         assertEquals("paused", chats.first().diveStatus(waiting = true))
         assertEquals(listOf("question", "validation"), chats.filter { it.awaitingInput }.map { it.sessionId })
         assertEquals("done", chats.single { it.completed }.sessionId)
+        val active = chats.last().copy(running = true)
+        assertEquals("completed", active.diveStatus())
+        assertEquals("completed", active.diveStatus(waiting = true))
+        assertTrue(crewmate.copy(dives = listOf(active)).hasWorkingDive(emptySet()))
+        assertFalse(active.diveRunning(waiting = true))
+    }
+
+    @Test
+    fun diveLogbookHidesLegacyPauseReasonsWithoutChangingMessages() {
+        val entries = listOf("Awaiting validation", "Cancelled", "Stopped", "Waiting for input", "Paused", "Received message").map {
+            obj("diveId" to "work", "action" to it, "text" to "Interrupted")
+        }
+        val events = CrewmateCatalog.parse(obj("crewmates" to listOf(obj("id" to "n", "logbook" to entries)))).crewmates.single().logbook
+        assertTrue(events.dropLast(1).all { it.displayAction == "Paused" && it.text.isEmpty() })
+        assertEquals("Interrupted", events.last().text)
     }
 
     @Test

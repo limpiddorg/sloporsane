@@ -287,6 +287,7 @@ internal data class MobileState(
     val flowError: String? = null,
     // execution.completed can precede the flow snapshot with the new activation.
     val submittedSwitch: Pair<String, String>? = null,
+    val submittedDiveValidation: String? = null,
     val sendDeadline: TimeMark? = null,
     val session: Record = emptyRecord,
     val mode: String = "sane",
@@ -338,7 +339,13 @@ internal data class MobileState(
     val crewmateOwner get() = crewmateChat?.let { chat -> crewmateCatalog.crewmates.find { it.id == chat.crewmateId } }
     val currentDive get() = if (crewmateChat?.direct == false && discussionId.isNotBlank())
         crewmateOwner?.dives?.find { it.sessionId == discussionId } else null
-    val readOnlyCrewmateChat get() = currentDive?.completed == true
+    val completedDive get() = currentDive?.completed == true
+    val discussionCommands get() = if (completedDive) followUpCommands else nativeCommands
+    val pendingDiveValidation get() = currentDive?.takeIf {
+        it.sessionId == sessionId && it.status == "paused" && it.validationId.isNotBlank() &&
+            it.validationId != submittedDiveValidation && canCompose && !implementationView && !busy && !restoring &&
+            question.isEmpty() && permission.isEmpty() && !answering
+    }
     val newCrewmateChat get() = crewmateChat?.takeIf { sessionId.isEmpty() }
     val flowBusy get() = flowOperation.isNotEmpty()
     val updatingFlow get() = flowBusy && flowOperation != "flow.list"
@@ -390,15 +397,16 @@ internal data class MobileState(
             ?.intOrNull?.takeIf { it in 0..100 }
     }
     val bashPrompt get() = question.takeIf { it.kind == "bash_prompt.requested" }
-    val canCompose get() = sessionReady && flowRun == null && !archive && !readOnlyCrewmateChat && !constructing &&
-        (implementationView || info.str("active_implementation_id").isEmpty())
-    val canStartNew get() = canCompose || (connected && !historyBusy && (flowRun != null || readOnlyCrewmateChat || unavailableSession.isNotEmpty()))
+    val canCompose get() = sessionReady && flowRun == null && !archive && !constructing &&
+        (if (implementationView) !completedDive else info.str("active_implementation_id").isEmpty())
+    val canStartNew get() = canCompose || (connected && !historyBusy && (flowRun != null || unavailableSession.isNotEmpty()))
     val latest get() = !page.flag("hasNewer")
-    val canNavigateTurn get() = canCompose && !implementationView && sessionId.isNotBlank() && !busy && !sendingChange && explainingTurn.isEmpty() && queued == null &&
+    val canNavigateTurn get() = canCompose && !completedDive && !implementationView && sessionId.isNotBlank() && !busy && !sendingChange && explainingTurn.isEmpty() && queued == null &&
         unconfirmed == null && threads.values.none { it.branch.str("status") == "running" }
 }
 
 internal val nativeCommands = setOf("/daemon", "/new", "/resume", "/connect", "/model", "/permissions", "/mcps", "/worktree", "/walkthrough", "/btw", "/recap", "/compact", "/undo", "/redo", "/about")
+private val followUpCommands = nativeCommands - setOf("/model", "/worktree", "/btw", "/recap", "/compact", "/undo", "/redo")
 
 internal fun skillChain(text: String, catalog: List<Record>): List<Record> {
     val leading = leadingSkills(text, catalog)

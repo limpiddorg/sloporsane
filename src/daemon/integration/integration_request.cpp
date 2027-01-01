@@ -147,8 +147,8 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         request.sessionId = json.value("sessionId", "");
         request.afterRequestId = json.value("afterRequestId", "");
         if (request.type == "message.unqueue") json.at("previousQueueId").get_to(request.previousQueueId);
-    } else if (request.type == "message.send" || request.type == "message.queue") {
-        if (request.type == "message.send" && json.contains("expectedSessionId")) {
+    } else if (request.type == "message.send" || request.type == "message.queue" || request.type == "dive.decide") {
+        if (request.type != "message.queue" && json.contains("expectedSessionId")) {
             const auto& expected = json.at("expectedSessionId");
             // A malformed guard must fail the send, never silently act as an unguarded draft.
             request.expectedSessionId = expected.is_string() ? expected.get<std::string>() : std::string{};
@@ -169,7 +169,21 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
             request.previousQueueId = json.value("previousQueueId", "");
             request.interpretCommands = json.value("interpretCommands", true);
         }
-        json.at("text").get_to(request.text);
+        if (request.type == "dive.decide") {
+            json.at("sessionId").get_to(request.sessionId);
+            json.at("validationId").get_to(request.validationId);
+            json.at("verdict").get_to(request.diveDecision);
+            if (request.sessionId.empty() || request.validationId.empty() ||
+                    (request.diveDecision != "accepted" && request.diveDecision != "refused") ||
+                    json.contains("images") || json.contains("attachments") || json.contains("skill") || json.contains("skills") ||
+                    json.value("sane_request", false) || json.value("implementation_request", false))
+                throw std::invalid_argument("Invalid dive decision");
+            // Same sender, cooldown, preparation and acknowledgement as a direct message.
+            // A decision is never queued, retractable or interpreted as a command.
+            request.type = "message.send";
+            request.interpretCommands = false;
+            request.text = json.value("text", "");
+        } else json.at("text").get_to(request.text);
         request.saneRequest = json.value("sane_request", false);
         request.implementationRequest = json.value("implementation_request", false);
         if (!request.saneRequest && !request.implementationRequest && json.contains("replyPush"))

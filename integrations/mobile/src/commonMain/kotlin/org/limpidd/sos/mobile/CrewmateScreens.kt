@@ -337,7 +337,7 @@ internal fun Crewmate.origin(dive: CrewmateConversation): CrewmateConversation? 
 }
 
 @Composable
-private fun DiveStatus(status: String, label: String = status.replaceFirstChar { it.uppercase() }) {
+private fun DiveStatus(status: String) {
     val color = when (status) {
         "completed" -> Mint
         "paused" -> Sand
@@ -348,30 +348,16 @@ private fun DiveStatus(status: String, label: String = status.replaceFirstChar {
             "completed" -> ChatIcon.CheckCircle.Draw(color, Modifier.size(16.dp))
             "paused" -> ChatIcon.PauseCircle.Draw(color, Modifier.size(16.dp))
         }
-        Text(label, style = MaterialTheme.typography.labelLarge, color = color)
+        Text(status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge, color = color)
     }
 }
 
 @Composable
-internal fun PausedDiveNotice(validation: Boolean) {
+internal fun PausedDiveNotice() {
     FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
         itemVerticalAlignment = Alignment.CenterVertically) {
-        DiveStatus("paused", if (validation) "Awaiting validation" else "Paused")
+        DiveStatus("paused")
         Muted("Reply to resume this dive.")
-    }
-}
-
-@Composable
-internal fun CompletedDiveNotice(enabled: Boolean, start: () -> Unit) {
-    Panel(Modifier.widthIn(max = 832.dp).padding(16.dp), color = Mint.copy(alpha = .05f)) {
-        DiveStatus("completed", "Objective reached")
-        Muted("This dive is read-only. Start a new dive for a different objective.")
-        Button(start, enabled = enabled, shape = CompactShape, modifier = Modifier.align(Alignment.End),
-            colors = ButtonDefaults.buttonColors(containerColor = Lagoon, contentColor = Ink)) {
-            ChatIcon.Plus.Draw(LocalContentColor.current)
-            Spacer(Modifier.width(6.dp))
-            Text("New dive")
-        }
     }
 }
 
@@ -413,7 +399,7 @@ private fun CrewmatePicker(owner: Crewmate, state: MobileState, direct: Boolean,
                 val pending = chat.sessionId in waiting
                 val unseen = chat.sessionId in unread
                 val status = chat.diveStatus(pending)
-                val running = if (direct) chat.running || chat.navigationRunning else status == "running"
+                val running = if (direct) chat.running || chat.navigationRunning else chat.diveRunning(pending)
                 Row(Modifier.fillMaxWidth().clickable(enabled = state.connected && !state.historyBusy, role = Role.Button) {
                     actions.chat(owner.id, direct, chat.sessionId)
                 }.heightIn(min = 56.dp).padding(vertical = if (direct) 10.dp else 12.dp),
@@ -459,10 +445,8 @@ internal fun CrewmateChatBar(state: MobileState, controller: MobileController, o
     val title = chat?.displayTitle ?: state.session.str("title").ifBlank { if (state.crewmateSession) "New session" else "New dive" }
     val picker = if (state.crewmateSession) ({ actions.show(CrewmatePage.SESSIONS) }) else null
     CrewmateHeader(owner.name, title, actions.back, picker) {
-        if (!state.readOnlyCrewmateChat) {
-            watch()
-            MemoryButton(state, controller)
-        }
+        watch()
+        if (!state.completedDive) MemoryButton(state, controller)
         if (chat != null) CrewmateLink("Logbook") { actions.show(CrewmatePage.LOGBOOK) }
     }
     state.crewmateError?.let { Failure(it, controller::clearCrewmateError) }

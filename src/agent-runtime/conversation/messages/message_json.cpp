@@ -74,6 +74,7 @@ void to_json(nlohmann::json& json, const Message& message) {
         if (message.userMetadata->saneRequest) json["metadata"]["sane_request"] = true;
         if (message.userMetadata->implementationRequest) json["metadata"]["implementation_request"] = true;
         if (!message.userMetadata->invokedSkills.empty()) json["metadata"]["invoked_skills"] = message.userMetadata->invokedSkills;
+        if (!message.userMetadata->diveDecision.empty()) json["diveDecision"] = message.userMetadata->diveDecision;
     }
     for (const auto& content : message.content) {
         nlohmann::json part;
@@ -179,7 +180,7 @@ void from_json(const nlohmann::json& json, Message& message) {
             if (mode != "sane" && mode != "slop") throw std::invalid_argument("Invalid user message mode");
             result.userMetadata = UserMessageMetadata{mode, json.at("metadata").value("sane_request", false),
                 json.at("metadata").value("implementation_request", false),
-                json.at("metadata").value("invoked_skills", std::vector<std::string>{})};
+                json.at("metadata").value("invoked_skills", std::vector<std::string>{}), json.value("diveDecision", "")};
         } else {
             result.metadata = json.at("metadata").get<GenerationMetadata>();
         }
