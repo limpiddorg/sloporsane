@@ -971,7 +971,8 @@ void CrewmateStore::eraseDive(const std::string& sessionId) {
     transaction.commit();
 }
 
-std::string CrewmateStore::log(const std::string& workspace, const std::string& crewmateId, const json& entry) {
+std::string CrewmateStore::log(const std::string& workspace, const std::string& crewmateId, const json& entry,
+        const std::function<void(const std::string&)>& beforeCommit) {
     requireCrewmate(db, workspace, crewmateId);
     auto link = [&](const char* name) {
         return entry.contains(name) ? field(entry, name, MAX_NAME, true) : std::string{};
@@ -1029,6 +1030,7 @@ std::string CrewmateStore::log(const std::string& workspace, const std::string& 
                 status == "completed" ? "completed" : "paused", reason, dive);
         }
     }
+    if (beforeCommit) beforeCommit(id);
     transaction.commit();
     return id;
 }

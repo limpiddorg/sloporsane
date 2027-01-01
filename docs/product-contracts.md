@@ -258,6 +258,17 @@ TUI interactions here target Python/Textual (`integrations/tui/`).
   does not purge. Check before each new job, never on a schedule. Keep tasks,
   definitions, live and needed histories, independent forks, ordinary Discussions
   and one-off flows. Removing jobs or flows alone does not delete conversations.
+- In the web and mobile flow editors, offer **Crewmate Check** only for a
+  Crewmate's own flows. Offer **Human validation** only for user flows,
+  including ones linked to a Crewmate. Keep legacy owned flows with human
+  validators readable and runnable, but do not rewire, disable or convert
+  those validators. Preserve their histories and ownership.
+- **Crewmate Check** has **Name**, **When to trigger** and **Review instructions**.
+  Accept the same incoming agent verdicts as **Human validation**, but expose
+  only **Continue**. Do not offer an approval toggle. A waiting job shows
+  **Task paused** and **Open original dive**. Use **Waiting for your approval**
+  only for a pending human decision. The decision belongs in the dive, not
+  in a separate validator, the graph or the flow Inbox.
 - For **Human validation** flow nodes, show **Enable** above **Name**, checked
   by default. Keep the muted explanation visible in both states: “When disabled,
   this node succeeds immediately without human validation or notification.”
@@ -884,9 +895,10 @@ REPLACE_ALL ["old value","new value"]
   for reading or pencil for writing. Preserve context, timer, Redo, send and
   stop at narrow widths.
 - In the persistent flow editor, show the same three book states on each agent
-  and in **Node settings** beside **Model** and **Thinking**. Input, Switch and
-  Human validation have no Memory control. In Textual use `/flows`, Enter to
-  choose, Ctrl+S to save and Escape to go back or discard. **Save flow** sets
+  and in **Node settings** beside **Model** and **Thinking**. Input, Switch,
+  Human validation and Crewmate Check have no Memory control. In Textual use
+  `/flows`, Enter to choose, Ctrl+S to save and Escape to go back or discard.
+  Preserve checks and their links when editing agent memory. **Save flow** sets
   access only for newly queued jobs of the edited agent, never for existing jobs,
   the current chat or the conversation default. Until explicitly set, the agent
   continues to use the fresh-session default.
@@ -972,7 +984,7 @@ REPLACE_ALL ["old value","new value"]
   Preserve historical worker journals and turn revisions without replaying them.
 - Before orchestrating work and as useful subtasks emerge during execution,
   human-led Crewmates check suitable flows, preferring their own or linked
-  flows. Inspect actual paths, side effects and enabled human validations.
+  flows. Inspect actual paths, side effects, checks and enabled human validations.
   Propose reusable flows for recurring processes, including work noticed by
   the Crewmate itself. Within a dive, prefer one-off flows for meaningful
   dependencies in a turn, subsessions for independent work and direct execution
@@ -983,6 +995,29 @@ REPLACE_ALL ["old value","new value"]
   expose another Crewmate's flows through model tools. Creation, linking and
   submission each require explicit user direction and normal flow permissions.
   Show owned flows separately from linkable user flows under **Profile → Flows**.
+- For a Crewmate-owned flow, place a **Crewmate Check** on each relevant path
+  before the action it guards. A check on another branch is not enough.
+  Only launch a checked flow from a human-led, unfinished dive of its owner.
+- Never combine results from different originating dives. In flows with
+  checks, keep each task separate and run its jobs one at a time. A check
+  pauses the whole task, including siblings, timed launches and manual triggers.
+  Handle checks one at a time without blocking other tasks.
+- For an owned flow submitted from its Crewmate's dive, wake that dive with
+  the evidence at a check, on failure and at task end, even without checks.
+  Linked user flows do not wake a dive. Never redirect a report to a Session,
+  another dive or a completed dive. Use a separate automated Sane turn without
+  polling, overwriting input,
+  inheriting grants or repeating an event after restart. Outstanding flow work
+  blocks dive completion. Task completion does not itself finish the dive.
+- The Crewmate reviews the actual work, then continues, requests a correction
+  from the exact producer with fresh instructions, or stops. When the user
+  or review instructions require human validation, ask in the original dive
+  and wait for explicit acceptance of this result. Silence, chat, agent
+  verdicts, events and memory never count. A refusal keeps the task paused.
+  Only the correction may run while paused. Return its result to a fresh
+  review at the same check, even after an error or interruption. Obtain fresh
+  acceptance if validation was required. On execution error, correct or stop,
+  never continue. Stopping cancels this task without routing its pending work.
 - Bind each turn to the configuration in effect when it starts. Apply edits on
   the next turn. Keep old flow definitions readable in the Crewmate's revisions
   after editing or removing a flow. Never replay actions or recover permissions

@@ -60,7 +60,7 @@
   import FlowSignals from './lib/flows/FlowSignals.svelte';
   import ValidationBar from './lib/flows/ValidationBar.svelte';
   import FlowContext from './lib/flows/FlowContext.svelte';
-  import { isUnreadResult, needsDecision, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
+  import { isUnreadResult, needsDecision, pausedCheck, runDestination, type Flow, type FlowContextOutput, type FlowRun } from './lib/flows/types';
   import Sidebar from './lib/ui/Sidebar.svelte';
   import ConfirmDialog from './lib/ui/ConfirmDialog.svelte';
   import Disclosure from './lib/ui/Disclosure.svelte';
@@ -460,9 +460,10 @@
     return !!result;
   }
   function openRun(item: FlowRun, viaInbox = false) {
-    if (!canChooseSession || !item.sessionId) return;
-    const visit = viaInbox ? { runId: item.id, sessionId: item.sessionId } : undefined;
-    if (switchingSession || live.session?.id !== item.sessionId) void navigate(item.sessionId, false, visit);
+    const sessionId = runDestination(item);
+    if (!canChooseSession || !sessionId) return;
+    const visit = viaInbox && !item.crewmateCheck ? { runId: item.id, sessionId } : undefined;
+    if (switchingSession || live.session?.id !== sessionId) void navigate(sessionId, false, visit);
     else if (visit) { error = ''; inboxVisit = visit; }
     else selectFlow(null);
   }
@@ -676,6 +677,18 @@
     const records = displayMessages.filter(record => !record.implementation_plan || record.id === plan?.id);
     if (plan && !live.page.hasNewer && !records.some(record => record.id === plan.id)) records.push(plan);
     return records;
+  });
+  const diveChecks = $derived.by(() => {
+    if (!dive || navigation) return [];
+    const checks = live.flows.runs.filter(item => pausedCheck(item) && item.diveId === dive?.sessionId);
+    return checks.map(check => {
+      const flow = live.flows.flows.find(item => item.id === check.flowId);
+      const task = live.flows.tasks.find(item => item.id === check.taskId);
+      const title = `${flow?.name ?? check.flowId} / #${task?.taskNumber ?? check.taskId} / ${check.agentName}`;
+      const event = displayMessages.find(record => record.id === `flow_event_check-${check.id}` &&
+        record.role === 'user' && record.crewmateFlowEvent === 'check');
+      return { check, title, eventId: event?.id };
+    });
   });
   const discussionId = $derived(frozenDiscussion ? live.info.discussion_id : live.session?.id ?? '');
   let reading = $state.raw<{ sessionId: string; turn: string; id: string; trigger: Element | null }>();
@@ -2186,7 +2199,7 @@
         {ready} {canChooseSession} {canDecide} onDecide={(item, approved) => decide(approved, item)}
         onExport={canShareFlows ? id => sharingFlowId = id : undefined}
         modelSelection={live.info.flow_model_selection === true} humanValidation={live.info.flow_human_validation === true}
-        switchSupport={live.info.flow_switch === true}
+        switchSupport={live.info.flow_switch === true} crewmateCheckSupport={live.info.flow_crewmate_check === true}
         triggers={live.info.flow_triggers === true} timers={live.info.flow_timers === true} error={error || live.error}
         onRequest={flowRequest} onOpenRun={item => openRun(item, inboxOpen)} onSelect={selectFlow} onBack={leaveInbox} onMenu={() => sidebarOpen = !sidebarOpen} />
     {/if}
@@ -2323,9 +2336,18 @@
                    </button></dd>
                  {/each}
                </dl>
+               {#each diveChecks as { check, title, eventId } (check.id)}
+                 {#if !eventId}
+                   <div class="dive-check">
+                     <strong><Icon name="compass" />Crewmate Check</strong>
+                     <span class="secondary">{title}</span>
+                     {@render pausedTask(check)}
+                   </div>
+                 {/if}
+               {/each}
              {/if}
              <LiveConversation records={conversationMessages} planDrawer={planning ? planDrawer : undefined}
-               crewmateName={diveOwner?.name} dive={!!diveOwner && !crewmateSession && !navigation}
+               crewmateName={diveOwner?.name} dive={!!diveOwner && !crewmateSession && !navigation} {checkContext}
                unseenReply={visible && !switchingSession && !implementing && !child ? live.unseenReply : undefined}
                info={live.info} {connection} threads={frozenDiscussion || diveActionsLocked ? {} : live.threads} bind:expandedThreads
                validationContext={page.hasOlder ? undefined : run?.validationContext} decisionText={page.hasNewer ? undefined : decisionText}
@@ -2674,6 +2696,21 @@
   {#if live.info.auto_plan_pending}<StatusBox title={live.info.auto_plan_running ? 'Generating implementation plan' : 'Auto plan paused'}>{live.info.auto_plan_error || 'Construction starts only after a finalized plan.'}
     {#snippet actions()}{#if !live.info.auto_plan_running}<Button disabled={!ready} onclick={() => request('implementation.auto_plan', { sessionId: live.session?.id, pace: live.info.auto_plan_pace || pace })}>Retry auto plan</Button>{/if}{/snippet}</StatusBox>{/if}
   {#if !settings && !live.recovery && (error || (live.connected && live.error))}<StatusBox error title={error || live.error} />{/if}
+{/snippet}
+{#snippet pausedTask(check: FlowRun)}
+  {#each parentsOf(check) as source (source.id)}
+    {#if source.sessionId}
+      <button type="button" class="dive-link" disabled={!canChooseSession} onclick={() => openRun(source)}>
+        {source.agentName} · Job #{source.runNumber ?? source.taskId} <Icon name="chevronRight" size="sm" />
+      </button>
+    {/if}
+  {/each}
+  <span class="flow-status" data-status="paused">Task paused</span>
+{/snippet}
+{#snippet checkContext(id: string)}
+  {#each diveChecks as { check, eventId } (check.id)}
+    {#if eventId === id}{@render pausedTask(check)}{/if}
+  {/each}
 {/snippet}
 <style>
   .session-loading { align-items: center; justify-content: center; }

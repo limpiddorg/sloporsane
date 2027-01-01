@@ -14,11 +14,12 @@
   import AgentIcon, { agentColors, agentIcons } from './AgentIcon.svelte';
   import FlowGraph from './FlowGraph.svelte';
   import TriggerTree from './TriggerTree.svelte';
-  import { canInheritModel, conditionName, disconnect, hasTimer, newCondition, newHumanValidation, newNode, newSwitch,
+  import { canInheritModel, conditionName, disconnect, hasTimer, newCondition, newCrewmateCheck, newHumanValidation, newNode, newSwitch,
     outputLabel, removeCondition, replacePolicy, toggleConnection, withInput } from './graph';
-  import { nodeMemoryMode, type Agent, type Flow, type FlowRun } from './types';
+  import { isAgent, nodeMemoryMode, type Agent, type Flow, type FlowRun } from './types';
 
-  let { flow, menu, ready, runs, agentId, connection, modelSelection, defaultMemoryMode, triggers, timers, humanValidation, switchSupport, onSave, onCancel }: {
+  let { flow, menu, ready, runs, agentId, connection, modelSelection, defaultMemoryMode, triggers, timers, humanValidation, crewmateCheckSupport, switchSupport, onSave, onCancel }: {
+    crewmateCheckSupport: boolean;
     menu: import('svelte').Snippet; ready: boolean;
     connection: DaemonConnection; modelSelection: boolean; humanValidation: boolean; switchSupport: boolean;
     defaultMemoryMode?: MemoryMode;
@@ -36,7 +37,7 @@
     const nodes = withInput($state.snapshot(flow.stages).flat());
     // Capture legacy preferences once, before either channel can be edited.
     for (const node of nodes) {
-      if (node.input || node.humanValidation || node.switchNode) continue;
+      if (!isAgent(node)) continue;
       node.notifyRunning ??= false;
       node.notifySuccess ??= false;
       node.notifyFailure ??= false;
@@ -52,6 +53,7 @@
   const draft = $state<Flow>(untrack(() => ({
     id: flow?.id ?? '', name: flow?.name ?? '', graph: true,
     switchSupport: flow?.stages.flat().some(node => node.switchNode) || undefined,
+    crewmateCheckSupport: flow?.stages.flat().some(node => node.crewmateCheck) || undefined,
     stages: [draftNodes(flow)],
   })));
   const agents = $derived(draft.stages[0]);
@@ -80,6 +82,7 @@
   async function insert(node: Agent) {
     agents.push(node);
     if (node.switchNode) draft.switchSupport = true;
+    if (node.crewmateCheck) draft.crewmateCheckSupport = true;
     edit(node.id);
     await tick();
     nameInput?.select();
@@ -114,6 +117,10 @@
     }
     if (result.switchSupport && !switchSupport) {
       error = 'This daemon does not support Switch nodes. Reconnect to a compatible daemon before saving.';
+      return;
+    }
+    if (result.crewmateCheckSupport && !crewmateCheckSupport) {
+      error = 'This daemon does not support Crewmate Check. Reconnect to a compatible daemon before saving.';
       return;
     }
     if (!humanValidation && result.stages[0].some(node => node.humanValidation)) {
@@ -152,8 +159,9 @@
         }
         continue;
       }
-      if (node.humanValidation) {
-        node.humanValidationEnabled ??= true;
+      if (node.humanValidation || node.crewmateCheck) {
+        if (node.humanValidation) node.humanValidationEnabled ??= true;
+        if (node.crewmateCheck && !node.instructions.trim()) return invalid('instructions', 'Enter review instructions.', node.id);
         if (!node.rules.length) {
           selected = node.id;
           error = `Connect an agent’s Success or Failure output to ${node.name}.`;
@@ -170,7 +178,7 @@
       return;
     }
     if (modelSelection) {
-      const missing = agents.find(node => !node.input && !node.humanValidation && !node.selection && !canInheritModel(node, byId));
+      const missing = agents.find(node => !node.input && !node.humanValidation && !node.crewmateCheck && !node.selection && !canInheritModel(node, byId));
       if (missing) {
         edit(missing.id);
         await tick();
@@ -193,7 +201,8 @@
     <IconMenu class="add-node" label="Add node" title="Add node" disabled={saving} items={[
       { label: 'Input', onselect: () => insert(newNode(true)) },
       { label: 'Agent', onselect: () => insert(newNode()) },
-      ...(humanValidation ? [{ label: 'Human validation', onselect: () => insert(newHumanValidation()) }] : []),
+      ...(flow?.crewmateId && crewmateCheckSupport ? [{ label: 'Crewmate Check', onselect: () => insert(newCrewmateCheck()) }] : []),
+      ...(!flow?.crewmateId && humanValidation ? [{ label: 'Human validation', onselect: () => insert(newHumanValidation()) }] : []),
       ...(switchSupport ? [{ label: 'Switch', onselect: () => insert(newSwitch()) }] : []),
     ]}>
       <Icon name="plus" /><span class="add-label">Add node</span>
@@ -206,7 +215,8 @@
     <FlowGraph flow={draft} {selected} {runs} onSelect={edit} {defaultMemoryMode} onMemory={node => memoryAgent = node}
       onConnect={(port, id) => { toggleConnection(byId.get(id)!, port, triggers); selected = id; error = ''; }} />
     {#if settings}
-      <FeatureDialog title="Node settings" wide showClose={false} onclose={() => settings = false}>
+      {#snippet checkTitle()}<span class="row check-title"><AgentIcon icon="compass" color="cyan" />Crewmate Check</span>{/snippet}
+      <FeatureDialog title="Node settings" titleDetail={agent.crewmateCheck ? checkTitle : undefined} wide showClose={false} onclose={() => settings = false}>
       <section class="editor" aria-label="Node settings">
         {#if agent.humanValidation}
           <div>
@@ -217,7 +227,7 @@
         <div class="field">
           <label for="flow-agent-name">Name</label>
           <div class="row">
-            {#if !agent.switchNode}
+            {#if !agent.switchNode && !agent.crewmateCheck}
               <button type="button" class="control picker" aria-label="Choose icon and color" title="Choose icon and color"
                 onclick={() => { icon = agent.icon; color = agent.color; choosing = true; }}>
                 <AgentIcon icon={agent.icon} color={agent.color} size="lg" /><Icon name="chevronDown" size="xs" />
@@ -226,7 +236,7 @@
             <input id="flow-agent-name" name="agentName" bind:this={nameInput} bind:value={agent.name} maxlength="42" required />
           </div>
         </div>
-        {#if agent.humanValidation}
+        {#if agent.humanValidation || agent.crewmateCheck}
           <section class="conditions" aria-label="When to trigger">
             <span class="caption">When to trigger</span>
             {#each verdicts as rule}
@@ -236,16 +246,20 @@
                 <span>{source.name.trim() || 'Unnamed'} / <span data-verdict={rule.event}>{outputLabel(rule.event)}</span></span>
               </div>
             {:else}
-              <p class="secondary">Connect an agent’s Success or Failure output to this node.</p>
+              {#if agent.humanValidation}<p class="secondary">Connect an agent’s Success or Failure output to this node.</p>{/if}
             {/each}
-            {#if agent.humanValidationEnabled !== false}
+            {#if agent.humanValidation && agent.humanValidationEnabled !== false}
               <p class="secondary">Each matching result creates a separate job for you to approve or reject.</p>
             {/if}
           </section>
-          <div class="field">
-            <Choice label="Push notifications" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
-            <p class="secondary">When a decision is needed, it appears in Inbox even if push is off.</p>
-          </div>
+          {#if agent.crewmateCheck}
+            <label class="field">Review instructions<textarea name="instructions" rows="2" required bind:value={agent.instructions}></textarea></label>
+          {:else}
+            <div class="field">
+              <Choice label="Push notifications" checked={!!agent.notifyArrival} onchange={checked => agent.notifyArrival = checked} />
+              <p class="secondary">When a decision is needed, it appears in Inbox even if push is off.</p>
+            </div>
+          {/if}
         {:else if !agent.input}
           {#if !agent.switchNode}
             <div class="row mode">
@@ -313,7 +327,7 @@
             </section>
           {/if}
         {/if}
-        {#if !agent.input && !agent.humanValidation && !agent.switchNode}
+        {#if isAgent(agent)}
           {#each fields as [field, label]}
             <label class="field">{label}
               <textarea name={field} rows={field === 'instructions' ? 3 : 2} required bind:value={agent[field]}
@@ -409,6 +423,7 @@
 <style>
   .flow-editor { max-width: 970px; margin-inline: auto; padding: 0 var(--space-7) var(--space-8); }
   .row, .checks { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+  .check-title { font-size: var(--text-body); font-weight: var(--font-weight-medium); }
   .checks { flex-wrap: wrap; column-gap: var(--space-7); margin-top: var(--space-3); }
   .activity-setting { border-top: var(--border-width) solid var(--border-subtle); padding-top: var(--space-5); }
   header { padding-block: var(--space-5); }

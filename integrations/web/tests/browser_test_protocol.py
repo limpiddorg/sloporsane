@@ -1378,6 +1378,23 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(self.page.get_by_text('Private plan')).to_be_visible()
         return crewmate, dive
 
+    async def test_dive_flow_events_are_not_attributed_to_the_user(self):
+        page = self.page
+        check = dict(id='flow_event_check-j', role='user', crewmateFlowEvent='check',
+                     content=[dict(type='text', text='Feature shipping / #4 / Startup review')])
+        _, dive = await self.open_saved_dive(check)
+        event = page.locator('[data-message-id="flow_event_check-j"]')
+        await expect(event.locator('strong')).to_have_text('Crewmate Check')
+        await expect(event.locator('.secondary')).to_have_text('Feature shipping / #4 / Startup review')
+        update = dict(id='flow_event_task-t', role='user', crewmateFlowEvent='update',
+                      content=[dict(type='text', text='Feature shipping / #4')])
+        await self.emit(dict(type='harness.message_arrived', sessionId=dive['sessionId'], messages=[update]))
+        event = page.locator('[data-message-id="flow_event_task-t"]')
+        await expect(event.locator('strong')).to_have_text('Flow update')
+        await expect(event.locator('.secondary')).to_have_text('Feature shipping / #4')
+        await expect(page.locator('.conversation .user-message strong')).to_have_text(['You'])
+        await expect(page.get_by_role('group', name='Human validation')).to_have_count(0)
+
     async def test_dive_validation_resumes_in_place_and_completion_keeps_chat_available(self):
         page = self.page
         summary = dict(id='summary', role='activity', content=[], count=2, kinds=['read'])
@@ -7650,6 +7667,126 @@ L'utilisateur dit 'c'est prêt'.'''
         fields = ('notify', 'notifyRunning', 'notifySuccess', 'notifyFailure', 'inboxRunning', 'inboxSuccess', 'inboxFailure')
         self.assertEqual([implement[key] for key in fields], [False, True, False, False, False, True, True])
         self.assertEqual([reviewer[key] for key in fields], [True, True, True, False, False, False, True])
+
+    async def test_flow_crewmate_check_editor_follows_ownership_not_links(self):
+        page = self.page
+        crew = await self.create_crewmate()
+        crew['flowIds'] = ['linked']
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        agent = dict(id='impl', name='Implement', rules=[], instructions='Code', criterion='Done',
+                     onSuccess='Ready', onFailure='Blocked', mode='slop', selection=dict(provider='openai', model='first'))
+        legacy = dict(id='gate', name='Legacy', humanValidation=True, humanValidationEnabled=False,
+                      rules=[dict(agentId='impl', event='failure', count=1)])
+        owned = dict(id='owned', name='Delivery', navigatorId=crew['id'], stages=[[agent, legacy]])
+        linked = dict(id='linked', name='Personal', stages=[[agent]])
+        state = dict(flows=[owned, linked], runs=[], tasks=[], queues=[], defaultMemoryMode='off')
+        info = dict(self.ready_info, agent_flows=True, flow_human_validation=True, flow_triggers=True,
+                    flow_model_selection=True, flow_switch=True)
+        await self.emit(dict(type='flow.state', flowRevision=1, state=state, info=info))
+        await page.get_by_role('button', name='Delivery Crewmate: Marketing').click()
+        edit = page.get_by_role('button', name='Edit flow')
+        add = page.get_by_role('button', name='Add node')
+        await edit.click()
+        await add.click()
+        await expect(page.get_by_role('menuitem')).to_have_text(['Input', 'Agent', 'Switch'])
+        await page.keyboard.press('Escape')
+        info['flow_crewmate_check'] = True
+        await self.emit(dict(type='flow.state', flowRevision=2, state=state, info=info))
+        await add.click()
+        await expect(page.get_by_role('menuitem')).to_have_text(['Input', 'Agent', 'Crewmate Check', 'Switch'])
+        await page.get_by_role('menuitem', name='Crewmate Check').click()
+        settings = page.get_by_role('dialog', name='Node settings')
+        await expect(settings.get_by_label('Name', exact=True)).to_have_value('Crewmate Check')
+        await expect(settings.get_by_role('checkbox')).to_have_count(0)
+        await expect(settings).not_to_contain_text(re.compile('Mode|Memory|thinking|notification|approval|approve'))
+        await settings.get_by_label('Review instructions').fill('Review the benchmark.')
+        done = settings.get_by_role('button', name='Done')
+        await done.click()
+        graph = page.get_by_role('group', name='Flow nodes')
+        await expect(graph.get_by_role('button', name='Memory for Crewmate Check')).to_have_count(0)
+        await graph.get_by_role('button', name='Success from Implement').click()
+        await graph.get_by_role('button', name='Input of Crewmate Check').click()
+        await graph.get_by_role('button', name='Crewmate Check', exact=True).click()
+        await expect(settings).to_contain_text('Implement / Success')
+        await done.click()
+        await expect(graph.get_by_role('button', name='Failure from Crewmate Check')).to_have_count(0)
+        await graph.get_by_role('button', name='Continue from Crewmate Check').click()
+        await graph.get_by_role('button', name='Input of Implement').click()
+        save = page.get_by_role('button', name='Save flow')
+        await save.click()
+        request = await self.next_request('flow.save')
+        saved = request['flow']
+        self.assertTrue(saved['crewmateCheckSupport'])
+        _, node, kept, check = saved['stages'][0]
+        self.assertEqual(kept, dict(legacy, scope='flow'))
+        self.assertTrue(check['crewmateCheck'])
+        self.assertFalse({'selection', 'trigger', 'memoryMode', 'humanValidationEnabled', 'notifyArrival'} & check.keys())
+        self.assertEqual(check['instructions'], 'Review the benchmark.')
+        self.assertEqual(node['trigger']['children'], [dict(agentId=check['id'], event='success', count=1)])
+        owned.update(stages=saved['stages'], crewmateId=owned.pop('navigatorId'))
+        await self.emit(dict(type='flow.state', flowRevision=3, state=state, requestId=request['requestId']))
+        await edit.click()
+        await graph.get_by_role('button', name='Crewmate Check', exact=True).click()
+        await settings.get_by_role('button', name='Remove node').click()
+        await save.click()
+        request = await self.next_request('flow.save')
+        self.assertTrue(request['flow']['crewmateCheckSupport'])
+        await self.emit(dict(type='flow.state', flowRevision=4, state=state, requestId=request['requestId']))
+        await page.get_by_role('button', name='Personal', exact=True).click()
+        await edit.click()
+        await add.click()
+        await expect(page.get_by_role('menuitem')).to_have_text(['Input', 'Agent', 'Human validation', 'Switch'])
+
+    async def test_flow_crewmate_check_job_opens_only_the_origin_dive_for_validation(self):
+        page = self.page
+        crew = await self.create_crewmate()
+        session = dict(id='b' * 32, title='Startup latency', mode='slop')
+        dive = dict(sessionId=session['id'], title=session['title'], source='You', status='paused',
+                    running=False, turns=[], memories=[], exchanges=[], updatedAt=10)
+        crew['dives'].append(dive)
+        self.histories[session['id']] = session, [dict(id='result', role='assistant', content=[dict(type='text', text='Median: 1.48 s.')])]
+        self.ready_info.update(agent_flows=True, flow_crewmate_check=True, flow_human_validation=True)
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state, info=self.ready_info))
+        check = dict(id='check', name='Startup review', crewmateCheck=True, rules=[dict(agentId='benchmark', event='success')])
+        flow = dict(id='f', name='Shipping', crewmateId=crew['id'], stages=[[dict(id='benchmark', name='Benchmark', rules=[]), check]])
+        source = dict(id='b', flowId='f', taskId='t', agentId='benchmark', agentName='Benchmark', sessionId='d' * 32,
+                      status='success', parents=[], runNumber=1, unread=False)
+        job = dict(id='j', flowId='f', taskId='t', agentId='check', agentName=check['name'], crewmateCheck=True,
+                   diveId=session['id'], status='waiting', checkState='review', sessionId='', parents=['b'], unread=False)
+        state = dict(flows=[flow], runs=[source, job], tasks=[dict(id='t', flowId='f', taskNumber=4, request='Reduce latency.')], queues=[])
+        await self.emit(dict(type='flow.state', state=state, flowRevision=1))
+        await page.get_by_role('button', name='Shipping Crewmate: Marketing').click()
+        await expect(page.get_by_role('button', name='Add task')).to_have_count(0)
+        await page.get_by_role('button', name='Show Startup review jobs').click()
+        row = page.get_by_role('button', name=re.compile('Task paused.*Open original dive'))
+        await expect(row).to_contain_text('Under review')
+        job['checkState'] = 'validation'
+        await self.emit(dict(type='flow.state', state=state, flowRevision=2))
+        await expect(row).to_contain_text('Waiting for your approval')
+        validation = page.get_by_role('group', name='Human validation')
+        await expect(validation).to_have_count(0)
+        await row.click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
+        await expect(page.get_by_text('Median: 1.48 s.')).to_be_visible()
+        await expect(page.get_by_text('Shipping / #4 / Startup review')).to_be_visible()
+        await expect(page.get_by_role('button', name='Benchmark · Job #1')).to_be_visible()
+        previous = dict(id='flow_event_check-previous', role='user', crewmateFlowEvent='check',
+                        content=[dict(type='text', text='Shipping / #4 / Startup review')])
+        event = dict(id=f"flow_event_check-{job['id']}", role='user', crewmateFlowEvent='check',
+                     content=[dict(type='text', text='Original name / #4 / Startup review')])
+        await self.emit(dict(type='harness.message_arrived', sessionId=session['id'], messages=[previous, event]))
+        current = page.locator('[data-message-id="flow_event_check-j"]')
+        await expect(current.get_by_role('button', name='Benchmark · Job #1')).to_be_visible()
+        await expect(current.get_by_text('Task paused', exact=True)).to_be_visible()
+        await expect(page.locator('[data-message-id="flow_event_check-previous"]')).not_to_contain_text('Task paused')
+        await expect(page.get_by_text('Shipping / #4 / Startup review')).to_have_count(1)
+        await expect(validation).to_have_count(0)
+        dive['validationId'] = 'pending'
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await validation.get_by_role('button', name='Refuse').click()
+        decision = await self.next_request('dive.decide')
+        self.assertEqual((decision['validationId'], decision['verdict']), ('pending', 'refused'))
+        self.assertFalse(any(r['type'] in ('flow.decide', 'flow.chat', 'flow.resume') for r in self.requests))
 
     async def test_flow_human_validation_editor_has_only_agent_sources_and_individual_results(self):
         page = self.page

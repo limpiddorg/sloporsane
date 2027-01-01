@@ -76,10 +76,14 @@ internal data class FlowAgent(
     val humanValidation: Boolean = false, val humanValidationEnabled: Boolean = true, val notifyArrival: Boolean = false,
     val switchNode: Boolean = false, val conditions: List<SwitchCondition> = emptyList(),
     val memoryMode: MemoryMode? = null,
+    val crewmateCheck: Boolean = false,
 ) {
-    val canSetMemory get() = !input && !humanValidation && !switchNode
+    val gate get() = humanValidation || crewmateCheck
+    val ordinaryAgent get() = !input && !gate && !switchNode
+    val canSetMemory get() = ordinaryAgent
     val outputs get() = when {
         input -> listOf(FlowOutput(id, "input"))
+        crewmateCheck -> listOf(FlowOutput(id, "success"))
         switchNode -> conditions.map { FlowOutput(id, "condition", it.id) }
         else -> listOf(FlowOutput(id, "success"), FlowOutput(id, "failure"))
     }
@@ -90,7 +94,9 @@ internal data class FlowAgent(
         "minimum" to minimum, "rules" to rules.map { it.payload() }).let { fields ->
             buildJsonObject {
                 fields.forEach { (key, value) -> put(key, value) }
-                if (humanValidation) {
+                if (crewmateCheck) {
+                    put("crewmateCheck", true)
+                } else if (humanValidation) {
                     put("humanValidation", true)
                     put("humanValidationEnabled", humanValidationEnabled)
                     put("notifyArrival", notifyArrival)
@@ -115,9 +121,11 @@ internal data class FlowAgent(
 internal data class Flow(
     val id: String = "", val name: String = "", val stages: List<List<FlowAgent>> = emptyList(),
     val graph: Boolean = false, val version: Long? = null,
-    // Keep the capability on the draft even if the last Switch is removed.
+    // Keep write capabilities even if the last node of that type is removed.
     val switchSupport: Boolean = stages.any { stage -> stage.any { it.switchNode } },
     val canDelete: Boolean = false,
+    val crewmateId: String = "",
+    val crewmateCheckSupport: Boolean = stages.any { stage -> stage.any { it.crewmateCheck } },
 ) {
     fun payload(memorySupport: Boolean = false) = buildJsonObject {
         put("id", id)
@@ -125,6 +133,7 @@ internal data class Flow(
         put("graph", graph)
         put("stages", JsonArray(stages.map { stage -> JsonArray(stage.map { it.payload() }) }))
         if (switchSupport) put("switchSupport", true)
+        if (crewmateCheckSupport) put("crewmateCheckSupport", true)
         if (memorySupport) put("memorySupport", true)
     }
 }
@@ -145,18 +154,35 @@ internal data class FlowRun(
     val decisionText: String = "",
     val canReevaluate: Boolean = false, val switchActivation: String = "", val switchMessage: String = "",
     val switchHistory: List<SwitchEvaluation> = emptyList(),
+    val crewmateCheck: Boolean = false, val checkState: String = "", val diveId: String = "",
 ) {
     val switchEvaluation get() = SwitchEvaluation(switchActivation, status, output, results, switchMessage)
     val legacyValidation get() = humanValidation && humanValidationEnabled && validationContext == null
     val numberLabel get() = "#${runNumber ?: taskId}" + flowVersion?.let { " · Flow v$it" }.orEmpty() +
         if (manual) " · Manual" else ""
     val label get() = "$agentName $numberLabel"
-    val statusLabel get() = if (humanValidation && !humanValidationEnabled && status == "success") "Automatic success"
-        else flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
+    val taskPaused get() = crewmateCheck && status == "waiting"
+    val statusLabel get() = when {
+        taskPaused -> "Task paused"
+        crewmateCheck && checkState == "continued" -> "Continued"
+        crewmateCheck && checkState == "stopped" -> "Stopped"
+        humanValidation && !humanValidationEnabled && status == "success" -> "Automatic success"
+        else -> flowStatusLabel(status, humanValidation, switchNode, awaitingDecision)
+    }
+    val checkDetail get() = if (!taskPaused) "" else when (checkState) {
+        "validation" -> "Waiting for your approval"
+        "refused" -> "Refused"
+        "accepted" -> "Accepted"
+        "correction" -> "Correction in progress"
+        "review" -> "Under review"
+        else -> ""
+    }
     val waitingForDecision get() = humanValidation && awaitingDecision && status == "waiting"
     val unreadResult get() = unread && (humanValidation || status == "running" || status == "success" || status == "failure" || status == "error")
     val clearable get() = unreadResult && !awaitingDecision
-    val canOpenOrRead get() = sessionId.isNotBlank() || unreadResult
+    // The original dive is a navigation target, never this job's own session.
+    val conversationId get() = if (crewmateCheck) diveId else sessionId
+    val canOpenOrRead get() = conversationId.isNotBlank() || unreadResult
 }
 
 internal data class FlowTask(
@@ -223,6 +249,7 @@ private fun Record.flowAgent() = FlowAgent(
     switchNode = this["switchNode"] == JsonPrimitive(true),
     conditions = items("conditions").map { SwitchCondition(it.str("id"), it.str("name"), it.str("criterion")) },
     memoryMode = flowMemoryMode("memoryMode"),
+    crewmateCheck = this["crewmateCheck"] == JsonPrimitive(true),
 )
 
 private fun Record.positiveFlowNumber(key: String) =
@@ -251,7 +278,7 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
         flows = rows("flows").map { flow ->
             val stages = flow.getValue("stages").jsonArray.map { stage -> stage.jsonArray.map { it.jsonObject.flowAgent() } }
             Flow(flow.str("id"), flow.str("name"), stages, flow.flag("graph"), flow.positiveFlowNumber("version"),
-                canDelete = flow["canDelete"] == JsonPrimitive(true))
+                canDelete = flow["canDelete"] == JsonPrimitive(true), crewmateId = flow.crewmateId())
         },
         tasks = rows("tasks").map { FlowTask(it.str("id"), it.str("flowId"), it.str("request"), it.str("status"),
             it.str("inputId"), it.positiveFlowNumber("taskNumber"), it.str("inputName")) },
@@ -264,6 +291,7 @@ internal fun Record.flowState(received: TimeMark = TimeSource.Monotonic.markNow(
                 ConditionSource(source.str("runId"), source.str("conditionId"), source.str("name"))
             }, it.validationContext(), if ("previousContext" in it) it.words("previousContext") else null,
             humanValidationEnabled = it["humanValidationEnabled"] != JsonPrimitive(false),
+            crewmateCheck = it["crewmateCheck"] == JsonPrimitive(true), checkState = it.str("checkState"), diveId = it.str("diveId"),
             decisionText = it.str("decisionText"), canReevaluate = it["canReevaluate"] == JsonPrimitive(true),
             switchActivation = (it["switchActivation"] as? JsonPrimitive)?.takeIf { id -> id.isString }?.content.orEmpty(),
             switchMessage = it.str("switchMessage"), switchHistory = it.items("switchHistory").map { previous ->

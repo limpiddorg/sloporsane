@@ -418,7 +418,7 @@ private fun MobileContent(controller: MobileController) {
                                         waveAtlas = waveAtlas, reading = reading,
                                         desktopModifier = Modifier.onGloballyPositioned { desktopButton = it },
                                         onFlow = { go(Screen.FLOWS); initialFlow = it }, onInboxBack = onInboxBack,
-                                        onOpenRun = { openSession(it.sessionId) },
+                                        onOpenRun = { openSession(it.conversationId) },
                                         crewmateActions = crewmateActions.takeIf { crewmateChat },
                                         currentDraft = { draft }, currentRecords = { records }, onWorktrees = { go(Screen.WORKTREES) }, onFolders = { go(Screen.FOLDERS) },
                                         modeModifier = Modifier.onGloballyPositioned { modeButton = it })

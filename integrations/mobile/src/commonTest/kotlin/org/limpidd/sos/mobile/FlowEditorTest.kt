@@ -58,7 +58,7 @@ class FlowEditorTest {
         val (input, agent) = draft.flow.stages.single()
         assertTrue(agent.canSetMemory)
         assertFalse("memoryMode" in agent.payload())
-        for (special in listOf(input, agent.copy(humanValidation = true), agent.copy(switchNode = true))) {
+        for (special in listOf(input, agent.copy(humanValidation = true), agent.copy(switchNode = true), agent.copy(crewmateCheck = true))) {
             assertFalse(special.canSetMemory)
             assertFalse("memoryMode" in special.copy(memoryMode = MemoryMode.READ_WRITE).payload())
         }
@@ -443,6 +443,75 @@ class FlowEditorTest {
         assertTrue(reopened.agent.verdictRules.isEmpty())
         assertTrue(reopened.agent.trigger?.children?.single() is TriggerTimer)
         assertTrue(assertNotNull(reopened.prepareSave()).payload().flag("switchSupport"))
+    }
+
+    @Test
+    fun ownershipLimitsNewGatesWithoutReplacingLegacyValidation() {
+        val user = Flow(name = "Delivery", stages = listOf(listOf(agent("Build"))))
+        val draft = FlowDraft(user)
+        assertTrue(FlowNodeKind.HUMAN_VALIDATION.availableFor(user))
+        assertFalse(FlowNodeKind.CREWMATE_CHECK.availableFor(user))
+        draft.insert(FlowNodeKind.CREWMATE_CHECK)
+        assertFalse(draft.flow.crewmateCheckSupport)
+        draft.insert(FlowNodeKind.HUMAN_VALIDATION)
+        draft.toggle(FlowOutput("Build", "success"), draft.agent.id)
+        val legacy = assertNotNull(draft.prepareSave())
+        for (ownerKey in listOf("crewmateId", "navigatorId")) {
+            val stored = Record(legacy.payload() + obj(ownerKey to "crew"))
+            val state = obj("flows" to listOf(stored), "tasks" to emptyList<Record>(),
+                "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+            val owned = state.flows.single()
+            assertEquals("crew", owned.crewmateId)
+            assertFalse(FlowNodeKind.HUMAN_VALIDATION.availableFor(owned))
+            assertTrue(FlowNodeKind.CREWMATE_CHECK.availableFor(owned))
+            val reopened = FlowDraft(owned)
+            reopened.insert(FlowNodeKind.HUMAN_VALIDATION)
+            assertEquals(legacy.payload(), assertNotNull(reopened.prepareSave()).payload())
+        }
+    }
+
+    @Test
+    fun crewmateCheckReviewsIndividualAgentOutputsAndOnlyContinuesOnSuccess() {
+        val draft = FlowDraft(Flow(name = "Delivery", crewmateId = "crew", stages = listOf(listOf(agent("Build"), agent("Ship")))))
+        val input = draft.agent
+        draft.insert(FlowNodeKind.CREWMATE_CHECK)
+        val check = draft.agent
+        assertTrue(check.crewmateCheck)
+        assertFalse(check.accepts(input))
+        assertFalse(check.accepts(check))
+        assertFalse(check.accepts(FlowAgent(switchNode = true)))
+        assertFalse(check.accepts(FlowAgent(humanValidation = true)))
+        assertFalse(FlowAgent(humanValidation = true).accepts(check))
+        draft.update(check.copy(crewmateCheck = false))
+        assertEquals(check, draft.agent)
+        assertNull(draft.prepareSave())
+        assertEquals("When to trigger", draft.focus?.field)
+        draft.toggle(FlowOutput("Build", "success"), check.id)
+        draft.toggle(FlowOutput("Build", "failure"), check.id)
+        assertEquals(listOf(FlowRule("Build", "finished")), draft.agent.rules)
+        assertNull(draft.agent.trigger)
+        assertNull(draft.prepareSave())
+        assertEquals("Review instructions", draft.focus?.field)
+        draft.update(draft.agent.copy(instructions = "Review performance."))
+        val port = check.outputs.single()
+        assertEquals(FlowOutput(check.id, "success"), port)
+        assertEquals("Continue", check.outputLabel(port))
+        draft.toggle(port, "Ship")
+        draft.toggle(FlowOutput(check.id, "failure"), "Ship")
+        assertEquals(listOf(FlowRule(check.id)), draft.agent.verdictRules)
+        val saved = assertNotNull(draft.prepareSave())
+        assertTrue(saved.payload().flag("crewmateCheckSupport"))
+        val node = saved.stages.single().last().payload()
+        assertTrue(node.flag("crewmateCheck"))
+        assertEquals("Review performance.", node.str("instructions"))
+        for (field in listOf("selection", "trigger", "memoryMode", "notifyArrival", "humanValidationEnabled")) assertFalse(field in node)
+        val state = obj("flows" to listOf(Record(saved.payload() + obj("crewmateId" to "crew"))), "tasks" to emptyList<Record>(),
+            "runs" to emptyList<Record>(), "queues" to emptyList<Record>()).flowState()
+        val reopened = FlowDraft(state.flows.single())
+        assertEquals(saved, reopened.prepareSave())
+        reopened.select(check.id)
+        reopened.remove()
+        assertTrue(assertNotNull(reopened.prepareSave()).payload().flag("crewmateCheckSupport"))
     }
 
     @Test

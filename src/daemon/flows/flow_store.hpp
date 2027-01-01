@@ -85,7 +85,18 @@ public:
         return submitWithReceipt(workspace, flowId, request, selection, inputId).taskId;
     }
     FlowSubmission submitWithReceipt(const std::string& workspace, const std::string& flowId,
-        const std::string& request, const ProviderSelection& selection, const std::string& inputId);
+        const std::string& request, const ProviderSelection& selection, const std::string& inputId,
+        const std::string& diveId = {});
+    // The daemon supplies the origin at submission, never the editor or model.
+    struct DiveEvent { std::string id, workspace, crewmateId, diveId, prompt; };
+    std::vector<DiveEvent> diveEvents() const;
+    void acknowledgeDiveEvent(const std::string& id);
+    bool hasDiveWork(const std::string& diveId) const;
+    std::set<std::string> pendingReviews(const std::string& workspace, const std::string& diveId) const;
+    // Only the daemon's dive validation path may bind a validation or relay its decision.
+    std::string resolveCheck(const std::string& workspace, const std::string& diveId, const std::string& runId,
+        const std::string& action, const std::string& instructions = {});
+    std::string validationRun(const std::string& diveId, const std::string& validationId) const;
     std::optional<std::int64_t> nextDeadline() const;
     void expireTimers();
     std::vector<FlowLaunch> readyTriggeredJobs(const std::string& workspace = {}, const std::string& flowId = {}) const;

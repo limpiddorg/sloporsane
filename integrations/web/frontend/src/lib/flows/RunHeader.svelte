@@ -3,7 +3,7 @@
   import IconMenu from '../ui/IconMenu.svelte';
   import Button from '../Button.svelte';
   import FlowSignals from './FlowSignals.svelte';
-  import { conditionSuffix, runNumberLabel, runStatusLabel, type FlowRun } from './types';
+  import { conditionSuffix, runDestination, runNumberLabel, runStatusLabel, type FlowRun } from './types';
 
   let { run, task, inputs, outputs, disabled, canChooseSession, fromInbox, onOpen, onBack, onFork }: {
     run: FlowRun; task?: string; inputs: FlowRun[]; outputs: FlowRun[]; disabled: boolean;
@@ -14,8 +14,8 @@
     return runs.map(item => {
       const suffix = icon === 'chevronLeft' ? conditionSuffix(run.conditionSources, item.id) : conditionSuffix(item.conditionSources, run.id);
       const name = `${item.agentName} ${runNumberLabel(item)}${item.manual ? ' · Manual' : ''}${suffix}`;
-      const label = `${name} · ${item.humanValidation || item.switchNode ? runStatusLabel(item) : item.status}`;
-      return { item, group, icon, disabled: !item.sessionId, onselect: () => onOpen(item), name, label };
+      const label = `${name} · ${item.humanValidation || item.crewmateCheck || item.switchNode ? runStatusLabel(item) : item.status}`;
+      return { item, group, icon, disabled: !runDestination(item), onselect: () => onOpen(item), name, label };
     });
   }
   const links = $derived([...items(inputs, 'Triggered by', 'chevronLeft'), ...items(outputs, 'Triggered', 'chevronRight')]);

@@ -8,6 +8,38 @@ import kotlin.test.assertTrue
 
 class CrewmateModelsTest {
     @Test
+    fun flowEventsKeepTurnBoundariesAndOnlyUseExplicitDaemonLabels() {
+        val title = "Feature shipping / #4 / Startup review"
+        val check = Record(textRecord("check", "user", title) + obj("crewmateFlowEvent" to "check"))
+        val update = Record(textRecord("update", "user", title) + obj("crewmateFlowEvent" to "update"))
+        val reply = Record(textRecord("reply", "assistant", "Ready?") + obj("crewmateFlowEvent" to "check"))
+        val records = listOf(check, reply, textRecord("human", "user", title), update)
+        val live = TimelineProjection()
+        live.update(records.take(2))
+        val messages = live.update(records).filterIsInstance<MessageRow>()
+        assertEquals(listOf("Crewmate Check", null, null, "Flow update"), messages.map { it.crewmateFlowLabel })
+        assertEquals(listOf(title, "Ready?", title, title), messages.map { it.text })
+        assertEquals(listOf(true, false, true, true), messages.map { it.startsTurn })
+        assertEquals(messages, project(records).filterIsInstance<MessageRow>())
+    }
+
+    @Test
+    fun pausedChecksAppearOnceByEventIdEvenAcrossHistoryPagesAndRenames() {
+        val check = FlowRun(id = "a", agentName = "Renamed", crewmateCheck = true, status = "waiting", diveId = "work")
+        val other = check.copy(id = "b")
+        val runs = listOf(check, other, check.copy(id = "c", diveId = "elsewhere"), check.copy(id = "d", status = "success"))
+        fun event(id: String, type: String) = Record(textRecord("flow_event_check-$id", "user", "Shipping / #4 / Review") +
+            obj("crewmateFlowEvent" to type))
+        val rows = project(listOf(event("a", "check"), event("b", "update"), event("c", "check"), event("d", "check")))
+        val loaded = DiveChecks(runs, "work", rows)
+        assertEquals(mapOf("flow_event_check-a" to check), loaded.byMessage)
+        assertEquals(listOf(other), loaded.header)
+        val paged = DiveChecks(runs, "work", emptyList())
+        assertEquals(listOf(check, other), paged.header)
+        assertTrue(paged.byMessage.isEmpty())
+    }
+
+    @Test
     fun diveStatusKeepsWaitingWorkersPausedAndNeverInfersCompletionFromIdleness() {
         val dives = listOf(
             obj("sessionId" to "work", "status" to "running", "running" to true),

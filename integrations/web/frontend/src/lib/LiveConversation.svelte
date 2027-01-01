@@ -32,7 +32,8 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, crewmateName, dive = false, flowWork, validationContext, decisionText, onresume }: {
+    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, crewmateName, dive = false, checkContext, flowWork, validationContext, decisionText, onresume }: {
+    checkContext?: Snippet<[string]>;
     dive?: boolean;
     crewmateName?: string;
     unseenReply?: UnseenReply;
@@ -330,6 +331,13 @@
         {@render compactionDrawer(record)}
       {:else if record.role === 'system' && record.backgroundDone}
         <p class="secondary" role="status">Background command finished · {record.backgroundDone}</p>
+      {:else if record.role === 'user' && (record.crewmateFlowEvent === 'check' || record.crewmateFlowEvent === 'update')}
+        {@const check = record.crewmateFlowEvent === 'check'}
+        <div class="dive-check">
+          <strong><Icon name={check ? 'compass' : 'workflow'} />{check ? 'Crewmate Check' : 'Flow update'}</strong>
+          <span class="secondary">{textContent(record)}</span>
+          {#if check}{@render checkContext?.(record.id)}{/if}
+        </div>
       {:else if record.role !== 'system' || record.id.startsWith('review-integrated-')}
         {#if record.role === 'user' && (record.diveDecision === 'accepted' || record.diveDecision === 'refused')}
           {@const accepted = record.diveDecision === 'accepted'}
@@ -479,7 +487,7 @@
   {/if}
 </div>
 <style>
-  .turn-start:has(> .dive-decision) { --conversation-turn-gap: 18px; }
+  .turn-start:has(> .dive-decision, > .dive-check) { --conversation-turn-gap: 18px; }
   .dive-decision {
     --tone: var(--color-added);
     padding: 11px 14px; margin-bottom: var(--space-2); overflow-wrap: anywhere;

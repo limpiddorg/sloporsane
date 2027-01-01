@@ -37,6 +37,7 @@ input::placeholder { color: var(--color-text-secondary); }
 .field-error, .ds-badge.error, .flow-status[data-status='error'], [data-verdict='error'] { color: var(--color-error); background: var(--color-on-accent); }
 .flow-status[data-status='running'] { color: var(--color-info); }
 .flow-status[data-status='waiting'] { color: var(--color-tool); }
+.flow-status[data-status='paused'] { color: var(--color-attention); }
 .ds-select { min-width: 0; }
 .ds-select > button { width: 100%; justify-content: space-between; }
 .ds-select > button > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -627,6 +627,41 @@ class MobileControllerTest {
     }
 
     @Test
+    fun crewmateCheckWritesRequireSupportAndDoNotAssignAnOwner() = runTest {
+        val draft = FlowDraft(Flow(id = "f", name = "Delivery", crewmateId = "crew"))
+        draft.insert(FlowNodeKind.CREWMATE_CHECK)
+        val edited = draft.flow
+        draft.remove()
+        for (supported in listOf(false, true)) {
+            val info = Record(flowInfo + obj("flow_crewmate_check" to supported))
+            withController(info = info) { controller, (wire) ->
+                wire.take("session.list")
+                wire.reply(wire.take("flow.list"), "flow.state", "state" to flowSnapshot, "flowRevision" to 1)
+                runCurrent()
+                wire.emit(obj("type" to "session.reset"))
+                runCurrent()
+                assertEquals(supported, controller.state.value.flowCrewmateCheck)
+                for ((i, edit) in listOf(edited, draft.flow).withIndex()) {
+                    controller.saveFlow(edit)
+                    runCurrent()
+                    if (supported) {
+                        val save = wire.take("flow.save")
+                        assertTrue(save.obj("flow").flag("crewmateCheckSupport"))
+                        assertFalse("crewmateId" in save.obj("flow"))
+                        wire.reply(save, "flow.state", "state" to flowSnapshot, "flowRevision" to (i + 2))
+                        runCurrent()
+                    } else {
+                        wire.assertNoRequest()
+                        assertNotNull(controller.state.value.flowError)
+                    }
+                }
+                controller.disconnect().join()
+                assertFalse(controller.state.value.flowCrewmateCheck)
+            }
+        }
+    }
+
+    @Test
     fun switchSavesRequireTheDaemonCapabilityEvenWhenRemovingTheLastSwitch() = runTest {
         val draft = FlowDraft(Flow(name = "Delivery"))
         draft.insert(FlowNodeKind.SWITCH)
