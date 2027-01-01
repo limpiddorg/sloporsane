@@ -1821,18 +1821,17 @@ protected:
              {{"Alpha"}, {}, [&](const json&) {
                  // Serialize the mock's queue updates with the provider's cancellation checks.
                  std::barrier handoff{2};
-                 std::jthread completions([&] {
+                 auto completions = std::async(std::launch::async, [&] {
                      children->finishNext();
                      handoff.arrive_and_wait();
                      handoff.arrive_and_wait();
                      children->finishNext();
-                     handoff.arrive_and_wait();
                  });
                  handoff.arrive_and_wait();
                  pending = withPending;
                  EXPECT_FALSE(model->cancelled()); // Neither Beta nor Pending interrupts generation.
                  handoff.arrive_and_wait();
-                 handoff.arrive_and_wait();
+                 completions.get();
                  // Only the provider callback can release this request. run() guards a missed wake.
                  while (!model->cancelled() && !agent.cancelled()) std::this_thread::yield();
                  EXPECT_FALSE(agent.cancelled());
