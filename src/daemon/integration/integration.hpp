@@ -29,9 +29,10 @@ struct IntegrationRequest {
     std::string type;
     std::string requestId;
     std::string sessionId;
-    std::string navigatorId;
-    bool navigatorSession = false;
-    nlohmann::json navigatorCommand;
+    std::string crewmateId;
+    bool crewmateSession = false;
+    nlohmann::json crewmateCommand;
+    bool legacyCrewmateProtocol = false;
     std::string messageId, imageId;
     std::string direction = "latest";
     std::string anchor;
@@ -129,7 +130,7 @@ struct IntegrationRequest {
     std::filesystem::path queuedLaunchWorkspace;
     bool queuedByTurnSender = false; // Captured at submission, not inferred from a later viewer.
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
-    bool automatedVoyage = false; // Internal routing only, never parsed from the wire.
+    bool automatedDive = false; // Internal routing only, never parsed from the wire.
     bool preparedAtIngress = false;
 };
 void from_json(const nlohmann::json& json, IntegrationRequest& request);
@@ -158,7 +159,7 @@ public:
     std::string waitingFor() const;
     void notifySessionsChanged(bool catalogChanged);
     void dispatchTriggeredJobs();
-    void dispatchDueNavigators();
+    void dispatchDueCrewmates();
 
 private:
     struct Disconnected {};
@@ -335,37 +336,37 @@ private:
     asio::awaitable<nlohmann::json> recapSession(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleWalkthrough(const IntegrationRequest& request);
     asio::awaitable<nlohmann::json> handleFlow(const IntegrationRequest& request);
-    nlohmann::json handleNavigator(const IntegrationRequest& request);
-    void requireNavigatorIdle(const std::string& navigatorId) const;
-    std::string preparingNavigatorId; // First message, before a session exists.
-    nlohmann::json navigatorAction(const std::string& workspace, const std::string& sessionId,
+    nlohmann::json handleCrewmate(const IntegrationRequest& request);
+    void requireCrewmateIdle(const std::string& crewmateId) const;
+    std::string preparingCrewmateId; // First message, before a session exists.
+    nlohmann::json crewmateAction(const std::string& workspace, const std::string& sessionId,
         const nlohmann::json& args);
-    int prepareVoyage(const std::string& workspace, bool recovering = false);
-    void triggerNavigator(const std::string& workspace, const std::string& navigatorId, const std::string& listenerId);
-    void shareVoyage(const std::string& workspace, const std::string& sessionId,
+    int prepareDive(const std::string& workspace, bool recovering = false);
+    void triggerCrewmate(const std::string& workspace, const std::string& crewmateId, const std::string& listenerId);
+    void shareDive(const std::string& workspace, const std::string& sessionId,
         const std::string& peerId, const std::string& text);
-    void finishVoyage(const std::string& workspace, const std::string& sessionId);
-    void routeNavigatorEvent(const std::string& workspace, const std::string& navigatorId, nlohmann::json event);
-    nlohmann::json routeVoyage(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
-    asio::awaitable<void> launchVoyageTurn();
-    std::string voyageRequest;
+    void finishDive(const std::string& workspace, const std::string& sessionId);
+    void routeCrewmateEvent(const std::string& workspace, const std::string& crewmateId, nlohmann::json event);
+    nlohmann::json routeDive(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
+    asio::awaitable<void> launchDiveTurn();
+    std::string diveRequest;
     std::string completedRouting;
-    bool automaticVoyageTurn = false;
-    enum class VoyageOutcome { UNSPECIFIED, VALIDATION, COMPLETED };
-    VoyageOutcome voyageOutcome = VoyageOutcome::UNSPECIFIED;
-    std::unordered_set<std::string> reviewedVoyages;
+    bool automaticDiveTurn = false;
+    enum class DiveOutcome { UNSPECIFIED, VALIDATION, COMPLETED };
+    DiveOutcome diveOutcome = DiveOutcome::UNSPECIFIED;
+    std::unordered_set<std::string> reviewedDives;
     std::string navigationParent;
     std::weak_ptr<IntegrationPeer> navigationSender;
     std::vector<NavigationResult> deferredReports;
     asio::awaitable<nlohmann::json> startNavigation(const NavigationMission& mission);
-    asio::awaitable<void> recordNavigatorEvent(std::string action, std::string text = {});
-    asio::awaitable<void> finishNavigatorTurn(const AgentEvent& event);
+    asio::awaitable<void> recordCrewmateEvent(std::string action, std::string text = {});
+    asio::awaitable<void> finishCrewmateTurn(const AgentEvent& event);
     void resumeAfterInput();
     void deliverNavigationResult(NavigationResult result);
     Message saveNavigationResult(Session& destination, NavigationResult& result);
     nlohmann::json receiveNavigationResult(NavigationResult result);
     asio::awaitable<void> decideFlow(const IntegrationRequest& request, const std::string& workspace);
-    Agent::FlowHandler flowHandler(const IntegrationRequest& request, const std::string& navigatorId);
+    Agent::FlowHandler flowHandler(const IntegrationRequest& request, const std::string& crewmateId);
     TurnFiles::NavigateFlows flowNavigation();
     FlowSubmission submitFlowTask(const std::string& workspace, const Agent::FlowTask& task, const ProviderSelection& selection);
     void dispatchFlows(const std::string& workspace);

@@ -32,9 +32,9 @@
   import JobOutput from './flows/JobOutput.svelte';
   import FlowContext from './flows/FlowContext.svelte';
   let { records, info = {}, connection, sessionId, fileKey, onpreview, readonly = false, animate = false, generating = false, startedAt = 0, bundleActivities = false, onobjective = () => {}, threads = {}, expandedThreads = $bindable<string[]>([]), onbtw = () => {},
-    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, navigatorName, voyage = false, flowWork, validationContext, decisionText, onresume }: {
-    voyage?: boolean;
-    navigatorName?: string;
+    unseenReply, compaction = null, waiting = [], groupAssistant = false, permissions = {}, turnActions = false, turnActionsEnabled = false, retract, onundo = () => {}, onfork = () => {}, child, onread, onsettings, planDrawer, crewmateName, dive = false, flowWork, validationContext, decisionText, onresume }: {
+    dive?: boolean;
+    crewmateName?: string;
     unseenReply?: UnseenReply;
     waiting?: WaitLine[];
     validationContext?: FlowRun['validationContext'];
@@ -70,7 +70,7 @@
   const liveModel = $derived(info.execution_model || info.model);
   const liveReasoning = $derived(info.execution_reasoning || info.reasoning || 'Default');
   const runSession = $derived(sessionId === flowWork?.run.sessionId);
-  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || (runSession && flowWork?.run.agentName) || navigatorName || 'Assistant');
+  const assistantName = $derived(flowWork?.run.validationContext ? 'Validator' : flowWork?.run.sourceName || (runSession && flowWork?.run.agentName) || crewmateName || 'Assistant');
   const clockStart = $derived(generating ? startedAt || Date.now() : 0);
   const workspace = $derived(onpreview && sessionId ? { files: fileKey ? `/workspace-file/${fileKey}/${encodeURIComponent(sessionId)}/` : undefined } : undefined);
   const unavailable = new SvelteSet<string>();
@@ -206,8 +206,8 @@
         turnId, previewTurn, shared, images: new Set<string>(), mode, heading: !headed, activity: true, message: false, assistant: true, sources: [], footer: undefined,
         activityKey: `${sessionId}/turn/${turnId}/${group}` });
     }
-    if (voyage) {
-      // Tools can precede the Navigator's first words. Keep the drawer below that reply,
+    if (dive) {
+      // Tools can precede the Crewmate's first words. Keep the drawer below that reply,
       // without changing history IDs, lazy sources or the turn's delegation anchors.
       for (let i = 1; i < rows.length; i++) {
         const drawer = rows[i - 1], answer = rows[i];

@@ -1,7 +1,7 @@
 #include "integration.hpp"
 #include "../desktop/desktop.hpp"
 #include "../flows/flow_store.hpp"
-#include "../navigators/navigator_store.hpp"
+#include "../crewmates/crewmate_store.hpp"
 #include "../transport/await_future.hpp"
 #include "../session/history_chunks.hpp"
 #include "../session/implementation_worktree.hpp"
@@ -40,14 +40,14 @@ bool writesConversation(const IntegrationRequest& request) {
         type == "worktree.switch" || type == "worktree.create";
 }
 
-bool completedVoyage(SessionRegistry& registry, const SessionInfo& info) {
+bool completedDive(SessionRegistry& registry, const SessionInfo& info) {
     const auto& family = info.discussionId.empty() ? info.id : info.discussionId;
-    return !registry.voyageWorkspace(family).empty() && registry.navigators().voyageCompleted(family);
+    return !registry.diveWorkspace(family).empty() && registry.crewmates().diveCompleted(family);
 }
 
-void requireUnfinishedVoyage(SessionRegistry& registry, const SessionInfo& info) {
-    if (completedVoyage(registry, info))
-        throw std::logic_error("This voyage is completed. Start a new voyage for a different objective.");
+void requireUnfinishedDive(SessionRegistry& registry, const SessionInfo& info) {
+    if (completedDive(registry, info))
+        throw std::logic_error("This dive is completed. Start a new dive for a different objective.");
 }
 
 const char* eventName(AgentEventType type) {
@@ -157,6 +157,7 @@ nlohmann::json Integration::runtimeInfo(const std::shared_ptr<IntegrationPeer>& 
     result["model"] = selected.model;
     result["provider"] = selected.provider;
     result["memoryMode"] = memoryModeName(currentMemoryMode());
+    result["crewmates"] = true;
     result["navigators"] = true;
     if (viewer && viewer->wantsCodexQuota() && type != "daemon.ready") {
         const auto remaining = codexRemaining(selected, type == "execution.completed" ||
@@ -348,7 +349,7 @@ void Integration::prepareRequest(IntegrationRequest& request) {
         request.cancelApplied = true;
     }
     if (session && session->isExecuting()) {
-        voyageOutcome = VoyageOutcome::UNSPECIFIED;
+        diveOutcome = DiveOutcome::UNSPECIFIED;
         session->cancel();
         request.cancelApplied = true;
     }
@@ -362,16 +363,18 @@ asio::awaitable<void> Integration::readRequests(std::shared_ptr<IntegrationPeer>
         try { request = json->get<IntegrationRequest>(); }
         catch (const std::exception&) {
             const auto type = json->value("type", "");
-            const bool navigator = type.starts_with("navigator.") || json->contains("navigatorId") || json->contains("navigatorSession");
+            const bool crewmate = type.starts_with("crewmate.") || type.starts_with("navigator.") ||
+                json->contains("crewmateId") || json->contains("crewmateSession") ||
+                json->contains("navigatorId") || json->contains("navigatorSession");
             if (!type.starts_with("mcp.") && type != "permissions.select" && type != "subsessions.configure" &&
-                !type.starts_with("memory.") && !navigator &&
+                !type.starts_with("memory.") && !crewmate &&
                 type != "flow.chat" && type != "flow.decide" && type != "flow.resume" && !type.starts_with("bash_prompt.")) throw;
             // Never echo parse diagnostics that could contain a credential.
             request = IntegrationRequest{};
             request.type = type == "permissions.select" ? "permissions.invalid" :
                 type == "subsessions.configure" ? "subsessions.invalid" :
                 type.starts_with("flow.") ? "flow.invalid" :
-                navigator ? "navigator.invalid" :
+                crewmate ? "crewmate.invalid" :
                 type.starts_with("memory.") ? "memory.invalid" :
                 type.starts_with("bash_prompt.") ? "bash_prompt.invalid" : "mcp.invalid";
             request.requestId = json->value("requestId", "");
@@ -473,14 +476,14 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     using nlohmann::json;
     if (request.type == "flow.invalid") throw std::invalid_argument("Invalid flow request");
     if (session && writesConversation(request)) {
-        registry.requireNavigatorWritable(session->getInfo());
-        if (request.type != "message.send") requireUnfinishedVoyage(registry, session->getInfo());
+        registry.requireCrewmateWritable(session->getInfo());
+        if (request.type != "message.send") requireUnfinishedDive(registry, session->getInfo());
     }
     if (session && (request.type == "message.send" || request.type == "message.queue" ||
             request.type == "message.unqueue" || request.type == "implementation.open" || request.type == "btw.send" ||
-            request.type == "memory.set") && !registry.voyageWorkspace(session->getInfo().id).empty()) {
+            request.type == "memory.set") && !registry.diveWorkspace(session->getInfo().id).empty()) {
         const auto& id = session->getInfo().id;
-        auto& store = registry.navigators();
+        auto& store = registry.crewmates();
         if (!store.discussionFor(id).empty()) throw std::logic_error("Use Discussion to direct Navigation");
         if (store.kind(id) == "routing") throw std::logic_error("Automated routing is read-only");
     }
@@ -512,7 +515,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
     if (request.type.starts_with("btw.")) co_return co_await handleBtw(request);
     if (request.blockedBySummary) throw std::logic_error("Wait for summary generation to finish");
     if (request.type.starts_with("memory.")) co_return co_await handleMemory(request);
-    if (request.type.starts_with("navigator.")) co_return handleNavigator(request);
+    if (request.type.starts_with("crewmate.")) co_return handleCrewmate(request);
     if (request.type.starts_with("flow.")) co_return co_await handleFlow(request);
     if (request.type == "workspace.file") co_return co_await workspaceFile(request);
     if (request.type == "desktop.view" || request.type == "desktop.image") co_return co_await desktopRequest(request);
@@ -628,7 +631,7 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
             {"sessionId", request.sessionId}, {"pinned", pinned}};
     }
     if (request.type == "session.delete") {
-        if (!registry.voyageWorkspace(request.sessionId).empty() && !registry.navigators().discussionFor(request.sessionId).empty())
+        if (!registry.diveWorkspace(request.sessionId).empty() && !registry.crewmates().discussionFor(request.sessionId).empty())
             throw std::logic_error("Delete the parent discussion instead");
         if (request.stopRunning) {
             auto target = registry.familyExecution(request.sessionId, this);
@@ -702,8 +705,8 @@ asio::awaitable<nlohmann::json> Integration::handle(const IntegrationRequest& re
         if (!flowRunId.empty() && (peer->launchWorkspace != flowWorkspace || peer->mode != session->getInfo().mode))
             throw std::logic_error("Open the running agent in its original workspace and mode");
         const auto& id = session->getInfo().id;
-        if (const auto workspace = registry.voyageWorkspace(id); !workspace.empty() && peer->launchWorkspace != workspace)
-            throw std::logic_error("Open this conversation in its Navigator's launch workspace");
+        if (const auto workspace = registry.diveWorkspace(id); !workspace.empty() && peer->launchWorkspace != workspace)
+            throw std::logic_error("Open this conversation in its Crewmate's launch workspace");
         if (request.type == "message.unqueue") {
             if (!queuedMessage) throw std::logic_error("No pending message");
             session->setPendingInput();
@@ -799,8 +802,8 @@ asio::awaitable<nlohmann::json> Integration::selectPermissions(const Integration
         request.permissionModel, request.permissionKey);
     // A coordinator's task is not a human request. Do not feed it back to AI
     // Check as one when a viewer changes permissions during a detached mission.
-    const bool direct = session && navigationParent.empty() && !automaticVoyageTurn &&
-        (!permissionOwner.expired() || registry.voyageWorkspace(session->getInfo().id).empty());
+    const bool direct = session && navigationParent.empty() && !automaticDiveTurn &&
+        (!permissionOwner.expired() || registry.diveWorkspace(session->getInfo().id).empty());
     permissions->setPermissionMode(request.permissionMode,
         providers->permissionVerifier(permissions->root().string(), direct ? session->lastUserMessage() : ""),
         providers->permissionConfidence());
@@ -886,9 +889,9 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
     const FlowStore* flows = nullptr;
     try { flows = &registry.flows(); }
     catch (const std::exception& error) { std::cerr << "[sosd] Could not identify flow sessions: " << error.what() << '\n'; }
-    std::unordered_set<std::string> voyages;
-    try { voyages = registry.navigators().voyageSessionIds(); }
-    catch (const std::exception& error) { std::cerr << "[sosd] Could not identify voyages: " << error.what() << '\n'; }
+    std::unordered_set<std::string> dives;
+    try { dives = registry.crewmates().diveSessionIds(); }
+    catch (const std::exception& error) { std::cerr << "[sosd] Could not identify dives: " << error.what() << '\n'; }
     for (const auto& info : registry.list()) {
         if (info.flowJob || (flows && flows->ownsSession(info.id))) continue;
         if (!flows) {
@@ -898,7 +901,10 @@ nlohmann::json Integration::listSessions(const IntegrationPeer& destination) con
             catch (const std::exception&) { continue; }
         }
         nlohmann::json item = info;
-        if (voyages.contains(info.id)) item["voyage"] = true;
+        if (dives.contains(info.id)) {
+            item["dive"] = true;
+            item["voyage"] = true;
+        }
         item.erase("terminalOpenings");
         for (const auto& opening : info.terminalOpenings)
             if (!destination.terminalSessionId.empty() && opening.terminalSessionId == destination.terminalSessionId)
@@ -915,9 +921,9 @@ void Integration::detachSession() {
     retraction.reset();
     navigationParent.clear();
     navigationSender.reset();
-    automaticVoyageTurn = false;
-    voyageOutcome = VoyageOutcome::UNSPECIFIED;
-    voyageRequest.clear();
+    automaticDiveTurn = false;
+    diveOutcome = DiveOutcome::UNSPECIFIED;
+    diveRequest.clear();
     queuedMessage.reset();
     replyWatch = {};
     steeringResume = {};
@@ -930,7 +936,7 @@ void Integration::detachSession() {
         const auto& info = session->getInfo();
         // Transient chats and one-shot routers cannot own Flow jobs. Never open
         // the retention index while their expiry or disposal is pending.
-        if (!info.ephemeral && !info.navigatorRouting) {
+        if (!info.ephemeral && !info.crewmateRouting) {
             try { registry.flows().noteActivity(info.id, info.updatedAt); }
             catch (const std::exception& error) { std::cerr << "[sosd] Cannot index job activity: " << error.what() << '\n'; }
         }
@@ -1000,7 +1006,7 @@ asio::awaitable<nlohmann::json> Integration::attachSession(const IntegrationRequ
         }
     }
     const bool preserve = session && (peers.size() > 1 || session->isExecuting() || !btwRuns.empty() ||
-        (preparingCancellation && !registry.voyageWorkspace(session->getInfo().id).empty()) ||
+        (preparingCancellation && !registry.diveWorkspace(session->getInfo().id).empty()) ||
         (implementationRun && runSessionId == session->getInfo().id && implementationRun->status == "running"));
     if (fresh && !preserve) co_return newSession(request, newConversationWorkspace());
     if (!remote && !permissions->isConfigured()) throw std::logic_error("Configure the integration workspace before attaching a session");
@@ -1076,8 +1082,8 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
     // Reserve both journals before yielding to the listeners. This only loads
     // metadata and interrupted calls; agent preparation stays asynchronous.
     session = registry.load(turn.sessionId);
-    registry.requireNavigatorWritable(session->getInfo());
-    if (completedVoyage(registry, session->getInfo())) co_return;
+    registry.requireCrewmateWritable(session->getInfo());
+    if (completedDive(registry, session->getInfo())) co_return;
     if (!session->getInfo().discussionId.empty()) discussion = registry.load(session->getInfo().discussionId);
     co_await prepareAttachment(turn.sessionId, true, cancelled);
     if (closing || session->getInfo().id != turn.sessionId || viewingArchive) co_return;
@@ -1090,13 +1096,13 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
         co_await startImplementationStep(true);
     } else {
         if (implementationRun && implementationRun->exists()) co_return;
-        const auto workspace = registry.voyageWorkspace(turn.sessionId);
-        const auto parent = workspace.empty() ? std::string{} : registry.navigators().discussionFor(turn.sessionId);
+        const auto workspace = registry.diveWorkspace(turn.sessionId);
+        const auto parent = workspace.empty() ? std::string{} : registry.crewmates().discussionFor(turn.sessionId);
         const bool worker = !parent.empty();
         if (providers) {
             providers->requireAuth(session->getInfo().provider);
-            // After restart a voyage message may have been authored by a coordinator.
-            const bool direct = workspace.empty() || registry.navigators().kind(turn.sessionId) == "session";
+            // After restart a dive message may have been authored by a coordinator.
+            const bool direct = workspace.empty() || registry.crewmates().kind(turn.sessionId) == "session";
             permissions->setPermissionMode(providers->permissionMode(),
                 providers->permissionVerifier(permissions->root().string(), direct ? session->lastUserMessage() : ""), providers->permissionConfidence());
         }
@@ -1107,12 +1113,12 @@ asio::awaitable<void> Integration::recoverTurn(const SessionRegistry::Interrupte
         if (!workspace.empty()) {
             IntegrationRequest restored;
             restored.queuedLaunchWorkspace = workspace;
-            session->setFlowTools(flowHandler(restored, registry.navigators().owner(workspace, worker ? parent : turn.sessionId)),
+            session->setFlowTools(flowHandler(restored, registry.crewmates().owner(workspace, worker ? parent : turn.sessionId)),
                 session->getInfo().mode);
-            prepareVoyage(workspace, true);
+            prepareDive(workspace, true);
         }
         session->continueTurn();
-        if (!workspace.empty()) registry.navigators().setVoyageRunning(turn.sessionId, true);
+        if (!workspace.empty()) registry.crewmates().setDiveRunning(turn.sessionId, true);
     }
 }
 
@@ -1236,9 +1242,9 @@ void Integration::resumeAfterInput() {
     session->setWaitingForInput(false);
     const auto& id = session->getInfo().id;
     try {
-        if (!registry.voyageWorkspace(id).empty()) registry.navigators().setVoyageRunning(id, true);
+        if (!registry.diveWorkspace(id).empty()) registry.crewmates().setDiveRunning(id, true);
     } catch (const std::exception& error) {
-        std::cerr << "[sosd] Could not update voyage activity: " << error.what() << '\n';
+        std::cerr << "[sosd] Could not update dive activity: " << error.what() << '\n';
     }
 }
 
@@ -1675,34 +1681,34 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (request.text.find_first_not_of(" \r\n\t") == std::string::npos && request.images.empty()) throw std::invalid_argument("Message must not be empty");
     requireIdleSession();
     // Check at delivery, including queued updates and automated missions.
-    if (session) requireUnfinishedVoyage(registry, session->getInfo());
+    if (session) requireUnfinishedDive(registry, session->getInfo());
     const auto launch = !request.queuedLaunchWorkspace.empty() ? request.queuedLaunchWorkspace :
         peer ? peer->launchWorkspace : request.queuedRoot;
-    std::string voyageWorkspace;
-    struct Reset { std::string& id; ~Reset() { id.clear(); } } reset{preparingNavigatorId};
-    if (!request.navigatorId.empty()) {
+    std::string diveWorkspace;
+    struct Reset { std::string& id; ~Reset() { id.clear(); } } reset{preparingCrewmateId};
+    if (!request.crewmateId.empty()) {
         if (session || temporaryDraft || launch.empty() || !peer || request.saneRequest || request.implementationRequest)
-            throw std::invalid_argument("Start a Navigator conversation in a new, persistent Discussion");
-        voyageWorkspace = launch.string();
-        const auto catalog = registry.navigators().state(voyageWorkspace, registry.flows());
-        if (std::ranges::none_of(catalog.at("navigators"), [&](const auto& nav) {
-                return nav.at("id") == request.navigatorId && !nav.value("deleted", false);
-            })) throw std::invalid_argument("Unknown Navigator in this workspace");
-        preparingNavigatorId = request.navigatorId;
+            throw std::invalid_argument("Start a Crewmate conversation in a new, persistent Discussion");
+        diveWorkspace = launch.string();
+        const auto catalog = registry.crewmates().state(diveWorkspace, registry.flows());
+        if (std::ranges::none_of(catalog.at("crewmates"), [&](const auto& nav) {
+                return nav.at("id") == request.crewmateId && !nav.value("deleted", false);
+            })) throw std::invalid_argument("Unknown Crewmate in this workspace");
+        preparingCrewmateId = request.crewmateId;
     } else if (session && session->getInfo().discussionId.empty() && flowRunId.empty()) {
-        voyageWorkspace = registry.voyageWorkspace(session->getInfo().id);
-        if (!voyageWorkspace.empty() && launch != voyageWorkspace)
-            throw std::logic_error("Open this voyage in its Navigator's launch workspace");
+        diveWorkspace = registry.diveWorkspace(session->getInfo().id);
+        if (!diveWorkspace.empty() && launch != diveWorkspace)
+            throw std::logic_error("Open this dive in its Crewmate's launch workspace");
     }
-    if (request.automatedVoyage) {
+    if (request.automatedDive) {
         // Both initial and queued automated missions use the isolated Sane path,
         // never the sending peer's grants, manual replay or recovery marker.
-        if (!session || session->getInfo().id != request.sessionId || voyageWorkspace.empty() ||
-                registry.navigators().kind(request.sessionId) != "voyage")
-            throw std::logic_error("Invalid automated voyage destination");
-        voyageRequest = request.text;
-        co_await launchVoyageTurn();
-        if (!session->isExecuting()) throw std::runtime_error("Could not start automated voyage");
+        if (!session || session->getInfo().id != request.sessionId || diveWorkspace.empty() ||
+                registry.crewmates().kind(request.sessionId) != "dive")
+            throw std::logic_error("Invalid automated dive destination");
+        diveRequest = request.text;
+        co_await launchDiveTurn();
+        if (!session->isExecuting()) throw std::runtime_error("Could not start automated dive");
         co_return nlohmann::json{{"type", "message.accepted"}, {"requestId", request.requestId}, {"session", session->getInfo()}};
     }
     if (viewingArchive) throw std::logic_error("Archived Implement is read-only");
@@ -1768,11 +1774,11 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             if (closing) co_return nullptr;
             co_return cancelledReply(request, info, startedAt);
         }
-        if (!voyageWorkspace.empty()) {
+        if (!diveWorkspace.empty()) {
             const auto& createdInfo = session->getInfo();
             try {
-                registry.navigators().bind(voyageWorkspace, request.navigatorId, createdInfo.id, createdInfo.title,
-                    "You", request.navigatorSession ? "session" : "voyage");
+                registry.crewmates().bind(diveWorkspace, request.crewmateId, createdInfo.id, createdInfo.title,
+                    "You", request.crewmateSession ? "session" : "dive");
             } catch (...) {
                 const auto id = createdInfo.id;
                 detachSession();
@@ -1807,14 +1813,14 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     if (closing) { consumePreparationCancellation(); co_return nullptr; }
     if (consumePreparationCancellation()) co_return cancelledReply(request, session->getInfo(), startedAt);
     permissions->setMode(mode);
-    std::string navigatorId;
-    if (!voyageWorkspace.empty()) {
-        auto& store = registry.navigators();
+    std::string crewmateId;
+    if (!diveWorkspace.empty()) {
+        auto& store = registry.crewmates();
         const auto& current = session->getInfo().id;
         const auto parent = store.discussionFor(current);
-        navigatorId = store.owner(voyageWorkspace, parent.empty() ? current : parent);
+        crewmateId = store.owner(diveWorkspace, parent.empty() ? current : parent);
     }
-    session->setFlowTools(flowHandler(request, navigatorId), mode);
+    session->setFlowTools(flowHandler(request, crewmateId), mode);
     if (providers) session->setSubsessionDepth(providers->subsessionSettings().depth());
     retraction.reset();
     const bool grace = request.retractable && !request.requestId.empty() && !request.saneRequest &&
@@ -1843,8 +1849,8 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         }
     }
     Session::SentTurn turn;
-    automaticVoyageTurn = false;
-    const int voyageRevision = voyageWorkspace.empty() ? 0 : prepareVoyage(voyageWorkspace);
+    automaticDiveTurn = false;
+    const int diveRevision = diveWorkspace.empty() ? 0 : prepareDive(diveWorkspace);
     try {
         turn = session->sendMessage(request.text, mode, startedAt, request.images, std::move(loadedSkills),
             request.saneRequest, request.implementationRequest, ImplementationPhase::PLANNING,
@@ -1857,10 +1863,10 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
         } else if (resumingFlow) finishFlowTurn(error.what());
         throw;
     }
-    if (voyageRevision) {
-        try { registry.navigators().record(voyageWorkspace, previous.id, turn.userId, voyageRevision); }
+    if (diveRevision) {
+        try { registry.crewmates().record(diveWorkspace, previous.id, turn.userId, diveRevision); }
         catch (...) { session->cancel(); throw; }
-        if (!request.navigationUserRequest) co_await recordNavigatorEvent("Received message", request.text);
+        if (!request.navigationUserRequest) co_await recordCrewmateEvent("Received message", request.text);
     }
     if (grace) retraction = Retraction{request.remoteSource, deadline, previous, turn};
     if (!flowRunId.empty()) {
@@ -1994,7 +2000,7 @@ asio::awaitable<nlohmann::json> Integration::retractMessage(const IntegrationReq
     co_await stopExecution();
     if (selectedMode) permissions->setMode(*selectedMode);
     co_await session->retract(saved->turn.id, std::move(saved->previous));
-    if (!registry.voyageWorkspace(request.sessionId).empty()) registry.navigators().retract(request.sessionId, saved->turn.userId);
+    if (!registry.diveWorkspace(request.sessionId).empty()) registry.crewmates().retract(request.sessionId, saved->turn.userId);
     queuedMessage.reset();
     pendingPermission = pendingQuestion = nullptr;
     turnRequestId.clear();
@@ -2024,42 +2030,42 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
         }
         error = result.is_object() ? result.value("error", "Pending message was not sent") : "Pending message was not sent";
     }
-    if ((next.navigationUserRequest || next.automatedVoyage) && success)
-        co_await recordNavigatorEvent("Failed", "Voyage update could not be delivered: " + error);
-    if (peers.empty() && !next.navigationUserRequest && !next.automatedVoyage)
+    if ((next.navigationUserRequest || next.automatedDive) && success)
+        co_await recordCrewmateEvent("Failed", "Dive update could not be delivered: " + error);
+    if (peers.empty() && !next.navigationUserRequest && !next.automatedDive)
         registry.recoveredDrafts[next.sessionId] = {std::move(next.text), std::move(next.images), next.interpretCommands, error};
     reply["queueError"] = error;
     queuedMessage.reset();
 }
 
-asio::awaitable<void> Integration::finishNavigatorTurn(const AgentEvent& event) {
-    const auto outcome = std::exchange(voyageOutcome, VoyageOutcome::UNSPECIFIED);
+asio::awaitable<void> Integration::finishCrewmateTurn(const AgentEvent& event) {
+    const auto outcome = std::exchange(diveOutcome, DiveOutcome::UNSPECIFIED);
     if (retracting) co_return;
     try {
         const auto& id = session->getInfo().id;
-        const auto workspace = registry.voyageWorkspace(id);
+        const auto workspace = registry.diveWorkspace(id);
         if (workspace.empty()) co_return;
-        auto& store = registry.navigators();
-        const bool voyage = store.kind(id) == "voyage";
-        if (voyage && closing) {
-            store.setVoyageRunning(id, false);
+        auto& store = registry.crewmates();
+        const bool dive = store.kind(id) == "dive";
+        if (dive && closing) {
+            store.setDiveRunning(id, false);
         } else if (turnCompleted) {
             // Progress alone does not imply a request for validation or a finished objective.
             const bool settled = !queuedMessage && flowRunId.empty() && waitingFor().empty() &&
                 deferredReports.empty() && btwRuns.empty() && !btwPreparationCancellation;
-            if (!voyage || (settled && outcome == VoyageOutcome::COMPLETED)) {
-                co_await recordNavigatorEvent("Completed");
-                if (voyage && store.voyageCompleted(id)) finishVoyage(workspace, id);
+            if (!dive || (settled && outcome == DiveOutcome::COMPLETED)) {
+                co_await recordCrewmateEvent("Completed");
+                if (dive && store.diveCompleted(id)) finishDive(workspace, id);
             } else {
-                co_await recordNavigatorEvent(settled && outcome == VoyageOutcome::VALIDATION ? "Awaiting validation" : "Paused");
+                co_await recordCrewmateEvent(settled && outcome == DiveOutcome::VALIDATION ? "Awaiting validation" : "Paused");
             }
         } else if (event.type == AgentEventType::EXECUTION_CANCELLED) {
-            co_await recordNavigatorEvent("Cancelled", "Execution cancelled.");
+            co_await recordCrewmateEvent("Cancelled", "Execution cancelled.");
         } else {
-            co_await recordNavigatorEvent("Failed", "Execution failed: " + event.error);
+            co_await recordCrewmateEvent("Failed", "Execution failed: " + event.error);
         }
     } catch (const std::exception& error) {
-        std::cerr << "[sosd] Could not finish Navigator turn: " << error.what() << '\n';
+        std::cerr << "[sosd] Could not finish Crewmate turn: " << error.what() << '\n';
     }
 }
 
@@ -2077,10 +2083,10 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
                 std::ranges::any_of(event.messages, [](const auto& m) { return m.role == MessageRole::USER && m.id.starts_with("steer_"); })) {
             session->acknowledgeInput();
             // Steering changes the assignment even without a new turn.
-            reviewedVoyages.clear();
-            voyageOutcome = VoyageOutcome::UNSPECIFIED;
-            if (!queuedMessage->navigationUserRequest && !queuedMessage->automatedVoyage)
-                co_await recordNavigatorEvent("Received message", queuedMessage->text);
+            reviewedDives.clear();
+            diveOutcome = DiveOutcome::UNSPECIFIED;
+            if (!queuedMessage->navigationUserRequest && !queuedMessage->automatedDive)
+                co_await recordCrewmateEvent("Received message", queuedMessage->text);
             if (flowRunId.empty() && queuedMessage->replyPush && replyWatch.subscribers.size() < 4)
                 replyWatch.subscribe(*queuedMessage->replyPush);
             queuedMessage.reset();
@@ -2147,7 +2153,7 @@ asio::awaitable<nlohmann::json> Integration::recordAgentEvent(const AgentUpdate&
         if (event.type == AgentEventType::EXECUTION_COMPLETED)
             if (auto plan = session->latestImplementationPlan()) reply["messages"].push_back(*plan);
         co_await session->finishExecution();
-        co_await finishNavigatorTurn(event);
+        co_await finishCrewmateTurn(event);
         pendingQuestion = nullptr;
         for (auto& report : deferredReports) events->push(std::move(report));
         deferredReports.clear();
@@ -2277,10 +2283,10 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
         SessionHistoryView::projectEditArguments(permission->request.toolName, reply.at("details"));
         if (session) reply["sessionId"] = session->getInfo().id;
         if (permission->type == PermissionEventType::REQUESTED) {
-            voyageOutcome = VoyageOutcome::UNSPECIFIED;
+            diveOutcome = DiveOutcome::UNSPECIFIED;
             if (session) session->setWaitingForInput(true);
             pendingPermission = reply;
-            co_await recordNavigatorEvent("Waiting for input", "Waiting for permission to use " + permission->request.toolName + ".");
+            co_await recordCrewmateEvent("Waiting for input", "Waiting for permission to use " + permission->request.toolName + ".");
         } else if (!pendingPermission.is_null() && pendingPermission["permissionId"] == reply["permissionId"]) {
             if (session && permission->decision != PermissionDecision::NO) resumeAfterInput();
             pendingPermission = nullptr;
@@ -2289,7 +2295,7 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
     }
     if (const auto* question = std::get_if<QuestionEvent>(&event)) {
         if (!session || !session->isExecuting()) co_return nullptr;
-        voyageOutcome = VoyageOutcome::UNSPECIFIED;
+        diveOutcome = DiveOutcome::UNSPECIFIED;
         session->setWaitingForInput(true);
         pendingQuestion = nlohmann::json{{"questionId", question->id}, {"sessionId", session->getInfo().id}};
         if (question->fields.empty()) {
@@ -2298,7 +2304,7 @@ asio::awaitable<nlohmann::json> Integration::dispatch(Event& event) {
             pendingQuestion.update({{"type", "bash_prompt.requested"}, {"command", question->question},
                 {"workdir", question->workdir.string()}, {"fields", question->fields}});
         }
-        co_await recordNavigatorEvent("Waiting for input", question->fields.empty() ? question->question : "Waiting for command input.");
+        co_await recordCrewmateEvent("Waiting for input", question->fields.empty() ? question->question : "Waiting for command input.");
         co_return pendingQuestion;
     }
     co_return nullptr;
@@ -2372,9 +2378,10 @@ asio::awaitable<void> Integration::sendTo(std::shared_ptr<IntegrationPeer> desti
             }
         } catch (...) { disconnectPeer(destination); co_return; }
     }
-    if (reply["type"] == "navigator.state" && reply.dump().size() >= daemon_config::MAX_FRAME_BYTES)
+    if ((reply["type"] == "crewmate.state" || reply["type"] == "navigator.state") &&
+            reply.dump().size() >= daemon_config::MAX_FRAME_BYTES)
         reply = {{"type", "request.failed"}, {"requestId", reply["requestId"]},
-            {"error", "Navigator state exceeds the transfer limit"}};
+            {"error", "Crewmate state exceeds the transfer limit"}};
     if (reply["type"] == "implementation.diff" || reply["type"] == "implementation.version") {
         // Check the final envelope, including JSON escaping and the Unix newline.
         // An unavailable detail is a read error, not a transport failure.
@@ -2397,9 +2404,9 @@ asio::awaitable<void> Integration::run(std::optional<SessionRegistry::Interrupte
         ~Release() { registry.releaseExecution(context); }
     } release{registry, this};
     if (!flowRunId.empty() && !closing) co_await launchFlowTurn();
-    if (!voyageRequest.empty() && !closing) co_await launchVoyageTurn();
-    if (closing && session && session->getInfo().navigatorRouting && !session->isExecuting() && completedRouting.empty())
-        co_await recordNavigatorEvent("Cancelled", "Routing cancelled before starting.");
+    if (!diveRequest.empty() && !closing) co_await launchDiveTurn();
+    if (closing && session && session->getInfo().crewmateRouting && !session->isExecuting() && completedRouting.empty())
+        co_await recordCrewmateEvent("Cancelled", "Routing cancelled before starting.");
     if (recovery && !closing) {
         try { co_await recoverTurn(*recovery); }
         catch (const std::exception&) {

@@ -793,7 +793,7 @@ struct Batch {
 };
 
 struct Record {
-    std::string workspace, navigatorId;
+    std::string workspace, crewmateId;
     std::vector<Flow> revisions;
     std::vector<Task> tasks;
     std::deque<Run> runs;
@@ -917,7 +917,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Record, workspace, revisions, tasks, runs, pe
 // Include the counters and job columns stored separately from SQLite's JSON payloads.
 std::string undoSnapshot(const Record& record) {
     json data = record;
-    if (!record.navigatorId.empty()) data["navigatorId"] = record.navigatorId;
+    // Keep the private key stable: undo and redo compare snapshots byte for byte.
+    if (!record.crewmateId.empty()) data["navigatorId"] = record.crewmateId;
     data["runCounts"] = record.runCounts;
     data["lastCompletion"] = record.lastCompletion;
     for (std::size_t i = 0; i < record.runs.size(); ++i) {
@@ -1307,7 +1308,7 @@ void Record::appendTo(json& result, std::int64_t now, bool runnable) const {
     auto& definition = result["flows"].emplace_back(flow);
     definition["version"] = revisions.size();
     definition["canDelete"] = canDelete();
-    if (!navigatorId.empty()) definition["navigatorId"] = navigatorId;
+    if (!crewmateId.empty()) definition["crewmateId"] = crewmateId;
     std::vector<TaskStatus> statuses(tasks.size());
     const auto actions = runActions();
     for (std::size_t i = 0; i < runs.size(); ++i) {
@@ -1440,12 +1441,12 @@ struct FlowStore::State {
     std::vector<Record> records;
     std::unordered_set<std::string> sessionIds;
     FlowRetention retention;
-    NavigatorDeleted navigatorDeleted;
+    CrewmateDeleted crewmateDeleted;
     bool runnable(const Record& record) const {
-        return record.navigatorId.empty() || !navigatorDeleted || !navigatorDeleted(record.navigatorId);
+        return record.crewmateId.empty() || !crewmateDeleted || !crewmateDeleted(record.crewmateId);
     }
     void requireRunnable(const Record& record) const {
-        if (!runnable(record)) throw std::logic_error("This flow's Navigator was deleted");
+        if (!runnable(record)) throw std::logic_error("This flow's Crewmate was deleted");
     }
     void load(SessionDatabase& db);
     void persist(SessionDatabase& db, const State& previous) const;
@@ -1648,7 +1649,7 @@ void saveRecord(SessionDatabase& db, const Record& record, const Record& before)
     const auto& id = record.revisions.back().id;
     if (before.revisions.empty() || before.runCounts != record.runCounts || before.lastCompletion != record.lastCompletion)
         execute(db, "INSERT INTO flows VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET counters=excluded.counters, completion=excluded.completion",
-            id, record.workspace, json(record.runCounts).dump(), record.lastCompletion, record.navigatorId);
+            id, record.workspace, json(record.runCounts).dump(), record.lastCompletion, record.crewmateId);
     // Notification edits can also change the previously current revision.
     const auto revisions = before.revisions.size();
     if (revisions > record.revisions.size())
@@ -1715,6 +1716,7 @@ void FlowStore::State::load(SessionDatabase& db) {
     }
     Statement sessions(db, "SELECT id FROM sessions");
     while (sessions.step()) sessionIds.insert(sessions.text(0));
+    // Schema 11 keeps its original column name for Crewmate ownership.
     Statement flows(db, "SELECT id,workspace,counters,completion,navigatorId FROM flows ORDER BY rowid");
     while (flows.step()) {
         auto& record = records.emplace_back();
@@ -1722,7 +1724,7 @@ void FlowStore::State::load(SessionDatabase& db) {
         record.workspace = flows.text(1);
         json::parse(flows.text(2)).get_to(record.runCounts);
         record.lastCompletion = flows.integer(3);
-        record.navigatorId = flows.text(4);
+        record.crewmateId = flows.text(4);
         Statement revisions(db, "SELECT data FROM revisions WHERE flow=? ORDER BY version");
         revisions.bind(1, id);
         while (revisions.step()) record.revisions.push_back(json::parse(revisions.text(0)).get<Flow>());
@@ -1749,9 +1751,9 @@ void FlowStore::State::load(SessionDatabase& db) {
 
 FlowStore::FlowStore() : now([] { return 0; }), state(std::make_unique<State>()) {}
 
-FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, NavigatorDeleted navigatorDeleted)
+FlowStore::FlowStore(std::filesystem::path sessionsDirectory, Clock clock, CrewmateDeleted crewmateDeleted)
     : path(std::move(sessionsDirectory) / "flows.json"), now(std::move(clock)), state(std::make_unique<State>()) {
-    state->navigatorDeleted = std::move(navigatorDeleted);
+    state->crewmateDeleted = std::move(crewmateDeleted);
     if (!now) now = [] {
         using namespace std::chrono;
         return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
@@ -1851,11 +1853,11 @@ bool FlowStore::ownsSession(const std::string& sessionId) const {
     return state->sessionIds.contains(sessionId);
 }
 
-std::string FlowStore::sessionNavigatorId(const std::string& sessionId) const {
+std::string FlowStore::sessionCrewmateId(const std::string& sessionId) const {
     if (!ownsSession(sessionId)) return {};
     for (const auto& record : state->records)
-        if (!record.navigatorId.empty() && std::ranges::contains(record.runs, sessionId, &Run::sessionId))
-            return record.navigatorId;
+        if (!record.crewmateId.empty() && std::ranges::contains(record.runs, sessionId, &Run::sessionId))
+            return record.crewmateId;
     return {};
 }
 
@@ -1937,18 +1939,18 @@ json FlowStore::catalog(const std::string& workspace) const {
             if (node.input) inputs.push_back({{"id", node.id}, {"name", node.name}, {"connected", connected.contains(node.id)}});
         if (inputs.empty()) inputs.push_back({{"id", DEFAULT_INPUT}, {"name", "Input"}, {"connected", true}});
         flows.push_back({{"id", flow.id}, {"name", flow.name}, {"inputs", std::move(inputs)}});
-        if (!record.navigatorId.empty()) flows.back()["navigatorId"] = record.navigatorId;
+        if (!record.crewmateId.empty()) flows.back()["crewmateId"] = record.crewmateId;
     }
     return {{"flows", std::move(flows)}};
 }
 
-std::string FlowStore::navigatorId(const std::string& workspace, const std::string& flowId) const {
-    return state->findFlow(workspace, flowId)->navigatorId;
+std::string FlowStore::crewmateId(const std::string& workspace, const std::string& flowId) const {
+    return state->findFlow(workspace, flowId)->crewmateId;
 }
 
-bool FlowStore::hasActiveNavigatorRuns(const std::string& navigatorId) const {
-    return !navigatorId.empty() && std::ranges::any_of(state->records, [&](const Record& record) {
-        return record.navigatorId == navigatorId && !record.active.empty();
+bool FlowStore::hasActiveCrewmateRuns(const std::string& crewmateId) const {
+    return !crewmateId.empty() && std::ranges::any_of(state->records, [&](const Record& record) {
+        return record.crewmateId == crewmateId && !record.active.empty();
     });
 }
 
@@ -2102,7 +2104,7 @@ json FlowStore::job(const std::string& workspace, const std::string& flowId, con
 }
 
 std::string FlowStore::save(const std::string& workspace, const json& data,
-        const Journal& journal, std::string navigatorId) {
+        const Journal& journal, std::string crewmateId) {
     auto flow = data.get<Flow>();
     validate(flow);
     flow.resolveModels();
@@ -2110,7 +2112,7 @@ std::string FlowStore::save(const std::string& workspace, const json& data,
     const bool creating = flow.id.empty();
     if (creating) {
         flow.id = next.id("flow-");
-        next.records.push_back({workspace, std::move(navigatorId), {flow}});
+        next.records.push_back({workspace, std::move(crewmateId), {flow}});
         next.requireRunnable(next.records.back());
     } else {
         auto& record = *next.findFlow(workspace, flow.id);
@@ -2297,14 +2299,14 @@ void FlowStore::navigate(const std::string& workspace, const std::vector<FlowCha
         }
         const auto data = json::parse(target);
         auto restored = data.get<Record>();
-        restored.navigatorId = data.value("navigatorId", "");
+        restored.crewmateId = data.value("navigatorId", "");
         next.requireRunnable(restored);
         data.at("runCounts").get_to(restored.runCounts);
         data.at("lastCompletion").get_to(restored.lastCompletion);
         if (restored.workspace != workspace || restored.revisions.empty() || restored.revisions.back().id != change.flowId)
             throw std::logic_error("Invalid flow undo snapshot");
         if (current != next.records.end()) {
-            if (restored.navigatorId != current->navigatorId) throw std::logic_error("Cannot change flow ownership");
+            if (restored.crewmateId != current->crewmateId) throw std::logic_error("Cannot change flow ownership");
             if (restored.runs.size() != current->runs.size() || restored.tasks.size() != current->tasks.size())
                 throw std::logic_error("Cannot undo a flow change that dispatched work");
         } else if (!restored.canDelete()) throw std::logic_error("Cannot restore active jobs");

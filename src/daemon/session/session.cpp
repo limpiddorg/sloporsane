@@ -105,7 +105,7 @@ void to_json(nlohmann::json& json, const SessionInfo& info) {
     if (info.flowSwitch) json["flowSwitch"] = true;
     if (info.flowJob) json["flowJob"] = true;
     if (info.navigationWorker) json["navigationWorker"] = true;
-    if (info.navigatorRouting) json["navigatorRouting"] = true;
+    if (info.crewmateRouting) json["crewmateRouting"] = true;
     json["auto_plan_pace"] = info.autoPlanPace;
     json["auto_plan_error"] = info.autoPlanError;
     json["tags"] = info.tags;
@@ -140,7 +140,8 @@ void from_json(const nlohmann::json& json, SessionInfo& info) {
     info.flowSwitch = json.value("flowSwitch", false);
     info.flowJob = json.value("flowJob", false);
     info.navigationWorker = json.value("navigationWorker", false);
-    info.navigatorRouting = json.value("navigatorRouting", false);
+    // Either marker makes a routing journal private, including on legacy sessions.
+    info.crewmateRouting = json.value("crewmateRouting", false) || json.value("navigatorRouting", false);
     for (const auto& opening : info.terminalOpenings)
         info.lastOpenedAt = std::max(info.lastOpenedAt, opening.lastOpenedAt);
     json.at("discussion_id").get_to(info.discussionId);
@@ -198,16 +199,16 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
     state.discussionAgent->setFlowTools(std::move(handler), mode == ExecutionMode::SLOP);
 }
 
-void Session::setNavigator(std::string context, Agent::NavigatorHandler handler, bool automated, std::string notes,
+void Session::setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated, std::string notes,
         bool coordinator, std::filesystem::path launchWorkspace) {
-    if (executing) throw std::logic_error("Cannot replace Navigator during execution");
-    pendingNavigator.reset();
+    if (executing) throw std::logic_error("Cannot replace Crewmate during execution");
+    pendingCrewmate.reset();
     const auto& history = journal->summaries();
     if (!handler || !state.info.discussionId.empty() || state.info.flowJob || state.info.flowSwitch ||
         (!history.empty() && history.front().id == "flow_system_" + state.info.id)) return;
-    context.insert(0, coordinator ? (automated ? prompts::NAVIGATOR_ROUTING : prompts::NAVIGATOR_DIRECT) : prompts::VOYAGE);
-    context.insert(0, prompts::NAVIGATOR);
-    pendingNavigator.emplace(std::move(context), std::move(handler),
+    context.insert(0, coordinator ? (automated ? prompts::CREWMATE_ROUTING : prompts::CREWMATE_DIRECT) : prompts::DIVE);
+    context.insert(0, prompts::CREWMATE);
+    pendingCrewmate.emplace(std::move(context), std::move(handler),
         [access = memoryAccess, automated] { return !automated && access->load() == MemoryMode::READ_WRITE; },
         false, automated, [access = memoryAccess, notes = std::move(notes)] {
             return access->load() == MemoryMode::OFF ? std::string{} : notes;
@@ -871,7 +872,7 @@ std::string Session::configureTurnTools(ExecutionMode mode, ImplementationPhase 
 }
 
 void Session::continueTurn() {
-    auto navigator = std::exchange(pendingNavigator, {});
+    auto crewmate = std::exchange(pendingCrewmate, {});
     const auto mode = state.info.mode;
     if (executing || state.info.frozen || !state.info.activeImplementationId.empty() ||
         (!state.info.discussionId.empty() && mode != ExecutionMode::SANE))
@@ -897,14 +898,14 @@ void Session::continueTurn() {
             "never blindly repeat a command or assume an approval. Ask if the outcome cannot be verified."}}});
     const auto& summaries = journal->summaries();
     const auto user = std::ranges::find_if(summaries.rbegin(), summaries.rend(), &Message::startsTurn);
-    runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id, {}, false, nullptr, std::move(navigator));
+    runAgent(std::chrono::steady_clock::now(), user == summaries.rend() ? "" : user->id, {}, false, nullptr, std::move(crewmate));
 }
 
 Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mode, std::chrono::steady_clock::time_point startedAt,
     std::vector<Image> images, std::vector<LoadedSkill> loadedSkills, bool saneRequest, bool implementationRequest,
     ImplementationPhase phase, const std::string& recoveryEpoch, std::chrono::steady_clock::time_point graceUntil,
     std::string flowPrompt, nlohmann::json switchConditions) {
-    auto navigator = std::exchange(pendingNavigator, {});
+    auto crewmate = std::exchange(pendingCrewmate, {});
     if (state.info.flowSwitch && (switchConditions.is_null() || flowPrompt.empty() || mode != ExecutionMode::SANE))
         throw std::logic_error("Switch jobs only accept read-only evaluations");
     if (state.info.frozen) throw std::logic_error("Implementation conversation is frozen");
@@ -955,9 +956,9 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
         "and planned code changes, not tool calls or a list of files; intermediate substeps may be incomplete. "
         "Use ask_choice only for an unavoidable choice between substantially different product directions. "
         "Revise the complete plan to reflect this conversation when regenerating it. The UI renders the plan; do not repeat it afterward.";
-    const bool pilot = navigator && (navigator->coordinator || navigator->automated);
+    const bool pilot = crewmate && (crewmate->coordinator || crewmate->automated);
     if (saneRequest && pilot) message.providerText =
-        "Identify the concrete implementation target with the user, then ask a voyage to prepare a Sane Objective Plan without editing files.";
+        "Identify the concrete implementation target with the user, then ask a dive to prepare a Sane Objective Plan without editing files.";
     else if (saneRequest) message.providerText =
         "Sane Implementation request. Inspect the preceding conversation to identify a concrete implementation target. "
         "Do not implement or edit files. If there is no identifiable target, explain that clearly and do not call submit_objective_plan. "
@@ -999,7 +1000,7 @@ Session::SentTurn Session::sendMessage(const std::string& text, ExecutionMode mo
     try {
         state.discussionAgent->append(message);
         appendSkillCalls(message.id, loadedSkills);
-        runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions), std::move(navigator));
+        runAgent(startedAt, message.id, graceUntil, flowTurn, std::move(switchConditions), std::move(crewmate));
     } catch (...) {
         cancel();
         if (state.info.flowSwitch && factory) {
@@ -1032,7 +1033,7 @@ SessionJournal::SubsessionHistory Session::subsessionHistory(const std::string& 
 
 void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const std::string& userId,
         std::chrono::steady_clock::time_point graceUntil, bool flowTurn, nlohmann::json switchConditions,
-        std::optional<Agent::Navigator> navigator) {
+        std::optional<Agent::Crewmate> crewmate) {
     if (state.info.discussionId.empty() && !state.info.flowSwitch) {
         input = std::make_shared<DiscussionInput>();
         state.discussionAgent->setDiscussionInput([slot = input] {
@@ -1067,7 +1068,7 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     if (factory && permissionHandler && state.info.discussionId.empty() && !state.info.flowSwitch && !userId.empty()) {
         const auto& history = journal->summaries();
         const bool allowFlows = !flowTurn && (history.empty() || history.front().id != "flow_system_" + state.info.id);
-        const bool delegate = subsessionDepth && !(navigator && (navigator->coordinator || navigator->automated));
+        const bool delegate = subsessionDepth && !(crewmate && (crewmate->coordinator || crewmate->automated));
         subsessions = delegate ? std::make_shared<TurnSubsessions>(directory, state.info, userId, factory,
             permissionHandler, eventHandler, *state.discussionAgent, subsessionDepth, allowFlows) : nullptr;
         state.discussionAgent->setSubsessions(subsessions);
@@ -1075,10 +1076,10 @@ void Session::runAgent(std::chrono::steady_clock::time_point startedAt, const st
     executionReasoning = state.info.reasoning;
     if (!state.info.flowSwitch) prepareAutomaticCompaction();
     executionStartedAt = startedAt;
-    if (flowTurn) navigator.reset();
-    if (navigator) navigator->slop = state.info.mode == ExecutionMode::SLOP;
+    if (flowTurn) crewmate.reset();
+    if (crewmate) crewmate->slop = state.info.mode == ExecutionMode::SLOP;
     // A validation reply is ordinary prose, even if it happens to contain verdict JSON.
-    execution = state.discussionAgent->run(startedAt, flowTurn && !isValidation(), {}, std::move(switchConditions), std::move(navigator));
+    execution = state.discussionAgent->run(startedAt, flowTurn && !isValidation(), {}, std::move(switchConditions), std::move(crewmate));
     executing = true;
 }
 

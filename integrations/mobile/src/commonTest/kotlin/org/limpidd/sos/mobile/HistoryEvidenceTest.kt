@@ -543,7 +543,7 @@ class HistoryEvidenceTest {
     @Test
     fun memoryActivityHasOneMarkerForLiveCallsAndCollapsedHistory() {
         val names = listOf("memory_read", "memory_save", "memory_update", "memory_delete",
-            "navigator_memory", "voyage_memory")
+            "crewmate_memory", "dive_memory")
         val live = obj("role" to "assistant", "content" to names.map {
             obj("type" to "tool_call", "toolName" to it, "callId" to it)
         })
@@ -556,9 +556,25 @@ class HistoryEvidenceTest {
         val legacy = obj("count" to names.size, "kinds" to listOf("tools"))
         assertEquals(setOf("memory"), activityKinds(legacy, row.items))
         assertEquals(setOf("tools", "memory"), activityKinds(legacy, row.items.take(1)))
-        val ordinary = listOf(obj("toolName" to "memory_list"), obj("toolName" to "navigator_note"), obj("toolName" to "read"))
+        val ordinary = listOf(obj("toolName" to "memory_list"), obj("toolName" to "crewmate_note"), obj("toolName" to "read"))
         assertEquals(setOf("tools", "read"), activityKinds(emptyRecord, ordinary))
         assertEquals(setOf("tools", "read", "memory"), activityKinds(emptyRecord, ordinary + row.items))
+    }
+
+    @Test
+    fun legacyMemoryActivityKeepsRecordedNamesAndArguments() {
+        val text = "Navigator, voyage and navigator_memory are part of the note."
+        val names = listOf("navigator_memory", "voyage_memory")
+        val saved = obj("role" to "activity", "count" to names.size, "kinds" to listOf("tools"),
+            "activities" to names.map {
+                obj("kind" to "tool", "toolName" to it, "callId" to it, "arguments" to obj("text" to text))
+            })
+        val row = project(listOf(saved)).single() as ActivityRow
+        assertEquals(setOf("memory"), activityKinds(row.summary, row.items))
+        assertEquals(names, row.items.map { it.str("toolName") })
+        assertTrue(row.items.all { it.obj("arguments").str("text") == text })
+        val external = obj("toolName" to "mcp_navigator_memory", "mcp_tool" to "navigator_memory")
+        assertEquals(setOf("tools"), activityKinds(emptyRecord, listOf(external)))
     }
 
     @Test

@@ -4686,7 +4686,7 @@ class MobileUiTest {
         val mode = mutableStateOf(MemoryMode.OFF)
         val row = ActivityRow("group", items = listOf(obj("toolName" to "memory_read"),
             obj("toolName" to "memory_save", "result" to obj("isError" to true)),
-            obj("toolName" to "navigator_memory"), obj("toolName" to "voyage_memory"), obj("toolName" to "bash")))
+            obj("toolName" to "crewmate_memory"), obj("toolName" to "dive_memory"), obj("toolName" to "bash")))
         compose.runOnIdle {
             val controller = ViewModelProvider(compose.activity)[MobileViewModel::class.java].controller
             compose.activity.setContent {
@@ -4707,8 +4707,8 @@ class MobileUiTest {
         compose.onNodeWithText("Activity").performClick()
         assertLabelColor("memory_read · Pending", Depth.toArgb())
         assertLabelColor("memory_save · Failed", Depth.toArgb())
-        assertLabelColor("navigator_memory · Pending", Depth.toArgb())
-        assertLabelColor("voyage_memory · Pending", Depth.toArgb())
+        assertLabelColor("crewmate_memory · Pending", Depth.toArgb())
+        assertLabelColor("dive_memory · Pending", Depth.toArgb())
         assertLabelColor("bash · Pending", Coral.toArgb())
         for (selection in MemoryMode.entries) {
             compose.runOnIdle { mode.value = selection }

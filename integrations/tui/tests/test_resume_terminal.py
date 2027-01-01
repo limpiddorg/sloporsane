@@ -44,17 +44,18 @@ class ResumeApp(App):
 
 
 class ResumeTerminalTest(unittest.IsolatedAsyncioTestCase):
-    async def test_navigator_conversations_never_appear_in_resume_or_preview(self):
+    async def test_crewmate_conversations_never_appear_in_resume_or_preview(self):
         app = ResumeApp()
         async with app.run_test() as pilot:
             screen = app.screen
-            hidden = [dict(session("direct", 300, 10), voyage=True), dict(session("voyage", 200), voyage=True)]
-            screen.set_sessions([*hidden, session("ordinary", 100)])
+            hidden = [dict(session("direct", 300, 10), dive=True, voyage=True),
+                      dict(session("dive", 200), dive=True), dict(session("legacy", 150), voyage=True)]
+            screen.set_sessions([*hidden, dict(session("ordinary", 100), dive=False, voyage=False)])
             await pilot.pause()
             options = screen.query_one(OptionList)
             self.assertEqual(options.option_count, 1)
             self.assertEqual(screen.selected_id, "ordinary")
-            screen.update_sessions(hidden, {"voyage": {"working": True}})
+            screen.update_sessions(hidden, {"dive": {"working": True}})
             await pilot.pause()
             self.assertEqual(options.option_count, 0)
             self.assertIsNone(screen.selected_id)

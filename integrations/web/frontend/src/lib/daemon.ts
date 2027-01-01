@@ -4,7 +4,8 @@ import { restoredDraft } from './attachments';
 import { finalReply } from './activity';
 import { portalRelease } from './updates';
 import type { FlowState } from './flows/types';
-import type { NavigatorState } from './navigators/types';
+import type { CrewmateState } from './crewmates/types';
+import { crewmateReply, legacyCrewmateRequest, projectDiveOrigins, withCrewmateId } from './crewmateProtocol';
 export type Payload = Record<string, any>;
 export interface RecordMessage extends Payload {
   id: string; role: string; content: Payload[]; textPart?: number; legacyPart?: number; liveReply?: boolean;
@@ -23,7 +24,7 @@ interface LiveCommand { callId: string; command: string; status: string; visible
 export interface LiveState {
   flows: FlowState;
   flowRevision?: number;
-  navigators: NavigatorState;
+  crewmates: CrewmateState;
   fileKey?: string;
   connected: boolean; restoring: boolean; navigating: boolean; running: boolean; error: string;
   connecting: boolean; reconnecting: boolean; sessionLost: boolean;
@@ -44,34 +45,34 @@ export interface LiveState {
 export function emptyState(): LiveState {
   return { connected: false, restoring: false, navigating: false, running: false, error: '', info: {}, session: null,
     connecting: false, reconnecting: false, sessionLost: false, recovery: null,
-    navigators: { navigators: [], flows: [] },
+    crewmates: { crewmates: [], flows: [] },
     sessions: [], sessionActivity: {}, flows: { flows: [], runs: [], tasks: [], queues: [] }, messages: [], outgoing: null, commands: [], page: { first: '', last: '', hasOlder: false, hasNewer: false },
     permission: null, activityPermissions: {}, question: null, summary: null, retry: null, threads: {}, startedAt: 0, sendDeadline: 0, providerAuth: null, mcpAuth: null,
     implementation: null, versions: [], review: null, revisionReview: null, reviewPending: false };
 }
 
 const logbookPageSize = 50;
-function navigatorState(previous: NavigatorState, state: NavigatorState, navigatorId?: string, before?: string): NavigatorState {
-  const cached = new Map(previous.navigators.map(nav => [nav.id, nav]));
-  const navigators = state.navigators.map(nav => {
-    const old = cached.get(nav.id);
-    const page = nav.logbook;
-    if (!page) return nav;
+function crewmateState(previous: CrewmateState, state: CrewmateState, crewmateId?: string, before?: string): CrewmateState {
+  const cached = new Map(previous.crewmates.map(crew => [crew.id, crew]));
+  const crewmates = state.crewmates.map(crew => {
+    const old = cached.get(crew.id);
+    const page = crew.logbook;
+    if (!page) return crew;
     const logbookEnd = page.length < logbookPageSize;
-    if (before && nav.id === navigatorId) {
+    if (before && crew.id === crewmateId) {
       // Only append to the cursor we requested. A repeat or obsolete reply must not duplicate entries.
       if (!old || old.logbook?.at(-1)?.id !== before)
-        return { ...nav, logbook: old?.logbook ?? [], logbookEnd: old?.logbookEnd };
-      return { ...nav, logbook: [...old.logbook, ...page], logbookEnd };
+        return { ...crew, logbook: old?.logbook ?? [], logbookEnd: old?.logbookEnd };
+      return { ...crew, logbook: [...old.logbook, ...page], logbookEnd };
     }
     // Until the first Older request, the component can infer the end from the snapshot itself.
     // Keep paged history across live refreshes only if there is no gap in insertion order.
-    if (logbookEnd || old?.logbookEnd === undefined) return nav;
+    if (logbookEnd || old?.logbookEnd === undefined) return crew;
     const overlap = old.logbook.findIndex(entry => entry.id === page.at(-1)?.id);
-    if (overlap < 0) return nav;
-    return { ...nav, logbook: [...page, ...old.logbook.slice(overlap + 1)], logbookEnd: old.logbookEnd };
-  });
-  return { ...state, navigators };
+    if (overlap < 0) return crew;
+    return { ...crew, logbook: [...page, ...old.logbook.slice(overlap + 1)], logbookEnd: old.logbookEnd };
+  }).map(projectDiveOrigins);
+  return { ...state, crewmates };
 }
 
 // A transfer is committed only after all correlated parts and the declared count match.
@@ -141,6 +142,7 @@ export class DaemonConnection {
   private stableTimer?: ReturnType<typeof setTimeout>;
   private probeTimer?: ReturnType<typeof setTimeout>;
   private catalogVersion = '';
+  private legacyCrewmates = false;
   private sessionRefresh?: Promise<Payload>;
   private restoringConnection = false;
   private restoreRequest = '';
@@ -286,8 +288,8 @@ export class DaemonConnection {
   private resetSession() {
     this.leaveAttachment();
     if (this.restoringConnection) this.restored();
-    const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision, navigators } = this.state;
-    this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision, navigators };
+    const { connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision, crewmates } = this.state;
+    this.state = { ...emptyState(), connected, info, sessions, sessionActivity, providerAuth, mcpAuth, fileKey, flows, flowRevision, crewmates };
   }
   close() {
     this.autoReconnect = false; this.clearTimers(); this.detach();
@@ -334,8 +336,10 @@ export class DaemonConnection {
       return Promise.reject(new Error('Not connected to sosd.'));
     const resuming = type === 'session.attach' && this.resumeId && fields.sessionId === this.resumeId && !this.restoreRequest;
     const resettingBridge = blockingHistory && type === 'session.new';
-    if (this.restoringConnection && !resuming && !resettingBridge && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list', 'navigator.list'].includes(type))
+    if (this.restoringConnection && !resuming && !resettingBridge && !['session.list', 'session.history', 'btw.list', 'implementation.state', 'flow.list', 'crewmate.list'].includes(type))
       return Promise.reject(new Error('Wait for the session to be restored before making changes.'));
+    if (!this.state.info.crewmates && (type.startsWith('crewmate.') || (type === 'message.send' && fields.crewmateId)))
+      return Promise.reject(new Error('Crewmates are unavailable on this daemon.'));
     if (this.pending.size >= 64) return Promise.reject(new Error('Too many pending requests.'));
     if (typeof fields.text === 'string' && new TextEncoder().encode(fields.text).length > 100000)
       return Promise.reject(new Error('Message exceeds the daemon text limit of 100,000 bytes.'));
@@ -369,8 +373,10 @@ export class DaemonConnection {
       // Retain only the prompt identity for acknowledgement, never its entered values.
       const questionId = ['question.reply', 'question.reject', 'bash_prompt.reply', 'bash_prompt.reject'].includes(type) ? fields.questionId : undefined;
       this.pending.set(requestId, { type, questionId, resolve, reject, timer });
-      try { this.socket!.send(JSON.stringify({ ...fields, type, requestId })); }
-      catch (error) { this.pending.delete(requestId); clearTimeout(timer); reject(error); return; }
+      try {
+        const request = { ...fields, type, requestId };
+        this.socket!.send(JSON.stringify(this.legacyCrewmates ? legacyCrewmateRequest(request) : request));
+      } catch (error) { this.pending.delete(requestId); clearTimeout(timer); reject(error); return; }
       if (sending) {
         this.executionRequest = requestId; state.startedAt = Date.now();
         state.outgoing = { id: `outgoing:${requestId}`, role: 'user', metadata: { mode: fields.mode },
@@ -478,7 +484,8 @@ export class DaemonConnection {
   }
   private updateInfo(info: Payload | undefined) {
     if (!info) return;
-    this.state.info = info;
+    this.legacyCrewmates = !!info.navigators && !info.crewmates;
+    this.state.info = this.legacyCrewmates ? { ...info, crewmates: true } : info;
     const wait = info.send_wait_ms;
     if (typeof wait === 'number') this.state.sendDeadline = wait > 0 ? performance.now() + wait : 0;
     if (info.execution_model || info.auto_plan_running) this.state.running = true;
@@ -515,6 +522,7 @@ export class DaemonConnection {
   }
   receive(event: Payload) {
     if (!event || typeof event.type !== 'string') throw new Error('Invalid daemon event.');
+    if (event.type === 'navigator.state' || event.type === 'crewmate.state') event = crewmateReply(event);
     const type = event.type;
     // Neither request results nor subscribed UI events may expose a turn secret.
     const token = event.steeringToken;
@@ -537,6 +545,7 @@ export class DaemonConnection {
       if (event.parts !== parts.length) throw new Error('Incomplete flow state.');
       event.state = JSON.parse(parts.join(''));
     }
+    if (type === 'flow.state' && event.state?.flows) event.state = { ...event.state, flows: event.state.flows.map(withCrewmateId) };
     // Never publish private previews or explanations to chat subscribers, even after a timeout.
     if (type === 'workspace.image' || type === 'workspace.preview' || type === 'workspace.video' || type === 'changes.explained' ||
         type === 'message.image' || type === 'desktop.image' || type === 'desktop.view') {
@@ -586,16 +595,19 @@ export class DaemonConnection {
         if (event.session && !(this.state.summary && !this.state.summary.automatic)) this.deadline(30000);
         else if (!event.session) this.restored();
       }
+      // Select the wire dialect before the first catalog request, including on reconnect.
+      this.updateInfo(event.info ?? {});
       this.background('session.list');
       if (event.info?.agent_flows) this.background('flow.list');
-      if (event.info?.navigators) this.background('navigator.list');
-      else this.state.navigators = emptyState().navigators;
+      if (this.state.info.crewmates) this.background('crewmate.list');
+      else this.state.crewmates = emptyState().crewmates;
       if (event.session) this.background('btw.list', { sessionId: event.session.id });
       // Only a visible tab may reclaim a lost attachment. A retained bridge restores itself.
       else if (this.resumeId && (typeof document === 'undefined' || !document.hidden)) this.resumeSession();
+    } else if (type !== 'session.attach_started' && type !== 'session.history_chunk' && type !== 'session.attached') {
+      // The header describes the destination, but the previous conversation is still on screen.
+      this.updateInfo(event.info);
     }
-    // The header describes the destination, but the previous conversation is still on screen.
-    if (type !== 'session.attach_started' && type !== 'session.history_chunk' && type !== 'session.attached') this.updateInfo(event.info);
     if (type === 'auth.started') this.state.providerAuth = event;
     if (type === 'auth.saved' || type === 'auth.cancelled') this.state.providerAuth = null;
     if (type === 'mcp.cancelled') this.state.mcpAuth = null;
@@ -688,7 +700,7 @@ export class DaemonConnection {
         // The attachment header predates recordOpen. A catalog update can already
         // have cleared its flag by the time the complete page is on screen.
         if (changed || opening) {
-          if (this.state.info.navigators) this.background('navigator.list');
+          if (this.state.info.crewmates) this.background('crewmate.list');
           const reply = opening && this.state.session?.id === event.sessionId &&
             this.state.session?.unseenCompletion === true && !this.state.page.hasNewer &&
             !this.state.running && !this.state.info.implementation_view && finalReply(records);
@@ -706,15 +718,15 @@ export class DaemonConnection {
         } else if (this.state.info.implementation_view) this.background('implementation.state', { sessionId: event.sessionId });
       }
       this.settle(event);
-    } else if (type === 'navigator.state') {
-      this.state.navigators = navigatorState(this.state.navigators, event.state, event.navigatorId, event.before);
+    } else if (type === 'crewmate.state') {
+      this.state.crewmates = crewmateState(this.state.crewmates, event.state, event.crewmateId, event.before);
     } else if (type === 'flow.state') {
       // An older refresh must not resurrect acknowledged results or decision actions.
       if (event.flowRevision < (this.state.flowRevision ?? 0)) { this.settle(event); return; }
       this.state.flows = { ...event.state, receivedAt: performance.now() };
       this.state.flowRevision = event.flowRevision;
     } else if (type === 'session.listed' || type === 'sessions.changed') {
-      if (type === 'sessions.changed' && this.state.info.navigators) this.background('navigator.list');
+      if (type === 'sessions.changed' && this.state.info.crewmates) this.background('crewmate.list');
       if (event.flowRevision !== undefined && event.flowRevision !== this.state.flowRevision && this.state.info.agent_flows)
         this.background('flow.list');
       this.state.sessionActivity = event.activity ?? {};
@@ -728,6 +740,7 @@ export class DaemonConnection {
         if (typeof remaining === 'number') activity.expiry = received + remaining;
       }
       if (Array.isArray(event.sessions)) {
+        event.sessions = event.sessions.map(session => session.voyage && !session.dive ? { ...session, dive: true } : session);
         this.state.sessions = event.sessions;
         this.catalogVersion = event.catalogVersion ?? '';
       } else if (event.catalogChanged) this.background('session.list');
@@ -745,7 +758,7 @@ export class DaemonConnection {
     } else if (type === 'session.created') {
       this.state.session = event.session; this.state.running = true;
       this.background('session.list');
-      if (this.state.info.navigators) this.background('navigator.list');
+      if (this.state.info.crewmates) this.background('crewmate.list');
     } else if (type === 'worktree.switched') {
       if (!this.state.session) {
         if (typeof event.sessionId !== 'string' || !event.sessionId) throw new Error('Missing worktree session identity.');

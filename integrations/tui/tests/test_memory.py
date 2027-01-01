@@ -22,8 +22,9 @@ FULL = {**ITEM, "content": "[literal] text\nAnother line"}
 
 class MemoryActivityTest(unittest.TestCase):
     def test_legacy_summary_only_adds_memory_for_known_rows(self):
-        for name, expected in (("memory_read", True), ("navigator_memory", True), ("voyage_memory", True),
-                               ("memory_list", False), ("mcp_memory_save", False), ("navigator_note", False)):
+        for name, expected in (("memory_read", True), ("crewmate_memory", True), ("dive_memory", True),
+                               ("navigator_memory", True), ("voyage_memory", True), ("memory_list", False),
+                               ("mcp_memory_save", False), ("crewmate_note", False), ("navigator_note", False)):
             drawer = HistoryActivity({"id": "group", "kinds": ["tools"],
                                       "activities": [{"kind": "tool", "toolName": name}]})
             self.assertEqual(drawer.toggle.has_memory, expected)
@@ -89,7 +90,7 @@ class MemoryTest(unittest.IsolatedAsyncioTestCase):
         self.send.assert_not_awaited()
 
     async def test_memory_activity_square_and_tool_colors(self):
-        names = ("memory_read", "memory_save", "memory_update", "memory_delete", "navigator_memory", "voyage_memory")
+        names = ("memory_read", "memory_save", "memory_update", "memory_delete", "crewmate_memory", "dive_memory")
         self.app.display_message({"id": "calls", "role": "assistant", "content": [
             {"type": "tool_call", "toolName": name, "callId": name, "arguments": {}} for name in names]})
         self.app.display_message({"id": "results", "role": "tool", "content": [
