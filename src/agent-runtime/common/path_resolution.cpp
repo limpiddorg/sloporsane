@@ -25,6 +25,7 @@ std::filesystem::path PathResolution::authFile() { return dataDirectory() / "aut
 std::filesystem::path PathResolution::memoryFile() { return dataDirectory() / "memory.sqlite"; }
 std::filesystem::path PathResolution::daemonTokenFile() { return dataDirectory() / "daemon-token-digests"; }
 std::filesystem::path PathResolution::webhooksFile() { return dataDirectory() / "webhooks.json"; }
+std::filesystem::path PathResolution::managedWebhooksDirectory() { return dataDirectory() / "webhooks"; }
 std::filesystem::path PathResolution::configFile() { return configDirectory() / "config.json"; }
 std::filesystem::path PathResolution::skillsDirectory() { return configDirectory() / "skills"; }
 std::filesystem::path PathResolution::sessionsDirectory() { return stateDirectory() / "sessions"; }

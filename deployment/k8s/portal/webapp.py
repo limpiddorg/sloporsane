@@ -22,6 +22,8 @@ import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
+from webhooks import unique_fields
+
 
 MAX_FRAME = 16 * 1024 * 1024
 MAX_CONNECTIONS = 32
@@ -237,6 +239,18 @@ class ManagedWeb:
                 raise ValueError('WebSocket text required')
             if len(text.encode()) > MAX_FRAME:
                 raise ValueError('WebSocket frame too large')
+            # Only portal-owned connections may provision or deliver webhooks.
+            # Decode escaped keys and names, and reject ambiguous JSON before
+            # forwarding the original frame to the native bridge.
+            try:
+                command = json.loads(text, object_pairs_hook=unique_fields)
+            except (ValueError, RecursionError):
+                raise ValueError('Invalid browser command') from None
+            kind = command.get('type') if isinstance(command, dict) else None
+            if not isinstance(kind, str) or not kind.isascii() or not kind.isprintable() or kind in (
+                    'crewmate.webhookProfile', 'navigator.webhookProfile', 'crewmate.ingest', 'navigator.ingest'):
+                raise ValueError('Invalid browser command')
+            del command
             await asyncio.wait_for(upstream.send(text), 5)
 
     @staticmethod

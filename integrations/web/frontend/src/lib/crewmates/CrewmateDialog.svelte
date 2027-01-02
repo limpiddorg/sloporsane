@@ -3,14 +3,14 @@
   import { modal } from '../ui/overlays';
   import Icon from '../ui/Icon.svelte';
 
-  let { title, onclose, children, wide = false, busy = false, describedBy }: {
-    title: string; onclose: () => void; children: Snippet; wide?: boolean; busy?: boolean; describedBy?: string;
+  let { title, icon, onclose, children, wide = false, busy = false, describedBy }: {
+    title: string; icon?: Snippet; onclose: () => void; children: Snippet; wide?: boolean; busy?: boolean; describedBy?: string;
   } = $props();
   let dialog: HTMLDialogElement;
   export function close() { dialog.close(); }
   onMount(() => {
     dialog.showModal();
-    dialog.querySelector<HTMLElement>('input, [data-initial-focus]')?.focus();
+    dialog.querySelector<HTMLElement>('input, [data-initial-focus], .ds-select > button')?.focus();
   });
 </script>
 
@@ -24,10 +24,14 @@
       dialog.close();
     }
   }}>
-  <header>
-    <h2>{title}</h2>
-    <button class="icon-control" type="button" aria-label="Close" disabled={busy} onclick={close}><Icon name="close" /></button>
-  </header>
+  {#if icon}
+    <h2 class="with-icon">{@render icon()}{title}</h2>
+  {:else}
+    <header>
+      <h2>{title}</h2>
+      <button class="icon-control" type="button" aria-label="Close" disabled={busy} onclick={close}><Icon name="close" /></button>
+    </header>
+  {/if}
   {@render children()}
 </dialog>
 
@@ -36,4 +40,5 @@
   dialog.wide { width: min(44.5rem, calc(100vw - 2 * var(--viewport-gutter))); }
   header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-5) var(--modal-padding); margin-inline: calc(-1 * var(--modal-padding)); border-bottom: 1px solid var(--border-default); }
   h2 { font-size: var(--text-section); }
+  .with-icon { display: flex; align-items: center; gap: var(--space-4); padding-top: var(--modal-padding); }
 </style>

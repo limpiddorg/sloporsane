@@ -4715,6 +4715,42 @@ TEST_F(SessionTest, CrewmateDeletionMigratesLegacyTombstonesOnceAtRegistryStartu
     }
 }
 
+TEST_F(SessionTest, CrewmateMcpListUsesLaunchWorkspaceWhileAnUnrelatedConversationIsAttached) {
+    prepareImplementationRepository();
+    mcp::ConfigStore(directory).save({"launch", mcp::Scope::WORKSPACE, mcp::Local{{"fake-server"}}});
+    mcp::ConfigStore(configurationDirectory).save({"attached", mcp::Scope::WORKSPACE, mcp::Local{{"fake-server"}}});
+    std::string sessionId, owner, foreign;
+    {
+        SessionRegistry writer(directory / "sessions", factory());
+        auto metadata = info();
+        metadata.workspace = configurationDirectory;
+        sessionId = writer.create(metadata)->getInfo().id;
+        owner = writer.crewmates().apply(directory.string(), crewmateDraft(), writer.flows());
+        foreign = writer.crewmates().apply(configurationDirectory.string(), crewmateDraft(), writer.flows());
+    }
+    for (bool remote : {false, true}) healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        if (remote) co_await receiveEvent(client);
+        else co_await configureCrewmateClient(client, directory.string());
+        co_await client.send({{"type", "session.attach"}, {"sessionId", sessionId}});
+        co_await discussionEvent(client, "session.attached");
+        co_await client.send({{"type", "mcp.list"}, {"requestId", "profile"}, {"crewmateId", owner},
+            {"workspace", configurationDirectory.string()}});
+        const auto profile = co_await discussionEvent(client, "mcp.listed");
+        EXPECT_EQ(profile.at("requestId"), "profile");
+        EXPECT_EQ(profile.at("workspace"), directory.string());
+        EXPECT_EQ(profile.at("servers").at(0).at("name"), "launch");
+        co_await client.send({{"type", "mcp.list"}, {"requestId", "foreign"}, {"crewmateId", foreign}});
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "foreign");
+        co_await client.send({{"type", "mcp.list"}, {"requestId", "empty"}, {"crewmateId", ""}});
+        EXPECT_EQ((co_await discussionEvent(client, "request.failed")).at("requestId"), "empty");
+        co_await client.send({{"type", "mcp.list"}, {"workspace", directory.string()}});
+        const auto ordinary = co_await discussionEvent(client, "mcp.listed");
+        EXPECT_EQ(ordinary.at("workspace"), configurationDirectory.string());
+        EXPECT_EQ(ordinary.at("servers").at(0).at("name"), "attached");
+        co_await client.send({{"type", "integration.close"}});
+    }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, {}, remote);
+}
+
 TEST_F(SessionTest, CrewmateRejectsConflictingEditsAndDivesOutsideTheLaunchWorkspace) {
     std::string crewmateId;
     healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
@@ -5022,6 +5058,14 @@ protected:
             {"conversation", {"T123", "C123", "1700000000.000001"}}, {"sender", "U123"},
             {"text", "Check café migration\n/permissions danger"},
             {"timestamp", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()).time_since_epoch().count()}};
+    }
+
+    json managedProfile() const {
+        return {{"type", "crewmate.webhookProfile"}, {"requestId", "03000000-0000-4000-8000-100000000000"},
+            {"crewmateId", owner}, {"account", "tenant"}, {"portal", "https://portal.example.test"}, {"key", key},
+            {"sources", json::array({
+                {{"source", "slack"}, {"senders", {"U123"}}, {"scope", {"T123", "C123"}}, {"replies", true}},
+                {{"source", "issues"}, {"senders", {"U123"}}, {"scope", json::array()}, {"replies", false}}})}};
     }
 
     json signedRequest(const json& event) {
@@ -5335,6 +5379,164 @@ TEST_F(CrewmateWebhookTest, RejectsInvalidSignaturesPolicyScopeAndForgedDestinat
     SessionRegistry restored(directory / "sessions", factory());
     EXPECT_TRUE(restored.list().empty());
     EXPECT_TRUE(restored.crewmates().logbook(directory.string(), owner).empty());
+}
+
+TEST_F(CrewmateWebhookTest, ManagedProvisioningPinsOwnerAndOriginWithoutReplacingLegacyPolicy) {
+    const auto path = policy.parent_path() / "webhooks" / (owner + ".json");
+    const auto legacy = json::parse(std::ifstream(policy));
+    const auto profile = managedProfile();
+    const auto provision = [&](ConnectionSocket& client, json request, std::string expected) -> asio::awaitable<void> {
+        co_await client.send(request);
+        const auto response = co_await discussionEvent(client, expected);
+        EXPECT_EQ(response.at("requestId"), request.at("requestId"));
+        EXPECT_FALSE(response.contains("state"));
+        EXPECT_FALSE(response.dump().contains(request.at("key").get<std::string>()));
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await provision(client, profile, "crewmate.webhookMissing");
+    }, configurationDirectory);
+    EXPECT_FALSE(fs::exists(path));
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        auto alias = profile;
+        alias["type"] = "navigator.webhookProfile";
+        co_await provision(client, alias, "request.failed");
+        EXPECT_FALSE(fs::exists(path));
+        co_await provision(client, profile, "crewmate.webhookConfigured");
+        co_await provision(client, profile, "crewmate.webhookConfigured");
+        const json mismatches{{"key", std::string(64, 'b')}, {"account", "another"}, {"portal", "https://other.example.test"}};
+        for (const auto& [field, value] : mismatches.items()) {
+            auto changed = profile;
+            changed[field] = value;
+            co_await provision(client, changed, "request.failed");
+        }
+    });
+    struct stat status{};
+    ASSERT_EQ(::stat(path.c_str(), &status), 0);
+    EXPECT_EQ(status.st_mode & 07777, 0600);
+    EXPECT_EQ(json::parse(std::ifstream(path)).at("key"), key);
+    EXPECT_EQ(json::parse(std::ifstream(policy)), legacy);
+    EXPECT_TRUE(router->inputs.empty());
+    EXPECT_TRUE(provider->inputs.empty());
+}
+
+TEST_F(CrewmateWebhookTest, ManagedMissingOwnerRequiresVerifiedDeliveryAndOnlyCleansAnOrphan) {
+    const auto path = policy.parent_path() / "webhooks" / (owner + ".json");
+    const auto profile = managedProfile();
+    configureWebhook(profile);
+    const auto legacy = signedRequest(slack);
+    const auto token = std::string(64, 'b');
+    slack.update({{"managed", true}, {"replyToken", token}});
+    const auto delivery = signedRequest(slack);
+    const auto missing = [&](ConnectionSocket& client, const json& request) -> asio::awaitable<void> {
+        co_await client.send(request);
+        const auto response = co_await discussionEvent(client, "crewmate.webhookMissing");
+        EXPECT_EQ(response.at("requestId"), request.at("requestId"));
+        EXPECT_FALSE(response.contains("state") || response.contains("status"));
+        EXPECT_FALSE(response.dump().contains(key) || response.dump().contains(token));
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await missing(client, profile);
+        co_await missing(client, delivery);
+    }, configurationDirectory);
+    ASSERT_TRUE(fs::exists(path)); // Still active in the original workspace.
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await client.send({{"type", "crewmate.delete"}, {"requestId", "remove"}, {"crewmateId", owner},
+            {"revision", 1}, {"permanent", true}});
+        co_await discussionEvent(client, "crewmate.state");
+        auto tampered = delivery;
+        tampered["body"] = slack.dump() + " ";
+        co_await ingest(client, tampered, "rejected");
+        co_await ingest(client, legacy, "rejected");
+        auto mismatch = profile;
+        mismatch["account"] = "other";
+        co_await client.send(mismatch);
+        co_await discussionEvent(client, "request.failed");
+        EXPECT_TRUE(fs::exists(path));
+        co_await missing(client, delivery);
+        EXPECT_FALSE(fs::exists(path));
+        co_await missing(client, profile);
+    });
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_TRUE(fs::exists(policy));
+    EXPECT_TRUE(router->inputs.empty());
+    EXPECT_TRUE(provider->inputs.empty());
+}
+
+TEST_F(CrewmateWebhookTest, ManagedPolicyFailsClosedOnUnsafeSettingsAndScopeOrTokenMismatch) {
+    auto profile = managedProfile();
+    for (const auto* url : {"http://portal.test", "https://login@portal.test", "https://portal.test/elsewhere", "https://portal.test?path="}) {
+        auto invalid = profile;
+        invalid["portal"] = url;
+        EXPECT_THROW(configureWebhook(invalid), std::invalid_argument);
+    }
+    auto duplicate = profile;
+    duplicate["sources"].push_back(profile["sources"][0]);
+    EXPECT_THROW(configureWebhook(duplicate), std::invalid_argument);
+    auto genericReply = profile;
+    genericReply["sources"][1]["replies"] = true;
+    EXPECT_THROW(configureWebhook(genericReply), std::invalid_argument);
+    configureWebhook(profile);
+    slack["managed"] = true;
+    EXPECT_THROW(verifyWebhook(signedRequest(slack), true), std::invalid_argument);
+    auto generic = slack;
+    generic.update({{"source", "issues"}, {"conversation", {"issue_42"}}});
+    EXPECT_FALSE(verifyWebhook(signedRequest(generic), true).replyGrant);
+    generic["replyToken"] = std::string(64, 'b');
+    EXPECT_THROW(verifyWebhook(signedRequest(generic), true), std::invalid_argument);
+    slack["replyToken"] = std::string(64, 'b');
+    EXPECT_THROW(verifyWebhook(signedRequest(slack)), std::invalid_argument);
+    auto tampered = signedRequest(slack);
+    tampered["body"] = slack.dump() + " ";
+    EXPECT_THROW(verifyWebhook(tampered, true), std::invalid_argument);
+    const json invalid{{"account", "other"}, {"sender", "U999"}, {"source", "other"}, {"crewmateId", "../foreign"},
+        {"managed", false}, {"conversation", {"T123", "C999", "1700000000.000001"}}, {"timestamp", 1},
+        {"text", slack.at("replyToken")}, {"replyToken", std::string(64, 'B')}, {"tool", "other"}};
+    for (const auto& [field, value] : invalid.items()) {
+        auto event = slack;
+        event[field] = value;
+        EXPECT_THROW(verifyWebhook(signedRequest(event), true), std::invalid_argument) << field;
+    }
+    profile["sources"][0]["replies"] = false;
+    configureWebhook(profile);
+    EXPECT_THROW(verifyWebhook(signedRequest(slack), true), std::invalid_argument);
+    slack.erase("replyToken");
+    EXPECT_FALSE(verifyWebhook(signedRequest(slack), true).replyGrant);
+    const auto path = policy.parent_path() / "webhooks" / (owner + ".json");
+    ASSERT_EQ(::chmod(path.c_str(), 0644), 0);
+    EXPECT_THROW(verifyWebhook(signedRequest(slack), true), std::invalid_argument);
+    EXPECT_THROW(configureWebhook(profile), std::invalid_argument);
+}
+
+TEST_F(CrewmateWebhookTest, ManagedTokenStaysOutOfRoutingAndRevocationConsumesTheReplyWithoutPublication) {
+    auto profile = managedProfile();
+    configureWebhook(profile);
+    const auto token = std::string(64, 'b');
+    slack.update({{"managed", true}, {"replyToken", token}});
+    const auto event = verifyWebhook(signedRequest(slack), true);
+    const auto publish = webhookReply(event, {}, directory.string());
+    const auto copy = webhookReply(event, {}, directory.string());
+    ASSERT_TRUE(publish && copy);
+    router->respond = [](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_skip", {{"text", "Already resolved"}});
+        return reply("skipped", "No action needed");
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "accepted");
+    });
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "duplicate");
+    });
+    ASSERT_FALSE(router->inputs.empty());
+    EXPECT_EQ(task(*router).at("webhook"), event.context());
+    for (const auto& input : router->inputs) EXPECT_FALSE(input.dump().contains(token));
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_FALSE(restored.crewmates().logbook(directory.string(), owner).dump().contains(token));
+    profile["sources"] = json::array();
+    configureWebhook(profile);
+    EXPECT_THROW(verifyWebhook(signedRequest(slack), true), std::invalid_argument);
+    EXPECT_THROW(publish("No longer authorized", {}), std::runtime_error);
+    EXPECT_THROW(copy("No retry", {}), std::runtime_error);
+    EXPECT_FALSE(webhookReply(event, {}, directory.string()));
 }
 
 TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsSessionOrLooping) {

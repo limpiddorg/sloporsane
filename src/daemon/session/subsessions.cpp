@@ -706,7 +706,7 @@ TurnSubsessions::Job TurnSubsessions::launch(Lock& lock, const std::string& id, 
         agent->append(std::move(prompt));
         // Follow cancellation down the branch even while an ancestor is still
         // draining a generation or tool. A sibling is never in this chain.
-        auto completion = agent->run(now, flowJob, [this] { return parent.cancelled(); });
+        auto completion = agent->run(now, flowJob, [this] { return parent.cancelled(); }, nullptr, {}, parent.getDisabledMcps());
         lock.lock();
         return {std::move(agent), std::move(completion), &child};
     } catch (const std::exception& error) {

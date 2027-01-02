@@ -200,7 +200,8 @@ void Session::setFlowTools(Agent::FlowHandler handler, ExecutionMode mode) {
 }
 
 void Session::setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated, std::string notes,
-        bool coordinator, std::filesystem::path launchWorkspace, bool completed, bool passiveObservation, bool coordinationRouting) {
+        bool coordinator, std::filesystem::path launchWorkspace, bool completed, bool passiveObservation, bool coordinationRouting,
+        std::set<std::string> disabledMcps) {
     if (executing) throw std::logic_error("Cannot replace Crewmate during execution");
     pendingCrewmate.reset();
     const auto& history = journal->summaries();
@@ -211,6 +212,7 @@ void Session::setCrewmate(std::string context, Agent::CrewmateHandler handler, b
         false, automated, [access = memoryAccess, notes = std::move(notes)] {
             return access->load() == MemoryMode::OFF ? std::string{} : notes;
         }, coordinator, std::move(launchWorkspace), completed, passiveObservation, coordinationRouting);
+    pendingCrewmate->disabledMcps = std::move(disabledMcps);
 }
 
 void Session::setWebhook(bool routing, Agent::WebhookReply reply) {

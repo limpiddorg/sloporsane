@@ -50,6 +50,50 @@ class CrewmateControllerTest {
     }
 
     @Test
+    fun mcpChangesWaitForTheCrewmateCatalogAndNeverChangeGlobalSettings() = runTest {
+        withController(info = info) { controller, (wire) ->
+            fun snapshot(vararg disabled: String) = catalog(Record(reviewer + obj("disabledMcps" to disabled.toList())),
+                Record(other + obj("disabledMcps" to emptyList<String>())))
+            wire.reply(wire.initialList(), "crewmate.state", "state" to snapshot())
+            runCurrent()
+            fun toggle(enabled: Boolean) = controller.crewmateRequest("crewmate.mcps", "crewmateId" to "nav_07",
+                "server" to "Docs", "enabled" to enabled)
+            toggle(false)
+            runCurrent()
+            val request = wire.take("crewmate.mcps")
+            assertEquals(obj("crewmateId" to "nav_07", "server" to "Docs", "enabled" to false), Record(request - "type" - "requestId"))
+            assertEquals(emptySet(), controller.state.value.crewmateCatalog.crewmates.first().disabledMcps)
+            wire.reply(request, "crewmate.state", "state" to snapshot("Docs"))
+            runCurrent()
+            val saved = controller.state.value.crewmateCatalog
+            assertEquals(setOf("Docs"), saved.crewmates.first().disabledMcps)
+            assertEquals(emptySet(), saved.crewmates.last().disabledMcps)
+            toggle(true)
+            runCurrent()
+            wire.reply(wire.take("crewmate.mcps"), "request.failed", "error" to "Server unavailable")
+            runCurrent()
+            assertEquals("Server unavailable", controller.state.value.crewmateError)
+            assertEquals(saved, controller.state.value.crewmateCatalog)
+            wire.assertNoRequest()
+        }
+    }
+
+    @Test
+    fun missingOrMalformedDisabledMcpsNeverEnablesProfileControls() = runTest {
+        for (owner in listOf(reviewer, Record(reviewer + obj("disabledMcps" to false)),
+            Record(reviewer + obj("disabledMcps" to listOf(1))))) {
+            withController(info = info) { controller, (wire) ->
+                wire.reply(wire.initialList(), "crewmate.state", "state" to catalog(owner))
+                runCurrent()
+                assertNull(controller.state.value.crewmateCatalog.crewmates.single().disabledMcps)
+                controller.crewmateRequest("crewmate.mcps", "crewmateId" to "nav_07", "server" to "Docs", "enabled" to false)
+                runCurrent()
+                wire.assertNoRequest()
+            }
+        }
+    }
+
+    @Test
     fun legacyDeletionIsNeitherShownInTheCatalogNorSentToTheDaemon() = runTest {
         val flag = "crewmate_permanent_delete"
         for (legacy in listOf(Record(info - flag), Record(info + obj(flag to false)), Record(info + obj(flag to "true")))) {

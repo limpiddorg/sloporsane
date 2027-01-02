@@ -2209,7 +2209,7 @@
   {/if}
   <div class="native-workspace" bind:clientWidth={workspaceWidth}>
     {#if !choice && crewmatePanelOpen && crewmateId !== null}
-      <CrewmatePanel state={live.crewmates} {crewmateId} section={crewmateSection}
+      <CrewmatePanel state={live.crewmates} {crewmateId} section={crewmateSection} {connection}
         {unreadDives} {waitingDives} onsession={openCrewmateSession} logbookContext={crewmateFocus}
         onselect={selectCrewmate} onedit={changeCrewmate} oncommand={crewmateCommand} ondive={openDive} onMenu={() => sidebarOpen = !sidebarOpen}
         onopenflow={openCrewmateFlow} onback={crewmateSection === 'create' ? () => selectFlow(null)

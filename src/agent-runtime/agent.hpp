@@ -15,6 +15,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <variant>
 
@@ -55,6 +56,7 @@ public:
         bool coordinationRouting = false; // Internal signals must not reach direct Sessions.
         bool webhook = false;
         WebhookReply reply; // Bound to the originating event for this automated dive turn only.
+        std::set<std::string> disabledMcps;
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;
@@ -62,7 +64,8 @@ public:
     void replaceConversation(Conversation replacement);
     std::shared_future<void> run(std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now(),
         bool flowTurn = false, core::CancellationCheck parentCancelled = {}, nlohmann::json switchConditions = nullptr,
-        std::optional<Crewmate> crewmate = {});
+        std::optional<Crewmate> crewmate = {}, std::set<std::string> inheritedDisabledMcps = {});
+    std::set<std::string> getDisabledMcps() const;
     bool isRunning() const;
     void setEventHandler(AgentEventHandler handler);
     void setContextPreparation(ContextPreparation prepare);
@@ -147,6 +150,7 @@ private:
     std::size_t measuredMessages = 0;
     ContextPreparation prepareContext;
     ToolSource toolSource;
+    std::set<std::string> disabledMcps;
     FlowHandler flowHandler;
     bool canWriteFlows = false;
     MemorySource memorySource;

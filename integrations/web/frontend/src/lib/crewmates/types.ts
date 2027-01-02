@@ -1,3 +1,5 @@
+import type { DaemonConnection } from '../daemon';
+
 export interface Note { id: string; text: string }
 export interface Listener {
   id: string;
@@ -68,6 +70,7 @@ export interface Crewmate {
   prompt: string;
   revision: number;
   cocrewmateIds: string[];
+  disabledMcps?: string[];
   flowIds: string[];
   listeners: Listener[];
   memories: Note[];
@@ -84,6 +87,7 @@ export interface CrewmateState {
 }
 
 export interface PanelProps {
+  connection: DaemonConnection;
   state: CrewmateState;
   crewmateId: string;
   section: string;

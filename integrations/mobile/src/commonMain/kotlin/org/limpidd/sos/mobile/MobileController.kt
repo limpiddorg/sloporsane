@@ -426,6 +426,10 @@ internal class MobileController(
             if (source !== connection) return@task
             try {
                 val request = obj(*fields)
+                if (kind == "crewmate.mcps") {
+                    val owner = s.crewmateCatalog.crewmates.find { it.id == request.str("crewmateId") }
+                    require(!legacyCrewmates && owner?.disabledMcps != null) { "Crewmate MCP controls are unavailable." }
+                }
                 val reply = ask(kind, *fields)
                 if (source !== connection) return@task
                 val snapshot = reply.obj("state")

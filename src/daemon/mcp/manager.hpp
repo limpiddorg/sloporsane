@@ -3,6 +3,7 @@
 
 #include "server_connection.hpp"
 #include "preferences.hpp"
+#include <set>
 
 namespace mcp {
 struct ServerList {
@@ -24,7 +25,7 @@ public:
     void trust(const std::string& name, const std::string& identity, bool accepted);
     void authenticate(const std::string& name, const std::string& identity, const Credentials& credentials);
     void connect(const std::string& name, core::CancellationCheck cancelled = {});
-    void prepare(core::CancellationCheck cancelled = {});
+    void prepare(core::CancellationCheck cancelled = {}, const std::set<std::string>& disabled = {});
     void restore(core::CancellationCheck cancelled = {});
     void disconnect(const std::string& name);
     nlohmann::json browse(const std::string& name, const std::string& identity,

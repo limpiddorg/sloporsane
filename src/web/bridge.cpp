@@ -411,6 +411,11 @@ void BrowserIntegration::request(Json value) {
     const auto id = value["requestId"].get<std::string>();
     if (id.empty() || id.size() > 128 || id.starts_with("bridge:") || kind.starts_with("integration.") || kind == "workspace.file")
         throw std::invalid_argument("Invalid browser request");
+    // Managed web authenticates the portal upstream and filters browser frames
+    // there. Local launches and remote web clients have no portal channel.
+    if (config.managedSocket.empty() && (kind == "crewmate.webhookProfile" || kind == "navigator.webhookProfile" ||
+            kind == "crewmate.ingest" || kind == "navigator.ingest"))
+        throw std::invalid_argument("Invalid browser request");
     if (!config.managedSocket.empty() && kind == "auth.start" && value.value("method", "") == "browser")
         throw std::invalid_argument("Use device authorization for a portal daemon");
     if (kind == "message.send" || kind == "dive.decide" || kind == "flow.resume") {

@@ -1,4 +1,5 @@
 #include "integration.hpp"
+#include "../crewmates/crewmate_store.hpp"
 #include "../transport/await_future.hpp"
 #include <asio/co_spawn.hpp>
 #include <iostream>
@@ -43,8 +44,15 @@ asio::awaitable<nlohmann::json> Integration::handleMcp(const IntegrationRequest&
     if (request.mcpRequest->action == mcp::ManagementAction::OAUTH_START) co_return co_await startMcpOAuth(request);
     if (request.mcpRequest->action == mcp::ManagementAction::OAUTH_POLL) co_return co_await pollMcpOAuth(request);
     if (mcpOAuth) throw std::runtime_error("Finish or cancel MCP OAuth before changing server settings");
+    auto workspace = session ? session->getInfo().configurationDirectory() : permissions->root();
+    if (request.type == "mcp.list" && !request.crewmateId.empty()) {
+        // A profile may be open over an unrelated attached conversation.
+        workspace = peer->launchWorkspace;
+        registry.requireWorkspaceAvailable(workspace);
+        registry.crewmates().requireActive(workspace.string(), request.crewmateId);
+    }
     mcpCancellation = std::make_shared<std::atomic<bool>>(false);
-    auto job = std::async(std::launch::async, [connections = mcps, workspace = session ? session->getInfo().configurationDirectory() : permissions->root(),
+    auto job = std::async(std::launch::async, [connections = mcps, workspace,
         command = *request.mcpRequest, cancel = mcpCancellation] {
         return mcp::manage(*connections, workspace, command, [cancel] { return cancel->load(); });
     });

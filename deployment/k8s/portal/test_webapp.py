@@ -149,6 +149,37 @@ class ManagedWebTest(unittest.IsolatedAsyncioTestCase):
                                                         page if page is not None else self.page, attempt))
         return socket
 
+    async def test_private_commands_cannot_use_browser_mtls_proxy(self):
+        frames = [json.dumps({'type': f'{prefix}.{name}', 'requestId': 'private', 'key': 'not-for-logs'})
+                  for prefix in ('crewmate', 'navigator') for name in ('webhookProfile', 'ingest')]
+        frames.extend([
+            r'{"ty\u0070e":"crewmate.\u0077ebhookProfile"}',
+            r'{"type":"navigator.\u0069ngest"}',
+            r'{"type":"session.list","\u0074ype":"crewmate.webhookProfile"}',
+            r'{"type":"crewmate.webhookProfile","type":"session.list"}',
+            '\ufeff{"type":"crewmate.webhookProfile"}',
+            r'{"type":"crewmate.webhookProfile\u0000"}',
+            r'{"type":"crewmate.\u200bwebhookProfile"}',
+            '{"type":["crewmate.webhookProfile"]}', '[]', '{}', 'not json',
+        ])
+        for text in frames:
+            with self.subTest(text=text):
+                socket, worker = AsyncMock(), AsyncMock()
+                socket.receive.side_effect = [{'type': 'websocket.receive', 'text': text}]
+                with self.assertRaisesRegex(ValueError, '^Invalid browser command$'):
+                    await self.web.from_browser(socket, worker)
+                worker.send.assert_not_awaited()
+
+    async def test_browser_can_still_send_text_and_normal_crewmate_commands_unchanged(self):
+        frames = [r'{"type":"crewmate.list","requestId":"list"}',
+                  '{"type":"message.send","text":"café crewmate.webhookProfile"}',
+                  r'{"type":"integration.close","reason":"unload"}']
+        socket, worker = AsyncMock(), AsyncMock()
+        socket.receive.side_effect = [{'type': 'websocket.receive', 'text': text} for text in frames + ['{}']]
+        with self.assertRaises(ValueError):
+            await self.web.from_browser(socket, worker)
+        self.assertEqual([call.args[0] for call in worker.send.await_args_list], frames)
+
     async def test_only_newer_attempt_from_same_page_can_replace_even_at_capacity(self):
         self.enterContext(patch('webapp.MAX_CONNECTIONS', 1))
         logs = self.enterContext(self.assertLogs('uvicorn.error', 'INFO'))

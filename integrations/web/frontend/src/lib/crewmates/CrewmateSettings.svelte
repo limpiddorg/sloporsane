@@ -3,7 +3,7 @@
   import Button from '../Button.svelte';
   import Field from '../ui/Field.svelte';
   import Icon from '../ui/Icon.svelte';
-  import { sectionLabel, type Crewmate, type PanelProps } from './types';
+  import type { Crewmate, PanelProps } from './types';
 
   let { crewmate, state: catalog, section, busy, oncommand, onselect, onopenflow, onback }:
     Pick<PanelProps, 'state' | 'section' | 'busy' | 'oncommand' | 'onselect' | 'onopenflow' | 'onback'> & {
@@ -78,7 +78,7 @@
       <label class="item"><input type="checkbox" bind:group={ids} value={id} disabled={busy} /> Unavailable · {id}</label>
     {/each}
   {:else}
-    <h1>{crewmate ? 'Profile' : 'New Crewmate'}</h1>
+    <h1>New Crewmate</h1>
     <Field label="Name" bind:value={name} disabled={busy} required />
     <label class="ds-field">Description
       <span class="type-description">Describe the Crewmate’s role, responsibilities and overall mission.</span>
@@ -95,14 +95,6 @@
     {:else if onback}<Button disabled={busy} onclick={onback}>Cancel</Button>
     {:else}<Button disabled={busy || (!name && !prompt)} onclick={reset}>Clear</Button>{/if}
   </div>
-  {#if !links && crewmate}
-    <div class="profile-links">
-      {#each ['memory', 'cocrewmates', 'flows'] as key}
-        <button type="button" class="link" onclick={() => onselect(crewmate!.id, key)}>{sectionLabel(key)} <Icon name="chevronRight" size="sm" /></button>
-      {/each}
-    </div>
-    <button type="button" class="link" onclick={() => onselect(crewmate!.id, 'history')}>Review revision history <Icon name="chevronRight" size="sm" /></button>
-  {/if}
 </form>
 
 <style>
@@ -110,7 +102,6 @@
   .profile { max-width: 47rem; gap: var(--space-8); }
   .profile h1 { margin-bottom: var(--space-5); }
   .profile :global(.ds-field) { gap: var(--space-4); font-size: var(--text-subsection); }
-  .profile-links { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-10); border-top: 1px solid var(--border-default); padding-top: var(--space-7); }
   p, .item span { color: var(--color-text-secondary); }
   [role='alert'] { color: var(--color-attention); }
   textarea { resize: vertical; }

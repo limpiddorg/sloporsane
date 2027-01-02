@@ -11,6 +11,8 @@
 #include <daemon/permissions/permission_manager.hpp>
 #include <gtest/gtest.h>
 #include <future>
+#include <set>
+#include <utility>
 #include <thread>
 #include <cstdlib>
 #include <ctime>
@@ -782,6 +784,91 @@ public:
 private:
     int generations = 0;
 };
+
+TEST_F(McpManagerTest, CrewmateExclusionsFilterDiscoveryDispatchAndReplayWithoutChangingTheWorkspace) {
+    mcp::Connections connections([&](const auto&, const auto&) { return std::make_unique<Peer>(peer); });
+    manager = connections.forWorkspace(workspace);
+    for (const auto* name : {"docs", "docs-private"}) {
+        auto value = server(name);
+        value.enabled = true;
+        manager->save(value);
+        manager->trust(name, status(name).identity, true);
+    }
+    manager->prepare({}, {"docs-private"});
+    EXPECT_EQ(peer->created, 1);
+    EXPECT_EQ(status("docs").state, mcp::ConnectionState::CONNECTED);
+    manager->connect("docs-private");
+    const auto hidden = status("docs-private");
+    ASSERT_EQ(hidden.tools.size(), 1u);
+    const auto id = mcp::ToolAdapter(manager, hidden, hidden.tools.front()).getDefinition().id;
+
+    struct Probe : Provider {
+        std::string id;
+        bool attempt = true;
+        std::set<std::string> visible;
+        ProviderFormat getFormat() const override { return ProviderFormat::OPENAI_RESPONSES; }
+        Json generate(const Json&, const std::string&, const std::vector<::ToolDefinition>& tools, const std::string&) override {
+            visible.clear();
+            for (const auto& tool : tools) if (tool.id.starts_with("mcp_")) visible.insert(tool.id);
+            if (std::exchange(attempt, false)) return {{"id", "response"}, {"status", "completed"}, {"output", Json::array({
+                {{"type", "function_call"}, {"id", "one"}, {"call_id", "direct"}, {"name", id}, {"arguments", "{}"}},
+                {{"type", "function_call"}, {"id", "two"}, {"call_id", "replay"}, {"name", "rerun_approved_action"},
+                    {"arguments", R"({"id":"approval"})"}}
+            })}};
+            return {{"id", "done"}, {"status", "completed"}, {"output", Json::array()}};
+        }
+    };
+    auto provider = std::make_unique<Probe>();
+    auto* probe = provider.get();
+    probe->id = id;
+    ToolContext context{workspace, workspace};
+    context.ask = [](const auto&) {};
+    Agent agent(std::move(provider), "model", {}, context);
+    connections.bind(agent, workspace);
+    agent.setApprovedActionResolver([&](const auto& approval) {
+        return ApprovedToolAction{approval, id, Json::object(), workspace, workspace};
+    });
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    Agent::Crewmate crew{"role", [](const auto&, const auto&) { return Json::object(); }};
+    crew.disabledMcps.insert("docs-private");
+    agent.append({"user", MessageRole::USER, {TextContent{"Read docs"}}});
+    agent.run({}, false, {}, nullptr, crew).get();
+    EXPECT_EQ(peer->calls, 0);
+    EXPECT_EQ(probe->visible.size(), 1u);
+    EXPECT_FALSE(probe->visible.contains(id));
+    int refused = 0;
+    for (const auto& message : agent.getMessages()) if (message.role == MessageRole::TOOL) {
+        const auto& result = std::get<ToolResultContent>(message.content.front());
+        EXPECT_TRUE(result.isError);
+        EXPECT_EQ(result.output, "Unknown tool: " + id);
+        ++refused;
+    }
+    EXPECT_EQ(refused, 2);
+    EXPECT_EQ(mcp::makeTools(manager).size(), 2u);
+
+    agent.append({"delegate", MessageRole::USER, {TextContent{"Check scope"}}});
+    agent.run({}, false, {}, nullptr, {}, agent.getDisabledMcps()).get();
+    EXPECT_EQ(probe->visible.size(), 1u);
+    EXPECT_FALSE(probe->visible.contains(id));
+    crew.disabledMcps.clear();
+    agent.append({"next", MessageRole::USER, {TextContent{"Check again"}}});
+    agent.run({}, false, {}, nullptr, crew).get();
+    EXPECT_EQ(probe->visible.size(), 2u);
+    EXPECT_TRUE(probe->visible.contains(id));
+    manager->enable("docs-private", false);
+    agent.append({"last", MessageRole::USER, {TextContent{"Check global restriction"}}});
+    agent.run({}, false, {}, nullptr, crew).get();
+    EXPECT_FALSE(probe->visible.contains(id));
+    crew.automated = true;
+    agent.append({"automatic", MessageRole::USER, {TextContent{"Automated update"}}});
+    agent.run({}, false, {}, nullptr, crew).get();
+    EXPECT_TRUE(probe->visible.empty());
+    crew.automated = false;
+    crew.coordinator = true;
+    agent.append({"session", MessageRole::USER, {TextContent{"Direct Session"}}});
+    agent.run({}, false, {}, nullptr, crew).get();
+    EXPECT_TRUE(probe->visible.empty());
+}
 
 TEST_F(McpManagerTest, DaemonConnectionsBindAnAgentAndShareTheCanonicalWorkspace) {
     auto value = server();

@@ -106,10 +106,13 @@ class Hook(StrictModel):
     sources: list[Slack | Generic] = Field(min_length=1)
 
 
-class Account(StrictModel):
+class Identity(StrictModel):
     method: Literal['password', 'oidc']
     subject: str = Field(min_length=1)
     email: str | None = None
+
+
+class Account(Identity):
     workerKey: SecretStr
     hooks: list[Hook] = Field(min_length=1)
 
@@ -121,6 +124,8 @@ class Route:
     host: str
     key: SecretStr
     source: Source
+    managed: bool = False
+    replies: bool = False
 
 
 def authenticate(headers, raw, routes):
@@ -142,6 +147,18 @@ def authenticate(headers, raw, routes):
     raise HTTPException(401, 'Invalid webhook signature.')
 
 
+async def json_body(request):
+    types = request.headers.getlist('content-type')
+    if len(types) != 1 or types[0].partition(';')[0].strip().lower() != 'application/json':
+        raise HTTPException(415, 'Expected JSON.')
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_BODY:
+            raise HTTPException(413, 'Request too large.')
+        raw.extend(chunk)
+    return raw
+
+
 class Webhooks:
     def __init__(self, path, session_path, managed_web, worker_for):
         if not managed_web or not session_path or session_path == ':memory:':
@@ -150,7 +167,7 @@ class Webhooks:
         self.hooks = {}
         self.routes = {}
         try:
-            config = json.loads(Path(path).read_text(), object_pairs_hook=unique_fields)
+            config = json.loads(Path(path).read_text(), object_pairs_hook=unique_fields) if path else []
             workers, targets, secrets = set(), set(), set()
             for account in TypeAdapter(list[Account]).validate_python(config):
                 worker = worker_for(account)
@@ -187,17 +204,17 @@ class Webhooks:
         # The trusted ingress terminates TLS and must overwrite X-Forwarded-Proto.
         if (request.headers.getlist('x-forwarded-proto') or [request.url.scheme]) != ['https']:
             raise HTTPException(400, 'HTTPS required.')
-        if request.headers.get('content-type', '').partition(';')[0].strip().lower() != 'application/json':
-            raise HTTPException(415, 'Expected JSON.')
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > MAX_BODY:
-                raise HTTPException(413, 'Event too large.')
-            raw.extend(chunk)
-        route = authenticate(request.headers, raw, self.hooks[public_id])
+        raw = await json_body(request)
+        route = authenticate(request.headers, raw, self.hooks.get(public_id, []))
         try:
             payload = json.loads(raw.decode(), object_pairs_hook=unique_fields)
             message = route.source.parse(payload)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            raise HTTPException(400, 'Invalid webhook event.') from None
+        return await self.enqueue(route, message)
+
+    async def enqueue(self, route, message):
+        try:
             if isinstance(message, Response):
                 return message
             text = message['text']
@@ -220,6 +237,9 @@ class Webhooks:
     async def connection(self, host):
         async with self.web.worker_connection(host, str(uuid.uuid4())) as socket:
             try:
+                ready = json.loads(await socket.recv())
+                if ready['type'] != 'daemon.ready' or ready['protocolVersion'] != 7:
+                    raise ValueError
                 yield socket
             finally:
                 # This is not a reloadable browser tab. Release even after a timeout
@@ -227,26 +247,46 @@ class Webhooks:
                 with suppress(OSError, WebSocketException):
                     await asyncio.wait_for(socket.send('{"type":"integration.close"}'), 1)
 
+    @staticmethod
+    async def command(socket, **data):
+        request_id = str(uuid.uuid4())
+        await socket.send(json.dumps(dict(data, requestId=request_id)))
+        while True:
+            reply = json.loads(await socket.recv())
+            if reply.get('requestId') == request_id:
+                return reply
+
     async def deliver(self, scope, policy, message):
         route = self.routes.get(scope)
         if not route or route.policy != policy:
             LOGGER.warning('Discarding webhook after route or allowlist change')
             return True
         account, crewmate, source = json.loads(scope)
-        request_id = str(uuid.uuid4())
         try:
+            if route.managed and isinstance(route.source, Slack):
+                if not await self.slack.allowed(route, message['sender']):
+                    return True
             async with asyncio.timeout(12), self.connection(route.host) as socket:
-                ready = json.loads(await socket.recv())
-                if ready['type'] != 'daemon.ready' or ready['protocolVersion'] != 7:
-                    return False
+                # The profile may have been revoked during the handshake.
+                if self.routes.get(scope) != route:
+                    return True
+                if route.managed:
+                    message = dict(message, managed=True)
+                    if route.replies:
+                        message['replyToken'] = self.slack.token(route, message)
                 body = json.dumps({'account': account, 'crewmateId': crewmate, 'source': source, **message,
                                    'timestamp': int(time.time())}, separators=(',', ':'), ensure_ascii=False)
                 signature = hmac.new(route.key.get_secret_value().encode(), body.encode(), 'sha256').hexdigest()
-                await socket.send(json.dumps({'type': 'crewmate.ingest', 'requestId': request_id,
-                                              'body': body, 'signature': signature}))
-                while True:
-                    reply = json.loads(await socket.recv())
-                    if reply.get('requestId') == request_id:
-                        return reply.get('type') == 'crewmate.ingested' and reply.get('status') in ('accepted', 'duplicate')
-        except (OSError, WebSocketException, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                reply = await self.command(socket, type='crewmate.ingest', body=body, signature=signature)
+            if route.managed and reply.get('type') == 'crewmate.webhookMissing':
+                target = account, crewmate
+                async with self.lock(target):
+                    # A late response cannot retire a different enrollment.
+                    current = self.profiles.get(target)
+                    if current and current.key == route.key.get_secret_value():
+                        self.retire(target)
+                return True
+            return reply.get('type') == 'crewmate.ingested' and reply.get('status') in ('accepted', 'duplicate')
+        except (OSError, WebSocketException, HTTPException, sqlite3.Error, ValueError, KeyError, TypeError,
+                AttributeError, RecursionError):
             return False

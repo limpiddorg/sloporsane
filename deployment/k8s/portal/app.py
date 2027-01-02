@@ -35,7 +35,7 @@ from sessions import PortalSessions
 from terminal import TerminalSessions
 from workloads import Worker, WorkerError, Workloads
 from webapp import ASSETS, ManagedWeb
-from webhooks import Webhooks
+from hook_profiles import HookProfiles
 
 
 LOGGER = logging.getLogger(__name__)
@@ -172,7 +172,7 @@ def create_app(settings=None, workloads=None):
     terminals = TerminalSessions(sessions) if terminal_enabled else None
     managed_web = ManagedWeb(sessions) if settings.get('WEB_IMAGE') else None
     hooks = None
-    if path := settings.get('WEBHOOKS_FILE'):
+    if settings.get('WEBHOOKS_FILE') or (managed_web and settings.get('SESSION_DB_PATH') not in (None, '', ':memory:')):
         def hook_worker(account):
             if account.method == 'password' and account.subject in accounts and account.email is None:
                 return manager.worker(NATIVE_ISSUER, account.subject)
@@ -180,8 +180,7 @@ def create_app(settings=None, workloads=None):
                 return manager.worker(issuer, account.subject)
             raise ValueError('Webhook account not allowed')
 
-        hooks = Webhooks(path, settings.get('SESSION_DB_PATH'), managed_web, hook_worker)
-        app.post('/hooks/{public_id}', include_in_schema=False)(hooks.receive)
+        hooks = HookProfiles(settings, portal_url, managed_web, hook_worker)
 
     portal_authority = urlsplit(portal_url).netloc
     identity = None
@@ -391,6 +390,9 @@ def create_app(settings=None, workloads=None):
         if not managed_web or connection.headers.getlist('host') != [portal_authority]:
             raise HTTPException(404, 'Web app unavailable.')
         return authenticated_worker(connection, connection.cookies.get(SESSION_COOKIE))
+
+    if hooks:
+        hooks.install(app, web_worker)
 
     @app.get('/webapp/', include_in_schema=False)
     def web_home(request: Request):

@@ -1079,8 +1079,9 @@ REPLACE_ALL ["old value","new value"]
   turn inherits grants.
   Queue internal assignments behind human work, never steering that turn or
   overwriting pending input.
-- One [portal webhook](crewmate-webhooks.md) per Crewmate accepts multiple
-  sources without a listener per source. A signed delivery is untrusted data,
+- A [portal webhook](crewmate-webhooks.md) uses one URL per Crewmate for all
+  custom sources. Managed Slack mentions use one app endpoint, not that URL.
+  Neither requires a listener per source. A signed delivery is untrusted data,
   never a human message, validation or permission. Keep the conversation binding
   separate by account, Crewmate, source and external thread. The hidden router
   may list and read only the bound dive, if any. Choose once: skip, start a dive
@@ -1104,6 +1105,28 @@ REPLACE_ALL ["old value","new value"]
   Keep explicit user messages and exchanges intact.
   Filter by source or conversation and follow links to Sessions and dives
   without exposing the hidden routing transcript.
+- Put **MCPs** and **Webhooks** in **Profile**, not **Triggers**. Web and mobile
+  list MCP servers in the Crewmate's launch workspace, not the attached chat's.
+  Offer switches only with per-Crewmate support; disconnected or globally
+  disabled servers are unavailable. A switch restricts otherwise eligible tools
+  from the next human-led dive turn, not mid-turn. Never change global approval,
+  connection, credentials or enablement, affect other Crewmates, or grant
+  general MCP access to Sessions or automated turns.
+- Manage webhook sources in the authenticated managed web app with persistent
+  portal storage. On paired mobile profiles, offer **Open portal** in the
+  browser. Pairing is not portal authorization. Textual has no Crewmate Profile.
+  Make the custom URL copyable, generate a signing secret per inbound-only
+  source and show it only on creation. Require explicit sender and conversation.
+- Disable Slack setup without a configured portal app. Connect through a Slack
+  OAuth popup; choose a channel the bot has joined and allowed people. Default
+  to inbound mentions only, even when Slack grants posting scope. Explain that
+  **Thread replies** allows one public reply in the original thread per mention
+  without further review. Allow editing the route and disconnecting Slack.
+  Never expose a Slack token or app secret through Profile or history.
+- Bind each managed Slack workspace to one SOS account, with at most one
+  Crewmate per channel. Check that the installer, bot and allowed sender are
+  channel members before delivery and again before posting. **Disconnect**
+  removes only this Crewmate's connection, not the Slack app installation.
 - On web, use the Crewmate row's **…** menu for **Edit** and the trash action.
   **Edit** and the dive page pencil open the same dialog for **Name** and
   **Main mission** (the profile Description), preserving links and other settings.
@@ -1197,7 +1220,7 @@ REPLACE_ALL ["old value","new value"]
   under remaining permissions; absent/false means potentially mutating. This
   annotation is not a security guarantee. The [webhook reply](#crewmates-and-dives)
   is a dedicated capability, not access to the underlying model-facing MCP tool.
-- Choices persist immediately by name, globally in
+- Global Connect/Disconnect and Enable/Disable choices persist immediately by name in
   `$XDG_CONFIG_HOME/sos/mcp-preferences.json`, never per session/workspace. Restore
   desired connections even while disabled with workspace config/credentials/approval.
   No invented server for an absent name, no automatic OAuth.

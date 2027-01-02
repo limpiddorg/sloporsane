@@ -8,6 +8,19 @@ import kotlin.test.assertTrue
 
 class CrewmateModelsTest {
     @Test
+    fun portalLinkUsesOnlyTheActivePairedProfilesHttpsOrigin() {
+        val direct = Endpoint("Direct", "wss://worker.test/sos")
+        val paired = direct.copy(portal = PortalAccount("https://portal.test:8443", "alice"))
+        val state = MobileState(Endpoints(paired.id, listOf(direct, paired)), endpoint = direct.id)
+        assertNull(state.portalWebApp())
+        assertEquals("https://portal.test:8443/webapp/", state.copy(endpoint = paired.id).portalWebApp())
+        for (invalid in listOf("http://portal.test", "https://portal.test/?id=123", "https://alice@portal.test")) {
+            val bad = paired.copy(portal = PortalAccount(invalid, "alice"))
+            assertNull(MobileState(Endpoints(bad.id, listOf(bad)), endpoint = bad.id).portalWebApp())
+        }
+    }
+
+    @Test
     fun flowEventsKeepTurnBoundariesAndOnlyUseExplicitDaemonLabels() {
         val title = "Feature shipping / #4 / Startup review"
         val check = Record(textRecord("check", "user", title) + obj("crewmateFlowEvent" to "check"))

@@ -152,13 +152,13 @@ void Manager::restore(core::CancellationCheck cancelled) {
     }
 }
 
-void Manager::prepare(core::CancellationCheck cancelled) {
+void Manager::prepare(core::CancellationCheck cancelled, const std::set<std::string>& disabled) {
     core::checkCancellation(cancelled);
     refresh();
     std::vector<std::shared_ptr<ServerConnection>> pending;
     {
         std::lock_guard lock(mutex);
-        for (const auto& [name, entry] : entries) pending.push_back(entry);
+        for (const auto& [name, entry] : entries) if (!disabled.contains(name)) pending.push_back(entry);
     }
     for (const auto& entry : pending) {
         core::checkCancellation(cancelled);

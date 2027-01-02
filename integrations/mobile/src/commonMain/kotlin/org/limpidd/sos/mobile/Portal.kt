@@ -33,6 +33,12 @@ internal fun normalizedPortal(value: String): String {
     return "https://$host${if (parsed.port != 443) ":${parsed.port}" else ""}"
 }
 
+// A direct profile may point at the same worker but has no known portal.
+internal fun MobileState.portalWebApp(): String? {
+    val origin = endpoints.saved.find { it.id == endpoint }?.portal?.origin ?: return null
+    return runCatching { "${normalizedPortal(origin)}/webapp/" }.getOrNull()
+}
+
 private val DeviceKey = Regex("sosm_[0-9a-f]{64}")
 
 // Only the daemon token goes on the WebSocket. The device key is scoped to

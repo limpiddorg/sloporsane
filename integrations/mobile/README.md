@@ -53,6 +53,12 @@ In **Profile**, edit **Name** and **Description**, manage **Memory** and link
 **Triggers** has no controls. Filter the **Logbook** by source or conversation,
 load older events or follow a link to the relevant Session or dive.
 
+On supported daemons, **Profile → MCPs** lets you turn connected, globally enabled
+servers off or back on for this Crewmate only. Changes apply immediately and
+leave **Settings → MCP servers** unchanged. Slack and custom **Webhooks** require
+a separate browser sign-in. **Open portal** is available for profiles paired via
+the portal. Direct connections do not have a known portal address.
+
 When the daemon advertises both `info.crewmates: true` and
 `info.crewmate_permanent_delete: true`, tap the red trash icon beside a Crewmate
 in the drawer to review its name and confirm permanent deletion. This removes its dives, Sessions, memories,

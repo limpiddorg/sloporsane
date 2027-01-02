@@ -1,5 +1,6 @@
 package org.limpidd.sos.mobile
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
 private const val LogbookPageSize = 50
@@ -73,6 +74,8 @@ internal data class Crewmate(
     val dives: List<CrewmateConversation> = emptyList(), val sessions: List<CrewmateConversation> = emptyList(),
     val logbook: List<CrewmateLogEntry> = emptyList(), val logbookEnd: Boolean? = null,
     val revisions: List<CrewmateRevision> = emptyList(),
+    // Missing on older daemons. An empty set inherits all globally available tools.
+    val disabledMcps: Set<String>? = null,
 ) {
     val hasOlder get() = !(logbookEnd ?: (logbook.size < LogbookPageSize))
 
@@ -240,6 +243,9 @@ private fun Record.crewmate() = Crewmate(
     dives = items(if ("dives" in this) "dives" else "voyages").map { it.crewmateConversation() },
     sessions = items("sessions").map { it.crewmateConversation() },
     logbook = items("logbook").map { it.crewmateLogEntry() },
+    disabledMcps = (this["disabledMcps"] as? JsonArray)?.takeIf { names ->
+        names.all { it is JsonPrimitive && it.isString }
+    }?.let { words("disabledMcps").toSet() },
     revisions = items("revisions").map {
         CrewmateRevision(it.int("revision") ?: 0, it.long("at") ?: 0, it.crewmateSummary(), it.str("name"), it.str("prompt"),
             it.cocrewmateIds(), it.crewmateListeners(), it.crewmateFlows())

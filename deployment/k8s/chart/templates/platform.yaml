@@ -10,6 +10,9 @@
 {{- if and .Values.webapp.webhooksSecret (not .Values.webapp.enabled) -}}
 {{- fail "webapp.webhooksSecret requires webapp.enabled" -}}
 {{- end -}}
+{{- if and .Values.webapp.slackSecret (not .Values.webapp.enabled) -}}
+{{- fail "webapp.slackSecret requires webapp.enabled" -}}
+{{- end -}}
 {{- if not (or .Values.identity.issuer .Values.identity.localAccountsSecret) -}}
 {{- fail "Configure identity.issuer or identity.localAccountsSecret" -}}
 {{- end -}}
@@ -216,6 +219,9 @@ spec:
             {{- if .Values.webapp.webhooksSecret }}
             - {name: webhooks, mountPath: /etc/sos-webhooks, readOnly: true}
             {{- end }}
+            {{- if .Values.webapp.slackSecret }}
+            - {name: slack, mountPath: /etc/sos-slack, readOnly: true}
+            {{- end }}
             {{- if .Values.identity.localAccountsSecret }}
             - {name: local-accounts, mountPath: /etc/sos-accounts, readOnly: true}
             {{- end }}
@@ -232,6 +238,9 @@ spec:
             {{- end }}
             {{- if .Values.webapp.webhooksSecret }}
             - {name: WEBHOOKS_FILE, value: /etc/sos-webhooks/hooks.json}
+            {{- end }}
+            {{- if .Values.webapp.slackSecret }}
+            - {name: SLACK_APP_FILE, value: /etc/sos-slack/slack.json}
             {{- end }}
             - {name: DAEMON_DOMAIN, value: {{ $domain | quote }}}
             - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
@@ -273,6 +282,13 @@ spec:
         {{- end }}
         {{- if .Values.webapp.webhooksSecret }}
         - {name: webhooks, secret: {secretName: {{ .Values.webapp.webhooksSecret | quote }}, defaultMode: 288}}
+        {{- end }}
+        {{- with .Values.webapp.slackSecret }}
+        - name: slack
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 288
+            items: [{key: slack.json, path: slack.json}]
         {{- end }}
         {{- if .Values.identity.localAccountsSecret }}
         - {name: local-accounts, secret: {secretName: {{ .Values.identity.localAccountsSecret | quote }}}}
