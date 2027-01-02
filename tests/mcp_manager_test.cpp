@@ -1,3 +1,7 @@
+#include <daemon/crewmates/webhook.hpp>
+#include <agent-runtime/common/path_resolution.hpp>
+#include <openssl/hmac.h>
+#include <openssl/sha.h>
 #include <daemon/mcp/manager.hpp>
 #include <daemon/mcp/connections.hpp>
 #include <daemon/mcp/management.hpp>
@@ -9,6 +13,7 @@
 #include <future>
 #include <thread>
 #include <cstdlib>
+#include <ctime>
 
 namespace {
 using Json = nlohmann::json;
@@ -19,6 +24,8 @@ struct PeerState {
     bool readOnly = true;
     bool rpcError = false;
     bool notifyTools = false;
+    std::string toolName = "read";
+    Json lastCall;
     Json response = {{"content", Json::array({{{"type", "text"}, {"text", "result"}}})}};
 };
 class Peer : public mcp::Transport {
@@ -38,7 +45,7 @@ public:
         Json result;
         if (method == "initialize") result = {{"protocolVersion", "2025-11-25"},
             {"capabilities", {{"tools", Json::object()}}}, {"serverInfo", {{"name", "fake"}, {"version", "1"}}}};
-        else if (method == "tools/list") result = {{"tools", Json::array({{{"name", "read"},
+        else if (method == "tools/list") result = {{"tools", Json::array({{{"name", state->toolName},
             {"inputSchema", {{"type", "object"}}}, {"annotations", {{"readOnlyHint", state->readOnly}}}}})}};
         else {
             if (state->notifyTools) {
@@ -46,6 +53,7 @@ public:
                 state->readOnly = false;
                 return {{"jsonrpc", "2.0"}, {"method", "notifications/tools/list_changed"}};
             }
+            if (state->toolName != "read") state->lastCall = pending.at("params");
             ++state->calls;
             if (state->rpcError) return {{"jsonrpc", "2.0"}, {"id", pending.at("id")},
                 {"error", {{"code", -32602}, {"message", "rejected"}}}};
@@ -873,5 +881,220 @@ TEST_F(McpManagerTest, ManagementRejectsInvalidRequestsWithoutLaunchingAnything)
         {"config", {{"type", "stdio"}, {"command", {"server"}}}}}.get<IntegrationRequest>()), std::invalid_argument);
     EXPECT_THROW((Json{{"type", "mcp.execute"}, {"name", "x"}}.get<IntegrationRequest>()), std::invalid_argument);
     EXPECT_EQ(peer->created, 0);
+}
+
+class WebhookTest : public McpManagerTest {
+protected:
+    std::shared_ptr<mcp::Connections> connections;
+    const std::string key = std::string(64, 'a');
+    Json source = {{"crewmateId", "crew-1"}, {"source", "support"}, {"senders", {"U1"}}};
+    Json body = {{"account", "worker-1"}, {"crewmateId", "crew-1"}, {"source", "support"}, {"sender", "U1"},
+        {"eventId", "Ev_123"}, {"conversation", {"T1", "C2", "1700000000.123456"}}, {"text", "Café?"},
+        {"timestamp", std::time(nullptr)}};
+
+    void SetUp() override {
+        McpManagerTest::SetUp();
+        connections = std::make_shared<mcp::Connections>([state = peer](const auto&, const auto&) {
+            return std::make_unique<Peer>(state);
+        });
+        manager = connections->forWorkspace(workspace);
+        peer->toolName = "conversations_add_message";
+        peer->readOnly = false;
+        savePolicy();
+    }
+    void TearDown() override {
+        connections.reset();
+        McpManagerTest::TearDown();
+    }
+    void savePolicy() {
+        mcp::JsonFile(PathResolution::webhooksFile()).update([&](Json& doc) {
+            doc = {{"account", "worker-1"}, {"key", key}, {"sources", Json::array({source})}};
+        });
+    }
+    void allowReply() {
+        connect();
+        source["reply"] = {{"server", "docs"}, {"identity", status().identity}, {"tool", peer->toolName},
+            {"scope", {"T1", "C2"}}, {"arguments", {{"channel_id", "$1"}, {"thread_ts", "$2"},
+                {"payload", "$text"}, {"content_type", "text/plain"}}}};
+        savePolicy();
+    }
+    Json command(std::string bytes = {}) const {
+        if (bytes.empty()) bytes = body.dump();
+        unsigned char digest[SHA256_DIGEST_LENGTH];
+        HMAC(EVP_sha256(), key.data(), key.size(), reinterpret_cast<const unsigned char*>(bytes.data()),
+            bytes.size(), digest, nullptr);
+        std::string signature;
+        for (auto byte : digest) {
+            signature += "0123456789abcdef"[byte >> 4];
+            signature += "0123456789abcdef"[byte & 15];
+        }
+        return {{"type", "crewmate.ingest"}, {"requestId", "550e8400-e29b-41d4-a716-446655440000"},
+            {"body", bytes}, {"signature", signature}};
+    }
+    WebhookReply bindReply() {
+        return webhookReply(verifyWebhook(command()), connections, workspace.string());
+    }
+};
+
+TEST_F(WebhookTest, AuthenticatesTheExactBytesAndNeverSharesTheEnvelope) {
+    auto input = command();
+    auto event = verifyWebhook(input);
+    EXPECT_EQ(event.context(), (Json{{"source", "support"}, {"eventId", "Ev_123"}, {"sender", "U1"},
+        {"conversation", body["conversation"]}, {"text", "Café?"}}));
+    EXPECT_FALSE(bindReply());
+    input["body"] = body.dump(2);
+    EXPECT_THROW(verifyWebhook(input), std::invalid_argument);
+    input = command();
+    input["signature"] = std::string(64, '0');
+    EXPECT_THROW(verifyWebhook(input), std::invalid_argument);
+    EXPECT_THROW(verifyWebhook(command("{\"sender\":\"U2\"," + body.dump().substr(1))), std::invalid_argument);
+    body["conversation"] = {"case-2"};
+    EXPECT_EQ(verifyWebhook(command()).conversation.front(), "case-2");
+    body["text"] = std::string(8000, 'x');
+    EXPECT_NO_THROW(verifyWebhook(command()));
+    EXPECT_EQ(peer->created, 0);
+}
+
+TEST_F(WebhookTest, RejectsMalformedStaleOrOutOfScopeDeliveriesAndUnsafeFiles) {
+    const auto now = std::time(nullptr);
+    const std::vector<std::pair<std::string, Json>> changes{
+        {"timestamp", now - 360}, {"timestamp", now + 360}, {"timestamp", 1.5}, {"account", "other"},
+        {"sender", "U2"}, {"source", "other"}, {"crewmateId", "crew-2"}, {"eventId", "a/b"}, {"extra", true},
+        {"conversation", "bad"}, {"conversation", Json::array()}, {"conversation", {"T1", "C2", "path/part"}},
+        {"conversation", {"id", ""}}, {"conversation", {"café"}}, {"conversation", {std::string(129, 'x')}},
+        {"conversation", std::vector<std::string>(9, "part")}, {"eventId", "a.b"},
+        {"text", " \t"}, {"text", key}, {"text", std::string(7999, 'x') + "é"}};
+    for (const auto& [field, value] : changes) {
+        auto invalid = body;
+        invalid[field] = value;
+        EXPECT_THROW(verifyWebhook(command(invalid.dump())), std::invalid_argument) << field;
+    }
+    const auto path = PathResolution::webhooksFile();
+    fs::permissions(path, fs::perms::group_read, fs::perm_options::add);
+    EXPECT_THROW(verifyWebhook(command()), std::invalid_argument);
+    savePolicy();
+    fs::rename(path, root / "private");
+    fs::create_symlink(root / "private", path);
+    EXPECT_THROW(verifyWebhook(command()), std::invalid_argument);
+}
+
+TEST_F(WebhookTest, ConversationComponentsAreOpaqueAndRepliesRequireTheExactParentAndFinalId) {
+    peer->toolName = "post_comment";
+    allowReply();
+    for (const auto& tuple : std::vector<std::vector<std::string>>{{"case.2"}, {"org.a", "ticket-3"},
+             {"team", "room", "not-a-timestamp"}, {"a.b", "b", "c", "d", "e", "f", "group", "ticket.1"}}) {
+        body["conversation"] = tuple;
+        const auto scope = std::vector<std::string>(tuple.begin(), tuple.end() - 1);
+        auto& reply = source["reply"];
+        reply["scope"] = scope;
+        reply["arguments"] = {{"text", "$text"}, {"target", "$" + std::to_string(tuple.size() - 1)}};
+        Json expected{{"text", "public"}, {"target", tuple.back()}};
+        if (!scope.empty()) {
+            savePolicy();
+            EXPECT_THROW(bindReply(), std::invalid_argument);
+            reply["arguments"]["parent"] = "$" + std::to_string(scope.size() - 1);
+            expected["parent"] = scope.back();
+        }
+        savePolicy();
+        auto send = bindReply();
+        ASSERT_TRUE(send);
+        EXPECT_NO_THROW(send("public", {}));
+        EXPECT_EQ(peer->lastCall["arguments"], expected);
+        reply["scope"] = tuple;
+        if (tuple.size() < 8) {
+            savePolicy();
+            EXPECT_FALSE(bindReply());
+        }
+    }
+}
+
+TEST_F(WebhookTest, BindsOnePublicReplyToTheOriginalThreadEvenAcrossConcurrentCopies) {
+    allowReply();
+    auto event = verifyWebhook(command());
+    auto first = webhookReply(event, connections, workspace.string());
+    event.conversation[1] = "C3";
+    auto second = webhookReply(event, connections, workspace.string());
+    ASSERT_TRUE(first && second);
+    const std::string text = R"({"channel_id":"C3","thread_ts":"$2"})";
+    const auto send = [&](WebhookReply reply) {
+        try { return reply(text, {}) == Json{{"sent", true}}; }
+        catch (const std::runtime_error&) { return false; }
+    };
+    auto concurrent = std::async(std::launch::async, send, first);
+    const bool sent = send(second);
+    EXPECT_NE(concurrent.get(), sent);
+    EXPECT_EQ(peer->calls, 1);
+    EXPECT_EQ(peer->lastCall, (Json{{"name", "conversations_add_message"}, {"arguments", {{"channel_id", "C2"},
+        {"thread_ts", "1700000000.123456"}, {"payload", text}, {"content_type", "text/plain"}}}}));
+    EXPECT_FALSE(webhookReply(event, connections, workspace.string()));
+}
+
+TEST_F(WebhookTest, BindsOnlyTheConfiguredScopeAndLiveServerWithoutAutoConnect) {
+    allowReply();
+    const auto original = source;
+    const std::vector<std::pair<std::string, Json>> changes{{"server", "wrong"}, {"identity", std::string(64, 'b')},
+        {"tool", "other"}, {"scope", {"T2", "C2"}}, {"scope", {"T1", "C3"}}};
+    for (const auto& [field, value] : changes) {
+        source = original;
+        source["reply"][field] = value;
+        savePolicy();
+        EXPECT_FALSE(bindReply()) << field;
+    }
+    source = original;
+    source["reply"]["arguments"].erase("thread_ts");
+    savePolicy();
+    EXPECT_THROW(bindReply(), std::invalid_argument);
+    source = original;
+    savePolicy();
+    manager->disconnect("docs");
+    EXPECT_FALSE(bindReply());
+    EXPECT_EQ(peer->created, 1);
+    EXPECT_EQ(peer->calls, 0);
+}
+
+TEST_F(WebhookTest, RechecksPrivatePolicyEnablementTrustAndToolDefinitionAtUse) {
+    allowReply();
+    auto revoked = bindReply();
+    source["reply"]["scope"] = {"T1", "C3"};
+    savePolicy();
+    EXPECT_THROW(revoked("hello", {}), std::runtime_error);
+    source["reply"]["scope"] = {"T1", "C2"};
+    savePolicy();
+    auto disabled = bindReply();
+    manager->enable("docs", false);
+    EXPECT_FALSE(bindReply());
+    EXPECT_THROW(disabled("hello", {}), std::runtime_error);
+    manager->enable("docs", true);
+    auto changed = bindReply();
+    peer->readOnly = true;
+    manager->prepare();
+    EXPECT_THROW(changed("hello", {}), std::runtime_error);
+    auto untrusted = bindReply();
+    manager->trust("docs", status().identity, false);
+    EXPECT_THROW(untrusted("hello", {}), std::runtime_error);
+    EXPECT_EQ(peer->calls, 0);
+}
+
+TEST_F(WebhookTest, CancellationAndUncertainResultsConsumeTheGrantWithoutReturningServerData) {
+    allowReply();
+    auto cancelled = bindReply();
+    EXPECT_THROW(cancelled("hello", [] { throw core::Cancelled(); }), core::Cancelled);
+    EXPECT_THROW(cancelled("hello", {}), std::runtime_error);
+    EXPECT_EQ(peer->calls, 0);
+    auto failed = bindReply();
+    peer->response = {{"isError", true}, {"content", Json::array({{{"type", "text"}, {"text", "private"}}})}};
+    try { failed("hello", {}); FAIL(); }
+    catch (const std::runtime_error& error) { EXPECT_FALSE(std::string(error.what()).contains("private")); }
+    EXPECT_THROW(failed("hello", {}), std::runtime_error);
+    EXPECT_EQ(peer->calls, 1);
+}
+
+TEST_F(WebhookTest, AnInvalidResponseAfterDispatchCannotBeReplayed) {
+    allowReply();
+    auto reply = bindReply();
+    peer->response = nullptr;
+    EXPECT_THROW(reply("hello", {}), std::runtime_error);
+    EXPECT_THROW(reply("hello", {}), std::runtime_error);
+    EXPECT_EQ(peer->calls, 1);
 }
 }

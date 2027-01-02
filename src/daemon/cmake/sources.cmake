@@ -100,6 +100,8 @@ set(DAEMON_SESSION_SOURCES
     integration/integration_crewmate_dispatch.cpp
     crewmates/crewmate_store.hpp
     crewmates/crewmate_store.cpp
+    crewmates/webhook.hpp
+    crewmates/webhook.cpp
     memory/memory_mode.hpp
     memory/memory_store.hpp
     memory/memory_store.cpp

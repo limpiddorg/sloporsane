@@ -26,6 +26,9 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketExce
 MAX_FRAME = 16 * 1024 * 1024
 MAX_CONNECTIONS = 32
 LOGGER = logging.getLogger('uvicorn.error')
+# websockets' frame-level diagnostics can contain signed commands and private data.
+WORKER_LOGGER = logging.Logger('sos.managed.worker')
+WORKER_LOGGER.disabled = True
 PRIVATE_ORIGIN = 'http://127.0.0.1:8000'
 ASSETS = Path('/var/run/sos-web-assets')
 TLS = Path('/etc/sos-web-tls')
@@ -190,10 +193,14 @@ class ManagedWeb:
         except (WebSocketDisconnect, OSError, RuntimeError):
             pass
 
+    def worker_connection(self, host, identity):
+        # Pin the host as well as the TLS name: don't follow redirects to another worker.
+        return connect(f'wss://{host}:8444/sos?client={identity}', ssl=self.tls, host=host,
+                       origin=PRIVATE_ORIGIN, proxy=None, logger=WORKER_LOGGER, open_timeout=5, close_timeout=1,
+                       max_size=MAX_FRAME, max_queue=4)
+
     async def proxy(self, socket, key, identity, current):
-        async with connect(f'wss://{current.host}:8444/sos?client={identity}', ssl=self.tls,
-                           origin=PRIVATE_ORIGIN, proxy=None, open_timeout=5, close_timeout=1,
-                           max_size=MAX_FRAME, max_queue=4) as upstream:
+        async with self.worker_connection(current.host, identity) as upstream:
             if not self.sessions.valid(key):
                 await asyncio.wait_for(upstream.send('{"type":"integration.close"}'), 2)
                 return 'session ended during handshake'

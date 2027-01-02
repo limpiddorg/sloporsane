@@ -25,6 +25,7 @@
 #include <map>
 #include <set>
 class Desktop;
+struct WebhookEvent;
 // Shared by the originating turn, its routers and their automated assignments.
 // Only the daemon owner thread mutates this budget, never the model or a client.
 struct CoordinationChain {
@@ -141,6 +142,7 @@ struct IntegrationRequest {
     std::optional<std::string> navigationUserRequest; // Permission verifier only. Never parsed from client JSON.
     bool automatedDive = false; // Internal routing only, never parsed from the wire.
     std::shared_ptr<CoordinationChain> coordination;
+    std::shared_ptr<const WebhookEvent> webhook; // Verified by the daemon, never from a model assignment.
     bool passiveObservation = false;
     std::string diveEventId; // Internal delivery key from the flow store, never from clients.
     bool preparedAtIngress = false;
@@ -359,16 +361,20 @@ private:
     void shareDive(const std::string& workspace, const std::string& sessionId,
         const std::string& peerId, const std::string& text);
     void finishDive(const std::string& workspace, const std::string& sessionId);
-    void routeCrewmateEvent(const std::string& workspace, const std::string& crewmateId, nlohmann::json event);
+    bool webhookDiveBusy(const std::string& id);
+    void routeCrewmateEvent(const std::string& workspace, const std::string& crewmateId, nlohmann::json event,
+        std::shared_ptr<const WebhookEvent> incoming = {});
     nlohmann::json routeDive(const std::string& workspace, const std::string& sessionId, const nlohmann::json& args);
     void observeDive(bool final = false);
     void dispatchDiveObservations();
     bool cancelDiveObservations(const std::string& id);
     void dispatchDiveEvents(const std::string& destination = {});
-    asio::awaitable<void> launchDiveTurn(std::string eventId = {}, bool passive = false);
+    asio::awaitable<void> launchDiveTurn(std::string eventId = {}, bool passive = false, ExecutionMode mode = ExecutionMode::SANE);
     std::string diveRequest;
     std::shared_ptr<CoordinationChain> coordination;
     bool coordinationRouting = false;
+    std::shared_ptr<const WebhookEvent> webhook;
+    bool webhookResolved = false; // Only the hidden router decides; the destination never routes again.
     std::string completedRouting;
     bool automaticDiveTurn = false;
     bool passiveDiveTurn = false;
@@ -378,7 +384,11 @@ private:
     enum class DiveOutcome { UNSPECIFIED, WAITING, VALIDATION, COMPLETED };
     DiveOutcome diveOutcome = DiveOutcome::UNSPECIFIED;
     std::string validationCheck;
-    std::map<std::string, bool> reviewedDives; // Whether the read included an eligible post-completion follow-up.
+    struct DiveReview {
+        bool followUpAllowed;
+        std::string lastEvent; // Invalidate a webhook read if human work intervenes.
+    };
+    std::map<std::string, DiveReview> reviewedDives;
     std::string navigationParent;
     std::weak_ptr<IntegrationPeer> navigationSender;
     std::vector<NavigationResult> deferredReports;

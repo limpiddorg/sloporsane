@@ -1,5 +1,6 @@
 #include "integration.hpp"
 #include "../crewmates/crewmate_store.hpp"
+#include "../crewmates/webhook.hpp"
 #include "../session/session_journal.hpp"
 #include <asio/post.hpp>
 #include <algorithm>
@@ -81,10 +82,11 @@ void addActivity(Json& item, const Json& activity) {
 
 // Models only need references and status to choose a target. Do not copy the
 // catalog's notes, revisions, exchanges or Logbook into other conversations.
-Json summaries(const Json& conversations, const Json& activity, const std::string& exclude = {}) {
+Json summaries(const Json& conversations, const Json& activity, const std::string& exclude = {},
+        const std::optional<std::string>& only = {}) {
     auto result = Json::array();
     for (const auto& item : conversations) {
-        if (item.at("sessionId") == exclude) continue;
+        if (item.at("sessionId") == exclude || (only && item.at("sessionId") != *only)) continue;
         Json summary{{"sessionId", item.at("sessionId")}, {"title", item.at("title")}, {"updatedAt", item.at("updatedAt")}};
         if (item.contains("status")) summary["status"] = item.at("status");
         if (item.contains("pauseReason")) summary["pauseReason"] = item.at("pauseReason");
@@ -268,6 +270,26 @@ bool Integration::deleteCrewmate(const std::string& workspace, const Json& input
     return complete;
 }
 
+bool Integration::webhookDiveBusy(const std::string& id) {
+    if (id.empty()) return false;
+    if (registry.isLoading(id) || registry.recoveredDrafts.contains(id) || !registry.crewmates().validationId(id).empty())
+        return true;
+    const auto target = registry.familyExecution(id, nullptr);
+    if (target && ((target.get() != this && target->dispatching) || target->replacingView || target->retracting ||
+            !target->workingSessionFamily().empty() || !target->waitingFor().empty() || !target->events->empty() ||
+            (target->retraction && std::chrono::steady_clock::now() < target->retraction->deadline &&
+                registry.crewmates().diveCompleted(id)))) return true;
+    const auto info = registry.inspect(id);
+    if (info.recovery || info.frozen || !info.activeImplementationId.empty()) return true;
+    if (target) return target->session->canRedo();
+    // familyExecution excludes mailboxes draining a cancellation. A new request must
+    // still wait for their journal to be released, not claim and lose its delivery.
+    for (const auto& context : registry.workspaceClients())
+        if (context->closing && context->session && context->session->getInfo().id == id) return true;
+    SessionJournal journal(registry.storageDirectory() / id, {}, true);
+    return journal.navigationPending() || journal.canRedo();
+}
+
 Json Integration::handleCrewmate(const IntegrationRequest& request) {
     if (!peer || peer->launchWorkspace.empty()) throw std::logic_error("Configure a workspace before using Crewmates");
     const auto workspace = peer->launchWorkspace.string();
@@ -275,6 +297,23 @@ Json Integration::handleCrewmate(const IntegrationRequest& request) {
     auto& store = registry.crewmates();
     const auto& input = request.crewmateCommand;
     if (!input.is_object() || input.contains("addedBy")) throw std::invalid_argument("Invalid Crewmate request");
+    if (request.type == "crewmate.ingest") {
+        if (request.legacyCrewmateProtocol) throw std::invalid_argument("Use crewmate.ingest for webhook events");
+        auto incoming = verifyWebhook(input);
+        // Check the active owner in this connection's workspace before revealing receipt status.
+        auto status = store.webhookStatus(workspace, incoming);
+        if (status == "ready") {
+            const auto bound = store.webhookDive(workspace, incoming);
+            if (webhookDiveBusy(bound)) status = "busy";
+            else {
+                Json event{{"kind", "webhook"}, {"name", "Webhook: " + incoming.source},
+                    {"boundDiveId", bound}, {"webhook", incoming.context()}};
+                routeCrewmateEvent(workspace, incoming.crewmateId, std::move(event), std::make_shared<const WebhookEvent>(incoming));
+                status = "accepted";
+            }
+        }
+        return {{"type", "crewmate.ingested"}, {"requestId", request.requestId}, {"status", status}};
+    }
     Json reply{{"type", "crewmate.state"}, {"requestId", request.requestId}};
     if (request.type == "crewmate.trigger") {
         triggerCrewmate(workspace, input.at("crewmateId"), input.at("id"));
@@ -344,46 +383,53 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
     diveTurnId = recovering ? turns.back().at("anchor").get<std::string>() : std::string{};
     const int revision = recovering ? turns.back().at("revision") : nav.at("revision");
     const auto& config = revisions.at(revision - 1);
-    Json context{{"name", config.at("name")}, {"role", config.at("prompt")}, {"revision", revision},
-        {"crewmateId", id}, {"kind", kind}, {"sessionId", sessionId}, {"cocrewmates", Json::array()}, {"flows", Json::array()}};
+    Json context{{"name", config.at("name")}, {"role", config.at("prompt")}, {"kind", kind}};
+    std::string notes;
     if (!decisionFor.empty() && (dive.value("validationId", "") != decisionFor || dive.at("status") != "paused"))
         throw std::logic_error("This dive validation is no longer pending");
-    if (kind == "dive") {
-        context["diveId"] = sessionId;
-        if (decisionFor.empty() && dive.contains("validationId")) context["validationPending"] = true;
-        if (automaticDiveTurn && !automaticCheck.empty()) context["checkRunId"] = automaticCheck;
-        if (!decisionFor.empty()) {
-            const auto run = registry.flows().validationRun(sessionId, decisionFor);
-            if (!run.empty()) context["checkRunId"] = run;
+    // Neither the public-reply turn nor its router may import private context from
+    // unrelated conversations, linked flows, Co-Crewmates or saved notes.
+    if (!webhook) {
+        context.update({{"revision", revision}, {"crewmateId", id}, {"sessionId", sessionId},
+            {"cocrewmates", Json::array()}, {"flows", Json::array()}});
+        if (kind == "dive") {
+            context["diveId"] = sessionId;
+            if (decisionFor.empty() && dive.contains("validationId")) context["validationPending"] = true;
+            if (automaticDiveTurn && !automaticCheck.empty()) context["checkRunId"] = automaticCheck;
+            if (!decisionFor.empty()) {
+                const auto run = registry.flows().validationRun(sessionId, decisionFor);
+                if (!run.empty()) context["checkRunId"] = run;
+            }
         }
+        const auto activity = registry.sessionActivity();
+        if (routing && !coordinationRouting) context["directSessions"] = summaries(nav.at("sessions"), activity);
+        for (const auto& flow : config.at("flows")) {
+            // Use the turn's saved revision, not a live definition that may have changed during recovery.
+            auto inputs = Json::array();
+            for (const auto& stage : flow.at("definition").at("stages")) for (const auto& node : stage)
+                if (node.value("input", false)) inputs.push_back({{"id", node.at("id")}, {"name", node.at("name")}});
+            if (inputs.empty()) inputs.push_back({{"id", "input"}, {"name", "Input"}});
+            context["flows"].push_back({{"id", flow.at("id")}, {"name", flow.at("name")},
+                {"scope", flow.contains("crewmateId") ? "crewmate" : "user"}, {"inputs", std::move(inputs)}});
+        }
+        for (const auto& other : state.at("crewmates")) {
+            const auto& peers = config.at("cocrewmateIds");
+            if (std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
+                context["cocrewmates"].push_back({{"id", other.at("id")}, {"name", other.at("name")}});
+        }
+        Json memories{{"crewmateNotes", recent(nav.at("memories"), 8000)}};
+        if (kind == "dive") memories["diveNotes"] = recent(dive.at("memories"), 8000);
+        notes = "\n" + memories.dump();
+        auto past = summaries(nav.at("dives"), activity, sessionId);
+        std::reverse(past.begin(), past.end());
+        context["previousDives"] = recent(past, 8000);
+        auto shared = Json::array();
+        for (const auto& other : dive.at("exchanges")) {
+            shared.push_back({{"crewmateId", other.at("crewmateId")}, {"sessionId", other.at("sessionId")},
+                {"messages", recent(other.at("messages"), 4000)}});
+        }
+        context["sharedSessions"] = recent(shared, 12000);
     }
-    const auto activity = registry.sessionActivity();
-    if (routing && !coordinationRouting) context["directSessions"] = summaries(nav.at("sessions"), activity);
-    for (const auto& flow : config.at("flows")) {
-        // Use the turn's saved revision, not a live definition that may have changed during recovery.
-        auto inputs = Json::array();
-        for (const auto& stage : flow.at("definition").at("stages")) for (const auto& node : stage)
-            if (node.value("input", false)) inputs.push_back({{"id", node.at("id")}, {"name", node.at("name")}});
-        if (inputs.empty()) inputs.push_back({{"id", "input"}, {"name", "Input"}});
-        context["flows"].push_back({{"id", flow.at("id")}, {"name", flow.at("name")},
-            {"scope", flow.contains("crewmateId") ? "crewmate" : "user"}, {"inputs", std::move(inputs)}});
-    }
-    for (const auto& other : state.at("crewmates")) {
-        const auto& peers = config.at("cocrewmateIds");
-        if (std::find(peers.begin(), peers.end(), other.at("id")) != peers.end())
-            context["cocrewmates"].push_back({{"id", other.at("id")}, {"name", other.at("name")}});
-    }
-    Json notes{{"crewmateNotes", recent(nav.at("memories"), 8000)}};
-    if (kind == "dive") notes["diveNotes"] = recent(dive.at("memories"), 8000);
-    auto past = summaries(nav.at("dives"), activity, sessionId);
-    std::reverse(past.begin(), past.end());
-    context["previousDives"] = recent(past, 8000);
-    auto shared = Json::array();
-    for (const auto& other : dive.at("exchanges")) {
-        shared.push_back({{"crewmateId", other.at("crewmateId")}, {"sessionId", other.at("sessionId")},
-            {"messages", recent(other.at("messages"), 4000)}});
-    }
-    context["sharedSessions"] = recent(shared, 12000);
     session->setCrewmate(context.dump(), [executor = io.get_executor(), owner = weak_from_this(), workspace, sessionId, current]
         (const Json& args, const std::function<void()>& check) {
         // Serialize mutations with session and flow operations on the daemon owner thread.
@@ -396,7 +442,7 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
         auto result = task.get_future();
         asio::post(executor, std::move(task));
         return result.get();
-    }, automaticDiveTurn, "\n" + notes.dump(), kind != "dive", workspace,
+    }, automaticDiveTurn, std::move(notes), kind != "dive", workspace,
         kind == "dive" && dive.at("status") == "completed", passiveDiveTurn, coordinationRouting);
     return revision;
 }
@@ -411,6 +457,11 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     if (id.empty() || !session || (coordinator && (session->getInfo().id != sessionId || routing != automaticDiveTurn)))
         throw std::logic_error("Crewmate conversation unavailable");
     const auto action = args.at("action").get<std::string>();
+    if (webhook) {
+        const bool allowed = routing ? !webhookResolved && (action == "list" || action == "read" || action == "start" ||
+            action == "update" || action == "skip") : action == "outcome" && !args.contains("checkRunId");
+        if (!allowed) throw std::logic_error("This action is unavailable for a webhook event");
+    }
     if (action == "trigger") {
         const auto& info = session->getInfo();
         if (passiveDiveTurn || info.id != sessionId || info.navigationWorker || routing != info.crewmateRouting ||
@@ -499,9 +550,13 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         const auto state = store.state(workspace, registry.flows());
         const auto& dives = byId(state.at("crewmates"), "id", id).at("dives");
         const auto activity = registry.sessionActivity();
-        if (action == "list") return {{"dives", summaries(dives, activity, sessionId)}};
+        std::optional<std::string> bound;
+        if (webhook) bound = store.webhookDive(workspace, *webhook);
+        if (action == "list") return {{"dives", summaries(dives, activity, sessionId, bound)}};
         const auto other = args.at("sessionId").get<std::string>();
         if (other == sessionId) throw std::invalid_argument("Choose a different dive");
+        if (bound && *bound != other)
+            throw std::invalid_argument("Only the dive bound to this conversation can be read");
         const auto& dive = byId(dives, "sessionId", other);
         const bool result = args.value("result", false);
         auto report = previousDive(registry, other, result, diveRead);
@@ -510,10 +565,10 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
         if (dive.contains("pauseReason")) report["pauseReason"] = dive.at("pauseReason");
         if (dive.contains("followUpAllowed")) report["followUpAllowed"] = dive.at("followUpAllowed");
         addActivity(report, activity);
-        if (coordinator && session->getInfo().memoryMode != MemoryMode::OFF)
+        if (!webhook && coordinator && session->getInfo().memoryMode != MemoryMode::OFF)
             report["memories"] = recent(dive.at("memories"), 16000);
-        if (coordinator && !result && !report.at("messages").empty())
-            reviewedDives[other] = dive.value("followUpAllowed", false);
+        if (coordinator && !result && !report.at("messages").empty() && (!webhook || !report.at("running").get<bool>()))
+            reviewedDives[other] = {dive.value("followUpAllowed", false), webhook ? store.lastEvent(other) : std::string{}};
         return report;
     }
     if (coordinator && (action == "start" || action == "update" || (action == "stop_dive" && !routing)))
@@ -551,7 +606,12 @@ Json Integration::crewmateAction(const std::string& workspace, const std::string
     } else if (action == "share") {
         shareDive(workspace, sessionId, args.at("peerId"), args.at("text"));
     } else throw std::invalid_argument("Unsupported Crewmate action");
-    if (action != "share") store.log(workspace, id, entry);
+    if (action != "share") {
+        store.log(workspace, id, entry, [&](const std::string&) {
+            if (webhook && action == "skip") store.resolveWebhook(workspace, *webhook, sessionId, {});
+        });
+        if (webhook && action == "skip") webhookResolved = true;
+    }
     registry.publishSessionActivity(true);
     return result;
 }

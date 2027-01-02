@@ -24,8 +24,9 @@ add_executable(daemon-transport-tests ${DAEMON_TRANSPORT_TEST_SOURCES})
 target_link_libraries(daemon-transport-tests PRIVATE daemon-transport GTest::gtest_main)
 gtest_discover_tests(daemon-transport-tests)
 
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_executable(daemon-session-tests ${DAEMON_SESSION_TEST_SOURCES})
-target_link_libraries(daemon-session-tests PRIVATE daemon-sessions GTest::gtest_main)
+target_link_libraries(daemon-session-tests PRIVATE daemon-sessions OpenSSL::Crypto GTest::gtest_main)
 gtest_discover_tests(daemon-session-tests)
 
 if(SOS_BUILD_DESKTOP_MCP)
