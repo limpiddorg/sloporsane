@@ -18,6 +18,8 @@ export class HookConflict extends Error {}
 export async function postHook(view: string, id: string, action: HookAction, signal: AbortSignal): Promise<HookReply> {
   const response = await fetch(`/webapp/crewmates/${encodeURIComponent(id)}/hooks`, {
     method: 'POST', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    // The portal's no-referrer default can turn a POST's Origin into null in Firefox.
+    referrerPolicy: 'strict-origin',
     headers: { 'Content-Type': 'application/json', 'X-SOS-Managed': view },
     body: JSON.stringify(action), signal: AbortSignal.any([signal, AbortSignal.timeout(40000)]),
   });

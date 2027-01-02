@@ -1085,8 +1085,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         url = 'https://portal.example.test/hooks/demo'
         replies = dict(url=url, custom=[], slack=dict(available=False))
         actions = []
+        origins = []
 
         async def portal(route):
+            origins.append((route.request.headers.get('origin'), route.request.headers.get('referer')))
             body = route.request.post_data_json
             actions.append((route.request.method, route.request.headers.get('x-sos-managed'), body))
             if body['action'] == 'add':
@@ -1097,6 +1099,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 replies['custom'].clear()
             await route.fulfill(json=replies)
 
+        # Match the managed portal's Referrer-Policy, not the native server's default.
+        await page.evaluate('''document.head.insertAdjacentHTML('beforeend',
+            '<meta name="referrer" content="no-referrer">')''')
         await self.open_profile(managed=portal)
         await expect(page.get_by_text('Slack isn’t configured on this portal.')).to_be_visible()
         await expect(page.get_by_role('button', name='Connect', exact=True)).to_be_disabled()
@@ -1126,6 +1131,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Signed JSON from ci · release · Inbound only')).to_have_count(0)
         self.assertEqual(actions, [('POST', 'profile-test', payload) for payload in [dict(action='get'),
             dict(action='add', name='builds', sender='ci', conversation='release'), dict(action='remove', name='builds')]])
+        # Chromium can send Origin even under no-referrer. Check the origin-only referrer too.
+        self.assertEqual(origins, [(self.native.public_url, self.native.public_url + '/')] * len(actions))
 
     async def test_crewmate_profile_rejects_non_slack_authorization_and_hides_portal_errors(self):
         page = self.page
