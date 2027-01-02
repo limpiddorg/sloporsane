@@ -13,9 +13,6 @@ bool safeName(const std::string& value) {
     return !value.empty() && value.size() <= 64 && value.find_first_not_of(
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == std::string::npos;
 }
-void requireName(const std::string& value) {
-    if (!safeName(value)) throw std::invalid_argument("MCP name must contain 1-64 ASCII letters, digits, underscores or hyphens");
-}
 void requireText(const std::string& value) {
     if (value.size() > 16384 || value.find('\0') != std::string::npos)
         throw std::invalid_argument("Invalid MCP configuration text");
@@ -79,6 +76,10 @@ bool supportsOAuth(Authentication authentication) {
     return authentication == Authentication::OAUTH || authentication == Authentication::AUTO;
 }
 
+void validateServerName(const std::string& value) {
+    if (!safeName(value)) throw std::invalid_argument("MCP name must contain 1-64 ASCII letters, digits, underscores or hyphens");
+}
+
 void validateEnvironment(const std::map<std::string, std::string>& environment) {
     if (environment.size() > 128) throw std::invalid_argument("Too many MCP environment entries");
     for (const auto& [key, value] : environment) {
@@ -89,7 +90,7 @@ void validateEnvironment(const std::map<std::string, std::string>& environment) 
 }
 
 void validate(const Server& server) {
-    requireName(server.name);
+    validateServerName(server.name);
     for (const auto timeout : {server.startupTimeoutMs, server.requestTimeoutMs})
         if (timeout < 100 || timeout > 600000) throw std::invalid_argument("MCP timeouts must be between 100 and 600000 ms");
     std::visit([](const auto& connection) { validate(connection); }, server.connection);
@@ -204,7 +205,7 @@ void ConfigStore::save(const Server& server) const {
 }
 
 void ConfigStore::remove(Scope scope, const std::string& name) const {
-    requireName(name);
+    validateServerName(name);
     JsonFile(path(scope)).update([&](Json& json) {
         json = document(json);
         json["mcpServers"].erase(name);

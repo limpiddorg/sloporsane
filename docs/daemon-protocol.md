@@ -545,6 +545,11 @@ Requests carry the usual `requestId`. These additive commands use protocol 7 and
 require a rebuilt daemon; an older daemon does not implement them.
 
 - `mcp.list`: list effective server configurations, states, tool counts and issues.
+  For **Profile** only, supply `crewmateId` (string). The daemon resolves the
+  Crewmate in the integration's launch workspace and lists that workspace's
+  servers, regardless of the current attachment. The reply is still `mcp.listed`;
+  apply the [Crewmate exclusions](#crewmates) separately. Omit `crewmateId` for
+  ordinary MCP management. Never supply a workspace path.
 - `mcp.save`: `name`, `scope` (`workspace` or `global`), `config` using the schema in
   `mcp.md`, and `identity` when editing. A new name must not already be effective.
 - `mcp.trust`: `name`, `identity`, `accepted` boolean; separate from saving/enabling.
@@ -690,7 +695,7 @@ Each successful catalog request echoes `requestId` and uses the requested dialec
 
 | Request | Reply | Catalog (`state`) | Fields | Listener kind |
 | --- | --- | --- | --- | --- |
-| `crewmate.*` except [`crewmate.ingest`](#portal-webhooks) | `crewmate.state` | `{crewmates, flows}` | `crewmateId`, `cocrewmateIds`, `dives`, `diveId` | `dive` |
+| `crewmate.*` except [portal webhooks](#portal-webhooks) | `crewmate.state` | `{crewmates, flows}` | `crewmateId`, `cocrewmateIds`, `dives`, `diveId` | `dive` |
 | `navigator.*` | `navigator.state` | `{navigators, flows}` | `navigatorId`, `conavigatorIds`, `voyages`, `voyageId` | `voyage` |
 
 `crewmate.save` also returns the stable `crewmateId` (`navigatorId` for
@@ -744,6 +749,15 @@ prioritize recent activity.
 The Crewmate's `revisions` retain its name, description (`prompt` on the wire),
 links, listeners and historical flow definitions. Inspecting them never grants
 permission or starts work.
+
+`state.crewmates[].disabledMcps` is an array of server names (default `[]`).
+Send `crewmate.mcps` with `requestId`, `crewmateId`, `server` (name) and
+`enabled` (boolean) to change one preference. `false` excludes that server;
+`true` removes the exclusion. Success returns normal `crewmate.state`.
+Apply the filter from the next human-led dive turn, not to an active turn.
+It is not `mcp.enable`, never connects or approves a server and has no effect
+on other Crewmates, ordinary conversations or webhook reply authorization.
+If the array is absent, do not offer per-Crewmate switches.
 
 Use dive `status` for the objective, not the execution flag `running`. Show
 only **Running**, **Paused** or **Completed**, never a pause reason:
@@ -1028,19 +1042,59 @@ trigger completion listeners.
 ### Portal webhooks
 
 `POST /hooks/{publicId}` is a portal route, not a daemon HTTP listener. One URL
-maps to one account and Crewmate and supports multiple authenticated sources.
-The portal checks the source signature and allowlists, normalizes the event and
-delivers it through that account's managed worker. This path does not use a
-listener ID, `crewmate.trigger`, `message.send` or a `navigator.*` alias.
+maps to one account and Crewmate and supports multiple signed JSON sources.
+Managed Slack uses a shared `POST /slack/events` for signed `app_mention` events;
+legacy file-based Slack sources still use their hook URL. The portal checks
+signatures and allowlists and normalizes events before dispatch. Neither path
+uses a listener ID, `crewmate.trigger`, `message.send` or a `navigator.*` alias.
 
-The portal sends `crewmate.ingest` with `requestId`, `body` (a JSON **string**)
-and `signature` (hex HMAC-SHA256 of the exact UTF-8 bytes of that string using
-the per-account worker key, not the source secret). Sign before escaping the
-string for the outer request. The decoded body has this shape:
+**Profile authorization.** The browser uses the portal's same-origin
+`POST /webapp/crewmates/{crew}/hooks` with a signed-in session and its
+`X-SOS-Managed` binding. The portal selects the worker from that login. Slack
+OAuth state is single-use and bound to the session, account and Crewmate.
+Neither mobile pairing nor a public webhook signature grants Profile access.
+
+**Private bridge.** The portal opens its own mTLS connection to the worker.
+The portal's browser WebSocket relay and the unmanaged web bridge both reject
+`crewmate.webhookProfile` and `crewmate.ingest` from browsers, including
+legacy signed ingestion and the corresponding `navigator.*` names. These are
+not model commands. The daemon accepts managed configuration and managed
+delivery only from an unattached local web peer, not an Integration Key.
+
+**Managed configuration.** The portal sends `crewmate.webhookProfile`.
+The request contains `requestId` (UUID), `crewmateId`, `account` (worker name),
+`key` (a random per-Crewmate signing key, 64 lowercase hex characters), `portal`
+(HTTPS origin) and `sources`. Each source has `source` (opaque ID), `senders` (IDs),
+`scope` (`[]` for custom JSON or `[teamId, channelId]` for Slack) and `replies`
+(boolean, false for custom JSON). Success returns `crewmate.webhookConfigured`
+with the matching `requestId`, not a catalog. Never return the key in state.
+The daemon pins the first account, portal origin and signing key in a private
+policy at `$XDG_DATA_HOME/sos/webhooks/<crewmateId>.json`. Send the complete
+source list on each update. An empty list revokes all managed sources without
+resetting those pins. The static policy in `webhooks.json` is independent.
+
+**Missing owner.** If the Crewmate is absent from the launch workspace, an
+authenticated managed configuration or delivery can return
+`crewmate.webhookMissing` with the matching `requestId`. The daemon retains
+the policy until this check after deletion and removes it only if the owner
+is no longer active in any workspace. The portal retires the matching managed
+profile and routes, preserving static routes even on the same URL. Neither
+`request.failed` nor a timeout confirms deletion.
+
+**Delivery.** The portal sends `crewmate.ingest` with `requestId` (UUID), `body`
+(a JSON **string**) and `signature` (hex HMAC-SHA256 of the exact UTF-8 bytes
+of that string). Use the signing key as ASCII, not decoded bytes or the source
+secret. Sign before escaping the string for the outer request. Legacy dispatch
+uses the file-based per-account worker key and this body:
 
 ```json
 {"account":"worker-a","crewmateId":"crew1","source":"team-chat","eventId":"Ev1","conversation":["T1","C1","1700000000.000001"],"sender":"U1","text":"Can you check this?","timestamp":1700000001}
 ```
+
+Managed dispatch adds `managed: true` **inside** the signed body and uses the
+per-Crewmate key. Only an authorized Slack reply can carry a `replyToken` in
+that body (64 lowercase hex characters). Treat it as an ephemeral bearer, not
+event content. Never include it in model context, logs, state or saved sessions.
 
 `timestamp` is the portal delivery time in Unix seconds. `conversation` is an
 ordered array of string IDs: for Slack, team, channel and root message timestamp;
@@ -1076,7 +1130,10 @@ dive and, if preauthorized, `dive_reply({text})` once for this event. Send any
 external reply before the outcome, which ends the turn. The daemon fixes the
 MCP tool and original thread; neither the model nor the message can select
 another destination or supply other arguments. No automatic forwarding of final
-answers or replay on resume.
+answers or replay on resume. For managed Slack, the daemon uses the event's
+bearer at `POST /slack/mcp` on the configured portal. Its only MCP tool is
+`slack_reply({text})`. The portal binds the thread and posts as the bot; the
+daemon never needs the Slack OAuth token.
 See the [Crewmate webhook guide](crewmate-webhooks.md) and
 [portal deployment guide](../deployment/k8s/WEBHOOKS.md).
 

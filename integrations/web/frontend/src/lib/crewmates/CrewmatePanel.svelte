@@ -4,11 +4,13 @@
   import Icon from '../ui/Icon.svelte';
   import Notice from '../Notice.svelte';
   import CrewmatePage from './CrewmatePage.svelte';
+  import CrewmateProfile from './CrewmateProfile.svelte';
   import CrewmateSettings from './CrewmateSettings.svelte';
   import { sectionLabel, diveRunning, type PanelProps } from './types';
   import './activity.css';
 
   let props: PanelProps = $props();
+  let profile = $state<CrewmateProfile>();
   const crewmate = $derived(props.state.crewmates.find(item => item.id === props.crewmateId));
   const activity = $derived(props.section === 'dives' || props.section === 'logbook');
   const running = $derived(crewmate?.dives.filter(v => diveRunning(v, props.waitingDives)).length ?? 0);
@@ -35,7 +37,8 @@
             {#if !activity}<Icon name="resume" />{/if} Revision {crewmate.revision} <Icon name="chevronDown" size="sm" />
           </Button>
         {:else}<strong>Crewmates</strong>{/if}
-        <button type="button" class="icon-control" title="Refresh" aria-label="Refresh Crewmates" disabled={props.busy} onclick={() => props.oncommand('list', {})}><Icon name="refresh" /></button>
+        <button type="button" class="icon-control" title="Refresh" aria-label="Refresh Crewmates" disabled={props.busy}
+          onclick={() => { props.oncommand('list', {}); profile?.refresh(); }}><Icon name="refresh" /></button>
         {#if activity && crewmate}
           <Button disabled={props.busy} onclick={() => props.onedit(crewmate!)}><Icon name="pencil" size="sm" /> Edit Crewmate</Button>
           {#if props.section === 'dives'}
@@ -45,8 +48,10 @@
       </header>
       <div class="page">
         {#if props.error}<Notice tone="error" title={props.error} />{/if}
-        {#if props.section === 'create' || (crewmate && props.section === 'profile')}
-          <CrewmateSettings {...props} {crewmate} />
+        {#if props.section === 'create'}
+          <CrewmateSettings {...props} />
+        {:else if crewmate && props.section === 'profile'}
+          <CrewmateProfile {...props} {crewmate} bind:this={profile} />
         {:else if crewmate}
           <CrewmatePage {...props} {crewmate} {running} />
         {:else}<p role="status">{props.busy ? 'Loading Crewmate…' : 'Crewmate unavailable.'}</p>{/if}

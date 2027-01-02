@@ -23,7 +23,8 @@ private:
     ToolDefinition definition;
 };
 
-std::vector<std::unique_ptr<::Tool>> makeTools(const std::shared_ptr<Manager>& manager);
+std::vector<std::unique_ptr<::Tool>> makeTools(const std::shared_ptr<Manager>& manager,
+    const std::set<std::string>& disabled = {});
 }
 
 #endif // SOS_MCP_TOOL_ADAPTER_HPP

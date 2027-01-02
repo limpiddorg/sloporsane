@@ -1,10 +1,11 @@
 # Crewmate webhooks
 
-Use one public URL per Crewmate, not per dive. Start with **inbound only**.
-The [managed portal](../deployment/k8s/WEBHOOKS.md) authenticates Slack or
-signed JSON, filters senders and destinations, and dispatches to a running worker.
-Only the portal accepts public traffic. Do not expose `sosd`, an MCP server or
-an Integration Key. This is separate from the saved-task `crewmate.trigger` command.
+Start with **inbound only**. In the [managed portal](../deployment/k8s/WEBHOOKS.md),
+start your worker, choose **Open webapp**, then your Crewmate → **Profile**.
+On a paired mobile connection, tap **Open portal** under **Profile → Webhooks**
+and sign in through your browser. Pairing does not grant portal access. Local `sos web`
+and the TUI do not host the managed webhook controls. Leave the worker running;
+delivery needs no open browser, Integration Key, saved-task Trigger or public daemon.
 
 The Crewmate may skip an event, start a dive or continue the matching dive.
 A Slack thread is identified by team, channel and root message timestamp, within
@@ -15,7 +16,70 @@ workspace using a dedicated Crewmate and non-sensitive data. Authorizing an
 external reply lets model-generated text leave that workspace without human
 review. It does **not** prevent the model from including sensitive information.
 
-## Worker policy
+## Test with Slack
+
+Use a test channel in a workspace where you can install apps. Slack Free needs
+an available app slot. You don't need Workflow Builder or a separate MCP
+installation. Hosting and model usage are separate. If Slack setup is disabled,
+ask the portal operator to [configure the app once](../deployment/k8s/WEBHOOKS.md#slack-app).
+
+On this portal a Slack workspace can be linked to **one SOS account** at a
+time, even before you choose a channel. That account can connect several
+Crewmates, each in a different channel. The person who authorized the app,
+the bot and the allowed sender must all remain in the channel. The portal
+checks membership before delivery and again before posting a reply.
+
+1. Under **MCPs** choose **Slack → Connect**. Allow the popup, select your test
+   workspace and review Slack's permissions. Authorize in Slack, not in chat.
+2. Join a public or private test channel and invite the bot. Avoid externally
+   shared channels. Close the popup and return to Profile. Choose that channel
+   and select yourself under **Allowed people**. Leave replies off and choose
+   **Enable mentions**. You don't need to copy a webhook URL for Slack.
+3. Mention the bot, e.g. `@SOS What is 2 + 2?` (use the app's actual name).
+   Check **Logbook** for the routing decision. No reply should appear in Slack.
+4. To test posting, enable **Thread replies**. Mention the bot again, asking
+   for a short public reply. Check the original thread, not just the dive.
+   Each allowed mention can result in **one unreviewed public reply**. Only
+   `dive_reply({text})` can request it. The portal's `slack_reply` MCP tool
+   posts as the bot in that thread. It cannot pick a different destination.
+5. Try another mention from someone not selected. It should not reach the
+   Crewmate. Use **Slack mentions → Edit** to change the selection. Turn off
+   **Thread replies** to keep only inbound events, or **Disconnect** to stop
+   this Crewmate's Slack integration. Disconnect does not affect other Crewmates
+   or recall messages. To remove the app for everyone, uninstall it in Slack.
+
+## Custom JSON
+
+Under **Webhooks**, copy the Crewmate's URL. Choose **Custom → Add source**,
+then enter a source name (e.g. `builds`), allowed sender (`ci`) and allowed
+conversation (`release`). Save the signing secret in the sending service's
+secret manager immediately. It is shown **once**. Never paste it into chat.
+All custom sources for this Crewmate use that URL, each with its own secret.
+The URL alone cannot authorize delivery. These sources are inbound only.
+
+Use the [signed JSON example](../deployment/k8s/WEBHOOKS.md#signed-json) and
+check **Logbook**. Repeating the same event ID should not start work twice.
+Remove the source to revoke access. If the secret is lost, remove the source
+and create it again. The URL stays the same, but the secret and thread
+bindings are fresh.
+
+## Other MCPs
+
+On web and mobile, **Profile → MCPs** lists servers from the Crewmate's launch
+workspace, even if another chat is open. Switches for connected, globally enabled
+servers take effect on this Crewmate's **next human-led dive turn**, not during
+work already underway. They do not connect servers, override permissions, affect
+other Crewmates or grant tools to webhook turns. Use [MCP management](mcp.md)
+for global settings.
+
+## Legacy configuration
+
+The following instructions are for operators using [static routes](../deployment/k8s/WEBHOOKS.md#setup)
+and a private worker policy. Profile reuses an existing static URL for the same
+account and Crewmate, but only manages its own sources. Do not follow these
+steps to set up Profile.
+
+### Worker policy
 
 Use the actual worker name (`u-…`), stable Crewmate ID from `crewmate.list`,
 source name and exact sender IDs from the portal setup. Generate a unique random
@@ -54,14 +118,14 @@ with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') 
 PY
 ```
 
-The daemon checks the signature over the exact UTF-8 bytes **before** parsing
+The daemon checks the signature over the exact UTF-8 bytes
 and requires the portal dispatch timestamp within five minutes. Synchronize clocks.
 Even a correctly signed event must match the private account, Crewmate, source and
 sender. No callback is configured by default. To change the policy, publish the
 complete replacement atomically with the same ownership and mode, for example
 using a secret manager. A changed file invalidates outstanding reply grants.
 
-## Optional Slack replies
+### Optional Slack replies
 
 1. Follow the [Slack test setup](../deployment/k8s/WEBHOOKS.md#slack-test).
    Use a dedicated bot, `app_mentions:read` and `chat:write`, invited to one test
@@ -177,7 +241,7 @@ MCP response is not proof of Slack delivery. Failure, timeout and cancellation c
 leave the outcome unknown; the attempt cannot be repeated. No automatic forwarding
 of final answers or publication during history replay.
 
-## Verify and revoke
+### Verify and revoke
 
 Mention the bot from the allowed user in the test channel, asking for a short
 public reply. Check the Logbook, the destination dive and the original Slack

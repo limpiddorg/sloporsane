@@ -99,6 +99,7 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
         EXPECT_EQ(owner.at("prompt"), "Review voyageId");
         EXPECT_EQ(owner.at("revision"), 2);
         EXPECT_EQ(owner.at("cocrewmateIds"), json::array({"peer"}));
+        EXPECT_EQ(owner.at("disabledMcps"), json::array());
         EXPECT_EQ(owner.at("memories")[0].at("text"), "Navigator note");
         EXPECT_EQ(owner.at("revisions")[0].at("summary"), "Created crewmate");
         EXPECT_EQ(owner.at("revisions")[1].at("summary"), "Added listener: Voyage");
@@ -159,6 +160,55 @@ TEST_F(CrewmateStoreTest, ReusesVersionSixInPlaceAndKeepsHistoricalLinksWhenResu
     ASSERT_TRUE(persisted.step());
     EXPECT_EQ(persisted.integer(0), 42);
     EXPECT_EQ(persisted.text(1), "Created voyage");
+}
+
+TEST_F(CrewmateStoreTest, McpRestrictionsArePerCrewmateAndNeverRestoredFromProfileRevisions) {
+    FlowStore flows(directory);
+    json toggle{{"type", "crewmate.mcps"}, {"server", "slack"}, {"enabled", false}};
+    {
+        CrewmateStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        store.apply(ROOT, save("Peer"), flows);
+        toggle["crewmateId"] = id;
+        EXPECT_EQ(store.apply(ROOT, toggle, flows), id);
+        store.apply(ROOT, toggle, flows);
+        toggle["server"] = "docs";
+        store.apply(ROOT, toggle, flows);
+        auto edit = save("Renamed");
+        edit.update({{"crewmateId", id}, {"revision", 1}, {"disabledMcps", json::array()}});
+        store.apply(ROOT, edit, flows);
+    }
+    CrewmateStore store(directory);
+    auto crew = store.state(ROOT, flows).at("crewmates");
+    ASSERT_EQ(crew.size(), 2u);
+    EXPECT_EQ(crew[0].at("disabledMcps"), json::array({"docs", "slack"}));
+    EXPECT_EQ(crew[1].at("disabledMcps"), json::array());
+    EXPECT_EQ(crew[0].at("revision"), 2);
+    for (const auto& revision : crew[0].at("revisions")) EXPECT_FALSE(revision.contains("disabledMcps"));
+    toggle["enabled"] = true;
+    EXPECT_THROW(store.apply(OTHER, toggle, flows), std::invalid_argument);
+    store.apply(ROOT, toggle, flows);
+    store.apply(ROOT, toggle, flows);
+    crew = store.state(ROOT, flows).at("crewmates");
+    EXPECT_EQ(crew[0].at("disabledMcps"), json::array({"slack"}));
+    EXPECT_EQ(crew[0].at("revision"), 2);
+}
+
+TEST_F(CrewmateStoreTest, McpRestrictionRequiresAValidServerNameAndAnExplicitBoolean) {
+    CrewmateStore store(directory);
+    FlowStore flows(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    json toggle{{"type", "crewmate.mcps"}, {"crewmateId", id}, {"server", "docs"}};
+    EXPECT_THROW(store.apply(ROOT, toggle, flows), std::invalid_argument);
+    toggle["enabled"] = "false";
+    EXPECT_THROW(store.apply(ROOT, toggle, flows), std::invalid_argument);
+    toggle["enabled"] = false;
+    for (const auto& value : json::array({"", "invalid/server", std::string(65, 'x'), 5})) {
+        toggle["server"] = value;
+        EXPECT_THROW(store.apply(ROOT, toggle, flows), std::invalid_argument);
+    }
+    const auto crew = store.state(ROOT, flows).at("crewmates");
+    EXPECT_EQ(crew[0].at("disabledMcps"), json::array());
 }
 
 TEST_F(CrewmateStoreTest, ProjectsOnlyProvenShareOriginsAndGeneratedStopLabels) {

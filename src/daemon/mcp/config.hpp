@@ -48,6 +48,7 @@ struct Configuration {
     std::vector<ConfigIssue> issues;
 };
 
+void validateServerName(const std::string& value);
 void validate(const Server& server);
 void validate(const Local& local);
 void validate(const Remote& remote);

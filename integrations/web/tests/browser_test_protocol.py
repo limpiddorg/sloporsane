@@ -1035,6 +1035,226 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_role('button', name='Edit flow')).to_be_visible()
         self.assertFalse(any(r['type'] in ('flow.submit', 'flow.save') for r in self.requests))
 
+    async def open_profile(self, *, managed=None):
+        crew = await self.create_crewmate()
+        crew['disabledMcps'] = ['Docs']
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        if managed:
+            await self.page.route(f'**/webapp/crewmates/{crew["id"]}/hooks', managed)
+            await self.page.evaluate('''document.head.insertAdjacentHTML('beforeend',
+                '<meta name="sos-managed" content="profile-test">')''')
+        await self.page.get_by_role('navigation', name='Crewmates').get_by_role('button', name='Profile', exact=True).click()
+        listing = await self.next_request('mcp.list')
+        self.assertEqual(listing, dict(type='mcp.list', requestId=listing['requestId'], crewmateId=crew['id']))
+        await self.emit(dict(type='mcp.listed', requestId=listing['requestId'], servers=[
+            dict(name='GitHub', state='connected', config=dict(enabled=True)),
+            dict(name='Docs', state='connected', config=dict(enabled=True)),
+            dict(name='Off', state='connected', config=dict(enabled=False)),
+            dict(name='Offline', state='disconnected', config=dict(enabled=True)),
+        ]))
+        return crew
+
+    async def test_crewmate_profile_mcp_toggles_require_global_access_and_daemon_acknowledgement(self):
+        page = self.page
+        crew = await self.open_profile()
+        switch = lambda name: page.get_by_role('switch', name=name, exact=True)
+        await expect(switch('GitHub')).to_be_checked()
+        # A reply for ordinary MCP management can describe a different attached workspace.
+        await self.emit(dict(type='mcp.listed', requestId='attached', servers=[]))
+        await expect(switch('Off')).to_be_disabled()
+        await expect(switch('Offline')).to_be_disabled()
+        await expect(switch('Docs')).not_to_be_checked()
+        await switch('Docs').click()
+        enable = await self.next_request('crewmate.mcps')
+        self.assertEqual(enable, dict(type='crewmate.mcps', requestId=enable['requestId'],
+                                      crewmateId=crew['id'], server='Docs', enabled=True))
+        await expect(switch('Docs')).not_to_be_checked()
+        crew['disabledMcps'] = []
+        await self.emit(dict(type='crewmate.state', requestId=enable['requestId'], state=self.crewmate_state))
+        await expect(switch('Docs')).to_be_checked()
+        await switch('GitHub').click()
+        disable = await self.next_request('crewmate.mcps')
+        self.assertEqual((disable['server'], disable['enabled']), ('GitHub', False))
+        await self.emit(dict(type='request.failed', requestId=disable['requestId'], error='Cannot change this server.'))
+        await expect(page.get_by_text('Cannot change this server.').first).to_be_visible()
+        await expect(switch('GitHub')).to_be_checked()
+        self.assertFalse(any(r['type'] in ('mcp.enable', 'mcp.connect', 'mcp.disconnect') for r in self.requests))
+
+    async def test_crewmate_profile_custom_sources_share_url_and_show_secret_once(self):
+        page = self.page
+        url = 'https://portal.example.test/hooks/demo'
+        replies = dict(url=url, custom=[], slack=dict(available=False))
+        actions = []
+
+        async def portal(route):
+            body = route.request.post_data_json
+            actions.append((route.request.method, route.request.headers.get('x-sos-managed'), body))
+            if body['action'] == 'add':
+                replies['custom'].append({k: body[k] for k in ('name', 'sender', 'conversation')})
+                await route.fulfill(json=dict(replies, secret='fictional-once'))
+                return
+            if body['action'] == 'remove':
+                replies['custom'].clear()
+            await route.fulfill(json=replies)
+
+        await self.open_profile(managed=portal)
+        await expect(page.get_by_text('Slack isn’t configured on this portal.')).to_be_visible()
+        await expect(page.get_by_role('button', name='Connect', exact=True)).to_be_disabled()
+        await expect(page.get_by_label('Webhook URL')).to_have_value(url)
+        await page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=self.native.public_url)
+        await page.get_by_role('button', name='Copy', exact=True).click()
+        await expect(page.get_by_role('button', name='Copied')).to_be_visible()
+        self.assertEqual(await page.evaluate('navigator.clipboard.readText()'), url)
+        await page.get_by_role('button', name='Add source').click()
+        dialog = page.get_by_role('dialog')
+        await dialog.get_by_label('Source name').fill('builds')
+        await dialog.get_by_label('Allowed sender').fill('ci')
+        await dialog.get_by_label('Allowed conversation').fill('release')
+        await dialog.get_by_role('button', name='Add source').click()
+        await expect(dialog.get_by_label('Signing secret')).to_have_value('fictional-once')
+        await dialog.get_by_role('button', name='Copy').click()
+        await expect(dialog.get_by_role('button', name='Copied')).to_be_visible()
+        self.assertEqual(await page.evaluate('navigator.clipboard.readText()'), 'fictional-once')
+        await dialog.get_by_role('button', name='Done').click()
+        await expect(page.get_by_label('Signing secret')).to_have_count(0)
+        await expect(page.get_by_text('Signed JSON from ci · release · Inbound only')).to_be_visible()
+        await expect(page.get_by_label('Webhook URL')).to_have_value(url)
+        self.assertNotIn('fictional-once', await page.evaluate('JSON.stringify([localStorage, sessionStorage])'))
+        self.assertNotIn('fictional-once', str(self.requests))
+        await page.get_by_role('button', name='Remove source: builds').click()
+        await dialog.get_by_role('button', name='Remove source: builds').click()
+        await expect(page.get_by_text('Signed JSON from ci · release · Inbound only')).to_have_count(0)
+        self.assertEqual(actions, [('POST', 'profile-test', payload) for payload in [dict(action='get'),
+            dict(action='add', name='builds', sender='ci', conversation='release'), dict(action='remove', name='builds')]])
+
+    async def test_crewmate_profile_rejects_non_slack_authorization_and_hides_portal_errors(self):
+        page = self.page
+        calls = []
+
+        async def portal(route):
+            calls.append(route.request.post_data_json['action'])
+            if len(calls) == 1:
+                await route.fulfill(status=503, body='private portal diagnostic')
+            else:
+                await route.fulfill(json=dict(url='https://portal.example.test/hooks/demo', custom=[],
+                                              slack=dict(available=True),
+                                              authorize='https://slack.com.example.test/oauth/v2/authorize'))
+
+        await page.context.route('https://slack.com.example.test/**', lambda route: route.abort())
+        await self.open_profile(managed=portal)
+        await expect(page.get_by_text('Could not load webhooks. Refresh to try again.')).to_be_visible()
+        await expect(page.get_by_role('button', name='Connect', exact=True)).to_be_disabled()
+        await expect(page.get_by_text('private portal diagnostic')).to_have_count(0)
+        await page.get_by_role('button', name='Refresh Crewmates').click()
+        await page.get_by_role('button', name='Connect', exact=True).click()
+        await expect(page.get_by_text('Could not start Slack authorization. Refresh and try again.')).to_be_visible()
+        self.assertEqual(calls, ['get', 'get', 'connect'])
+
+    async def test_crewmate_profile_slack_denial_allows_retry(self):
+        page = self.page
+        failed = f'{self.native.public_url}/slack/failed'
+
+        async def portal(route):
+            result = dict(url='https://portal.example.test/hooks/demo', custom=[], slack=dict(available=True))
+            if route.request.post_data_json['action'] == 'connect':
+                result.update(authorize='https://slack.com/oauth/v2/authorize?state=fictional')
+            await route.fulfill(json=result)
+
+        await page.context.route('https://slack.com/**', lambda route: route.fulfill(body='Offline consent fixture'))
+        await page.context.route(failed, lambda route: route.fulfill(body='Slack connection failed.'))
+        await self.open_profile(managed=portal)
+        connect = page.get_by_role('button', name='Connect', exact=True)
+        async with page.expect_popup() as popup:
+            await connect.click()
+        oauth = await popup.value
+        await oauth.wait_for_url('https://slack.com/**')
+        await oauth.evaluate('(url) => location.replace(url)', failed)
+        await oauth.wait_for_url(failed)
+        await page.evaluate('window.dispatchEvent(new Event("focus"))')
+        await expect(page.get_by_text('Slack authorization failed or was cancelled. Choose Connect to try again.')).to_be_visible()
+        await expect(connect).to_be_enabled()
+        await expect(page.get_by_text('Slack mentions')).to_have_count(0)
+        await oauth.close()
+
+    async def test_crewmate_profile_slack_consent_channel_members_and_thread_replies(self):
+        page = self.page
+        slack = dict(available=True)
+        channels = [dict(id='C1', name='releases'), dict(id='C2', name='triage')]
+        people = [dict(id='U1', name='Ava Chen'), dict(id='U2', name='Kai Soto')]
+        changes = []
+        actions = []
+        authorize = 'https://slack.com/oauth/v2/authorize?state=fictional'
+
+        async def portal(route):
+            body = route.request.post_data_json
+            action = body['action']
+            actions.append(action)
+            result = dict(url='https://portal.example.test/hooks/demo', custom=[], slack=slack)
+            if action == 'connect':
+                result.update(authorize=authorize)
+            elif action == 'options':
+                result.update(channels=channels)
+                if 'channel' in body:
+                    result.update(people=people if body['channel'] == 'C1' else [people[1]])
+            elif action == 'save':
+                if body['channel'] == 'C2':
+                    await route.fulfill(status=409, json=dict(detail='Slack channel already configured.'))
+                    return
+                changes.append(body)
+                slack.update(channel=channels[0], people=[people[0]], replies=body['replies'])
+            elif action == 'disconnect':
+                result.update(slack=dict(available=True))
+            await route.fulfill(json=result)
+
+        await page.context.route('https://slack.com/**', lambda route: route.fulfill(body='Offline consent fixture'))
+        await self.open_profile(managed=portal)
+        connect = page.get_by_role('button', name='Connect', exact=True)
+        async with page.expect_popup() as popup:
+            await connect.click()
+        oauth = await popup.value
+        await oauth.wait_for_url(authorize)
+        self.assertTrue(await oauth.evaluate('window.opener === null'))
+        slack.update(workspace='Harbor Demo')
+        await oauth.close()
+        await page.evaluate('window.dispatchEvent(new Event("focus"))')
+        dialog = page.get_by_role('dialog', name='Slack · Harbor Demo')
+        save = dialog.get_by_role('button', name='Enable mentions')
+        await expect(save).to_be_disabled()
+        await expect(dialog.get_by_role('switch')).not_to_be_checked()
+        for channel in ['#releases', '#triage', '#releases']:
+            await dialog.get_by_role('button', name='Channel').click()
+            await page.get_by_role('option', name=channel).click()
+            await expect(dialog.get_by_label('Kai Soto')).to_be_visible()
+            await expect(save).to_be_disabled()
+            if channel == '#releases':
+                await dialog.get_by_label('Ava Chen').check()
+            else:
+                await expect(dialog.get_by_label('Ava Chen')).to_have_count(0)
+                await dialog.get_by_label('Kai Soto').check()
+                await save.click()
+                await expect(dialog.get_by_role('alert')).to_contain_text('choose a different channel')
+        await save.click()
+        await expect(page.get_by_text('@SOS in #releases · Ava Chen · Inbound only')).to_be_visible()
+        replies = page.get_by_role('switch', name='Thread replies')
+        await replies.click()
+        await expect(dialog.get_by_role('switch')).to_be_checked()
+        await expect(dialog.get_by_text(re.compile('without your review'))).to_be_visible()
+        await dialog.get_by_role('button', name='Cancel').click()
+        await expect(replies).not_to_be_checked()
+        await replies.click()
+        await dialog.get_by_role('button', name='Save changes').click()
+        await expect(replies).to_be_checked()
+        actions.clear()
+        await replies.click()
+        await expect(replies).not_to_be_checked()
+        self.assertEqual(actions, ['save'])  # Revoking replies does not require fresh Slack options.
+        self.assertEqual(changes, [dict(action='save', channel='C1', senders=['U1'], replies=allow)
+                                   for allow in (False, True, False)])
+        await page.get_by_role('button', name='Disconnect').click()
+        await page.get_by_role('dialog').get_by_role('button', name='Disconnect').click()
+        await expect(connect).to_be_enabled()
+        await expect(page.get_by_text('Slack mentions')).to_have_count(0)
+
     async def test_crewmate_profile_and_empty_triggers_preserve_removed_listeners_in_history(self):
         page = self.page
         crewmate = await self.create_crewmate()
@@ -1054,8 +1274,13 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('No triggers yet.')).to_be_visible()
         await expect(page.get_by_role('button', name='Add listener')).to_have_count(0)
         await menu.get_by_role('button', name='Profile').click()
+        await expect(page.get_by_text('Update the daemon to manage MCPs for this Crewmate.')).to_be_visible()
+        await expect(page.get_by_role('button', name='Connect', exact=True)).to_be_disabled()
+        await expect(page.get_by_label('Webhook URL')).to_have_count(0)
+        await page.get_by_role('button', name='Edit profile').click()
         await expect(page.get_by_label('Name', exact=True)).to_have_value('Marketing')
-        await expect(page.get_by_label('Description', exact=True)).to_have_value('Prepare campaigns.')
+        await expect(page.get_by_label('Main mission', exact=True)).to_have_value('Prepare campaigns.')
+        await page.get_by_role('dialog').get_by_role('button', name='Cancel').click()
         await page.get_by_role('button', name='Review revision history').click()
         await expect(page.get_by_text('Changed: Listeners', exact=True)).to_be_visible()
         await page.get_by_role('button', name='View revision 2').click()

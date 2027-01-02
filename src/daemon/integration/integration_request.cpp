@@ -127,6 +127,11 @@ void from_json(const nlohmann::json& json, IntegrationRequest& request) {
         // Cancellation is applied immediately by the socket reader.
     } else if (request.type.starts_with("mcp.")) {
         request.mcpRequest = json.get<mcp::ManagementRequest>();
+        if (json.contains("crewmateId")) {
+            json.at("crewmateId").get_to(request.crewmateId);
+            if (request.type != "mcp.list" || request.crewmateId.empty())
+                throw std::invalid_argument("Invalid Crewmate MCP listing");
+        }
     } else if (request.type.starts_with("auth.") || request.type.starts_with("provider.") || request.type.starts_with("model.")) {
         request.providerRequest = json.get<ProviderRequest>();
     } else if (request.type == "btw.send" || request.type == "btw.list" || request.type == "btw.history") {

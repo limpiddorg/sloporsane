@@ -67,10 +67,11 @@ ToolResult ToolAdapter::execute(const Json& arguments, const ToolContext& contex
 }
 
 
-std::vector<std::unique_ptr<::Tool>> makeTools(const std::shared_ptr<Manager>& manager) {
+std::vector<std::unique_ptr<::Tool>> makeTools(const std::shared_ptr<Manager>& manager,
+        const std::set<std::string>& disabled) {
     std::vector<std::unique_ptr<::Tool>> result;
     for (const auto& server : manager->list().servers) {
-        if (!server.server.enabled || server.state != ConnectionState::CONNECTED) continue;
+        if (disabled.contains(server.server.name) || !server.server.enabled || server.state != ConnectionState::CONNECTED) continue;
         for (const auto& tool : server.tools) result.push_back(std::make_unique<ToolAdapter>(manager, server, tool));
     }
     return result;

@@ -22,11 +22,13 @@ void Connections::bind(Agent& agent, const std::filesystem::path& workspace, std
         desktops[&agent] = desktop;
     }
     // The workspace manager is shared. A screen must belong to just this agent.
-    agent.setToolSource([this, workspace, manager = forWorkspace(workspace), desktop](core::CancellationCheck cancelled) {
+    agent.setToolSource([this, &agent, workspace, manager = forWorkspace(workspace), desktop](core::CancellationCheck cancelled) {
         waitForRestore(workspace, cancelled);
-        manager->prepare(cancelled);
+        const auto disabled = agent.getDisabledMcps();
+        manager->prepare(cancelled, disabled);
         core::checkCancellation(cancelled);
-        auto tools = makeTools(manager);
+        // The dynamic registry also resolves fabricated calls and manual replays.
+        auto tools = makeTools(manager, disabled);
         if (desktop) desktop->appendTools(tools, cancelled);
         return tools;
     }, [desktop] { if (desktop) desktop->endTurn(); });

@@ -1251,11 +1251,19 @@ bool Agent::isRunning() const {
     return running;
 }
 
+std::set<std::string> Agent::getDisabledMcps() const {
+    std::lock_guard lock(mutex);
+    return disabledMcps;
+}
+
 std::shared_future<void> Agent::run(std::chrono::steady_clock::time_point startedAt, bool flowTurn,
-        core::CancellationCheck parentCancelled, nlohmann::json switchConditions, std::optional<Crewmate> crewmate) {
+        core::CancellationCheck parentCancelled, nlohmann::json switchConditions, std::optional<Crewmate> crewmate,
+        std::set<std::string> inheritedDisabledMcps) {
     std::lock_guard lock(mutex);
     if (running) throw std::logic_error("Agent is already running");
     if (conversation.getMessages().empty()) throw std::logic_error("Conversation is empty");
+    // Freeze the exclusions for this turn and its delegates, not the shared MCP connections.
+    disabledMcps = crewmate ? std::move(crewmate->disabledMcps) : std::move(inheritedDisabledMcps);
     // While running, only the worker mutates the conversation and cached input.
     running = true;
     activeReasoning = reasoningEffort;

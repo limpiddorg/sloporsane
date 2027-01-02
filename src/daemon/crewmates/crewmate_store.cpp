@@ -1,5 +1,6 @@
 #include "crewmate_store.hpp"
 #include "../flows/flow_store.hpp"
+#include "../mcp/config.hpp"
 #include "../memory/memory_store.hpp"
 #include <agent-runtime/tools/fs/version.hpp>
 #include <algorithm>
@@ -668,6 +669,12 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
             session TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
             anchor TEXT NOT NULL, PRIMARY KEY(session,anchor));
     )");
+    // Live restrictions are independent of historical profile revisions.
+    db.execute(R"(
+        CREATE TABLE IF NOT EXISTS disabled_mcps(
+            navigator TEXT NOT NULL REFERENCES navigators ON DELETE CASCADE,
+            server TEXT NOT NULL, PRIMARY KEY(navigator,server)) WITHOUT ROWID;
+    )");
     // Routing sessions are disposable and never resumed. Keep accepted delivery IDs and
     // assigned dives across restarts, but release claims left by interrupted routers.
     db.execute(R"(
@@ -716,8 +723,13 @@ json CrewmateStore::state(const std::string& workspace, FlowStore& flows, const 
             ++config.revision;
         }
         auto revisions = history(db, id);
+        Strings disabledMcps;
+        Statement disabled(db, "SELECT server FROM disabled_mcps WHERE navigator=? ORDER BY server");
+        disabled.bind(1, id);
+        while (disabled.step()) disabledMcps.push_back(disabled.text(0));
         crewmates.push_back({{"id", id}, {"name", config.name}, {"prompt", config.prompt}, {"revision", config.revision},
             {"cocrewmateIds", config.peers}, {"flowIds", flowIds}, {"listeners", revisions.back().at("listeners")},
+            {"disabledMcps", std::move(disabledMcps)},
             {"memories", memories(db, id, {})}, {"dives", conversations(db, id, "dive")},
             {"sessions", conversations(db, id, "session")}, {"routing", conversations(db, id, "routing", routingId)},
             {"logbook", logbook(workspace, id)}, {"revisions", std::move(revisions)}});
@@ -740,6 +752,21 @@ std::string CrewmateStore::apply(const std::string& workspace, const json& reque
     if (type == "crewmate.note") {
         applyNote(workspace, request);
         return request.at("crewmateId");
+    }
+    if (type == "crewmate.mcps") {
+        const auto id = field(request, "crewmateId");
+        const auto server = field(request, "server");
+        mcp::validateServerName(server);
+        if (!request.contains("enabled") || !request.at("enabled").is_boolean())
+            throw std::invalid_argument("Expected boolean for enabled");
+        Transaction transaction(db);
+        requireCrewmate(db, workspace, id);
+        if (request.at("enabled").get<bool>())
+            execute(db, "DELETE FROM disabled_mcps WHERE navigator=? AND server=?", id, server);
+        else
+            execute(db, "INSERT OR IGNORE INTO disabled_mcps(navigator,server) VALUES(?,?)", id, server);
+        transaction.commit();
+        return id;
     }
     if (type != "crewmate.save" && type != "crewmate.listen" && type != "crewmate.unlisten" &&
         type != "crewmate.delete")
@@ -811,6 +838,10 @@ void CrewmateStore::linkFlow(const std::string& workspace, const std::string& cr
         append(db, crewmateId, config, "Linked user flow", &next);
     }
     transaction.commit();
+}
+
+void CrewmateStore::requireActive(const std::string& workspace, const std::string& id) {
+    requireCrewmate(db, workspace, id);
 }
 
 bool CrewmateStore::isActive(const std::string& id) {

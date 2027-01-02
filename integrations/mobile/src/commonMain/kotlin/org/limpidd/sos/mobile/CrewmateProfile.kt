@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.serialization.json.JsonArray
 
 @Composable
 internal fun CrewmateSelect(label: String, value: String, options: Map<String, String>, enabled: Boolean = true,
@@ -182,6 +183,55 @@ internal fun CrewmatePanel(parent: String, title: String, state: MobileState, co
     }
 }
 
+@Composable
+private fun CrewmateMcps(state: MobileState, controller: MobileController, crewmate: Crewmate) {
+    val disabled = crewmate.disabledMcps ?: return
+    val listing = remember(state.endpoint, state.crewmateWorkspace, crewmate.id) { LoadState<List<Record>>() }
+    val online = state.connected && !state.historyBusy && !state.crewmateBusy
+    // Refresh on entry and after an explicit Crewmate refresh, not while a change is pending.
+    LaunchedEffect(listing, online) {
+        if (online) listing.run {
+            val result = controller.ask("mcp.list", "crewmateId" to crewmate.id)
+            require(result.kind == "mcp.listed" && result["servers"] is JsonArray) { "Unexpected MCP response." }
+            result.items("servers")
+        }
+    }
+    Text("MCPs", style = MaterialTheme.typography.titleMedium)
+    Muted("Choose which tools ${crewmate.name} can use. Other Crewmates are unaffected.")
+    Column {
+        HorizontalDivider()
+        SettingsRow("Slack", "Receive @mentions and optionally reply in the same thread.", Modifier.fillMaxWidth(),
+            leading = { ChatIcon.Chat.Draw(Lagoon) }, trailing = {})
+        HorizontalDivider()
+        if (listing.busy && listing.value == null) Progress("Loading servers…")
+        Failure(listing.error)
+        for (server in listing.value.orEmpty()) {
+            val name = server.str("name")
+            if (name.isBlank()) continue
+            val connected = server.str("state") == "connected"
+            val globallyEnabled = server.obj("config").flag("enabled")
+            val status = when {
+                !globallyEnabled -> "Disabled globally"
+                !connected -> "Disconnected"
+                else -> "Connected"
+            }
+            val available = connected && globallyEnabled
+            val checked = available && name !in disabled
+            val interactive = available && online && !listing.busy && listing.error.isEmpty()
+            SettingsRow(name, status, Modifier.fillMaxWidth().toggleable(checked, interactive, role = Role.Switch) { enabled ->
+                controller.crewmateRequest("crewmate.mcps", "crewmateId" to crewmate.id, "server" to name, "enabled" to enabled)
+            }, leading = { ChatIcon.Branch.Draw(Lagoon) }, trailing = { SettingsSwitch(checked, interactive) })
+            HorizontalDivider()
+        }
+    }
+    Text("Webhooks", style = MaterialTheme.typography.titleMedium)
+    Muted("One URL for all custom sources. Slack connects automatically.")
+    SettingsRow("Custom", "Receive signed JSON from another service.", Modifier.fillMaxWidth(),
+        leading = { ChatIcon.Code.Draw(Lagoon) }, trailing = {})
+    Muted("Sign in to the portal in your browser to manage Slack and custom webhooks. Mobile pairing doesn’t grant access.")
+    state.portalWebApp()?.let { OpenLink(it, "Open portal") }
+}
+
 private enum class ProfileSection(val label: String, val detail: String) {
     MEMORY("Memory", "Notes for this Crewmate and its dives"),
     PEERS("Co-Crewmates", "Manage links and shared messages"),
@@ -200,6 +250,7 @@ internal fun CrewmateProfile(state: MobileState, controller: MobileController, c
             Field("Name", draft.name, { change(draft.copy(name = it)) }, enabled = !state.crewmateBusy)
             Field("Description", draft.prompt, { change(draft.copy(prompt = it)) }, lines = 5, enabled = !state.crewmateBusy)
         }
+        if (crewmate != null) CrewmateMcps(state, controller, crewmate)
         if (crewmate != null) Column(Modifier.padding(top = 16.dp)) {
             HorizontalDivider()
             for (page in ProfileSection.entries) {

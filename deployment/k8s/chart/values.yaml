@@ -31,7 +31,9 @@ sessionRecovery:
 webapp:
   enabled: false
   tlsSecret: ""
-  # Optional portal-only Secret containing hooks.json. See WEBHOOKS.md.
+  # Optional portal-only Secret containing slack.json for Profile. See WEBHOOKS.md.
+  slackSecret: ""
+  # Optional legacy portal-only Secret containing hooks.json.
   webhooksSecret: ""
 
 identity:

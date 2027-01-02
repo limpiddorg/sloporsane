@@ -13,6 +13,8 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -96,6 +98,17 @@ class CrewmateUiTest {
             fun catalog() = obj("crewmates" to crewmates, "flows" to emptyList<Record>())
             when (request.kind) {
                 "crewmate.list" -> reply("crewmate.state", "state" to catalog())
+                "mcp.list" -> {
+                    fun server(name: String, status: String, enabled: Boolean) = obj("name" to name, "state" to status,
+                        "config" to obj("enabled" to enabled))
+                    reply("mcp.listed", "servers" to listOf(server("GitHub", "connected", true), server("Docs", "connected", true),
+                        server("Wiki", "connected", false), server("Archive", "disconnected", true)))
+                }
+                "crewmate.mcps" -> {
+                    val disabled = if (request.flag("enabled")) emptyList() else listOf(request.str("server"))
+                    crewmates = crewmates.map { if (it.str("id") == request.str("crewmateId")) Record(it + obj("disabledMcps" to disabled)) else it }
+                    reply("crewmate.state", "state" to catalog())
+                }
                 "crewmate.save" -> if (requests.count { it.kind == "crewmate.save" } == 1) {
                     reply("request.failed", "error" to "Could not save this Crewmate.")
                 } else {
@@ -241,6 +254,34 @@ class CrewmateUiTest {
         awaitRow(hasContentDescription("Open conversations"))
         compose.onNodeWithText("Crewmate notes").assertDoesNotExist()
         compose.runOnIdle { assertFalse(requests.any { it.kind == "crewmate.delete" }) }
+    }
+
+    @Test
+    fun profileShowsOnlyAvailableCrewmateToolsAndLeavesPortalSetupToTheBrowser() = withDrawer(compact = true) {
+        action("Product quality").performClick()
+        action("Profile").performScrollTo().performClick()
+        compose.onNodeWithText("MCPs").assertDoesNotExist()
+        compose.runOnIdle {
+            assertFalse(requests.any { it.kind == "mcp.list" })
+            publish(listOf(Record(quality + obj("disabledMcps" to listOf("Docs"))), release))
+        }
+        awaitRow(hasText("Docs") and isEnabled())
+        compose.onNodeWithText("Slack").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("GitHub").assertIsOn()
+        compose.onNodeWithText("Wiki").assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText("Archive").assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText("Docs").assertIsOff().performScrollTo().performClick()
+        compose.onNodeWithText("Docs").assertIsOn()
+        compose.onNodeWithText("Custom").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Open portal").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(setOf("quality"), requests.filter { it.kind == "mcp.list" }.map { it.str("crewmateId") }.toSet())
+            val toggle = requests.single { it.kind == "crewmate.mcps" }
+            assertEquals("quality", toggle.str("crewmateId"))
+            assertEquals("Docs", toggle.str("server"))
+            assertTrue(toggle.flag("enabled"))
+            assertFalse(requests.any { it.kind.startsWith("mcp.") && it.kind != "mcp.list" })
+        }
     }
 
     @Test

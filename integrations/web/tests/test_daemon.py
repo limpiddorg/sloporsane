@@ -266,6 +266,26 @@ class BridgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests[-1]['workspace'], self.directory)
         await socket.close()
 
+    async def test_private_webhook_commands_cannot_reach_a_local_daemon(self):
+        socket = await self.connect()
+        self.addAsyncCleanup(socket.close)
+        await self.until(socket, 'daemon.ready')
+        frames = [json.dumps({'type': f'{prefix}.{name}', 'requestId': 'private', 'key': 'not-for-logs'})
+                  for prefix in ('crewmate', 'navigator') for name in ('webhookProfile', 'ingest')]
+        frames.extend([
+            r'{"ty\u0070e":"crewmate.\u0077ebhookProfile","requestId":"private"}',
+            r'{"type":"session.list","\u0074ype":"navigator.ingest","requestId":"private"}',
+            '\ufeff{"type":"crewmate.webhookProfile","requestId":"private"}',
+        ])
+        for frame in frames:
+            await socket.send_str(frame)
+            result = await self.until(socket, 'request.failed')
+            self.assertEqual(result['error'], 'Invalid browser request.')
+            self.assertNotIn('not-for-logs', json.dumps(result))
+        await socket.send_json({'type': 'session.list', 'requestId': 'ok'})
+        await self.until(socket, 'session.listed')
+        self.assertEqual([request['type'] for request in self.requests], ['integration.configure', 'session.list'])
+
     async def attach_for_preview(self):
         socket = await self.connect()
         self.addAsyncCleanup(socket.close)

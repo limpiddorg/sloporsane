@@ -28,6 +28,7 @@ public:
     std::optional<std::string> applyNote(const std::string& workspace, const nlohmann::json& request);
     void linkFlow(const std::string& workspace, const std::string& crewmateId, const std::string& flowId, FlowStore& flows);
 
+    void requireActive(const std::string& workspace, const std::string& id);
     bool isActive(const std::string& id);
     bool isDeleted(const std::string& id);
     // Keep ownership discoverable until the registry has purged sessions and flows.

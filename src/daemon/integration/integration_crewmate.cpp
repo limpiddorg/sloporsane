@@ -297,10 +297,36 @@ Json Integration::handleCrewmate(const IntegrationRequest& request) {
     auto& store = registry.crewmates();
     const auto& input = request.crewmateCommand;
     if (!input.is_object() || input.contains("addedBy")) throw std::invalid_argument("Invalid Crewmate request");
+    // Managed web terminates portal mTLS upstream of the local Unix bridge.
+    // An Integration Key (even one claiming kind=web) cannot provision it.
+    const bool managedBridge = !peer->isRemote() && peer->kind == "web" && !session;
+    const auto activeOwner = [&](const std::string& id) {
+        // Only a missing or deleted row is an invalid argument here. Database
+        // and workspace failures must not tell the portal to revoke a binding.
+        try { store.requireActive(workspace, id); }
+        catch (const std::invalid_argument&) { return false; }
+        return true;
+    };
+    const auto missingOwner = [&](const std::string& id) -> Json {
+        // Keep the key until the first authenticated request after deletion.
+        // An owner active in a different workspace still needs its policy.
+        if (!store.isActive(id)) removeManagedWebhook(id);
+        return {{"type", "crewmate.webhookMissing"}, {"requestId", request.requestId}};
+    };
+    if (request.type == "crewmate.webhookProfile") {
+        if (request.legacyCrewmateProtocol || !managedBridge || !input.contains("crewmateId") ||
+                !input.at("crewmateId").is_string()) throw std::invalid_argument("Webhook rejected");
+        const auto& id = input.at("crewmateId").get_ref<const std::string&>();
+        const bool active = activeOwner(id);
+        configureWebhook(input, active);
+        if (!active) return missingOwner(id);
+        return {{"type", "crewmate.webhookConfigured"}, {"requestId", request.requestId}};
+    }
     if (request.type == "crewmate.ingest") {
         if (request.legacyCrewmateProtocol) throw std::invalid_argument("Use crewmate.ingest for webhook events");
-        auto incoming = verifyWebhook(input);
+        auto incoming = verifyWebhook(input, managedBridge);
         // Check the active owner in this connection's workspace before revealing receipt status.
+        if (incoming.managed && !activeOwner(incoming.crewmateId)) return missingOwner(incoming.crewmateId);
         auto status = store.webhookStatus(workspace, incoming);
         if (status == "ready") {
             const auto bound = store.webhookDive(workspace, incoming);
@@ -443,7 +469,8 @@ int Integration::prepareDive(const std::string& workspace, bool recovering, cons
         asio::post(executor, std::move(task));
         return result.get();
     }, automaticDiveTurn, std::move(notes), kind != "dive", workspace,
-        kind == "dive" && dive.at("status") == "completed", passiveDiveTurn, coordinationRouting);
+        kind == "dive" && dive.at("status") == "completed", passiveDiveTurn, coordinationRouting,
+        nav.at("disabledMcps").get<std::set<std::string>>());
     return revision;
 }
 
