@@ -140,7 +140,6 @@ internal fun DiscussionScreen(
         NavigationJournal(state, controller, owner, dive, projectedHistory, crewmateActions)
         return
     }
-    var showActivity by remember(state.sessionId) { mutableStateOf(false) }
     val run = state.flowRun
     val validation = run?.humanValidation == true
     val validationContext = run?.validationContext
@@ -181,17 +180,6 @@ internal fun DiscussionScreen(
         }
     }
     val activeActivity = if (generating) rows.activeActivity(waits.isNotEmpty()) else null
-    if (showActivity && owner != null && dive != null && crewmateActions != null) SettingsPanel("Activity", { showActivity = false }) {
-        if (dive.navigationSessionId.isNotBlank()) CrewmateLink("Navigation history", state.sessionReady) {
-            crewmateActions.chat(owner.id, false, dive.navigationSessionId)
-        }
-        val activities = rows.filterIsInstance<ActivityRow>()
-        if (activities.isEmpty()) Muted("No activity on this page.")
-        for (row in activities) key(row.key) {
-            ActivityCard(row, state, controller, mutable = !completed, active = row === activeActivity,
-                details = controller::activity, turnStart = turnStart)
-        }
-    }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val draftFocused = remember { mutableStateOf(false) }
@@ -322,7 +310,7 @@ internal fun DiscussionScreen(
                     val older = evaluations.isEmpty() && state.page.flag("hasOlder")
                     val temporary = state.info.flag("ephemeral") && !state.implementationView && !older
                     if (owner != null && dive != null && crewmateActions != null) {
-                        DiveDetails(state, owner, dive, crewmateActions, checks?.header.orEmpty()) { showActivity = true }
+                        DiveDetails(state, owner, dive, crewmateActions, checks?.header.orEmpty())
                     }
                     if (emptyChat && owner != null && state.sessionId.isBlank()) {
                         Column(Modifier.fillParentMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
