@@ -155,6 +155,14 @@ void requireBinding(SessionDatabase& db, const std::string& crewmate, const std:
     if (!query.step()) throw std::invalid_argument("Unknown " + kind + " for this crewmate");
 }
 
+void bindWebhookConversation(Statement& query, const WebhookEvent& event) {
+    query.bind(1, event.crewmateId);
+    query.bind(2, event.account);
+    query.bind(3, event.source);
+    // Keep component boundaries even when an external ID contains separators.
+    query.bind(4, json(event.conversation).dump());
+}
+
 std::int64_t eventSequence(SessionDatabase& db, const std::string& crewmate, const std::string& eventId) {
     Statement row(db, "SELECT seq FROM logbook WHERE navigator=? AND id=?");
     row.bind(1, crewmate);
@@ -659,6 +667,24 @@ CrewmateStore::CrewmateStore(std::filesystem::path sessionsDirectory) : db(stora
         CREATE TABLE IF NOT EXISTS dive_follow_ups(
             session TEXT NOT NULL REFERENCES voyages ON DELETE CASCADE,
             anchor TEXT NOT NULL, PRIMARY KEY(session,anchor));
+    )");
+    // Routing sessions are disposable and never resumed. Keep accepted delivery IDs and
+    // assigned dives across restarts, but release claims left by interrupted routers.
+    db.execute(R"(
+        CREATE TABLE IF NOT EXISTS webhook_receipts(
+            navigator TEXT NOT NULL REFERENCES navigators ON DELETE CASCADE,
+            account TEXT NOT NULL, source TEXT NOT NULL, event TEXT NOT NULL,
+            conversation TEXT, routing TEXT REFERENCES voyages ON DELETE SET NULL,
+            PRIMARY KEY(navigator,account,source,event)) WITHOUT ROWID;
+        CREATE UNIQUE INDEX IF NOT EXISTS webhook_active ON webhook_receipts(navigator,account,source,conversation)
+            WHERE routing IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS webhook_router ON webhook_receipts(routing) WHERE routing IS NOT NULL;
+        UPDATE webhook_receipts SET routing=NULL,conversation=NULL WHERE routing IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS webhook_bindings(
+            navigator TEXT NOT NULL, account TEXT NOT NULL, source TEXT NOT NULL, conversation TEXT NOT NULL,
+            dive TEXT NOT NULL, PRIMARY KEY(navigator,account,source,conversation),
+            FOREIGN KEY(navigator,dive) REFERENCES voyages(navigator,session) ON DELETE CASCADE) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS webhook_dive ON webhook_bindings(navigator,dive);
     )");
     // Nothing is running at startup. Recovery marks only successfully resumed turns active.
     // Preserve completed objectives, including those recorded by earlier versions.
@@ -1228,6 +1254,59 @@ json CrewmateStore::logbook(const std::string& workspace, const std::string& cre
         result.push_back(std::move(event));
     }
     return result;
+}
+
+std::string CrewmateStore::webhookStatus(const std::string& workspace, const WebhookEvent& event) {
+    requireCrewmate(db, workspace, event.crewmateId);
+    Statement query(db, R"(
+        SELECT CASE
+            WHEN EXISTS(SELECT 1 FROM webhook_receipts WHERE navigator=?1 AND account=?2 AND source=?3 AND event=?5)
+                THEN 'duplicate'
+            WHEN EXISTS(SELECT 1 FROM webhook_receipts WHERE navigator=?1 AND account=?2 AND source=?3
+                AND conversation=?4 AND routing IS NOT NULL) THEN 'busy'
+            ELSE 'ready' END
+    )");
+    bindWebhookConversation(query, event);
+    query.bind(5, event.eventId);
+    query.step();
+    return query.text(0);
+}
+
+std::string CrewmateStore::webhookDive(const std::string& workspace, const WebhookEvent& event) {
+    requireCrewmate(db, workspace, event.crewmateId);
+    Statement query(db, "SELECT dive FROM webhook_bindings WHERE navigator=? AND account=? AND source=? AND conversation=?");
+    bindWebhookConversation(query, event);
+    return query.step() ? query.text(0) : std::string{};
+}
+
+void CrewmateStore::claimWebhook(const std::string& workspace, const WebhookEvent& event, const std::string& routingId) {
+    requireCrewmate(db, workspace, event.crewmateId);
+    requireBinding(db, event.crewmateId, routingId, "routing");
+    Statement insert(db, "INSERT INTO webhook_receipts(navigator,account,source,conversation,event,routing) VALUES(?,?,?,?,?,?)");
+    bindWebhookConversation(insert, event);
+    insert.bind(5, event.eventId);
+    insert.bind(6, routingId);
+    insert.step();
+}
+
+void CrewmateStore::resolveWebhook(const std::string& workspace, const WebhookEvent& event, const std::string& routingId,
+        const std::string& diveId) {
+    requireCrewmate(db, workspace, event.crewmateId);
+    requireBinding(db, event.crewmateId, routingId, "routing");
+    if (!diveId.empty()) requireBinding(db, event.crewmateId, diveId, "dive");
+    Statement release(db, "UPDATE webhook_receipts SET routing=NULL,conversation=NULL "
+        "WHERE navigator=? AND account=? AND source=? AND conversation=? AND event=? AND routing=? RETURNING 1");
+    bindWebhookConversation(release, event);
+    release.bind(5, event.eventId);
+    release.bind(6, routingId);
+    if (!release.step()) throw std::logic_error("Webhook delivery is not claimed by this router");
+    release.step();
+    if (diveId.empty()) return; // Skipping an event does not forget an earlier assignment.
+    Statement assign(db, "INSERT INTO webhook_bindings(navigator,account,source,conversation,dive) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(navigator,account,source,conversation) DO UPDATE SET dive=excluded.dive");
+    bindWebhookConversation(assign, event);
+    assign.bind(5, diveId);
+    assign.step();
 }
 
 json CrewmateStore::coordinateDive(const std::string& workspace, const std::string& observer, const json& args, std::int64_t now) {

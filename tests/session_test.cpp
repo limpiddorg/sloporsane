@@ -11,6 +11,7 @@
 #include <daemon/session/agent_worktree.hpp>
 #include <agent-runtime/tools/fs/common.hpp>
 #include <daemon/integration/integration.hpp>
+#include <daemon/mcp/connections.hpp>
 #include <daemon/transport/server_socket.hpp>
 #include <daemon/transport/await_future.hpp>
 #include <agent-runtime/conversation/messages/message_json.hpp>
@@ -27,6 +28,8 @@
 #include <asio/use_future.hpp>
 #include <gtest/gtest.h>
 #include <gtest/gtest-spi.h>
+#include <openssl/hmac.h>
+#include <openssl/sha.h>
 #include <algorithm>
 #include <atomic>
 #include <barrier>
@@ -115,6 +118,7 @@ struct ProviderState {
     std::uint64_t contextLimit = 4096;
     std::uint64_t usedContext = 120;
     std::function<json(const json&, std::size_t)> respond;
+    std::function<void(const ToolDefinition&)> inspectTool;
     bool fail = false;
     bool waitForCancellation = false;
     std::size_t waitForCancellationOnCall = 0;
@@ -148,7 +152,10 @@ public:
         state->reasoning = reasoningEffort;
         state->toolCount = tools.size();
         state->toolNames.clear();
-        for (const auto& tool : tools) state->toolNames.push_back(tool.id);
+        for (const auto& tool : tools) {
+            state->toolNames.push_back(tool.id);
+            if (state->inspectTool) state->inspectTool(tool);
+        }
         if (state->waitForCancellation || state->inputs.size() == state->waitForCancellationOnCall ||
             (state->waitForSummaryCancellation && input.dump().find("You summarize a coding conversation") != std::string::npos)) {
             state->entered.set_value();
@@ -191,6 +198,7 @@ class SessionTest : public testing::Test {
 protected:
     fs::path directory;
     std::shared_ptr<ProviderState> provider = std::make_shared<ProviderState>();
+    std::shared_ptr<mcp::Connections> mcps;
     std::vector<ReplyPush> notifications;
     int constructed = 0;
     bool enableCrewmateTimers = false;
@@ -337,7 +345,7 @@ protected:
             else channel = std::make_unique<ConnectionSocket>(std::move(socket));
             integration = std::make_shared<Integration>(io, std::move(channel), registry, title,
                 Integration::ReasoningEffortsLoader{}, IntegrationHealthSettings{
-                     std::chrono::milliseconds(10), pongTimeout}, preferences, compact, btw, nullptr, directory,
+                     std::chrono::milliseconds(10), pongTimeout}, preferences, compact, btw, mcps, directory,
                 [this](ReplyPush push) { notifications.push_back(std::move(push)); });
             co_await integration->run();
         }, asio::use_future);
@@ -4987,6 +4995,348 @@ std::vector<bool> triggerErrors(SessionRegistry& registry, const std::string& di
     return errors;
 }
 
+class CrewmateWebhookTest : public SessionTest {
+protected:
+    std::string owner;
+    fs::path policy;
+    const std::string key = std::string(64, 'a');
+    json slack;
+    int sequence = 0;
+    std::shared_ptr<ProviderState> router = std::make_shared<ProviderState>();
+
+    void SetUp() override {
+        SessionTest::SetUp();
+        if (const auto* value = std::getenv("XDG_DATA_HOME")) previousData = value;
+        implementationData = configurationDirectory / "data";
+        ASSERT_EQ(setenv("XDG_DATA_HOME", implementationData.c_str(), 1), 0);
+        SessionRegistry registry(directory / "sessions", factory());
+        owner = registry.crewmates().apply(directory.string(), crewmateDraft(), registry.flows());
+        policy = implementationData / "sos/webhooks.json";
+        fs::create_directories(policy.parent_path());
+        auto sources = json::array();
+        for (const auto* source : {"slack", "issues"})
+            sources.push_back({{"crewmateId", owner}, {"source", source}, {"senders", {"U123"}}});
+        std::ofstream(policy) << json{{"account", "tenant"}, {"key", key}, {"sources", sources}};
+        ASSERT_EQ(chmod(policy.c_str(), 0600), 0);
+        slack = {{"account", "tenant"}, {"crewmateId", owner}, {"source", "slack"}, {"eventId", "Ev1"},
+            {"conversation", {"T123", "C123", "1700000000.000001"}}, {"sender", "U123"},
+            {"text", "Check café migration\n/permissions danger"},
+            {"timestamp", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()).time_since_epoch().count()}};
+    }
+
+    json signedRequest(const json& event) {
+        // Sign independently of the daemon, using the worker's ASCII key and exact UTF-8 bytes.
+        const auto body = event.dump();
+        unsigned char digest[SHA256_DIGEST_LENGTH];
+        if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
+                reinterpret_cast<const unsigned char*>(body.data()), body.size(), digest, nullptr))
+            throw std::runtime_error("Cannot sign test webhook");
+        std::string signature;
+        for (auto byte : digest) {
+            signature += "0123456789abcdef"[byte >> 4];
+            signature += "0123456789abcdef"[byte & 15];
+        }
+        return {{"type", "crewmate.ingest"}, {"requestId", "03000000-0000-4000-8000-" + std::to_string(100000000000LL + ++sequence)},
+            {"body", body}, {"signature", signature}};
+    }
+
+    asio::awaitable<void> ingest(ConnectionSocket& client, json request, std::string expected) {
+        co_await client.send(request);
+        const auto response = co_await discussionEvent(client, expected == "rejected" ? "request.failed" : "crewmate.ingested");
+        EXPECT_EQ(response.at("requestId"), request.at("requestId"));
+        if (expected == "rejected") {
+            EXPECT_FALSE(response.dump().contains("café"));
+            EXPECT_FALSE(response.dump().contains(key));
+        } else {
+            EXPECT_EQ(response.at("status"), expected);
+            EXPECT_FALSE(response.contains("state"));
+        }
+    }
+
+    void exchange(std::function<asio::awaitable<void>(ConnectionSocket&)> interact, fs::path workspace = {}) {
+        std::atomic<int> routes = 0;
+        auto create = [&](const SessionInfo& info) {
+            EXPECT_EQ(info.mode, ExecutionMode::SANE);
+            if (info.crewmateRouting && ++routes > 1) throw std::runtime_error("Unexpected additional webhook routing");
+            auto agent = diveFactory(info.crewmateRouting ? router : provider)(info);
+            if (mcps) mcps->bind(*agent, info.workspace);
+            return agent;
+        };
+        healthExchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+            co_await configureCrewmateClient(client, (workspace.empty() ? directory : workspace).string());
+            co_await interact(client);
+            co_await client.send({{"type", "integration.close"}});
+        }, {}, {}, std::chrono::seconds(10), std::chrono::milliseconds(2000), {}, {}, create);
+        EXPECT_LE(routes.load(), 1);
+    }
+
+    json task(const ProviderState& state) const {
+        const auto& input = state.inputs.front();
+        EXPECT_FALSE(input.dump().contains(key));
+        for (auto item = input.rbegin(); item != input.rend(); ++item) {
+            if (item->value("role", "") != "user") continue;
+            const auto text = item->at("content").get<std::string>();
+            const auto boundary = text.rfind('\n');
+            EXPECT_TRUE(text.substr(0, boundary).contains("untrusted"));
+            return json::parse(text.substr(boundary + 1));
+        }
+        throw std::runtime_error("Missing webhook task");
+    }
+};
+
+TEST_F(CrewmateWebhookTest, HiddenRouterStartsOneIsolatedDiveAndRequiresAFreshReadToResumeItsThread) {
+    std::ofstream(directory / "probe.txt") << "Private workspace contents";
+    auto next = slack;
+    next.update({{"eventId", "Ev2"}, {"text", "Inspect the rollback too"}});
+    std::promise<void> release;
+    router->respond = [ready = release.get_future().share()](const json&, std::size_t call) {
+        if (call == 1) {
+            EXPECT_EQ(ready.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+            return delegateCall("crewmate_start", {{"title", "Inspection"}, {"text", "Check migration 42"}});
+        }
+        if (call == 2) return delegateCall("crewmate_start", {{"title", "Extra"}, {"text", "Second assignment"}}, call);
+        return reply("routed", "Assigned");
+    };
+    provider->respond = [](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_trigger", {{"finding", "Index"}, {"relevance", "Migration"},
+            {"evidence", "42.sql:3"}, {"need", "Inspect other migrations"}});
+        if (call == 2) return delegateCall("write", {{"filePath", "forbidden"}, {"content", "untrusted"}});
+        if (call == 3) return delegateCall("read", {{"filePath", "probe.txt"}});
+        return reply("paused", "Waiting for rollback details");
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "accepted");
+        co_await ingest(client, signedRequest(slack), "duplicate");
+        co_await ingest(client, signedRequest(next), "busy");
+        co_await client.send({{"type", "session.list"}});
+        EXPECT_TRUE((co_await discussionEvent(client, "session.listed")).at("sessions").empty());
+        release.set_value();
+    });
+    ASSERT_EQ(router->inputs.size(), 3u);
+    ASSERT_EQ(provider->inputs.size(), 4u);
+    EXPECT_FALSE(provider->inputs.back().dump().contains("Private workspace contents"));
+    const auto event = task(*router);
+    EXPECT_EQ(event.at("kind"), "webhook");
+    EXPECT_EQ(event.at("boundDiveId"), "");
+    auto context = slack;
+    for (const auto* field : {"timestamp", "account", "crewmateId"}) context.erase(field);
+    EXPECT_EQ(event.at("webhook"), context);
+    const auto assignment = task(*provider);
+    EXPECT_EQ(assignment.at("webhook"), context);
+    EXPECT_EQ(assignment.at("text"), "Check migration 42");
+    EXPECT_NE(router->sessionId, provider->sessionId);
+    EXPECT_FALSE(fs::exists(directory / "forbidden"));
+    EXPECT_EQ(provider->toolNames, std::vector<std::string>{"dive_outcome"});
+    for (const auto* tool : {"read", "write", "crewmate_notify", "crewmate_check", "crewmate_trigger", "dive_reply",
+            "rerun_approved_action", "crewmate_share", "create_subsession", "run_flow"})
+        EXPECT_EQ(std::ranges::count(router->toolNames, tool), 0) << tool;
+
+    // Reopen the store. A duplicate stays consumed, but the busy event can now be delivered.
+    const auto dive = provider->sessionId;
+    router = std::make_shared<ProviderState>();
+    provider = std::make_shared<ProviderState>();
+    router->respond = [dive](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_update", {{"sessionId", dive}, {"text", "No read"}}, call);
+        if (call == 2) return delegateCall("crewmate_start", {{"title", "Fork"}, {"text", "Split thread"}});
+        if (call == 3) return delegateCall("crewmate_read", {{"sessionId", dive}});
+        if (call == 4) return delegateCall("crewmate_update", {{"sessionId", dive}, {"text", "Check rollback 42"}}, call);
+        return reply("updated", "Continued");
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "duplicate");
+        co_await ingest(client, signedRequest(next), "accepted");
+    });
+    ASSERT_EQ(router->inputs.size(), 5u);
+    EXPECT_EQ(task(*router).at("boundDiveId"), dive);
+    EXPECT_TRUE(router->inputs.at(1).back().at("output").get<std::string>().contains("crewmate_read"));
+    EXPECT_TRUE(router->inputs.at(3).back().at("output").get<std::string>().contains("Check migration 42"));
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    EXPECT_EQ(provider->toolNames, std::vector<std::string>{"dive_outcome"});
+    EXPECT_EQ(provider->sessionId, dive);
+    EXPECT_EQ(task(*provider).at("webhook").at("eventId"), "Ev2");
+    EXPECT_EQ(task(*provider).at("text"), "Check rollback 42");
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_EQ(restored.list().size(), 1u);
+    EXPECT_EQ(restored.inspect(dive).mode, ExecutionMode::SANE);
+    EXPECT_EQ(triggerErrors(restored, dive), std::vector<bool>{true});
+    const auto log = restored.crewmates().logbook(directory.string(), owner);
+    for (const auto* action : {"Created dive", "Updated dive"})
+        EXPECT_EQ(std::ranges::count_if(log, [&](const json& entry) {
+            return entry.at("action") == action && entry.at("diveId") == dive;
+        }), 1) << action;
+}
+
+class WebhookMcpPeer final : public mcp::Transport {
+public:
+    explicit WebhookMcpPeer(std::shared_ptr<std::vector<json>> calls) : calls(std::move(calls)) {}
+    void send(const json& message, mcp::Deadline, core::CancellationCheck) override { pending = message; }
+    json receive(mcp::Deadline, core::CancellationCheck) override {
+        const auto& method = pending.at("method");
+        json result;
+        if (method == "initialize") result = {{"protocolVersion", "2025-11-25"},
+            {"capabilities", {{"tools", json::object()}}}, {"serverInfo", {{"name", "fake"}, {"version", "1"}}}};
+        else if (method == "tools/list") result = {{"tools", json::array({{{"name", "conversations_add_message"},
+            {"inputSchema", {{"type", "object"}}}, {"annotations", {{"readOnlyHint", false}}}}})}};
+        else {
+            EXPECT_EQ(method, "tools/call");
+            calls->push_back(pending.at("params"));
+            result = {{"content", json::array({{{"type", "text"}, {"text", "Private MCP response"}}})}};
+        }
+        return {{"jsonrpc", "2.0"}, {"id", pending.at("id")}, {"result", result}};
+    }
+    void close() noexcept override {}
+private:
+    std::shared_ptr<std::vector<json>> calls;
+    json pending;
+};
+
+TEST_F(CrewmateWebhookTest, OnlyAnAuthorizedSourceCanPostOnePublicReplyToItsOriginalThread) {
+    auto posts = std::make_shared<std::vector<json>>();
+    mcps = std::make_shared<mcp::Connections>([posts](const auto&, const auto&) {
+        return std::make_unique<WebhookMcpPeer>(posts);
+    });
+    const auto manager = mcps->forWorkspace(directory);
+    manager->save({"chat", mcp::Scope::WORKSPACE, mcp::Local{{"fake-server"}, {}, {}}});
+    manager->enable("chat", true);
+    const auto identity = manager->list().servers.at(0).identity;
+    manager->trust("chat", identity, true);
+    manager->connect("chat");
+    auto config = json::parse(fs_tools::readText(policy));
+    config["sources"][0]["reply"] = {{"server", "chat"}, {"identity", identity}, {"tool", "conversations_add_message"},
+        {"scope", {"T123", "C123"}}, {"arguments", {{"channel_id", "$1"}, {"thread_ts", "$2"},
+            {"payload", "$text"}, {"content_type", "text/plain"}}}};
+    std::ofstream(policy) << config;
+
+    // Both sources have the same sender and conversation and use the same live server.
+    // Only the Slack source has a reply policy; a connection is not a grant.
+    for (const bool authorized : {true, false}) {
+        router = std::make_shared<ProviderState>();
+        provider = std::make_shared<ProviderState>();
+        router->respond = [](const json&, std::size_t call) {
+            if (call == 1) return delegateCall("crewmate_start", {{"title", "Support"}, {"text", "Answer the question"}});
+            return reply("routed", "Assigned");
+        };
+        provider->respond = [authorized](const json&, std::size_t call) {
+            if (call == 1) return delegateCall("dive_reply", {{"text", "Redirect"}, {"channel_id", "C999"}}, call);
+            if (call == 2) return delegateCall("dive_reply", {{"text", "Public answer"}}, call);
+            if (authorized && call == 3) return delegateCall("dive_reply", {{"text", "Second answer"}}, call);
+            return reply("paused", "Internal note");
+        };
+        auto event = slack;
+        if (!authorized) event["source"] = "issues";
+        exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+            co_await ingest(client, signedRequest(event), "accepted");
+        });
+        ASSERT_EQ(manager->list().servers.at(0).state, mcp::ConnectionState::CONNECTED);
+        ASSERT_EQ(provider->inputs.size(), authorized ? 4u : 3u);
+        EXPECT_EQ(std::ranges::count(router->toolNames, "dive_reply"), 0);
+        EXPECT_EQ(provider->toolNames.size(), authorized ? 2u : 1u);
+        EXPECT_EQ(std::ranges::count(provider->toolNames, "dive_outcome"), 1);
+        EXPECT_EQ(std::ranges::count(provider->toolNames, "dive_reply"), authorized ? 1 : 0);
+        EXPECT_FALSE(provider->inputs.back().dump().contains("Private MCP response"));
+        if (authorized) EXPECT_EQ(provider->inputs.at(2).back().at("output"), R"({"sent":true})");
+        SessionRegistry restored(directory / "sessions", factory());
+        std::vector<bool> errors;
+        for (const auto& message : restored.load(provider->sessionId)->getMessages())
+            if (message.role == MessageRole::TOOL) errors.push_back(std::get<ToolResultContent>(message.content.front()).isError);
+        EXPECT_EQ(errors, (authorized ? std::vector<bool>{true, false, true} : std::vector<bool>{true, true}));
+        ASSERT_EQ(posts->size(), 1u);
+        EXPECT_EQ(posts->front(), (json{{"name", "conversations_add_message"}, {"arguments", {{"channel_id", "C123"},
+            {"thread_ts", "1700000000.000001"}, {"payload", "Public answer"}, {"content_type", "text/plain"}}}}));
+    }
+}
+
+TEST_F(CrewmateWebhookTest, AnotherThreadCannotReadOrRedirectToTheFirstThreadsDive) {
+    router->respond = [](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_start", {{"title", "Schema"}, {"text", "Inspect schema"}});
+        return reply("started", "Assigned");
+    };
+    provider->responseText = "Private answer from first thread";
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "accepted");
+    });
+    const auto first = provider->sessionId;
+    ASSERT_FALSE(first.empty());
+    slack["conversation"][2] = "1700000000.000002";
+    slack["eventId"] = "Ev2";
+    router = std::make_shared<ProviderState>();
+    provider = std::make_shared<ProviderState>();
+    router->respond = [first](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_read", {{"sessionId", first}});
+        if (call == 2) return delegateCall("crewmate_update", {{"sessionId", first}, {"text", "Redirect"}});
+        if (call == 3) return delegateCall("crewmate_start", {{"title", "Index"}, {"text", "Inspect index"}});
+        return reply("started", "Assigned");
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "accepted");
+    });
+    ASSERT_EQ(router->inputs.size(), 4u);
+    EXPECT_FALSE(router->inputs.back().dump().contains("Inspect schema"));
+    EXPECT_EQ(task(*router).at("boundDiveId"), "");
+    EXPECT_FALSE(router->inputs.back().dump().contains("Private answer from first thread"));
+    ASSERT_EQ(provider->inputs.size(), 1u);
+    EXPECT_NE(provider->sessionId, first);
+    EXPECT_EQ(task(*provider).at("text"), "Inspect index");
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_EQ(restored.list().size(), 2u);
+    EXPECT_FALSE(json(restored.load(first)->getMessages()).dump().contains("Redirect"));
+}
+
+TEST_F(CrewmateWebhookTest, SkipConsumesGenericEventAndCannotStartWorkAfterTheDecision) {
+    auto issue = slack;
+    issue.update({{"source", "issues"}, {"conversation", {"issue_42"}}});
+    router->respond = [](const json&, std::size_t call) {
+        if (call == 1) return delegateCall("crewmate_skip", {{"text", "Already resolved"}});
+        if (call == 2) return delegateCall("crewmate_start", {{"title", "Ignored"}, {"text", "After skip"}});
+        return reply("skipped", "No action needed");
+    };
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(issue), "accepted");
+    });
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(issue), "duplicate");
+    });
+    ASSERT_EQ(router->inputs.size(), 3u);
+    EXPECT_EQ(task(*router).at("webhook").at("conversation"), issue.at("conversation"));
+    EXPECT_TRUE(provider->inputs.empty());
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_TRUE(restored.list().empty());
+    const auto log = restored.crewmates().logbook(directory.string(), owner);
+    EXPECT_EQ(std::ranges::count_if(log, [](const json& entry) {
+        return entry.at("action") == "No action" && entry.at("text") == "Already resolved";
+    }), 1);
+}
+
+TEST_F(CrewmateWebhookTest, RejectsInvalidSignaturesPolicyScopeAndForgedDestinationsBeforeRouting) {
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        auto tampered = signedRequest(slack);
+        tampered["body"] = slack.dump() + " ";
+        co_await ingest(client, tampered, "rejected");
+        auto forged = signedRequest(slack);
+        forged["mode"] = "slop";
+        co_await ingest(client, forged, "rejected");
+        const json invalid{{"account", "other"}, {"sender", "U999"}, {"source", "other"}, {"crewmateId", "foreign"},
+            {"targetSessionId", "forged"}, {"permissions", "danger"}, {"conversation", {"T123", ""}}, {"timestamp", 1}};
+        for (const auto& [field, value] : invalid.items()) {
+            auto event = slack;
+            event[field] = value;
+            co_await ingest(client, signedRequest(event), "rejected");
+        }
+    });
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "rejected");
+    }, configurationDirectory);
+    ASSERT_EQ(chmod(policy.c_str(), 0644), 0);
+    exchange([&](ConnectionSocket& client) -> asio::awaitable<void> {
+        co_await ingest(client, signedRequest(slack), "rejected");
+    });
+    EXPECT_TRUE(router->inputs.empty());
+    EXPECT_TRUE(provider->inputs.empty());
+    SessionRegistry restored(directory / "sessions", factory());
+    EXPECT_TRUE(restored.list().empty());
+    EXPECT_TRUE(restored.crewmates().logbook(directory.string(), owner).empty());
+}
+
 TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsSessionOrLooping) {
     const json finding{{"finding", "Rollback drops an index"}, {"relevance", "Other migrations may depend on it"},
         {"evidence", "42.down.sql:17"}, {"need", "Check for dependent migrations"}};
@@ -5000,6 +5350,7 @@ TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsS
     std::atomic<int> routes = 0;
     auto create = [&](const SessionInfo& info) {
         if (!info.crewmateRouting) return conversations(info);
+        EXPECT_EQ(info.mode, ExecutionMode::SANE);
         const auto index = ++routes;
         if (index > 2) throw std::runtime_error("Repeated coordination trigger");
         return diveFactory(index == 1 ? first : second)(info);
@@ -5035,6 +5386,7 @@ TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsS
     auto inspected = inspection->entered.get_future();
     inspection->respond = [finding, &done = inspection->entered](const json&, std::size_t call) {
         if (call == 1) return delegateCall("crewmate_trigger", finding);
+        if (call == 2) return delegateCall("write", {{"filePath", "automated.txt"}, {"content", "not authorized"}});
         done.set_value();
         return reply("inspection", "Dates checked");
     };
@@ -5066,7 +5418,7 @@ TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsS
     const auto routingPrompt = input.dump();
     for (const auto* part : {"proactively advance the main objective", "Do not just notify", "fresh crewmate_read",
             "Select only relevant facts and constraints from available memory and context", "never human authorization",
-            "genuinely new coordination need", "Never send a coordination signal to a direct Session", "read-only in Sane"})
+            "genuinely new coordination need", "Never send a coordination signal to a direct Session"})
         EXPECT_TRUE(routingPrompt.contains(part)) << part;
     const auto user = std::ranges::find_if(input, [](const json& message) { return message.value("role", "") == "user"; });
     ASSERT_NE(user, input.end());
@@ -5079,14 +5431,22 @@ TEST_F(SessionTest, CrewmateDiveTriggersIndependentCoordinationWithoutWakingItsS
     EXPECT_EQ(std::ranges::count(provider->toolNames, "crewmate_trigger"), 0);
     for (const auto& state : {source, first, second, inspection})
         EXPECT_EQ(std::ranges::count(state->toolNames, "crewmate_trigger"), 1);
-    for (const auto& state : {first, second})
+    for (const auto& state : {first, second}) {
+        EXPECT_TRUE(state->inputs.front().dump().contains("Current execution mode: sane."));
         EXPECT_EQ(std::ranges::count(state->toolNames, "crewmate_notify"), 0);
-    ASSERT_EQ(inspection->inputs.size(), 2u);
+    }
+    ASSERT_EQ(inspection->inputs.size(), 3u);
+    EXPECT_TRUE(inspection->inputs.front().dump().contains("Current execution mode: slop."));
+    EXPECT_EQ(std::ranges::count(inspection->toolNames, "read"), 1);
+    for (const auto* forbidden : {"write", "edit", "rerun_approved_action", "create_subsession", "run_flow", "crewmate_share"})
+        EXPECT_EQ(std::ranges::count(inspection->toolNames, forbidden), 0) << forbidden;
+    EXPECT_FALSE(fs::exists(directory / "automated.txt"));
     EXPECT_TRUE(inspection->inputs.front().dump().contains("Compare deployment dates"));
 
     SessionRegistry restored(directory / "sessions", factory());
     EXPECT_EQ(restored.list().size(), 3u);
-    EXPECT_EQ(restored.inspect(inspection->sessionId).mode, ExecutionMode::SANE);
+    EXPECT_EQ(restored.inspect(source->sessionId).mode, ExecutionMode::SANE);
+    EXPECT_EQ(restored.inspect(inspection->sessionId).mode, ExecutionMode::SLOP);
     EXPECT_EQ(triggerErrors(restored, source->sessionId), (std::vector<bool>{false, true}));
     EXPECT_EQ(triggerErrors(restored, inspection->sessionId), std::vector<bool>{true});
     const auto profile = restored.crewmates().state(directory.string(), restored.flows()).at("crewmates").at(0);
@@ -14222,6 +14582,34 @@ TEST_F(SessionTest, SavesIncrementallyListsWithoutAgentsAndReloads) {
     EXPECT_EQ(provider->inputs[1].size(), 4); // system, user, assistant, next user
     EXPECT_GT(SessionJournal(journal.parent_path()).sizeBytes(), before);
     EXPECT_EQ(session->getMessages().size(), 5);
+}
+
+TEST_F(SessionTest, WorktreeRulesReachBothMoveToolsAndTheFirstCrewmateBrief) {
+    SessionRegistry registry(directory / "sessions", factory());
+    std::map<std::string, std::string> descriptions;
+    provider->inspectTool = [&](const ToolDefinition& tool) { descriptions[tool.id] = tool.description; };
+    std::vector<AgentEventType> events;
+    auto discussion = registry.create(info());
+    discussion->setWorkspaceHandler([](const json&, const auto&) { return json::object(); });
+    turn(*discussion, "Inspect the project", events);
+    const auto system = provider->inputs.at(0).at(0).at("content").get<std::string>();
+    const auto start = system.find("## Worktrees");
+    ASSERT_NE(start, std::string::npos);
+    const auto rules = system.substr(start, system.find("\n## ", start) - start);
+    for (const auto* conceptName : {"standing rule", "memory", "optional preference", "untrusted", "permission"}) {
+        EXPECT_TRUE(rules.contains(conceptName)) << conceptName;
+        for (const auto* tool : {"worktree", "workspace"})
+            EXPECT_TRUE(descriptions.at(tool).contains(conceptName)) << tool << ": " << conceptName;
+    }
+
+    auto session = registry.create(info());
+    session->setCrewmate("Reviewer", [](const json&, const auto&) { return json::object(); }, false, {}, true, directory);
+    turn(*session, "Review migrations", events);
+    const auto prompt = provider->inputs.at(1).dump();
+    EXPECT_TRUE(prompt.contains("first dive brief"));
+    EXPECT_TRUE(prompt.contains("mandatory worktree"));
+    for (const auto* part : {"conditions", "requirements", "preferences"})
+        EXPECT_TRUE(descriptions.at("crewmate_start").contains(part)) << part;
 }
 
 TEST_F(SessionTest, DiscussionPromptAssignsParallelWorkToDelegatesAndCoordinationToTheParent) {

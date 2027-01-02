@@ -948,6 +948,7 @@ void Integration::detachSession() {
     automaticDiveTurn = false;
     coordination.reset();
     coordinationRouting = false;
+    webhook.reset();
     passiveDiveTurn = false;
     diveTurnId.clear();
     diveOutcome = DiveOutcome::UNSPECIFIED;
@@ -1755,14 +1756,15 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
             throw std::logic_error("This dive validation is no longer pending");
     }
     if (request.automatedDive) {
-        // Both initial and queued automated missions use the isolated Sane path,
+        // Both initial and queued automated missions use the isolated tool path,
         // never the sending peer's grants, manual replay or recovery marker.
         if (!session || session->getInfo().id != request.sessionId || diveWorkspace.empty() ||
                 registry.crewmates().kind(request.sessionId) != "dive")
             throw std::logic_error("Invalid automated dive destination");
         diveRequest = request.text;
         coordination = request.coordination;
-        co_await launchDiveTurn(request.diveEventId, request.passiveObservation);
+        webhook = request.webhook;
+        co_await launchDiveTurn(request.diveEventId, request.passiveObservation, request.messageMode.value_or(ExecutionMode::SANE));
         if (!session->isExecuting()) throw std::runtime_error("Could not start automated dive");
         co_return nlohmann::json{{"type", "message.accepted"}, {"requestId", request.requestId}, {"session", session->getInfo()}};
     }
@@ -1906,6 +1908,7 @@ asio::awaitable<nlohmann::json> Integration::sendMessage(const IntegrationReques
     Session::SentTurn turn;
     automaticDiveTurn = false;
     coordination.reset();
+    webhook.reset();
     passiveDiveTurn = false;
     const int diveRevision = diveWorkspace.empty() ? 0 : prepareDive(diveWorkspace, false, request.validationId);
     try {
@@ -2116,6 +2119,7 @@ asio::awaitable<void> Integration::finishQueuedMessage(nlohmann::json& reply, bo
 asio::awaitable<void> Integration::finishCrewmateTurn(const AgentEvent& event) {
     const auto outcome = std::exchange(diveOutcome, DiveOutcome::UNSPECIFIED);
     const bool passive = std::exchange(passiveDiveTurn, false);
+    webhook.reset();
     if (retracting) co_return;
     try {
         const auto& id = session->getInfo().id;

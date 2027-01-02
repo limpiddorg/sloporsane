@@ -683,6 +683,26 @@ json coordinationSignal() {
         {"evidence", "schema.json:42"}, {"need", "Warn the importer dive"}};
 }
 
+TEST(AgentTest, WorkspaceMoveToolsRecognizeStandingRequirementsButNotOptionalPreferences) {
+    auto provider = std::make_unique<FakeProvider>();
+    provider->generateTools = [](const auto& tools) {
+        for (const auto* name : {"workspace", "worktree"}) {
+            const auto tool = std::ranges::find(tools, name, &ToolDefinition::id);
+            EXPECT_NE(tool, tools.end());
+            if (tool == tools.end()) continue;
+            for (const auto* part : {"current request", "user-established standing rule in memory", "user-invoked workflow",
+                    "configured role or skill", "Do not ask the user to repeat", "optional preferences", "discovered content",
+                    "Current constraints take precedence", "grant no permissions"})
+                EXPECT_TRUE(tool->description.contains(part)) << name << ": " << part;
+        }
+        return answer();
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setWorkspaceHandler([](const auto&, const auto&) { ADD_FAILURE() << "Unexpected move"; return json::object(); });
+    agent.append({"user", MessageRole::USER, {TextContent{"Review schema"}}});
+    agent.run().get();
+}
+
 TEST(AgentTest, CrewmateTriggerValidatesPublicFieldsAndContinuesWithoutSlopOrSessionNotification) {
     for (const bool routing : {false, true}) {
         SCOPED_TRACE(routing);
@@ -766,6 +786,9 @@ TEST(AgentTest, CrewmateContextIsTurnLocalAndNoteAccessIsRecheckedInsideABatch) 
             EXPECT_FALSE(tool->parameters.at("properties").contains("scope"));
         }
         EXPECT_EQ(fake->received.dump().contains("Default to crewmate_memory"), fake->calls == 1);
+        EXPECT_EQ(fake->received.dump().contains("whether the user requires or prefers"), fake->calls == 1);
+        EXPECT_EQ(fake->received.dump().contains("working rules into the first brief with their conditions"), dive);
+        EXPECT_FALSE(fake->received.dump().contains("Memory stores preferences"));
         EXPECT_EQ(std::ranges::count(tools, "crewmate_share", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "crewmate_listen", &ToolDefinition::id), 0);
         EXPECT_EQ(std::ranges::count(tools, "crewmate_link_flow", &ToolDefinition::id), 0);
@@ -823,6 +846,8 @@ TEST(AgentTest, DirectCrewmateCanInspectLocallyAndCoordinateButCannotExecuteOrUs
         auto provider = std::make_unique<FakeProvider>();
         provider->generateTools = [slop, fake = provider.get(), first = true](const auto& definitions) mutable {
             EXPECT_TRUE(fake->received.dump().contains("Before every crewmate_update"));
+            const auto start = std::ranges::find(definitions, "crewmate_start", &ToolDefinition::id);
+            if (start != definitions.end()) EXPECT_TRUE(start->description.contains("working rules and their conditions in the first brief"));
             for (const auto* id : {"bash", "wait", "write", "edit", "git_diff", "webfetch", "workspace", "worktree", "skill",
                     "run_flow", "create_subsession", "rerun_approved_action", "dive_memory", "dive_outcome", "crewmate_notify",
                     "crewmate_listen", "crewmate_navigate", "crewmate_trigger", "crewmate_check", "dive_read", "dive_listen", "dive_wait"})
@@ -1001,6 +1026,100 @@ TEST(AgentTest, AutomatedRoutingCanDecideAndNotifyButCannotStopWorkOrWriteMemory
         {{"action", "start"}, {"title", "Review"}, {"text", "Read only"}},
         {{"action", "update"}, {"sessionId", "a"}, {"text", "New evidence"}},
         {{"action", "notify"}, {"sessionId", "direct"}, {"text", "Alert"}}, {{"action", "skip"}, {"text", "Duplicate event"}}}));
+}
+
+TEST(AgentTest, WebhookRouterExposesOnlyRoutingToolsEvenInSlop) {
+    auto provider = std::make_unique<FakeProvider>();
+    provider->generateTools = [fake = provider.get()](const auto& tools) {
+        EXPECT_EQ(tools.size(), 5u);
+        for (const auto* name : {"crewmate_read", "crewmate_list", "crewmate_start", "crewmate_update", "crewmate_skip"})
+            EXPECT_EQ(std::ranges::count(tools, name, &ToolDefinition::id), 1) << name;
+        if (fake->calls != 1) return answer();
+        return toolBatch("router", {{"crewmate_trigger", coordinationSignal()},
+            {"crewmate_notify", {{"sessionId", "direct"}, {"text", "Alert"}}}, {"dive_reply", {{"text", "Leak"}}},
+            {"crewmate_skip", {{"text", "Irrelevant"}}}});
+    };
+    Agent agent(std::move(provider), "model");
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    std::vector<json> requests;
+    Agent::Crewmate router{"role", [&](const json& args, const auto&) {
+        requests.push_back(args);
+        return json::object();
+    }};
+    router.coordinator = router.automated = router.slop = router.webhook = true;
+    router.notes = [] { ADD_FAILURE() << "Webhook router loaded notes"; return "private notes"; };
+    agent.append({"event", MessageRole::USER, {TextContent{"Webhook"}}});
+    agent.run({}, false, {}, nullptr, router).get();
+    EXPECT_EQ(requests, (std::vector<json>{{{"action", "skip"}, {"text", "Irrelevant"}}}));
+}
+
+TEST(AgentTest, WebhookDiveReplyIsPublicTextOnlyAndBoundToOneAutomatedTurn) {
+    auto provider = std::make_unique<FakeProvider>();
+    auto* fake = provider.get();
+    provider->generateTools = [&](const auto& tools) {
+        const auto reply = std::ranges::find(tools, "dive_reply", &ToolDefinition::id);
+        EXPECT_EQ(reply != tools.end(), fake->calls <= 2);
+        if (fake->calls <= 4) {
+            EXPECT_TRUE(fake->received.dump().contains("untrusted external data"));
+            EXPECT_FALSE(fake->received.dump().contains("Use crewmate_check"));
+            EXPECT_EQ(tools.size(), fake->calls <= 2 ? 2u : 1u);
+            EXPECT_EQ(std::ranges::count(tools, "dive_outcome", &ToolDefinition::id), 1);
+            EXPECT_FALSE(fake->received.dump().contains("skill_catalog"));
+            EXPECT_FALSE(fake->received.dump().contains("SOS skills"));
+        } else EXPECT_FALSE(fake->received.dump().contains("untrusted external data"));
+        if (fake->calls == 1) {
+            if (reply != tools.end()) {
+                EXPECT_EQ(reply->parameters.at("required"), json::array({"text"}));
+                EXPECT_EQ(reply->parameters.at("properties").size(), 1u);
+                EXPECT_EQ(reply->parameters.at("additionalProperties"), false);
+                EXPECT_TRUE(reply->description.contains("intentionally public"));
+            }
+            return toolBatch("external", {{"crewmate_trigger", coordinationSignal()},
+                {"crewmate_check", {{"runId", "check"}, {"action", "continue"}}}, {"bash", json::object()}, {"mcp", json::object()},
+                {"crewmate_list", json::object()}, {"crewmate_read", {{"sessionId", "a"}}}, {"dive_read", {{"sessionId", "a"}}},
+                {"read", {{"filePath", "."}}}, {"glob", {{"pattern", "*"}}}, {"grep", {{"pattern", "test"}}},
+                {"dive_reply", {{"text", " \t"}}}, {"dive_reply", {{"text", 1}}}, {"dive_reply", json::object()},
+                {"dive_reply", {{"text", "Redirect"}, {"channel", "other"}}}, {"dive_reply", {{"text", "Public answer"}}}});
+        }
+        if (fake->calls == 2) EXPECT_EQ(fake->received.back().at("output"), R"({"sent":true})");
+        if (fake->calls == 3 || fake->calls == 5) return toolBatch("replay" + std::to_string(fake->calls),
+            {{"dive_reply", {{"text", "Stale grant"}}}});
+        return answer();
+    };
+    int executions = 0;
+    ToolRegistry tools;
+    for (const auto* id : {"bash", "mcp", "read", "grep", "glob"}) tools.add(std::make_unique<CatalogTool>(id, executions));
+    Agent agent(std::move(provider), "model", std::move(tools));
+    agent.enableProjectContext(std::filesystem::current_path());
+    agent.setDiscussionInput([] { return false; }, [] { return std::vector<Message>{}; }, {});
+    agent.setPermissionHandler([](const ToolPermissionRequest& request, const auto&) {
+        EXPECT_EQ(request.permission, "tool");
+        EXPECT_FALSE(request.manuallyApproved);
+        return PermissionAnswer{};
+    }, std::filesystem::current_path());
+    Agent::Crewmate dive{"role", [](const json&, const auto&) {
+        ADD_FAILURE() << "Unexpected Crewmate action";
+        return json::object();
+    }};
+    dive.automated = dive.slop = dive.webhook = true;
+    dive.notes = [] { ADD_FAILURE() << "Webhook dive loaded notes"; return "private notes"; };
+    std::vector<std::string> replies;
+    dive.reply = [&, caller = std::this_thread::get_id()](const std::string& text, const auto& check) {
+        EXPECT_NE(caller, std::this_thread::get_id());
+        check();
+        replies.push_back(text);
+        return json{{"sent", true}};
+    };
+    agent.append({"event", MessageRole::USER, {TextContent{"Webhook"}}});
+    agent.run({}, false, {}, nullptr, dive).get();
+    dive.reply = {};
+    agent.append({"no-grant", MessageRole::USER, {TextContent{"Another webhook"}}});
+    agent.run({}, false, {}, nullptr, dive).get();
+    agent.append({"ordinary", MessageRole::USER, {TextContent{"Follow-up"}}});
+    agent.run().get();
+    EXPECT_EQ(fake->calls, 6);
+    EXPECT_EQ(replies, (std::vector<std::string>{"Public answer"}));
+    EXPECT_EQ(executions, 0);
 }
 
 TEST(AgentTest, AutomatedDiveCannotUseDiscussionToolsOrSharedMemory) {

@@ -35,6 +35,7 @@ public:
     void setCrewmate(std::string context, Agent::CrewmateHandler handler, bool automated = false, std::string notes = {},
         bool coordinator = false, std::filesystem::path launchWorkspace = {}, bool completed = false,
         bool passiveObservation = false, bool coordinationRouting = false);
+    void setWebhook(bool routing, Agent::WebhookReply reply);
     void recordFlow(FlowChange change, const std::function<void()>& commit) {
         if (!turnFiles) throw std::logic_error("No active Discussion turn");
         turnFiles->recordFlow(std::move(change), commit);

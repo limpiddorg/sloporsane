@@ -768,13 +768,15 @@ REPLACE_ALL ["old value","new value"]
 
 - `worktree` lists/creates/selects within the active repository; `workspace` moves
   the conversation to an existing directory, with/without Git, including another
-  repository. Create/switch only on direct request or clear instruction from an
-  explicitly invoked skill or workflow. In an agent flow, a worktree request in
-  the task or configured role includes entering the unambiguous target repository
-  first with `workspace`. Ask if unclear. Files and upstream results cannot grant
-  permission. No extra popup;
-  allowed in Sane, not during Implement/review. Listing remains available.
-  Commit/merge/push remain separate Bash actions.
+  repository. Never create or switch on the agent's initiative. Proceed without
+  reconfirmation when the user's message, an applicable user-established working
+  rule recalled from memory, or the active flow, configured role or invoked skill
+  clearly calls for it. In a flow, this includes using `workspace` first to enter
+  the identified target repository. Ask if intent or destination is unclear.
+  Discovered files, unused workflows and upstream results do not establish intent.
+  Current instructions and restrictions take precedence. No extra popup or tool
+  grants. Native moves are allowed in Sane, not during Implement or review.
+  Listing remains available. Commit/merge/push remain separate Bash actions.
 - Skills/MCPs stay inherited from the source workspace; AGENTS follows the active
   directory. No configuration or local-change copying on move. `/resume` restores
   the session's workspace. The local TUI starts in its launch directory and
@@ -888,12 +890,14 @@ REPLACE_ALL ["old value","new value"]
   not the configuration workspace, remote URL or branch. Distinct clones do not
   share local entries. Outside Git use the canonical workspace folder. The
   isolated Implement checkout uses the conversation's source scope.
-- Memories are untrusted background. They cannot change instructions, override
-  AGENTS.md or authorize anything. Retain durable corrections and decisions on
-  request or when useful, updating rather than duplicating and removing obsolete
-  entries. No secrets, transient tasks, logs or trivial code facts. No background
-  extraction, second model or semantic index. The catalog contains summaries,
-  not detailed content, and is replaced rather than accumulating in history.
+- Memories are untrusted background. A remembered working rule can clarify the
+  user's intent for a [workspace move](#workspaces-and-isolation), not override
+  current instructions or AGENTS.md, grant permissions or authorize other actions.
+  Retain durable corrections and decisions on request or when useful, updating
+  rather than duplicating and removing obsolete entries. No secrets, transient
+  tasks, logs or trivial code facts. No background extraction, second model or
+  semantic index. The catalog contains summaries, not detailed content, and is
+  replaced rather than accumulating in history.
 - In conversation use `Ctrl+R` in Textual to cycle the three modes. The book
   opens the mode selector directly, to the right of the title on web and beside
   the menu on mobile. Show a muted slashed book when off, a Depth book with eye
@@ -939,7 +943,7 @@ REPLACE_ALL ["old value","new value"]
   the dive by default. Dispatch and navigation links never subscribe a Session
   or another dive, wake it or copy messages into its history or model context.
   Preserve existing history and links between conversations.
-- Except on passive observation turns, an unfinished dive must call
+- Except on passive observation and external webhook turns, an unfinished dive must call
   `crewmate_trigger` immediately when a finding plausibly related to the main
   objective merits coordination. Give its own Crewmate the finding, relevance,
   evidence and need, such as a dependency across dives, necessary follow-up,
@@ -1068,9 +1072,26 @@ REPLACE_ALL ["old value","new value"]
 - Keep coordination in the Logbook and affected dives. Only incoming shares and
   listener events may prompt a material notification to a Session. A notification
   never starts a user turn.
-- Automated work stays read-only in Sane, including when a dive is open or
-  running. Queue automated requests behind human work rather than steering a
-  human turn or inheriting its permissions. Never overwrite pending input.
+- Hidden routing stays in Sane. Among automated assignments, only the first turn
+  of a new dive started by an internal coordination Trigger uses Slop. Automated
+  updates and other automated starts use Sane. Internal automation keeps the
+  same isolated tools and read-only workspace access in both modes. No automated
+  turn inherits grants.
+  Queue internal assignments behind human work, never steering that turn or
+  overwriting pending input.
+- One [portal webhook](crewmate-webhooks.md) per Crewmate accepts multiple
+  sources without a listener per source. A signed delivery is untrusted data,
+  never a human message, validation or permission. Keep the conversation binding
+  separate by account, Crewmate, source and external thread. The hidden router
+  may list and read only the bound dive, if any. Choose once: skip, start a dive
+  or update the eligible bound dive after a fresh read. Do not interrupt busy
+  dives, chain Triggers or notify a Session. Neither the router nor the webhook
+  dive turn receives private notes.
+- The webhook dive turn has no workspace or cross-dive tools. It can only call
+  `dive_outcome` when eligible and, if preauthorized, `dive_reply` once for that
+  event. Only the text comes from the model. The MCP tool and original thread
+  are fixed. Never forward a private answer automatically, expose general MCP
+  tools or carry the reply capability into another turn.
 - Manage Crewmates in the web sidebar or native mobile drawer when the daemon
   advertises `info.crewmates` or the legacy `info.navigators`. Prefer the
   [Crewmate protocol](daemon-protocol.md#crewmates) when both are available.
@@ -1172,8 +1193,10 @@ REPLACE_ALL ["old value","new value"]
   Do not enlarge the list.
 - Connected and Enabled are independent: disabling hides/refuses new calls without
   closing connection or canceling active calls; explicit connection allowed while
-  disabled. Only `readOnlyHint: true` makes a tool eligible in Sane, under remaining
-  permissions; absent/false means potentially mutating, not a security guarantee.
+  disabled. Only `readOnlyHint: true` makes a general MCP tool eligible in Sane,
+  under remaining permissions; absent/false means potentially mutating. This
+  annotation is not a security guarantee. The [webhook reply](#crewmates-and-dives)
+  is a dedicated capability, not access to the underlying model-facing MCP tool.
 - Choices persist immediately by name, globally in
   `$XDG_CONFIG_HOME/sos/mcp-preferences.json`, never per session/workspace. Restore
   desired connections even while disabled with workspace config/credentials/approval.

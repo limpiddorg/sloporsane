@@ -40,6 +40,7 @@ public:
     using FlowHandler = std::function<nlohmann::json(FlowAction, const std::function<void()>&)>;
     void setFlowTools(FlowHandler handler, bool canWrite);
     using CrewmateHandler = std::function<nlohmann::json(const nlohmann::json&, const std::function<void()>&)>;
+    using WebhookReply = std::function<nlohmann::json(const std::string&, const std::function<void()>&)>;
     struct Crewmate {
         std::string context;
         CrewmateHandler handler;
@@ -52,6 +53,8 @@ public:
         bool completed = false; // Follow-ups do not reopen a completed dive.
         bool passiveObservation = false; // Read-only notification, never an assignment or an outcome.
         bool coordinationRouting = false; // Internal signals must not reach direct Sessions.
+        bool webhook = false;
+        WebhookReply reply; // Bound to the originating event for this automated dive turn only.
     };
     void switchWorkspace(const std::filesystem::path& workspace, const std::filesystem::path& root);
     std::vector<Message> getMessages() const;

@@ -1246,6 +1246,139 @@ TEST_F(CrewmateStoreTest, RejectsLogbookLinksOutsideTheOwnerAndWrongContextKinds
     EXPECT_TRUE(store.logbook(ROOT, id).empty());
 }
 
+WebhookEvent webhook(const std::string& id) {
+    WebhookEvent event;
+    event.crewmateId = id;
+    event.account = "account";
+    event.source = "slack";
+    event.eventId = "e1";
+    event.conversation = {"team", "channel:one", "thread"};
+    return event;
+}
+
+void receive(CrewmateStore& store, const WebhookEvent& event, const std::string& router) {
+    store.log(ROOT, event.crewmateId, {{"source", "Webhook"}, {"action", "Received trigger"}, {"text", ""},
+        {"routingId", router}}, [&](const auto&) { store.claimWebhook(ROOT, event, router); });
+}
+
+void decide(CrewmateStore& store, const WebhookEvent& event, const std::string& router, const std::string& dive) {
+    store.log(ROOT, event.crewmateId, {{"source", "Webhook"}, {"action", dive.empty() ? "Skipped" : "Created dive"},
+        {"text", ""}, {"routingId", router}, {"diveId", dive}},
+        [&](const auto&) { store.resolveWebhook(ROOT, event, router, dive); });
+}
+
+TEST_F(CrewmateStoreTest, ScopesWebhookReceiptsByDeliveryAndClaimsByConversation) {
+    FlowStore flows(directory);
+    CrewmateStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    const auto first = webhook(id);
+    auto next = first;
+    next.eventId = "e2";
+    store.bind(ROOT, id, "r1", "Route", "Webhook", "routing");
+    store.bind(ROOT, id, "r2", "Route", "Webhook", "routing");
+    store.bind(ROOT, id, "v", "Dive", "Webhook");
+    EXPECT_EQ(store.webhookStatus(ROOT, first), "ready");
+    receive(store, first, "r1");
+    EXPECT_EQ(store.webhookStatus(ROOT, first), "duplicate");
+    EXPECT_EQ(store.webhookStatus(ROOT, next), "busy");
+    EXPECT_THROW(receive(store, first, "r2"), std::runtime_error);
+    EXPECT_THROW(receive(store, next, "r2"), std::runtime_error);
+    EXPECT_EQ(store.logbook(ROOT, id).size(), 1u);
+    auto distinct = first;
+    distinct.conversation = {"team:channel", "one", "thread"};
+    EXPECT_EQ(store.webhookStatus(ROOT, distinct), "duplicate");
+    distinct.eventId = next.eventId;
+    auto account = first, source = first, peer = first;
+    account.account = "another account";
+    source.source = "other";
+    peer.crewmateId = store.apply(ROOT, save("Peer"), flows);
+    for (const auto& event : {account, source, peer, distinct}) EXPECT_EQ(store.webhookStatus(ROOT, event), "ready");
+    decide(store, first, "r1", "v");
+    for (const auto& event : {account, source, peer, distinct}) EXPECT_TRUE(store.webhookDive(ROOT, event).empty());
+    EXPECT_EQ(store.webhookStatus(ROOT, next), "ready");
+    EXPECT_EQ(store.webhookDive(ROOT, next), "v");
+    receive(store, next, "r2");
+    decide(store, next, "r2", "");
+    EXPECT_EQ(store.webhookDive(ROOT, next), "v");
+}
+
+TEST_F(CrewmateStoreTest, KeepsWebhookReceiptsWhenRoutersDisappearAndPurgesOnlyTheDeletedOwner) {
+    FlowStore flows(directory);
+    WebhookEvent event;
+    {
+        CrewmateStore store(directory);
+        const auto id = store.apply(ROOT, save(), flows);
+        event = webhook(id);
+        store.bind(ROOT, id, "v", "Dive", "Webhook");
+        for (const auto* router : {"r1", "r2", "r3"}) store.bind(ROOT, id, router, "Route", "Webhook", "routing");
+        receive(store, event, "r1");
+        decide(store, event, "r1", "v");
+        store.eraseDive("r1");
+        event.eventId = "e2";
+        receive(store, event, "r2");
+        store.eraseDive("r2");
+        EXPECT_EQ(store.webhookStatus(ROOT, event), "duplicate");
+        event.eventId = "e3";
+        EXPECT_EQ(store.webhookStatus(ROOT, event), "ready");
+        receive(store, event, "r3"); // interrupted before a decision
+    }
+    CrewmateStore store(directory);
+    EXPECT_EQ(store.webhookStatus(ROOT, event), "duplicate");
+    event.eventId = "e4";
+    EXPECT_EQ(store.webhookStatus(ROOT, event), "ready");
+    EXPECT_EQ(store.webhookDive(ROOT, event), "v");
+    store.eraseDive("v");
+    EXPECT_TRUE(store.webhookDive(ROOT, event).empty());
+    event.eventId = "e1";
+    EXPECT_EQ(store.webhookStatus(ROOT, event), "duplicate");
+    const auto peer = webhook(store.apply(ROOT, save("Peer"), flows));
+    store.bind(ROOT, peer.crewmateId, "other", "Route", "Webhook", "routing");
+    receive(store, peer, "other");
+    store.apply(ROOT, {{"type", "crewmate.delete"}, {"crewmateId", event.crewmateId}, {"revision", 1}, {"permanent", true}}, flows);
+    EXPECT_THROW(store.webhookStatus(ROOT, event), std::invalid_argument);
+    EXPECT_THROW(store.webhookDive(ROOT, event), std::invalid_argument);
+    store.finishDeletion(event.crewmateId);
+    EXPECT_EQ(store.webhookStatus(ROOT, peer), "duplicate");
+    SessionDatabase db(directory / "crewmates.sqlite", true);
+    SessionDatabase::Statement remaining(db, "SELECT count(*) FROM webhook_receipts");
+    ASSERT_TRUE(remaining.step());
+    EXPECT_EQ(remaining.integer(0), 1);
+}
+
+TEST_F(CrewmateStoreTest, RollsBackWebhookClaimsAndRejectsMismatchedDecisions) {
+    FlowStore flows(directory);
+    CrewmateStore store(directory);
+    const auto id = store.apply(ROOT, save(), flows);
+    const auto event = webhook(id);
+    store.bind(ROOT, id, "r", "Route", "Webhook", "routing");
+    store.bind(ROOT, id, "other", "Route", "Webhook", "routing");
+    store.bind(ROOT, id, "v", "Dive", "Webhook");
+    store.bind(ROOT, store.apply(ROOT, save("Peer"), flows), "foreign", "Dive", "Webhook");
+    EXPECT_THROW(store.webhookStatus(OTHER, event), std::invalid_argument);
+    EXPECT_THROW(store.webhookDive(OTHER, event), std::invalid_argument);
+    EXPECT_THROW(store.claimWebhook(OTHER, event, "r"), std::invalid_argument);
+    EXPECT_THROW(store.claimWebhook(ROOT, event, "v"), std::invalid_argument);
+    const json entry{{"source", "Webhook"}, {"action", "Received trigger"}, {"text", ""}, {"routingId", "r"}};
+    EXPECT_THROW(store.log(ROOT, id, entry, [&](const auto&) {
+        store.claimWebhook(ROOT, event, "r");
+        throw std::runtime_error("Interrupted");
+    }), std::runtime_error);
+    EXPECT_EQ(store.webhookStatus(ROOT, event), "ready");
+    receive(store, event, "r");
+    EXPECT_THROW(store.resolveWebhook(OTHER, event, "r", "v"), std::invalid_argument);
+    EXPECT_THROW(store.resolveWebhook(ROOT, event, "r", "foreign"), std::invalid_argument);
+    EXPECT_THROW(store.resolveWebhook(ROOT, event, "r", "other"), std::invalid_argument);
+    EXPECT_THROW(decide(store, event, "other", "v"), std::logic_error);
+    EXPECT_THROW(store.log(ROOT, id, entry, [&](const auto&) {
+        store.resolveWebhook(ROOT, event, "r", "v");
+        throw std::runtime_error("Interrupted");
+    }), std::runtime_error);
+    EXPECT_TRUE(store.webhookDive(ROOT, event).empty());
+    EXPECT_EQ(store.logbook(ROOT, id).size(), 1u);
+    decide(store, event, "r", "v");
+    EXPECT_THROW(decide(store, event, "r", ""), std::logic_error);
+}
+
 TEST_F(CrewmateStoreTest, NavigationCanAttachByIdButOnlyListsAndDeletesWithItsDiscussion) {
     const std::string discussion(32, 'a'), navigation(32, 'b');
     for (const auto& id : {discussion, navigation}) {

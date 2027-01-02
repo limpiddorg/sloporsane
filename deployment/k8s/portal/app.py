@@ -1,4 +1,4 @@
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, nullcontext
 from datetime import datetime
 import hmac
 from html import escape
@@ -35,6 +35,7 @@ from sessions import PortalSessions
 from terminal import TerminalSessions
 from workloads import Worker, WorkerError, Workloads
 from webapp import ASSETS, ManagedWeb
+from webhooks import Webhooks
 
 
 LOGGER = logging.getLogger(__name__)
@@ -158,7 +159,8 @@ def create_app(settings=None, workloads=None):
     @asynccontextmanager
     async def lifespan(app):
         with closing(sessions.db):
-            yield
+            async with hooks.inbox.running(hooks.deliver) if hooks else nullcontext():
+                yield
 
     app = FastAPI(title='SOS Portal API', docs_url=None, redoc_url=None, redirect_slashes=False, lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=settings['SESSION_KEY'], session_cookie=SESSION_COOKIE,
@@ -169,6 +171,18 @@ def create_app(settings=None, workloads=None):
     terminal_enabled = settings.get('TERMINAL_ENABLED') == 'true'
     terminals = TerminalSessions(sessions) if terminal_enabled else None
     managed_web = ManagedWeb(sessions) if settings.get('WEB_IMAGE') else None
+    hooks = None
+    if path := settings.get('WEBHOOKS_FILE'):
+        def hook_worker(account):
+            if account.method == 'password' and account.subject in accounts and account.email is None:
+                return manager.worker(NATIVE_ISSUER, account.subject)
+            if account.method == 'oidc' and issuer and account.email in allowed:
+                return manager.worker(issuer, account.subject)
+            raise ValueError('Webhook account not allowed')
+
+        hooks = Webhooks(path, settings.get('SESSION_DB_PATH'), managed_web, hook_worker)
+        app.post('/hooks/{public_id}', include_in_schema=False)(hooks.receive)
+
     portal_authority = urlsplit(portal_url).netloc
     identity = None
     if issuer:

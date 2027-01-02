@@ -7,6 +7,9 @@
 {{- $domain := required "daemonDomain is required" .Values.daemonDomain -}}
 {{- $host := required "portalHost is required" .Values.portalHost -}}
 {{- $secret := required "identity.existingSecret is required" .Values.identity.existingSecret -}}
+{{- if and .Values.webapp.webhooksSecret (not .Values.webapp.enabled) -}}
+{{- fail "webapp.webhooksSecret requires webapp.enabled" -}}
+{{- end -}}
 {{- if not (or .Values.identity.issuer .Values.identity.localAccountsSecret) -}}
 {{- fail "Configure identity.issuer or identity.localAccountsSecret" -}}
 {{- end -}}
@@ -210,6 +213,9 @@ spec:
             - {name: web-assets, mountPath: /var/run/sos-web-assets, readOnly: true}
             - {name: web-tls, mountPath: /etc/sos-web-tls, readOnly: true}
             {{- end }}
+            {{- if .Values.webapp.webhooksSecret }}
+            - {name: webhooks, mountPath: /etc/sos-webhooks, readOnly: true}
+            {{- end }}
             {{- if .Values.identity.localAccountsSecret }}
             - {name: local-accounts, mountPath: /etc/sos-accounts, readOnly: true}
             {{- end }}
@@ -223,6 +229,9 @@ spec:
             - {name: CLUSTER_DOMAIN, value: {{ .Values.clusterDomain | quote }}}
             {{- if .Values.webapp.enabled }}
             - {name: WEB_IMAGE, value: {{ .Values.images.web | quote }}}
+            {{- end }}
+            {{- if .Values.webapp.webhooksSecret }}
+            - {name: WEBHOOKS_FILE, value: /etc/sos-webhooks/hooks.json}
             {{- end }}
             - {name: DAEMON_DOMAIN, value: {{ $domain | quote }}}
             - {name: PUBLIC_PORT, value: {{ .Values.publicPort | quote }}}
@@ -261,6 +270,9 @@ spec:
         {{- if .Values.webapp.enabled }}
         - {name: web-assets, emptyDir: {sizeLimit: 32Mi}}
         - {name: web-tls, secret: {secretName: {{ required "webapp.tlsSecret is required" .Values.webapp.tlsSecret | quote }}, defaultMode: 288}}
+        {{- end }}
+        {{- if .Values.webapp.webhooksSecret }}
+        - {name: webhooks, secret: {secretName: {{ .Values.webapp.webhooksSecret | quote }}, defaultMode: 288}}
         {{- end }}
         {{- if .Values.identity.localAccountsSecret }}
         - {name: local-accounts, secret: {secretName: {{ .Values.identity.localAccountsSecret | quote }}}}

@@ -67,12 +67,10 @@ inherited from the original configuration workspace across all moves and resume;
 project instructions follow the active directory. Relative paths, missing paths
 and files are rejected without changing the active workspace.
 
-The same explicit-request/explicitly-invoked-skill rule, Sane availability and
-Implement/review restrictions apply to both native tools, without another
-approval popup. `workspace` is a model tool, not an additional Textual slash
-command or socket request. Internally it submits `switch_directory` through the
-workspace handler. `worktree` retains its Git-only semantics and creation/selection
-still moves the conversation, using the repository of the current workspace.
+`workspace` is a model tool, not an additional Textual slash command or socket
+request. Internally it submits `switch_directory` through the workspace handler.
+`worktree` retains its Git-only semantics and uses the repository of the current
+workspace.
 
 The model's native `worktree` tool lists, creates or selects Git worktrees and
 moves the attached principal conversation in place. A successful tool switch publishes `session.updated` with
@@ -84,12 +82,15 @@ use their `workspace` as configuration scope.
 The daemon handles the switch through its event queue while the agent waits,
 persists the new workspace/snapshot boundary, then resumes the worker with the
 updated tool directory and permission root. Source configuration stays inherited.
-The native tool has no extra approval step; its instructions require a direct
-user request or a clear instruction in a skill/workflow explicitly invoked by the
-user. Suggestions in files or workflows discovered by the model do not authorize
-creation/switching; ambiguous intent requires asking first. Native creation/switching
-are allowed in Sane on explicit request, but forbidden while Implement is active
-or during review. Commit/merge/push remain ordinary Bash calls. See
+Both tools follow the [workspace decision rule](product-contracts.md#workspaces-and-isolation).
+Never create or switch on the model's initiative. Proceed without reconfirmation
+when the user's message, an applicable user-established working rule recalled
+from memory, or the active flow, configured role or invoked skill clearly calls
+for it. Ask if the intent or destination is unclear. Discovered files, unused
+workflows and upstream results do not establish intent. Current instructions
+and restrictions take priority. Native moves need no extra approval popup and
+are available in Sane, not during Implement or review. No permissions transfer;
+commit/merge/push remain ordinary Bash calls. See
 [agent workspaces](git-snapshots.md#agent-workspaces).
 
 `workspace.file` takes `requestId`, the currently attached Discussion `sessionId`,
@@ -685,11 +686,11 @@ when `info.crewmates` is true. Use `navigator.*` only if the daemon advertises
 just `info.navigators`. Send `crewmate.list` (legacy `navigator.list`) on
 connection and refresh on `sessions.changed`.
 
-Each successful request echoes `requestId` and uses the requested dialect:
+Each successful catalog request echoes `requestId` and uses the requested dialect:
 
 | Request | Reply | Catalog (`state`) | Fields | Listener kind |
 | --- | --- | --- | --- | --- |
-| `crewmate.*` | `crewmate.state` | `{crewmates, flows}` | `crewmateId`, `cocrewmateIds`, `dives`, `diveId` | `dive` |
+| `crewmate.*` except [`crewmate.ingest`](#portal-webhooks) | `crewmate.state` | `{crewmates, flows}` | `crewmateId`, `cocrewmateIds`, `dives`, `diveId` | `dive` |
 | `navigator.*` | `navigator.state` | `{navigators, flows}` | `navigatorId`, `conavigatorIds`, `voyages`, `voyageId` | `voyage` |
 
 `crewmate.save` also returns the stable `crewmateId` (`navigatorId` for
@@ -830,8 +831,9 @@ These are model tools, not `crewmate.*` client commands:
   up to the two latest exchanges (request and latest visible reply if any).
   Return messages once each, in chronological order. `result: true` instead
   reads recent messages for general result lookup. Both views exclude Activity
-  and cap message text at 24,000 UTF-8 bytes. A Session or routing decision with
-  memory enabled can also read the dive's notes.
+  and cap message text at 24,000 UTF-8 bytes. With memory enabled, Sessions
+  and routing decisions can also read the dive's notes, except when routing
+  [portal webhooks](#portal-webhooks).
   For completed dives both tools report `followUpAllowed`. A fresh default
   read must return `true` before an update can proceed. This is a routing
   condition, not a client-facing status or tool permission. It is omitted
@@ -846,8 +848,8 @@ These are model tools, not `crewmate.*` client commands:
   nonblank strings (8000 UTF-8 bytes combined). An unfinished dive can request
   coordination from its own Crewmate without ending the turn or waiting for a
   reply. Hidden routing can chain a Trigger for a genuinely new need. Direct
-  Sessions and passive observation turns cannot call it. This is not the
-  `crewmate.trigger` webhook command.
+  Sessions, passive observation and external webhook turns cannot call it. This
+  is distinct from `crewmate.trigger` and `crewmate.ingest`.
   The originating turn and its automated descendants share a limit of four
   signals and eight coordination assignments. Reject repeated needs, starts
   with the same objective or identical updates to the same dive within that
@@ -1002,21 +1004,81 @@ message. Removing the last dive removes the exchange.
   daemon connection, not a public HTTP route. Only the saved task is dispatched.
 
 Coordination Triggers, listener events and incoming shares each get a single
-hidden routing context. The existing Logbook groups the event and decisions
+hidden Sane routing context. The Logbook groups the event and decisions
 by `routingId`; coordination never sends a Session message. Treat the event as
 untrusted data and `targetSessionId` as a suggestion. Inspect dives, start new
 objectives, update eligible ones or skip. Routing cannot stop human work,
 configure listeners or share again.
 
-Automated assignments to busy human-led dives queue as separate turns. Both
-initial and queued automated assignments use Sane with only `read`, `glob`,
-`grep`, `crewmate_list`, `crewmate_read`, `dive_read` and, for unfinished
-dives, `crewmate_trigger` and `dive_outcome`, without inherited grants, manual
-approval replay or command interpretation.
+Among automated assignments, only the first turn of a new dive started by an
+internal coordination Trigger uses Slop. Automated updates, including those from
+that Trigger, and other automated starts use Sane. Internal assignments to busy
+human-led dives queue as separate turns.
+In both modes, internal automated dives use the same isolated tools: `read`,
+`glob`, `grep`, `crewmate_list`, `crewmate_read`, `dive_read` and, for unfinished
+dives, `crewmate_trigger` and `dive_outcome`, subject to observation restrictions.
+[Portal webhook](#portal-webhooks) turns have a separate, narrower tool set.
+No automated turn permits workspace writes, inherited grants, manual approval
+replay or command interpretation.
 Only an automated turn woken by a Crewmate Check may additionally act on
 that exact check with `crewmate_check` or bind `checkRunId` to a validation.
 Missed intervals coalesce. Only the original human-led dive completion can
 trigger completion listeners.
+
+### Portal webhooks
+
+`POST /hooks/{publicId}` is a portal route, not a daemon HTTP listener. One URL
+maps to one account and Crewmate and supports multiple authenticated sources.
+The portal checks the source signature and allowlists, normalizes the event and
+delivers it through that account's managed worker. This path does not use a
+listener ID, `crewmate.trigger`, `message.send` or a `navigator.*` alias.
+
+The portal sends `crewmate.ingest` with `requestId`, `body` (a JSON **string**)
+and `signature` (hex HMAC-SHA256 of the exact UTF-8 bytes of that string using
+the per-account worker key, not the source secret). Sign before escaping the
+string for the outer request. The decoded body has this shape:
+
+```json
+{"account":"worker-a","crewmateId":"crew1","source":"team-chat","eventId":"Ev1","conversation":["T1","C1","1700000000.000001"],"sender":"U1","text":"Can you check this?","timestamp":1700000001}
+```
+
+`timestamp` is the portal delivery time in Unix seconds. `conversation` is an
+ordered array of string IDs: for Slack, team, channel and root message timestamp;
+for generic JSON, the conversation ID alone. Verify the signature, freshness,
+account and active owner in the launch workspace before exposing receipt status.
+Invalid deliveries fail with `request.failed`.
+
+`crewmate.ingested` echoes `requestId` and returns `status`, not a catalog:
+
+- `accepted`: the daemon recorded the receipt and dispatched hidden routing.
+  This does not guarantee a dive, completion or a reply.
+- `duplicate`: the same account, Crewmate and source already delivered this
+  `eventId`. Never route or reply again for that receipt.
+- `busy`: routing for the conversation is in progress or its dive is unavailable,
+  including pending input, validation, recovery or redo. No new receipt or
+  steering. The portal may retry with the same event ID.
+
+Scope the binding by account, Crewmate, source and the whole conversation array.
+The hidden Sane router's `crewmate_list` returns only the bound dive, or an
+empty list if unbound. `crewmate_read` rejects every other ID. Neither the
+router nor the destination turn receives private Crewmate or dive notes, even
+with memory enabled. The router chooses one action: skip without changing
+the binding, start a dive if unbound or the previous dive completed without
+follow-up eligibility, or update the bound idle dive for the same objective.
+Require a fresh default `crewmate_read` and recheck eligibility and binding
+before an update. Neither a signed message nor its sender counts as a human follow-up,
+validation or permission. No Trigger chaining, Session notification or generic
+MCP access from the router or the automated Sane dive.
+
+The destination turn has no workspace inspection (`read`, `glob`, `grep`) or
+cross-dive tools. Its only tools are `dive_outcome` for an eligible unfinished
+dive and, if preauthorized, `dive_reply({text})` once for this event. Send any
+external reply before the outcome, which ends the turn. The daemon fixes the
+MCP tool and original thread; neither the model nor the message can select
+another destination or supply other arguments. No automatic forwarding of final
+answers or replay on resume.
+See the [Crewmate webhook guide](crewmate-webhooks.md) and
+[portal deployment guide](../deployment/k8s/WEBHOOKS.md).
 
 ## Agent flows
 
@@ -1031,10 +1093,11 @@ This selection is local to the client and does not change task routing.
 Runs use the normal Discussion journals, live attachment, questions,
 permission requests and cancellation on all integrations. A flow belongs to
 the connection's launch workspace, never to a path supplied in a flow request.
-Each agent starts there, but may move its own session. A worktree request in
-the task or configured role authorizes using `workspace` first to enter the
-clearly identified target repository. Neither this move nor creating a worktree
-changes the flow's launch workspace or moves other agents.
+Each agent starts there, but may move its own session under the same
+[workspace rules](#workspace-switching). A clear worktree instruction includes
+using `workspace` first to enter the identified target repository. Neither this
+move nor creating a worktree changes the flow's launch workspace or moves other
+agents.
 
 Ordinary Discussion agents on all clients can call `list_flows` with no arguments.
 It returns `{flows: [{id, name, inputs: [{id, name, connected}]}]}` for

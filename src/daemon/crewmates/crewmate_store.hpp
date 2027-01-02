@@ -2,6 +2,7 @@
 #define SOS_CREWMATE_STORE_HPP
 
 #include "../session/session_database.hpp"
+#include "webhook.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -61,6 +62,13 @@ public:
     std::string lastEvent(const std::string& contextId);
     std::string sessionRequest(const std::string& sessionId);
     nlohmann::json logbook(const std::string& workspace, const std::string& crewmateId, const std::string& before = {});
+
+    std::string webhookStatus(const std::string& workspace, const WebhookEvent& event);
+    std::string webhookDive(const std::string& workspace, const WebhookEvent& event);
+    // Called inside log's beforeCommit so the receipt or routing decision commits with its Logbook entry.
+    void claimWebhook(const std::string& workspace, const WebhookEvent& event, const std::string& routingId);
+    void resolveWebhook(const std::string& workspace, const WebhookEvent& event, const std::string& routingId,
+        const std::string& diveId);
 
     // Private to unfinished dives. These never change the Crewmate's configured listeners.
     nlohmann::json coordinateDive(const std::string& workspace, const std::string& observer,

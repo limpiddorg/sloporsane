@@ -31,6 +31,8 @@ sessionRecovery:
 webapp:
   enabled: false
   tlsSecret: ""
+  # Optional portal-only Secret containing hooks.json. See WEBHOOKS.md.
+  webhooksSecret: ""
 
 identity:
   issuer: ""
