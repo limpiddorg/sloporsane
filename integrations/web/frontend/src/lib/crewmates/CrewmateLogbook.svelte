@@ -5,7 +5,7 @@
   import Icon from '../ui/Icon.svelte';
   import Select from '../ui/Select.svelte';
   import CrewmateDialog from './CrewmateDialog.svelte';
-  import { dateLabel, dayLabel, timeLabel, diveTitle, type LogbookEntry, type Crewmate, type PanelProps } from './types';
+  import { dateLabel, dayLabel, timeLabel, diveTitle, olderLogbookCursor, type LogbookEntry, type Crewmate, type PanelProps } from './types';
 
   let { crewmate, ondive, onsession, onselect, oncommand, busy, canChooseSession, logbookContext }:
     Pick<PanelProps, 'ondive' | 'onsession' | 'onselect' | 'oncommand' | 'busy' | 'canChooseSession' | 'logbookContext'>
@@ -28,8 +28,7 @@
   // Only explicitly related public records belong here, never a routing conversation's transcript.
   const route = $derived(detail?.routingId ? entries.filter(entry => entry.routingId === detail?.routingId).reverse() : []);
   const effects = $derived(entries.filter(entry => entry.parentId === selected).reverse());
-  const oldest = $derived(entries.at(-1));
-  const hasOlder = $derived(crewmate.logbookEnd === undefined ? entries.length >= 50 : !crewmate.logbookEnd);
+  const before = $derived(olderLogbookCursor(crewmate));
 
   function outcomeTone(action: string) {
     if (action === 'Completed') return 'success';
@@ -100,8 +99,7 @@
 {:else}
   <p class="sub" role="status">{entries.length ? 'No matching events.' : 'No events yet.'}</p>
 {/each}
-{#if oldest && hasOlder}
-  {@const before = oldest.id}
+{#if before}
   <Button variant="ghost" disabled={busy} onclick={() => oncommand('list', { crewmateId: crewmate.id, before })}>
     Older entries <Icon name="chevronRight" size="sm" />
   </Button>

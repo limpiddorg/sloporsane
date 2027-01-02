@@ -112,6 +112,33 @@ export function diveTitle(dive: Dive) {
   return dive.title || dive.objective || dive.sessionId;
 }
 
+export function olderLogbookCursor(crew: Crewmate) {
+  const entries = crew.logbook ?? [];
+  return (crew.logbookEnd ?? entries.length < 50) ? undefined : entries.at(-1)?.id;
+}
+
+// Only direct dives already have a human opening in their journal. Other launches
+// keep the turn anchor but display only the dispatch's own verified human parent.
+export function diveOpening(crew: Crewmate, dive: Dive): { text?: string; before?: string } | undefined {
+  const entries = crew.logbook ?? [];
+  const launch = entries.find(entry => entry.diveId === dive.sessionId && entry.action === 'Created dive');
+  // A listener can have the same name as a human or Session source.
+  if (launch?.routingId || launch?.triggerId) return {};
+  const before = olderLogbookCursor(crew);
+  if (!launch && dive.source === 'You') {
+    if (entries.some(entry => entry.diveId === dive.sessionId && entry.action === 'Received message' &&
+        entry.source === 'You' && entry.at === dive.launchedAt && !entry.sessionId && !entry.routingId && !entry.triggerId)) return;
+    return { before };
+  }
+  if (!launch) return dive.source === 'Session' ? { before } : {};
+  if (!launch.sessionId || !launch.parentId) return {};
+  const parent = entries.find(entry => entry.id === launch.parentId);
+  if (!parent) return { before };
+  if (parent.sessionId !== launch.sessionId || parent.action !== 'Received message' || parent.source !== 'You' ||
+      parent.routingId || parent.triggerId || parent.diveId || !parent.text.trim()) return {};
+  return { text: parent.text };
+}
+
 export function diveStatus(dive: Dive, waiting = false, running = false) {
   if (dive.status === 'completed') return 'Completed';
   // An execution can stay alive while waiting for input. Its dive is paused.
