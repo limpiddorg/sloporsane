@@ -43,6 +43,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         self.history_records = []
         self.worktrees = []
         self.histories = {}
+        self.logbook_pages = {}
         self.held_attaches = set()
         self.attach_info = {}
         self.history_ready = asyncio.Event()
@@ -100,7 +101,14 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
                 elif kind == 'session.list':
                     await self.emit({'type': 'session.listed', 'requestId': request_id, 'sessions': [self.session]}, writer)
                 elif kind == 'crewmate.list' and hasattr(self, 'crewmate_state'):
-                    await self.emit(dict(type='crewmate.state', requestId=request_id, state=self.crewmate_state), writer)
+                    reply = dict(type='crewmate.state', requestId=request_id, state=self.crewmate_state)
+                    if 'before' in request:
+                        owner, before = request['crewmateId'], request['before']
+                        entries = self.logbook_pages.get((owner, before), [])
+                        crews = [dict(crew, logbook=entries) if crew['id'] == owner else crew
+                                 for crew in self.crewmate_state['crewmates']]
+                        reply.update(crewmateId=owner, before=before, state=dict(self.crewmate_state, crewmates=crews))
+                    await self.emit(reply, writer)
                 elif kind == 'navigator.list' and hasattr(self, 'legacy_state'):
                     await self.emit(dict(type='navigator.state', requestId=request_id, state=self.legacy_state), writer)
                 elif kind == 'btw.list':
@@ -1201,9 +1209,11 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await menu.get_by_role('button', name='Dives', exact=True).click()
         await self.confirm_dive_detach()
         panel = page.get_by_role('region', name='Crewmate', exact=True)
+        await expect(panel.get_by_text('Origin', exact=True)).to_be_visible()
         await expect(panel.get_by_text('Launched', exact=True)).to_be_visible()
         rows = panel.locator('.activity-row')
         await expect(rows).to_contain_text([latest['title'], older['title']])
+        await expect(rows.locator('.line.sub')).to_have_text([chat['title'], chat['title']])
         crewmate['dives'][1].update(running=True, status='running', updatedAt=now)
         await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await expect(panel.get_by_role('button', name=re.compile(latest['title']))).to_contain_text('Completed')
@@ -1231,28 +1241,56 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_crewmate_logbook_links_sessions_and_dives_without_replaying_work(self):
         page = self.page
-        crewmate, dive = await self.open_saved_dive()
+        crewmate = await self.create_crewmate()
         now = await page.evaluate('Date.now()')
         chat = dict(id='c' * 32, title='Launch planning', mode='sane')
+        session = dict(id='b' * 32, title='Summer launch', mode='sane', dive=True)
+        brief = 'Draft the summer plan.'
+        dive = dict(sessionId=session['id'], title=session['title'], source='Session', objective=brief,
+                    sessionIds=[chat['id']], launchedAt=now - 1000, updatedAt=now, running=False,
+                    turns=[dict(anchor='assignment', revision=1)], memories=[], exchanges=[])
+        crewmate['dives'].append(dive)
+        self.histories[session['id']] = session, [
+            dict(id='assignment', role='user', content=[dict(type='text', text=brief)]),
+            dict(id='summary', role='activity', content=[], count=2, kinds=['read']),
+            dict(id='answer', role='assistant', content=[dict(type='text', text='Campaign drafted.')]),
+            dict(id='followup', role='user', content=[dict(type='text', text='Include pricing.')]),
+        ]
         self.histories[chat['id']] = chat, [dict(id='u', role='user', content=[dict(type='text', text='Plan a campaign.')])]
         crewmate['sessions'].append(dict(sessionId=chat['id'], title=chat['title'], source='You', updatedAt=now,
                                           running=False, turns=[], memories=[], exchanges=[]))
+        # A newer message in the dive must not replace the Session request on the preceding page.
         crewmate['logbook'] = [
-            dict(id='start', at=now, source='Session', action='Created dive', text='Draft the summer plan.',
+            dict(id='later', at=now, source='You', action='Received message', text='Include pricing.', diveId=session['id']),
+            *(dict(id=f'other-{i}', at=now - i, source='Routing', action='No action', text='Already scheduled.',
+                   routingId=f'route-{i}') for i in range(1, 49)),
+            dict(id='start', at=now - 1000, source='Session', action='Created dive', text=brief,
                  sessionId=chat['id'], diveId=dive['sessionId'], parentId='request'),
-            dict(id='request', at=now - 1000, source='You', action='Received message', text='Plan a campaign.',
+        ]
+        self.logbook_pages[crewmate['id'], 'start'] = [
+            dict(id='request', at=now - 2000, source='You', action='Received message', text='Plan a campaign.',
                  sessionId=chat['id']),
         ]
         await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await page.get_by_text(session['title'], exact=True).click()
+        self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
+        history = page.get_by_role('region', name='Conversation history')
+        await expect(history.locator('.user-message .plain-message')).to_have_text(['Plan a campaign.', 'Include pricing.'])
+        await expect(history.locator('.user-message strong')).to_have_text(['You', 'You'])
+        await expect(history).to_contain_text(re.compile(r'Plan a campaign\..*Campaign drafted\..*Include pricing\.', re.S))
+        await expect(history.get_by_role('button', name='Activity · 2 steps')).to_be_visible()
+        await expect(history).not_to_contain_text(re.compile(r'Origin|Objective|Draft the summer plan'))
         await page.get_by_role('button', name='Session: Launch planning').click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], chat['id'])
-        await expect(page.get_by_text('Plan a campaign.', exact=True)).to_be_visible()
+        await expect(history.locator('[data-message-id="u"] .plain-message')).to_have_text('Plan a campaign.')
         await expect(page.get_by_text(dive['title'])).to_have_count(0)
         await page.get_by_role('button', name='View in Logbook').click()
         await self.confirm_dive_detach()
         await page.get_by_role('button', name=f"Dive: {dive['title']}").click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], dive['sessionId'])
-        await expect(page.get_by_text('Private plan')).to_be_visible()
+        await expect(history.get_by_text('Campaign drafted.', exact=True)).to_be_visible()
+        await expect(history.get_by_text('Plan a campaign.', exact=True)).to_be_visible()
+        await expect(history.get_by_text(brief)).to_have_count(0)
         await page.get_by_role('button', name='View in Logbook').click()
         await self.confirm_dive_detach()
         panel = page.get_by_role('region', name='Crewmate', exact=True)
@@ -1316,7 +1354,10 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         record = dict(id='u', role='user', content=[dict(type='text', text=send['text'])])
         self.histories[session['id']] = session, [record]
         crewmate['dives'].append(dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
+                                         objective=send['text'], launchedAt=10,
                                          running=False, turns=[dict(anchor='u', revision=1)], memories=[], exchanges=[]))
+        crewmate['logbook'].append(dict(id='request', at=10, source='You', action='Received message',
+                                         text=send['text'], diveId=session['id']))
         await self.emit(dict(type='session.created', requestId=send['requestId'], session=session, info=info))
         await self.emit(dict(type='harness.message_arrived', sessionId=session['id'], messages=[record]))
         await self.emit(dict(type='execution.completed', sessionId=session['id']))
@@ -1351,6 +1392,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_text('Plan the launch.', exact=True)).to_be_visible()
         await page.reload()
         await expect(page.get_by_text('Plan the launch.', exact=True)).to_be_visible()
+        history = page.get_by_role('region', name='Conversation history')
+        await expect(history.locator('[data-message-id="u"] .user-message .plain-message')).to_have_text(send['text'])
+        await expect(history).not_to_contain_text(re.compile(r'Origin|Objective'))
         await expect(page.get_by_text(note['text'])).to_have_count(0)
         await expect(draft).to_have_attribute('placeholder', 'Message Marketing')
         await draft.fill('Continue.')
@@ -1368,15 +1412,54 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         crewmate = await self.create_crewmate()
         session = dict(id='b' * 32, title='Summer launch', mode='slop')
         dive = dict(sessionId=session['id'], title=session['title'], source='You', updatedAt=10,
-                      running=False, turns=[], memories=[], exchanges=[])
+                    objective='Private plan', launchedAt=10, running=False, turns=[dict(anchor='u', revision=1)],
+                    memories=[], exchanges=[])
         crewmate['dives'].append(dive)
-        request = dict(id='u', role='user', content=[dict(type='text', text='Private plan')])
+        crewmate['logbook'].append(dict(id='request', at=10, source='You', action='Received message',
+                                         text=dive['objective'], diveId=session['id']))
+        request = dict(id='u', role='user', content=[dict(type='text', text=dive['objective'])])
         self.histories[session['id']] = session, [request, *records]
         await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
         await self.page.get_by_text(session['title'], exact=True).click()
         self.assertEqual((await self.next_request('session.attach'))['sessionId'], session['id'])
         await expect(self.page.get_by_text('Private plan')).to_be_visible()
         return crewmate, dive
+
+    async def test_automatic_dive_hides_the_assignment_but_keeps_human_followups(self):
+        page = self.page
+        crewmate = await self.create_crewmate()
+        session = dict(id='b' * 32, title='Campaign review', mode='sane', dive=True)
+        brief = 'Inspect the launch calendar.'
+        trigger = 'You'  # Listener names are not evidence of human authorship.
+        crewmate['dives'].append(dict(sessionId=session['id'], title=session['title'], source=trigger,
+                                      objective=brief, launchedAt=10, updatedAt=20, running=False, turns=[dict(anchor='assignment', revision=1)],
+                                      memories=[], exchanges=[]))
+        crewmate['logbook'] = [
+            dict(id='later', at=20, source='You', action='Received message', text='What changed?', diveId=session['id']),
+            dict(id='start', at=10, source=trigger, action='Created dive', text=brief,
+                 diveId=session['id'], routingId='route', parentId='event'),
+            dict(id='event', at=9, source=trigger, action='Received trigger', text='Check open campaigns.',
+                 routingId='route', triggerId='timer'),
+        ]
+        assignment = 'Automated dive event, not a human request.\n' + json.dumps(dict(source=trigger, text=brief))
+        self.histories[session['id']] = session, [
+            dict(id='assignment', role='user', content=[dict(type='text', text=assignment)]),
+            dict(id='answer', role='assistant', content=[dict(type='text', text='Calendar reviewed.')]),
+            dict(id='followup', role='user', content=[dict(type='text', text='What changed?')]),
+        ]
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await page.get_by_text(session['title'], exact=True).click()
+        history = page.get_by_role('region', name='Conversation history')
+        await expect(history.get_by_text('Calendar reviewed.', exact=True)).to_be_visible()
+        await expect(history.locator('.user-message .plain-message')).to_have_text(['What changed?'])
+        await expect(history.locator('.user-message strong')).to_have_text(['You'])
+        await expect(history).not_to_contain_text(re.compile(r'Origin|Objective|Automated dive event|Inspect the launch|Check open campaigns'))
+        # A partial catalog with just the follow-up must not turn the assignment into a human opener.
+        crewmate['logbook'] = crewmate['logbook'][:1]
+        crewmate['dives'][0]['title'] = 'Reviewed campaign'
+        await self.emit(dict(type='crewmate.state', state=self.crewmate_state))
+        await expect(page.get_by_role('heading', name='Reviewed campaign')).to_be_visible()
+        await expect(history.locator('.user-message .plain-message')).to_have_text(['What changed?'])
 
     async def test_dive_flow_events_are_not_attributed_to_the_user(self):
         page = self.page
@@ -1473,7 +1556,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_completed_dive_stays_completed_during_follow_up_and_after_reload(self):
         page = self.page
-        _, dive = await self.open_saved_dive()
+        crewmate, dive = await self.open_saved_dive()
         session_id = dive['sessionId']
         dive.update(status='completed', running=False)
         await self.emit(dict(type='crewmate.state', state=self.crewmate_state, info=dict(self.ready_info, can_redo=True)))
@@ -1499,6 +1582,8 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         question = dict(id='followup', role='user', content=[dict(type='text', text=send['text'])])
         answer = dict(id='answer', role='assistant', content=[dict(type='text', text='Opted-in customers only.')])
         self.histories[session_id][1].extend([question, answer])
+        crewmate['logbook'].insert(0, dict(id='later', at=20, source='You', action='Received message',
+                                           text=send['text'], diveId=session_id))
         await self.emit(dict(type='harness.message_arrived', sessionId=session_id, messages=[question]))
         await expect(page.get_by_title('Withdraw this message')).to_be_enabled()
         await self.emit(dict(type='execution.completed', sessionId=session_id, messages=[answer]))
@@ -1509,6 +1594,7 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         await expect(status).to_have_text('Completed')
         await page.reload()
         await expect(page.get_by_text('Opted-in customers only.')).to_be_visible()
+        await expect(page.locator('.conversation .user-message .plain-message')).to_have_text(['Private plan', send['text']])
         await expect(status).to_have_text('Completed')
         await expect(draft).to_be_enabled()
         await expect(page.get_by_role('group', name='Human validation')).to_have_count(0)
@@ -1757,8 +1843,9 @@ class BashPromptBrowserTest(unittest.IsolatedAsyncioTestCase):
         for key, name in [('c', 'Design'), ('d', 'QA')]:
             session = dict(id=key * 32, title=f'{name} dive', mode='sane')
             self.histories[session['id']] = session, [dict(id='u', role='user', content=[dict(type='text', text=f'Private {name}')])]
-            peer_dive = dict(dive, title=session['title'], sessionId=session['id'], exchanges=[])
-            self.crewmate_state['crewmates'].append(dict(owner, id=key, name=name, dives=[peer_dive]))
+            peer_dive = dict(dive, title=session['title'], sessionId=session['id'], objective=f'Private {name}', exchanges=[])
+            request = dict(owner['logbook'][0], diveId=session['id'], text=peer_dive['objective'])
+            self.crewmate_state['crewmates'].append(dict(owner, id=key, name=name, dives=[peer_dive], logbook=[request]))
             dive['exchanges'].append(dict(crewmateId=key, sessionId=session['id'], messages=[
                 dict(crewmateId=owner['id'], text=f'Ask {name}'), dict(crewmateId=key, text=f'Reply from {name}')]))
         await self.emit(dict(type='crewmate.state', state=self.crewmate_state))

@@ -50,7 +50,7 @@
   import CrewmatePicker from './lib/crewmates/CrewmatePicker.svelte';
   import CrewmateRowDialog from './lib/crewmates/CrewmateRowDialog.svelte';
   import DiveStatus from './lib/crewmates/DiveStatus.svelte';
-  import { diveRunning, diveStatus, diveTitle, type Crewmate, type Dive } from './lib/crewmates/types';
+  import { diveOpening, diveRunning, diveStatus, diveTitle, type Crewmate, type Dive } from './lib/crewmates/types';
   import RetentionDialog from './lib/flows/RetentionDialog.svelte';
   import FlowSharingDialog from './lib/flows/FlowSharingDialog.svelte';
   import FeatureDialog from './lib/FeatureDialog.svelte';
@@ -250,8 +250,6 @@
     const links = new Set(diveOwner.logbook?.filter(entry => entry.diveId === dive.sessionId).map(entry => entry.sessionId));
     return diveOwner.sessions?.filter(s => dive.sessionIds?.includes(s.sessionId) || links.has(s.sessionId)) ?? [];
   });
-  const originId = $derived(dive && (diveOwner?.logbook?.find(entry => entry.diveId === dive.sessionId && entry.action === 'Created dive')?.sessionId
-    ?? (dive.source === 'Session' && linkedSessions.length === 1 ? linkedSessions[0].sessionId : undefined)));
   let initialAgentId = $state('');
   let initialEditing = $state(false);
   // Keep the parent panel (including its selected node or editor draft) mounted during a visit.
@@ -667,10 +665,30 @@
   let displayMessages = $derived(frozenDiscussion ? preview : live.outgoing && !live.outgoing.diveDecision && !live.page.hasNewer
     ? [...live.messages, live.outgoing] : live.messages);
   const planning = $derived(implementing && tab === 'implement' && !live.implementation);
+  const opening = $derived.by(() => {
+    const first = live.messages[0];
+    if (!diveOwner || !dive || navigation || live.page.hasOlder || first?.role !== 'user' ||
+        first.crewmateFlowEvent || first.diveDecision || first.id.startsWith('steer_')) return;
+    const anchor = dive.turns?.[0]?.anchor;
+    if (anchor && first.id !== anchor) return;
+    return diveOpening(diveOwner, dive);
+  });
+  // Catalog refreshes can race older pages. Try each cursor only once per attachment.
+  const requestedLogbookPages = new Set<string>();
+  $effect(() => {
+    const before = opening?.before;
+    if (!before || !diveOwner || !inChat || !canSwitch || showPeers || child || requestedLogbookPages.has(before)) return;
+    requestedLogbookPages.add(before);
+    void connection.request('crewmate.list', { crewmateId: diveOwner.id, before }).catch(() => {});
+  });
   const conversationMessages = $derived.by(() => {
     // Switch history comes entirely from flow.state, even when the work anchor
     // is outside the current journal page. Never repeat the raw session turns.
     if (switchJob && runTask) return [{ id: switchJob.anchor, role: 'user', content: [{ type: 'text', text: runTask.request }] }];
+    if (opening) {
+      const content = opening.text ? [{ type: 'text', text: opening.text }] : [];
+      return [{ ...displayMessages[0], content, images: undefined }, ...displayMessages.slice(1)];
+    }
     if (!planning) return displayMessages;
     // The daemon also journals the plan as a Markdown message. Keep just its current anchor.
     const plan = live.info.implementation_plan;
@@ -962,6 +980,7 @@
     if (inboxVisit && id !== inboxVisit.sessionId && !switchingSession) selectFlow(null);
     if (!next.connected) retentionOpen = false;
     if (!next.connected && inboxParent) selectFlow(inboxVisit ? null : flowId, initialAgentId);
+    if (!next.connected || next.session?.id !== live.session?.id) requestedLogbookPages.clear();
     if (next.session?.id !== live.session?.id) {
       diveTab = 'discussion';
       preview = []; previewPage = {}; previewLoaded = previewFailed = false;
@@ -2327,18 +2346,6 @@
                {#key live.session?.id}<FlowContext previous={previousContext} />{/key}
              {/if}
              {#if diveHeader && dive && !navigation && !page.hasOlder}
-               <dl class="dive-details">
-                 {#if dive.objective}<dt>Objective</dt><dd>{dive.objective}</dd>{/if}
-                 {#if !linkedSessions.some(link => link.sessionId === originId)}
-                   <dt>Origin</dt><dd>{dive.source || diveHeader.name}</dd>
-                 {/if}
-                 {#each linkedSessions as linked (linked.sessionId)}
-                   <dt>{linked.sessionId === originId ? 'Origin' : 'Linked'}</dt>
-                   <dd><button type="button" class="dive-link" disabled={!canChooseSession} onclick={() => openCrewmateSession(diveHeader.id, linked.sessionId)}>
-                     Session: {diveTitle(linked)} <Icon name="chevronRight" size="sm" />
-                   </button></dd>
-                 {/each}
-               </dl>
                {#each diveChecks as { check, title, eventId } (check.id)}
                  {#if !eventId}
                    <div class="dive-check">
@@ -2366,6 +2373,13 @@
                 turnActions={!diveActionsLocked && !run && !implementing && !!live.session} turnActionsEnabled={canNavigateTurn}
                 retract={!navigation && !implementing && retraction && undoSeconds > 0 ? { messageId: retraction.messageId, seconds: undoSeconds, disabled: !ready, run: retract } : undefined}
                  onundo={id => navigateTurn('undo', id)} onfork={forkTurn} />
+             {#if diveHeader && dive && !navigation && !page.hasNewer}
+               {#each linkedSessions as linked (linked.sessionId)}
+                 <button type="button" class="dive-link" disabled={!canChooseSession} onclick={() => openCrewmateSession(diveHeader.id, linked.sessionId)}>
+                   Session: {diveTitle(linked)} <Icon name="chevronRight" size="sm" />
+                 </button>
+               {/each}
+             {/if}
              {#if !child}{@render desktopRow()}{/if}
           </ReadingPane>{/if}
           {#if Object.keys(live.threads).length && !frozenDiscussion && !diveActionsLocked}<Button variant="ghost" onclick={() => feature = 'btw'}>Browse side conversations</Button>{/if}
