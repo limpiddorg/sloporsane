@@ -53,6 +53,7 @@ class CrewmateUiTest {
         },
         "dives" to listOf(
             obj("sessionId" to "startup", "title" to "Startup latency", "status" to "completed",
+                "navigationSessionId" to "startup-journal",
                 "launchedAt" to startupLaunch, "updatedAt" to now - 1_000L),
             obj("sessionId" to "loading", "title" to "Loading screen", "status" to "completed",
                 "sessionIds" to listOf("recent"), "launchedAt" to startupLaunch - 86_400_000L, "updatedAt" to now),
@@ -79,6 +80,7 @@ class CrewmateUiTest {
         }
         val sessions = mutableListOf(obj("id" to "ordinary", "title" to "Keyboard mapping"))
         if (crewmates.isNotEmpty()) {
+            sessions += obj("id" to "startup-journal", "dive" to true)
             for (chat in quality.items("sessions") + quality.items("dives")) {
                 val id = chat.str("sessionId")
                 sessions += obj("id" to id, "title" to chat.str("title"), "updatedAt" to chat.long("updatedAt"),
@@ -409,6 +411,10 @@ class CrewmateUiTest {
         action("Dives").performClick()
         action("Startup latency").assert(hasText("Completed")).performClick()
         action("Dive memory").assertIsDisplayed()
+        action("Co-Crewmates").assertIsDisplayed()
+        action("Activity").assertDoesNotExist()
+        action("Navigation history").assertIsDisplayed().performClick()
+        action("Back to dive").assertIsDisplayed().performClick()
         compose.onNodeWithText("View memory").assertDoesNotExist()
         compose.onNodeWithContentDescription("Memory: Off").assertDoesNotExist()
         compose.onNodeWithText("Measure cold starts.").assertIsDisplayed()
@@ -432,6 +438,8 @@ class CrewmateUiTest {
         compose.onNode(hasText("Review release") and hasClickAction() and !hasSetTextAction())
             .assert(hasText("Paused")).performClick()
         compose.onNodeWithText("Awaiting validation").assertDoesNotExist()
+        action("Activity").assertDoesNotExist()
+        action("Navigation history").assertDoesNotExist()
         compose.onNodeWithText("Reply to resume this dive.").assertDoesNotExist()
         compose.onNodeWithText("Human validation").assertIsDisplayed()
         action("Refuse").assertIsDisplayed()

@@ -473,13 +473,15 @@ internal class DiveChecks(runs: List<FlowRun>, diveId: String, rows: List<Timeli
 
 @Composable
 internal fun DiveDetails(state: MobileState, owner: Crewmate, dive: CrewmateConversation,
-                           actions: CrewmateActions, checks: List<FlowRun>, activity: () -> Unit) {
+                           actions: CrewmateActions, checks: List<FlowRun>) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         DiveStatus(dive.diveStatus(dive.sessionId in state.waitingDives || state.question.isNotEmpty() || state.permission.isNotEmpty()))
         CrewmateLink("Dive memory") { actions.show(CrewmatePage.MEMORY) }
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        CrewmateLink("Activity", open = activity)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        if (dive.navigationSessionId.isNotBlank()) CrewmateLink("Navigation history", state.sessionReady) {
+            actions.chat(owner.id, false, dive.navigationSessionId)
+        }
         CrewmateLink("Co-Crewmates") { actions.show(CrewmatePage.EXCHANGES) }
     }
     CrewmateDivider()
